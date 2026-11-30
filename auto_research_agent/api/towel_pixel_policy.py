@@ -124,7 +124,7 @@ class Policy:
             self.waypoint = i if error <= 0.40 else 0
         while self.waypoint < len(self.route):
             step = self.route[self.waypoint]
-            names = [k for k in JOINTS if k.startswith(step["arm"] + "_")]
+            names = step["joints"]
             errors = {k: step["after"]["positions"][k] - obs["positions"][k] for k in names}
             largest = max(map(abs, errors.values()))
             if largest <= WAYPOINT_TOLERANCE_RAD:
@@ -177,6 +177,39 @@ class Policy:
         phase = PHASES[self.index]
         if phase == "left.approach" and self.route:
             return self.approach(obs)
+        if phase.endswith(".open"):
+            side = phase.split(".")[0]
+            key = side + "_finger_joint1"
+            # Use the aperture that actually preceded a retained closure. A
+            # tracking timeout on the original opening is not an aperture.
+            closures = [
+                e
+                for e in self.examples
+                if e["phase"] == side + ".close"
+                and e["effect"] == "achieved"
+                and e["action"]["arguments"].get("retain")
+                and e["before"]["positions"][key] < e["after"]["positions"][key] - 0.02
+            ]
+            if closures:
+                example = max(closures, key=lambda e: e["before"]["positions"][key])
+                aperture = example["before"]["positions"][key]
+                current = obs["positions"][key]
+                if current <= aperture + 0.02:
+                    self.index += 1
+                    return dict(outcome="observe_next", phase=phase, measured_opening_rad=current)
+                # The recorded left jaw moved 0.051 rad on a partial opening.
+                target = max(aperture, current - 0.05)
+                return dict(
+                    outcome="propose",
+                    phase=phase,
+                    observation_id=obs["id"],
+                    example=example["id"],
+                    opening_target_rad=aperture,
+                    action=dict(
+                        tool="evo_set_grip",
+                        arguments=dict(side=side, retain=False, position_rad=target),
+                    ),
+                )
         if phase == "left.pull":
             stitch = obs.get("left_stitch")
             if stitch is None or stitch["gap_px"] > 6:
@@ -260,6 +293,35 @@ class Policy:
         if not self.pending or result.get("action_id") != self.issued[-1]:
             raise ValueError("unmatched action result")
         proposal, before = self.pending
+        if "opening_target_rad" in proposal:
+            side = proposal["action"]["arguments"]["side"]
+            key = side + "_finger_joint1"
+            opened = before["positions"][key] - after["positions"][key]
+            fresh = (
+                after["id"] != before["id"]
+                and after["capture_us"] > before["capture_us"]
+                and before["serials"] == after["serials"]
+            )
+            stopped = result.get("physical_stop_verified") is True and (
+                result.get("state") == "succeeded"
+                or (
+                    result.get("state") == "failed"
+                    and result.get("reason") == "target tracking timeout"
+                )
+            )
+            self.pending = None
+            self.last_ns = after["capture_us"]
+            if fresh and stopped and opened >= 0.01:
+                if after["positions"][key] <= proposal["opening_target_rad"] + 0.02:
+                    self.index += 1
+                return "achieved"
+            self.terminal = dict(
+                outcome="jaw_opening_unconfirmed",
+                phase=proposal["phase"],
+                action_id=result["action_id"],
+                measured_travel_rad=opened,
+            )
+            return self.terminal["outcome"]
         if "waypoint" in proposal:
             step = self.route[self.waypoint]
             keys = list(proposal["action"]["deltas_rad"])

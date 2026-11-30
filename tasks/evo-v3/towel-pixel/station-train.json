@@ -84,6 +84,18 @@
     {
       "trial": "20261130T194602Z_towel-retention-resume_c01065/trials/pan-to-pad",
       "arm": "right"
+    },
+    {
+      "trial": "20261130T194602Z_towel-retention-resume_c01065/trials/shoulder-probe",
+      "arm": "left"
+    },
+    {
+      "trial": "20261130T194602Z_towel-retention-resume_c01065/trials/edge-rise",
+      "arm": "left"
+    },
+    {
+      "trial": "20261130T194602Z_towel-retention-resume_c01065/trials/lip-clearance",
+      "arm": "left"
     }
   ]
 }

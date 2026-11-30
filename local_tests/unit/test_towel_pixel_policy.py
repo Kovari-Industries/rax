@@ -130,8 +130,22 @@ def test_approach_uses_measured_progress_and_rejoins_midway():
     raised = observed(2, left_joint4=0.36)
     side = observed(3, left_joint4=0.36, right_joint4=-0.31)
     route = [
-        dict(before=start, after=raised, arm="left", name="raise", action_id="a"),
-        dict(before=raised, after=side, arm="right", name="view", action_id="b"),
+        dict(
+            before=start,
+            after=raised,
+            arm="left",
+            joints=["left_joint4"],
+            name="raise",
+            action_id="a",
+        ),
+        dict(
+            before=raised,
+            after=side,
+            arm="right",
+            joints=["right_joint4"],
+            name="view",
+            action_id="b",
+        ),
     ]
     candidate = Policy([], route)
     proposal = candidate.predict(start)
@@ -156,7 +170,7 @@ def test_approach_uses_measured_progress_and_rejoins_midway():
         == "approach_progress_unconfirmed"
     )
     candidate.reset()
-    midway = observed(5, left_joint4=0.36, right_joint4=-0.17)
+    midway = observed(5, left_joint4=0.36, right_joint4=-0.17, right_joint7=0.08)
     proposal = candidate.predict(midway)
     assert proposal["waypoint"] == "view"
     assert proposal["action"]["deltas_rad"] == {"right_joint4": pytest.approx(-0.14)}
@@ -168,6 +182,51 @@ def test_approach_uses_measured_progress_and_rejoins_midway():
     candidate.reset()
     decision = candidate.predict(dict(side, right_depth=[800]))
     assert decision["outcome"] == "observe_next" and decision["side_depth_rmse_mm"] == 500
+
+
+def test_pickup_open_uses_recorded_aperture_and_measured_jaw_travel():
+    def frame(t, angle):
+        return dict(
+            id=str(t),
+            capture_us=t,
+            outline=[],
+            serials={"right": "R", "left": "L"},
+            positions={"left_finger_joint1": angle},
+        )
+
+    closure = dict(
+        id="retained",
+        phase="left.close",
+        effect="achieved",
+        action={"arguments": {"retain": True}},
+        before=frame(1, -0.33),
+        after=frame(2, -0.06),
+    )
+    candidate = Policy([closure])
+    candidate.index = 1
+    before = frame(3, -0.125)
+    decision = candidate.predict(before)
+    assert decision["action"]["arguments"]["position_rad"] == pytest.approx(-0.175)
+    candidate.on_action_issued(decision, before, "jaw-1")
+    result = dict(
+        state="failed",
+        reason="target tracking timeout",
+        action_id="jaw-1",
+        physical_stop_verified=True,
+    )
+    assert candidate.on_result(frame(4, -0.16), result) == "achieved"
+    assert candidate.index == 1
+    next_frame = frame(5, -0.16)
+    candidate.on_action_issued(candidate.predict(next_frame), next_frame, "jaw-2")
+    assert (
+        candidate.on_result(frame(6, -0.1601), dict(result, action_id="jaw-2"))
+        == "jaw_opening_unconfirmed"
+    )
+    assert candidate.predict(frame(7, -0.1601))["outcome"] == "jaw_opening_unconfirmed"
+    candidate.reset()
+    candidate.index = 1
+    assert candidate.predict(frame(8, -0.34))["outcome"] == "observe_next"
+    assert candidate.index == 2
 
 
 def test_patch_localization_checks_depth_and_ambiguity():
@@ -281,6 +340,31 @@ def test_shadow_and_replay_cannot_issue_unlogged_predictions(tmp_path, monkeypat
     runner.save(revision, data)
     runner.replay(revision, args.output, tmp_path / "diverged.json")
     assert runner.read(tmp_path / "diverged.json")["steps"][0]["outcome"] == "proposal_diverged"
+    data["approach_route"] = [
+        dict(
+            arm="left",
+            joints=["left_joint4"],
+            name="hover",
+            action_id="hover-stop",
+            before=obs,
+            after=obs,
+        )
+    ]
+    route_bundle = tmp_path / "route.json"
+    runner.save(route_bundle, data)
+    ctx.value.side_effect = lambda tool, **kwargs: (
+        {"observation_id": "head1"} if tool == "evo_observe" else pytest.fail(tool)
+    )
+    isolated = SimpleNamespace(
+        **{
+            **vars(args),
+            "bundle": route_bundle,
+            "execute": True,
+            "approach_only": True,
+            "output": tmp_path / "approach-only",
+        }
+    )
+    assert runner.live(isolated)["outcome"] == "approach_complete"
 
 
 def test_contact_uses_both_measured_distributions_at_similar_poses():

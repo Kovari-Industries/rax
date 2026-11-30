@@ -321,7 +321,10 @@ def fit_approach(entries, root, station):
         if (
             side not in policy.SIDES
             or cmd["tool"] != "evo_move_joints"
-            or not all(k.startswith(side + "_joint") for k in cmd["arguments"]["targets"])
+            or not cmd["arguments"]["targets"]
+            or not all(
+                k in policy.JOINTS and k.startswith(side + "_") for k in cmd["arguments"]["targets"]
+            )
             or not result.get("physical_stop_verified")
             or not (
                 result["state"] == "succeeded"
@@ -340,6 +343,7 @@ def fit_approach(entries, root, station):
         route.append(
             dict(
                 arm=side,
+                joints=sorted(cmd["arguments"]["targets"]),
                 name=directory.name,
                 before=before,
                 after=after,
@@ -564,6 +568,23 @@ def live(args):
                         )
                     ),
                 )
+                if (
+                    args.execute
+                    and getattr(args, "approach_only", False)
+                    and proposal.get("phase") == "left.approach"
+                    and proposal["outcome"] == "observe_next"
+                ):
+                    trial.annotate("phase_boundary", "left.approach")
+                    return dict(
+                        outcome="approach_complete",
+                        phase=proposal["phase"],
+                        observation_id=before["id"],
+                    )
+                if (
+                    getattr(args, "approach_only", False)
+                    and proposal.get("phase") != "left.approach"
+                ):
+                    return proposal
                 if proposal["outcome"] == "observe_next" and args.execute:
                     if proposal["phase"] == "inspect":
                         time.sleep(0.25)
@@ -653,6 +674,11 @@ def main():
         "--sensors", type=Path, help="synchronized RAX trial joint JSONL for contact comparison"
     )
     p.add_argument("--execute", action="store_true")
+    p.add_argument(
+        "--approach-only",
+        action="store_true",
+        help="Run only the recorded left approach. End the episode before operating a jaw.",
+    )
     args = parser.parse_args()
     if args.mode == "fit":
         fit(args.manifest, args.root, args.output)

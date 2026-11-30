@@ -27,7 +27,9 @@ python scripts/evo_pixel_fold.py shadow-recording policy.json \
 
 ## Two sources of motion
 
-The Jetson station supplies six recorded stops for the approach. The policy reads both arms, joins the nearest recorded segment, and moves one arm at a time. From a different hold it starts with the left forearm lift. Each update uses the measured position and advances up to 0.14 rad on the joint with the largest remaining error. The route uses the poses the robot actually reached. A native tracking timeout can still produce a useful increment when the encoders show progress and Evo verifies the stop. At the final waypoint, the program records the difference from the reference wrist image and depth map.
+The Jetson station supplies nine recorded stops for the approach. The policy reads both arms, joins the nearest recorded segment, and moves one arm at a time. From a different hold it starts with the left forearm lift. Each update uses the measured position and advances up to 0.14 rad on the joint with the largest remaining error. The route uses the poses the robot actually reached. A native tracking timeout can still produce a useful increment when the encoders show progress and Evo verifies the stop. The last three references raise the working shoulder until the side view shows the pad near the table lip. Each update uses only joints commanded in that reference. At the final waypoint, the program records the difference from the reference wrist image and depth map.
+
+For pickup, the program can recover a jaw opening from the measured aperture immediately before a successful retained closure. It opens in increments up to 0.05 rad and reads the encoder after each verified stop. If the jaw remains stationary, the journal records the result for inspection.
 
 During dispatch, RAX acquires the operator's session on the first action. The journal records the pose drift and image age at dispatch. A refused native preview is available in replay with its reason. After the approach, the station retrieves recorded pickup actions from head and wrist views and encoders. A phase with no demonstrated action yields a reviewable outcome. The side-view stitch measurement applies to the recorded closed-gripper pose and observer camera serial.
 
@@ -45,6 +47,8 @@ For a new RAX session, supply its agent workspace, both atomic wrist capture pat
 python scripts/evo_pixel_fold.py run policy.json "$workspace" "$left_wrist" "$right_wrist" "$new_trial"
 python scripts/evo_pixel_fold.py replay policy.json "$new_trial" replay.json
 ```
+
+Use `run --execute --approach-only` for a supervised lift to the table edge. This records the final approach view and ends before jaw actuation. On Jetson-105 the working wrist saw the bare tabletop and white hem from this pose. The opposite wrist showed the pad and table edge in profile.
 
 A replay uses recorded inputs, FK queries and action receipts. It stops at the first changed proposal, or at an unissued command. A changed command needs a new rollout for its physical effect to be observed. Keep the previous bundle with each rollout. Use `evo_trial_views.py` for paired head, wrist, depth, and joint panels.
 
