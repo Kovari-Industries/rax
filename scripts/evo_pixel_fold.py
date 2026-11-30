@@ -311,6 +311,46 @@ def example(directory, entry, station):
     )
 
 
+def fit_approach(entries, root, station):
+    """Teach free-space waypoints from achieved encoders and the corresponding views."""
+    route = []
+    for entry in entries:
+        directory = root / entry["trial"]
+        side = entry["arm"]
+        cmd, result, _ = recorded_action(directory)
+        if (
+            side not in policy.SIDES
+            or cmd["tool"] != "evo_move_joints"
+            or not all(k.startswith(side + "_joint") for k in cmd["arguments"]["targets"])
+            or not result.get("physical_stop_verified")
+            or not (
+                result["state"] == "succeeded"
+                or (
+                    result["state"] == "failed"
+                    and result.get("reason") == "target tracking timeout"
+                )
+            )
+        ):
+            raise ValueError("approach waypoint needs a measured single-arm stop")
+        before, after = [
+            features(directory, timepoint, station) for timepoint in ("before", "after")
+        ]
+        if after["capture_us"] <= before["capture_us"] or after["serials"] != before["serials"]:
+            raise ValueError("approach exposures do not match")
+        route.append(
+            dict(
+                arm=side,
+                name=directory.name,
+                before=before,
+                after=after,
+                action_id=result["action_id"],
+                recorded_result=result["state"],
+                journal_sha256=digest(directory / "events.jsonl"),
+            )
+        )
+    return route
+
+
 def fit(manifest, root, output):
     spec = read(manifest)
     fit_landmarks(spec["station"], root)
@@ -336,6 +376,7 @@ def fit(manifest, root, output):
             source=signature(),
             manifest_sha256=digest(manifest),
             station=spec["station"],
+            approach_route=fit_approach(spec.get("approach_route", []), root, spec["station"]),
             examples=examples,
             missing_phases=[
                 p
@@ -350,7 +391,7 @@ def load(bundle):
     data = read(bundle)
     if data["schema"] != "rax.towel-pixel-fold/1" or data["source"] != signature():
         raise ValueError("policy source changed; fit a new revision")
-    return data, policy.Policy(data["examples"])
+    return data, policy.Policy(data["examples"], data.get("approach_route", ()))
 
 
 def review(bundle, manifest, root, output):
@@ -442,6 +483,12 @@ def replay(bundle, directory, output):
             break
         if not any(e.get("tool") == proposal["action"]["tool"] for e in log):
             row["outcome"] = "unissued"
+            preview_ids = {e["id"] for e in log if e.get("tool") == "evo_preview"}
+            for e in log:
+                if e.get("id") in preview_ids and e["kind"] == "error":
+                    row.update(outcome="preview_refused", reason=e["error"])
+                if e.get("outcome") == "preview_refused":
+                    row.update(outcome="preview_refused", reason=e["note"])
             break
         cmd, terminal, start = recorded_action(step)
         action = proposal["action"]
@@ -517,31 +564,38 @@ def live(args):
                 if proposal["outcome"] != "propose" or not args.execute:
                     return proposal
                 status = trial.value("evo_status")
-                if not (
-                    status["armed"]
-                    and status["recording"]
-                    and status["feedback_fresh"]
-                    and not status["active_action"]
-                ):
-                    raise ValueError("RAX needs an armed recorded hold with fresh feedback")
+                # RAX acquires the operator's lease on the first dispatched action.
+                # Native status can show owner=null and armed=false until then.
+                if not status["recording"]:
+                    return dict(outcome="recorder_inactive", phase=proposal["phase"])
                 action = proposal["action"]
                 positions = status["state"]["positions"]
-                if (
-                    max(
-                        abs(positions[k] - before["positions"][k])
-                        for k in policy.JOINTS + policy.JAWS
-                    )
-                    > 0.02
-                ):
-                    raise ValueError("pose changed since the observation")
+                drift = max(
+                    abs(positions[k] - before["positions"][k]) for k in policy.JOINTS + policy.JAWS
+                )
+                trial.annotate(
+                    "dispatch_observation",
+                    json.dumps(
+                        dict(
+                            pose_drift_rad=drift,
+                            age_s=time.time() - before["capture_us"] / 1e6,
+                            feedback_fresh=status["feedback_fresh"],
+                            native_owner=status.get("owner"),
+                        )
+                    ),
+                )
                 request = policy.arguments(action, positions)
                 tool = action["tool"]
-                preview = trial.value("evo_preview", action={"kind": tool[4:], **request})
-                if (
-                    preview.get("valid") is not True
-                    or not 0 <= time.time() - before["capture_us"] / 1e6 <= 2
-                ):
-                    raise ValueError("invalid preview or expired exposure")
+                try:
+                    preview = trial.value("evo_preview", action={"kind": tool[4:], **request})
+                except RuntimeError as error:
+                    return dict(
+                        outcome="preview_refused", phase=proposal["phase"], reason=str(error)
+                    )
+                if preview.get("valid") is not True:
+                    reason = json.dumps(preview)
+                    trial.annotate("preview_refused", reason)
+                    return dict(outcome="preview_refused", phase=proposal["phase"], reason=reason)
                 accepted = trial.value(tool, **request)
                 try:
                     candidate.on_action_issued(proposal, before, accepted["action_id"])

@@ -59,5 +59,31 @@
       "phase": "left.lift",
       "effect": "achieved"
     }
+  ],
+  "approach_route": [
+    {
+      "trial": "20261130T191807Z_towel-retention_02b6c2/trials/resumed-elbow-hover",
+      "arm": "left"
+    },
+    {
+      "trial": "20261130T191807Z_towel-retention_02b6c2/trials/resumed-observer-rise",
+      "arm": "right"
+    },
+    {
+      "trial": "20261130T191807Z_towel-retention_02b6c2/trials/resumed-side-view",
+      "arm": "right"
+    },
+    {
+      "trial": "20261130T191807Z_towel-retention_02b6c2/trials/resumed-outer-hover",
+      "arm": "left"
+    },
+    {
+      "trial": "20261130T194602Z_towel-retention-resume_c01065/trials/up-outside",
+      "arm": "left"
+    },
+    {
+      "trial": "20261130T194602Z_towel-retention-resume_c01065/trials/pan-to-pad",
+      "arm": "right"
+    }
   ]
 }

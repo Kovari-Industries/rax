@@ -114,6 +114,48 @@ def test_open_and_retention_use_current_observation():
     assert candidate.index == 0 and not candidate.issued
 
 
+def test_approach_uses_measured_progress_and_rejoins_midway():
+    def observed(t, **angles):
+        return dict(
+            id=str(t),
+            capture_us=t,
+            positions={**dict.fromkeys(JOINTS + JAWS, 0.0), **angles},
+            outline=[[0, 1], [1, 1], [1, 0], [0, 0]],
+            serials={"right": "R", "left": "L"},
+            right=[10],
+            right_depth=[300],
+        )
+
+    start = observed(1)
+    raised = observed(2, left_joint4=0.36)
+    side = observed(3, left_joint4=0.36, right_joint4=-0.31)
+    route = [
+        dict(before=start, after=raised, arm="left", name="raise", action_id="a"),
+        dict(before=raised, after=side, arm="right", name="view", action_id="b"),
+    ]
+    candidate = Policy([], route)
+    proposal = candidate.predict(start)
+    assert proposal["action"]["deltas_rad"] == {"left_joint4": pytest.approx(0.14)}
+    candidate.on_action_issued(proposal, start, "1")
+    timeout = dict(
+        action_id="1", state="failed", reason="target tracking timeout", physical_stop_verified=True
+    )
+    assert candidate.on_result(observed(4, left_joint4=0.095), timeout) == "achieved"
+    candidate.reset()
+    midway = observed(5, left_joint4=0.36, right_joint4=-0.17)
+    proposal = candidate.predict(midway)
+    assert proposal["waypoint"] == "view"
+    assert proposal["action"]["deltas_rad"] == {"right_joint4": pytest.approx(-0.14)}
+    candidate.on_action_issued(proposal, midway, "1")
+    assert (
+        candidate.on_result(dict(midway, id="6", capture_us=6), timeout)
+        == "approach_progress_unconfirmed"
+    )
+    candidate.reset()
+    decision = candidate.predict(dict(side, right_depth=[800]))
+    assert decision["outcome"] == "observe_next" and decision["side_depth_rmse_mm"] == 500
+
+
 def test_patch_localization_checks_depth_and_ambiguity():
     rng = np.random.default_rng(7)
     image = np.zeros((100, 150), np.uint8)
@@ -183,6 +225,28 @@ def test_shadow_and_replay_cannot_issue_unlogged_predictions(tmp_path, monkeypat
     runner.replay(bundle, args.output, tmp_path / "review.json")
     assert runner.read(tmp_path / "review.json")["steps"][0]["outcome"] == "unissued"
     context.assert_not_called()
+
+    def native_refusal(tool, **kwargs):
+        if tool == "evo_observe":
+            return {"observation_id": "head1"}
+        if tool == "evo_status":
+            return dict(
+                owner=None,
+                armed=False,
+                recording=True,
+                feedback_fresh=True,
+                state={"positions": {**obs["positions"], "left_joint4": 0.03}},
+            )
+        if tool == "evo_preview":
+            raise RuntimeError("self collision: camera mount")
+        pytest.fail(f"unexpected dispatch: {tool}")
+
+    ctx.value.side_effect = native_refusal
+    refused = SimpleNamespace(**{**vars(args), "output": tmp_path / "native", "execute": True})
+    assert runner.live(refused)["outcome"] == "preview_refused"
+    runner.replay(bundle, refused.output, tmp_path / "native.json")
+    row = runner.read(tmp_path / "native.json")["steps"][0]
+    assert row["outcome"] == "preview_refused" and "camera mount" in row["reason"]
     data = runner.read(bundle)
     data["examples"][0]["action"]["deltas_rad"]["left_joint4"] = 0.01
     revision = tmp_path / "new.json"

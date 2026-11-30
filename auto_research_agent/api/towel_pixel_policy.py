@@ -89,17 +89,69 @@ def footprint_overlap(initial, final):
 class Policy:
     """One action per decision. Only the executor calls on_action_issued."""
 
-    def __init__(self, examples):
+    def __init__(self, examples, approach_route=()):
         self.examples = examples
+        self.route = approach_route
         self.reset()
 
     def reset(self):
         self.index = 0
+        self.waypoint = None
         self.initial_outline = None
         self.pending = None
         self.issued = []
         self.last_ns = 0
         self.terminal = None
+
+    def approach(self, obs):
+        """Join the measured route and drive one arm at a time from fresh encoders."""
+        if self.waypoint is None:
+            # Join the nearest demonstrated segment, including when resuming mid-segment.
+            live = np.array([obs["positions"][k] for k in JOINTS])
+            nearest = []
+            for i, step in enumerate(self.route):
+                a, b = [
+                    np.array([step[t]["positions"][k] for k in JOINTS]) for t in ("before", "after")
+                ]
+                segment = b - a
+                fraction = np.clip((live - a) @ segment / max(segment @ segment, 1.0e-9), 0, 1)
+                nearest.append((float(max(abs(live - (a + fraction * segment)))), i))
+            error, i = min(nearest)
+            # Far from the demonstration, raise the working hand before moving
+            # the observer. A tucked observer alone is not evidence of a raised hand.
+            self.waypoint = i if error <= 0.40 else 0
+        while self.waypoint < len(self.route):
+            step = self.route[self.waypoint]
+            names = [k for k in JOINTS if k.startswith(step["arm"] + "_")]
+            errors = {k: step["after"]["positions"][k] - obs["positions"][k] for k in names}
+            largest = max(map(abs, errors.values()))
+            if largest <= 0.045:
+                self.waypoint += 1
+                continue
+            scale = min(1.0, 0.14 / largest)
+            return dict(
+                outcome="propose",
+                phase="left.approach",
+                waypoint=step["name"],
+                example=step["action_id"],
+                observation_id=obs["id"],
+                action=dict(
+                    tool="evo_move_joints",
+                    deltas_rad={k: v * scale for k, v in errors.items() if abs(v) > 0.012},
+                ),
+            )
+        # Report how the side view changed, including after a camera reposition.
+        expected = self.route[-1]["after"]
+        rgb = np.subtract(obs["right"], expected["right"], dtype=float)
+        depth = np.subtract(obs["right_depth"], expected["right_depth"], dtype=float)
+        self.index += 1
+        return dict(
+            outcome="observe_next",
+            phase="left.approach",
+            side_rgb_rmse=float(np.sqrt(np.mean(rgb**2))),
+            side_depth_rmse_mm=float(np.sqrt(np.mean(depth**2))),
+            camera_serials_match=obs["serials"] == expected["serials"],
+        )
 
     def predict(self, obs):
         if self.terminal:
@@ -121,6 +173,8 @@ class Policy:
             )
             return self.terminal
         phase = PHASES[self.index]
+        if phase == "left.approach" and self.route:
+            return self.approach(obs)
         if phase == "left.pull":
             stitch = obs.get("left_stitch")
             if stitch is None or stitch["gap_px"] > 6:
@@ -204,6 +258,40 @@ class Policy:
         if not self.pending or result.get("action_id") != self.issued[-1]:
             raise ValueError("unmatched action result")
         proposal, before = self.pending
+        if "waypoint" in proposal:
+            step = self.route[self.waypoint]
+            keys = list(proposal["action"]["deltas_rad"])
+
+            def error(sample):
+                return max(
+                    abs(step["after"]["positions"][k] - sample["positions"][k]) for k in keys
+                )
+
+            progress = error(before) - error(after)
+            tracking_timeout = (
+                result.get("state") == "failed"
+                and result.get("reason") == "target tracking timeout"
+            )
+            measured = (
+                result.get("physical_stop_verified") is True
+                and (result.get("state") == "succeeded" or tracking_timeout)
+                and after["id"] != before["id"]
+                and after["capture_us"] > before["capture_us"]
+                and after["serials"] == before["serials"]
+            )
+            self.pending = None
+            self.last_ns = after["capture_us"]
+            if measured and (progress >= 0.012 or error(after) <= 0.045):
+                return "achieved"
+            effect = "approach_progress_unconfirmed"
+            self.terminal = dict(
+                outcome=effect,
+                phase=proposal["phase"],
+                waypoint=step["name"],
+                action_id=self.issued[-1],
+                measured_progress_rad=progress,
+            )
+            return effect
         effect = self.evaluate(proposal["phase"], before, after, proposal["action"], result)
         self.pending = None
         self.last_ns = after["capture_us"]
