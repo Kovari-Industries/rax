@@ -18,7 +18,9 @@ flowchart LR
 ```
 
 Read `evo_capabilities` and `evo_status` first. Check ownership, freshness, recording,
-and measured joints. Operator arming is required for motion. The agent cannot arm,
+and measured joints. A supervised Evo start authorizes trials for the life of that backend. Check the
+native `armed` field. If it is true, start the trial. If it is false, report the
+run state to the operator. The agent cannot arm,
 change limits, reset faults, or switch controllers.
 
 Use SI units. Joint names are explicit. Arm, gripper, and neck positions use radians;

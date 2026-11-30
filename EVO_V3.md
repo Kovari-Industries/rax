@@ -32,9 +32,19 @@ leaves metric image geometry unavailable.
 The operator must start Evo's explicit exclusive agent profile and set its trusted
 `session_root` to the directory that directly contains RAX sessions. The usual RAX
 layout is `$RAX_ARTIFACT_ROOT/sessions/<session>`. Keep this artifact root outside
-the private Evo runtime directory; the sandbox hides that complete directory. The existing dashboard and operator
-arm/disarm controls write `<session>/operator/armed.json`. Evo reads this file
-independently. Neither arming nor controller configuration is an agent tool.
+the private Evo runtime directory. To authorize all trials in one supervised run,
+start the exclusive profile at the operator terminal with `evo up active --supervised`
+and the usual profile arguments. Starting a RAX trial then requires no separate ARM
+command. Ordinary startup permits observation. The operator can enable motion from
+the dashboard after the first adapter connection.
+
+Each Evo backend instance owns a private motion permission file. The adapter binds
+the session to that instance during the ownership handshake. Disarming any session
+attached to it revokes permission for the entire run. Later sessions see that decision.
+An Evo backend restart creates a new permission file. A heartbeat timeout still ends
+the client lease and triggers a measured stop. Before starting another trial, review
+the stop and acquire a fresh lease. Install the matching Evo backend and RAX controls
+together. Agent tools cannot grant motion permission.
 
 Operator `backend_options` are `control_socket` and `socket_timeout_s`.
 Optional elevator services are configured in Evo under `evo_agent_backend.elevator`. The default

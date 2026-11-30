@@ -285,7 +285,11 @@ class Sessions:
     def disarm_all(self):
         disarmed = []
         for root in self.roots():
-            if arming.arm_file(root).exists() or self.process(root):
+            try:
+                has_control = arming.arm_file(root).exists()
+            except FileNotFoundError:
+                continue  # The Evo process has exited or this session has no owner yet.
+            if has_control or self.process(root):
                 arming.write(root, False, by='dashboard', reason='DISARM ALL from the dashboard')
                 disarmed.append(root.name)
         return {'disarmed': disarmed, 'hold': HOLD}

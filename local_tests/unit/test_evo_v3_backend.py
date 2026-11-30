@@ -15,6 +15,11 @@ from services.evo_v3.backend import EvoV3Backend, EvoRefused, TOOLS
 @contextlib.contextmanager
 def service(tmp_path, handler):
     path = tmp_path / "evo.sock"
+    import fcntl
+    directory = tmp_path / "motion-run-test01"
+    directory.mkdir(mode=0o700)
+    owner = (directory / "owner").open("w")
+    fcntl.flock(owner, fcntl.LOCK_EX)
     server = socket.socket(socket.AF_UNIX)
     server.bind(str(path))
     server.listen()
@@ -33,6 +38,7 @@ def service(tmp_path, handler):
                 result = {
                     "session_id": request["params"]["session_id"],
                     "lease_s": 0.5,
+                    "motion_run": "motion-run-test01",
                 }
             elif method == "heartbeat":
                 result = {"lease_s": 0.5}
@@ -82,6 +88,7 @@ def service(tmp_path, handler):
             stop.set()
             thread.join(1)
             server.close()
+            owner.close()
             for worker in workers:
                 worker.join(1)
 
@@ -633,3 +640,47 @@ def test_image_history_retrieval_saves_artifact_and_keeps_capture_identity(tmp_p
             == b"\xff\xd8jpeg fixture\xff\xd9"
         )
         assert received[0]["params"] == {"observation_id": "old-capture"}
+
+def test_operator_permission_follows_the_evo_run(tmp_path):
+    import fcntl
+    from services import arming
+
+    directory = tmp_path / "private"
+    directory.mkdir(mode=0o700)
+    run = directory / "motion-run-test01"
+    run.mkdir(mode=0o700)
+    first, second = tmp_path / "first", tmp_path / "second"
+    with (run / "owner").open("w") as owner:
+        fcntl.flock(owner, fcntl.LOCK_EX)
+        for root in (first, second):
+            arming.bind_evo_run(root, directory / "evo.sock", run.name)
+        arming.write(first, True, minutes=1)
+        assert arming.read(second)["armed"]
+        arming.write(second, False)
+        assert not arming.read(first)["armed"]
+        arming.write(second, True)
+    assert not arming.read(first)["armed"]
+    with pytest.raises(FileNotFoundError):
+        arming.write(first, True)
+    with pytest.raises(ValueError):
+        arming.bind_evo_run(second, directory / "evo.sock", "../other")
+
+
+def test_evo_operator_control_before_connection(tmp_path):
+    from services import arming
+
+    (tmp_path / "operator-input.json").write_text('{"robot":"evo-v3"}')
+    assert not arming.read(tmp_path)["armed"]
+    with pytest.raises(FileNotFoundError):
+        arming.write(tmp_path, True)
+
+
+def test_status_discovers_run_without_claiming_or_enabling_motion(tmp_path):
+    from services import arming
+
+    with service(tmp_path, lambda request: {"armed": False, "owner": None, "motion_run": "motion-run-test01"}) as (client, calls):
+        reply, _ = client.call("evo_status", {})
+        assert reply["armed"] is False
+        assert [call["method"] for call in calls] == ["status"]
+        assert arming.arm_file(tmp_path) == tmp_path / "motion-run-test01/armed.json"
+        assert not arming.read(tmp_path)["armed"]

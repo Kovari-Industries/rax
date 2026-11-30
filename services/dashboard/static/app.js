@@ -91,6 +91,8 @@ function renderDetail() {
   const detail = $('detail');
   for (const id of ['safety', 'cameras-section', 'activity-section']) $(id).hidden = !s;
   if (!s) { detail.replaceChildren(el('h2', {}, 'Session'), el('p', { class: 'muted' }, 'Select a session.')); return; }
+  $('arm').textContent = s.robot === 'evo-v3' ? 'Enable Evo run' : 'ARM motion';
+  $('disarm').textContent = s.robot === 'evo-v3' ? 'Disarm Evo run' : 'DISARM';
   const anyRunning = state.sessions.some((x) => x.running);
   const launched = !['configured'].includes(s.status);
   const u = s.usage;
@@ -115,7 +117,9 @@ function renderDetail() {
         if (confirm('Stop this session? The agent and robot service are shut down.')) act('stop');
       } }, 'Stop')),
     commandBlock('Start interactively (paste into a terminal)', s.commands.interactive, true),
-    commandBlock('Arm this session (in a terminal; asks you to type ARM)', s.commands.arm),
+    ...(s.robot === 'evo-v3'
+      ? [el('p', {}, 'Motion permission applies to all sessions on this Evo run.')]
+      : [commandBlock('Arm this session (in a terminal; asks you to type ARM)', s.commands.arm)]),
     commandBlock('Resume interactively', s.commands.resume),
     commandBlock('Headless', s.commands.headless),
   );
