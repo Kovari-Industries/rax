@@ -266,6 +266,10 @@ def move_until(trial, side, deltas_rad, observe, *, cancelled=None):
         result = exc.result
         if result.get("state") != "cancelled" or not result.get("physical_stop_verified"):
             raise
+    except Exception:
+        if getattr(trial, "failed", False) is True:
+            trial.stop_after_log_failure(accepted["action_id"])
+        raise
     if result.get("physical_stop_verified") is not True:
         raise EvoActionFailed(result)
     # A terminal action can arrive between the last two camera frames.

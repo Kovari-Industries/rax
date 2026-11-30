@@ -118,6 +118,15 @@ class TrialContext:
         with self.lock:
             self._write({"kind": "annotation", "outcome": outcome, "note": note})
 
+    def stop_after_log_failure(self, action_id):
+        """Stop an accepted action if the local journal can no longer record calls."""
+        from .evo import Evo
+
+        if not self.failed or not isinstance(action_id, str) or not action_id:
+            raise ValueError("requires a failed trial and the accepted action ID")
+        # Evo and the frontend own separate action logs and the native stop.
+        return Evo(self.context)._stop_and_wait(action_id)
+
     def close(self):
         self.failed = True
         self.stream.close()

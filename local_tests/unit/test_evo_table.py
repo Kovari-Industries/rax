@@ -100,3 +100,39 @@ def test_missing_view_prevents_observed_move():
         outcome="unseen", dispatched=False
     )
     trial.value.assert_not_called()
+
+
+def test_full_trial_log_still_stops_the_accepted_action(tmp_path, monkeypatch):
+    from auto_research_agent.api.cloth_trial import TrialContext
+    from auto_research_agent.api.evo_table import move_until
+
+    context = Mock()
+    context.value.side_effect = [
+        dict(armed=True, feedback_fresh=True, recording=True, active_action=None,
+             state=dict(positions={"left_joint1": 0.5})),
+        {"valid": True},
+        {"action_id": "slide"},
+        {"state": "running"},
+        {"state": "stopping"},
+        {"state": "cancelled", "physical_stop_verified": True},
+    ]
+    trial = TrialContext(context, tmp_path / "run")
+    frames = iter(range(3))
+
+    def observe():
+        i = next(frames)
+        if i == 2:
+            monkeypatch.setattr(trial.stream, "flush", Mock(side_effect=OSError("disk full")))
+        return dict(acquired_ns=i, observation_id=str(i), decision="advance")
+
+    try:
+        with pytest.raises(RuntimeError, match="closed after an error"):
+            move_until(trial, "left", {"left_joint1": 0.01}, observe)
+        assert [call.args[0] for call in context.value.call_args_list[3:]] == [
+            "evo_action_status", "evo_cancel", "evo_action_status"
+        ]
+        with pytest.raises(RuntimeError, match="closed after an error"):
+            trial.value("evo_move_joints", targets={"left_joint1": 0.5})
+    finally:
+        monkeypatch.undo()
+        trial.close()
