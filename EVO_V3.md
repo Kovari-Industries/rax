@@ -326,3 +326,38 @@ head = trial.value("evo_observe")
 record_wrist_pair(trial, "before", left=left_capture, right=right_capture,
                   head_observation_id=head["observation_id"])
 ```
+
+### Recorded table steps
+
+Use `api.evo_table.execute_step` in one open `TrialContext` for the pickup,
+proof pull and carry. Supply the versioned table action, its compiled movement
+and an observation callback. Return the placement, frame ID, acquisition and
+delivery time, clock, joint positions and the measured pad position in the
+same table frame. Include the camera frame IDs, joint sample, jaw encoder,
+torques, and the source of each pad or cloth estimate in that observation.
+Use `null` for an occluded pad. For a close step, mark whether the view shows
+cloth between the pads. For a retained close, set `jaw.retain` to true.
+
+```text
+table request + before frame → Evo preview and action → measured stop + after frame
+```
+
+Relative arm moves use the measured starting encoders and Evo's joint smoother.
+Each result includes the signed XYZ error where an observation of the pad exists.
+
+`api.evo_table.TableFold(trial, station).run()` calls both pickups, the paired
+carry, release and settled inspection. The station supplies its camera
+observations, calibrated tools and recovery paths. The dispatcher writes
+`fold.jsonl` beside the RAX tool journal. The Evo primitive CLI can replay
+that file offline. A station can select `normal_slide` for insertion after
+its held-out scale calibration passes. The ordinary relative-joint path is
+available before calibration.
+
+For a sensor-terminated relative move, call
+`api.evo_table.move_until(trial, side, deltas_rad, observe)`. Return the
+capture time, observation ID and one decision from the sensor callback.
+Use `advance` while the feature is visible, `reached` at the requested
+condition and `unseen` when the sensor loses the feature. The tool journals
+each new sample. During motion it requests cancellation on the latter two
+decisions and returns the measured stop. A geometric crossing needs a separate
+cloth observation before the gripper can close.

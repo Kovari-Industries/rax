@@ -219,6 +219,7 @@ def test_shared_contract_fixture():
         "evo_move_body",
         "evo_follow_path",
         "evo_move_pair",
+        "evo_normal_slide",
         "evo_set_grip",
         "evo_move_joints",
         "evo_move_eef",
@@ -633,3 +634,21 @@ def test_image_history_retrieval_saves_artifact_and_keeps_capture_identity(tmp_p
             == b"\xff\xd8jpeg fixture\xff\xd9"
         )
         assert received[0]["params"] == {"observation_id": "old-capture"}
+
+
+def test_delayed_heartbeat_ack_uses_send_cadence(monkeypatch, tmp_path):
+    backend = EvoV3Backend(SimpleNamespace(root=tmp_path, backend_options={}))
+    clock = iter([0., .24, .24, .25])
+    monkeypatch.setattr("services.evo_v3.backend.time.monotonic", lambda: next(clock))
+    delays = []
+    monkeypatch.setattr(backend._stop, "wait", delays.append)
+    def rpc(method, args, *, timeout):
+        assert method == "heartbeat"
+        assert .24 < timeout < .5
+        if args["sequence"] == 2:
+            backend._stop.set()
+        return {"lease_s": .5}
+    monkeypatch.setattr(backend, "_rpc", rpc)
+    backend._heartbeat()
+    assert delays == pytest.approx([0., .09])
+    assert backend._failure is None

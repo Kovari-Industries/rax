@@ -608,6 +608,55 @@
                 "retain"
               ],
               "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "side": {
+                  "enum": [
+                    "left",
+                    "right"
+                  ]
+                },
+                "setup": {
+                  "type": "string"
+                },
+                "inward_base": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "minItems": 3,
+                  "maxItems": 3
+                },
+                "travel_m": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 0.03
+                },
+                "duration_s": {
+                  "type": "number",
+                  "minimum": 0.1,
+                  "maximum": 29.9
+                },
+                "target_n": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "kind": {
+                  "const": "normal_slide"
+                }
+              },
+              "required": [
+                "kind",
+                "side",
+                "setup",
+                "inward_base",
+                "travel_m",
+                "duration_s",
+                "target_n"
+              ],
+              "additionalProperties": false
             }
           ]
         }
@@ -1288,6 +1337,55 @@
       "required": [
         "job_id"
       ]
+    }
+  },
+  {
+    "name": "evo_normal_slide",
+    "description": "Slide along the table with a bounded normal correction from a local, independently checked scale calibration. Requires the configured arm and fixture.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "side": {
+          "enum": [
+            "left",
+            "right"
+          ]
+        },
+        "setup": {
+          "type": "string"
+        },
+        "inward_base": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "travel_m": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 0.03
+        },
+        "duration_s": {
+          "type": "number",
+          "minimum": 0.1,
+          "maximum": 29.9
+        },
+        "target_n": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "side",
+        "setup",
+        "inward_base",
+        "travel_m",
+        "duration_s",
+        "target_n"
+      ],
+      "additionalProperties": false
     }
   }
 ]

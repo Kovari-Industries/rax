@@ -72,6 +72,7 @@ class Evo:
             "evo_move_eef",
             "evo_gripper",
             "evo_set_grip",
+            "evo_normal_slide",
             "evo_move_body",
             "evo_follow_path",
             "evo_move_pair",
