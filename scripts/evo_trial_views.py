@@ -49,7 +49,8 @@ def panel(image, title, width):
     return canvas
 
 
-def render(directory, phase, width):
+def read_capture(directory, phase):
+    """Read the head and wrist references for one recorded exposure group."""
     events = [json.loads(line) for line in (directory / "events.jsonl").read_text().splitlines()]
     annotation, = [e for e in events if e.get("outcome") == "wrist_" + phase]
     refs = json.loads(annotation["note"])
@@ -78,6 +79,11 @@ def render(directory, phase, width):
     head = cv2.imdecode(np.frombuffer(head_data, np.uint8), cv2.IMREAD_COLOR)
     if head is None:
         raise ValueError("Cannot decode head RGB")
+    return head_id, head, camera, refs
+
+
+def render(directory, phase, width):
+    head_id, head, _, refs = read_capture(directory, phase)
     colors = [panel(head, f"Head   {head_id}", width)]
     legend = np.zeros((width * 5 // 8, width, 3), np.uint8)
     ramp = np.tile(np.linspace(0, 255, width - 32, dtype=np.uint8), (18, 1))

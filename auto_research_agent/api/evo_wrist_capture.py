@@ -15,6 +15,7 @@ def record_wrist_pair(trial, phase, *, left, right, head_observation_id):
     for side, source in (("left", left), ("right", right)):
         raw = Path(source).read_bytes()
         received = time.monotonic_ns()
+        receipt_wall_ns = time.time_ns()
         if len(raw) < 16:
             raise ValueError(f"Incomplete {side} EVR1 header")
         magic, size, color, depth = struct.unpack_from("<4I", raw)
@@ -26,7 +27,8 @@ def record_wrist_pair(trial, phase, *, left, right, head_observation_id):
         name = f"wrist_{phase}-{side}.evr"
         frame = {k: meta[k] for k in ("serial", "sequence", "capture_ns", "registered", "color_us", "depth_us")}
         frames[side] = dict(frame, path=name, sha256=hashlib.sha256(raw).hexdigest(),
-                            receipt_monotonic_ns=received, age_ns=received - meta["capture_ns"],
+                            receipt_monotonic_ns=received, capture_wall_estimate_ns=receipt_wall_ns-(received-meta["capture_ns"]),
+                            age_ns=received - meta["capture_ns"],
                             head_observation_id=head_observation_id)
         payloads[name] = raw
     created = []

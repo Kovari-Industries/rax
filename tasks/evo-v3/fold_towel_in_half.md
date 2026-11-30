@@ -55,3 +55,5 @@ the evidence timestamp, and distinguish observed behavior from a proposed cause.
 A closed gripper does not prove a grasp. Completed commands do not prove a fold.
 Missing arm/gripper backend tools are a capability failure, not a physical attempt.
 Do not claim a folded towel unless the final released state supports it.
+
+For code-first trials, fit the [pixel policy](towel-pixel/README.md), run the frozen program, and review its recorded decisions before changing it. The entry point supports a motion-free shadow, recorded-action review, and offline replay.
