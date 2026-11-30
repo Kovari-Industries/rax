@@ -55,6 +55,7 @@ A replay uses recorded inputs, FK queries and action receipts. It stops at the f
 | In the second lift, the pad and the stitched edge each rose 10 pixels in the stationary side view. | Verify upward material travel as well as pad travel. |
 | The gap was 24.5 pixels before the recorded pull and 21 pixels after it. | Recheck the grasp before dispatch after a hold. |
 | The free jaw changed from −0.1253 to −0.1254 rad on a request to reach −0.2003 rad. | Compare observed jaw angle with the requested opening. |
+| During the approach from the tucked hold, the elbow stopped 2.8° short of an intermediate waypoint. A second command produced no measurable travel. | Use 0.055 rad (3.15°) as the waypoint tolerance. Record a small unresolved intermediate error and continue from the observed stop. |
 
 The known recordings cover partial single-arm pickup. The two-arm software test uses an ideal kinematic plant and persistent material identities. Physical folding, changing-view landmark tracking across a full fold, and transfer to a new placement remain unverified.
 

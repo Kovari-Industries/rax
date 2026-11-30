@@ -142,6 +142,20 @@ def test_approach_uses_measured_progress_and_rejoins_midway():
     )
     assert candidate.on_result(observed(4, left_joint4=0.095), timeout) == "achieved"
     candidate.reset()
+    close_to_first = observed(5, left_joint4=0.28)
+    candidate.on_action_issued(candidate.predict(close_to_first), close_to_first, "1")
+    assert (
+        candidate.on_result(dict(close_to_first, id="6", capture_us=6), timeout)
+        == "waypoint_skipped_no_progress"
+    )
+    assert candidate.predict(dict(close_to_first, id="7", capture_us=7))["waypoint"] == "view"
+    candidate.reset()
+    candidate.on_action_issued(candidate.predict(start), start, "1")
+    assert (
+        candidate.on_result(dict(start, id="2", capture_us=2), timeout)
+        == "approach_progress_unconfirmed"
+    )
+    candidate.reset()
     midway = observed(5, left_joint4=0.36, right_joint4=-0.17)
     proposal = candidate.predict(midway)
     assert proposal["waypoint"] == "view"
@@ -247,6 +261,20 @@ def test_shadow_and_replay_cannot_issue_unlogged_predictions(tmp_path, monkeypat
     runner.replay(bundle, refused.output, tmp_path / "native.json")
     row = runner.read(tmp_path / "native.json")["steps"][0]
     assert row["outcome"] == "preview_refused" and "camera mount" in row["reason"]
+
+    def native_disarmed(tool, **kwargs):
+        if tool == "evo_preview":
+            return {"valid": True}
+        if tool == "evo_move_joints":
+            raise RuntimeError("operator session disarmed")
+        return native_refusal(tool, **kwargs)
+
+    ctx.value.side_effect = native_disarmed
+    refused.output = tmp_path / "disarmed"
+    assert runner.live(refused)["outcome"] == "dispatch_error"
+    runner.replay(bundle, refused.output, tmp_path / "disarmed.json")
+    row = runner.read(tmp_path / "disarmed.json")["steps"][0]
+    assert row["outcome"] == "dispatch_error" and "disarmed" in row["reason"]
     data = runner.read(bundle)
     data["examples"][0]["action"]["deltas_rad"]["left_joint4"] = 0.01
     revision = tmp_path / "new.json"

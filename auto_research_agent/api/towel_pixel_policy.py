@@ -19,6 +19,8 @@ PHASES = tuple(
 )
 JOINTS = tuple(f"{s}_joint{i}" for s in SIDES for i in range(1, 8))
 JAWS = tuple(f"{s}_finger_joint1" for s in SIDES)
+APPROACH_INCREMENT_RAD = 0.14
+WAYPOINT_TOLERANCE_RAD = 0.055
 
 
 def relative_action(tool, args, positions, phase):
@@ -125,10 +127,10 @@ class Policy:
             names = [k for k in JOINTS if k.startswith(step["arm"] + "_")]
             errors = {k: step["after"]["positions"][k] - obs["positions"][k] for k in names}
             largest = max(map(abs, errors.values()))
-            if largest <= 0.045:
+            if largest <= WAYPOINT_TOLERANCE_RAD:
                 self.waypoint += 1
                 continue
-            scale = min(1.0, 0.14 / largest)
+            scale = min(1.0, APPROACH_INCREMENT_RAD / largest)
             return dict(
                 outcome="propose",
                 phase="left.approach",
@@ -281,8 +283,14 @@ class Policy:
             )
             self.pending = None
             self.last_ns = after["capture_us"]
-            if measured and (progress >= 0.012 or error(after) <= 0.045):
-                return "achieved"
+            if measured:
+                if progress >= 0.012 or error(after) <= WAYPOINT_TOLERANCE_RAD:
+                    return "achieved"
+                # Small residuals at intermediate stops can be carried into the
+                # next increment. A stalled full lift supplies no clearance evidence.
+                if self.waypoint + 1 < len(self.route) and error(after) < APPROACH_INCREMENT_RAD:
+                    self.waypoint += 1
+                    return "waypoint_skipped_no_progress"
             effect = "approach_progress_unconfirmed"
             self.terminal = dict(
                 outcome=effect,

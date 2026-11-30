@@ -481,7 +481,8 @@ def replay(bundle, directory, output):
             continue
         if proposal["outcome"] != "propose":
             break
-        if not any(e.get("tool") == proposal["action"]["tool"] for e in log):
+        dispatched = [e for e in log if e.get("tool") == proposal["action"]["tool"]]
+        if not dispatched:
             row["outcome"] = "unissued"
             preview_ids = {e["id"] for e in log if e.get("tool") == "evo_preview"}
             for e in log:
@@ -489,6 +490,12 @@ def replay(bundle, directory, output):
                     row.update(outcome="preview_refused", reason=e["error"])
                 if e.get("outcome") == "preview_refused":
                     row.update(outcome="preview_refused", reason=e["note"])
+            break
+        if dispatched[0]["id"] not in results:
+            row["outcome"] = "dispatch_unconfirmed"
+            for e in log:
+                if e.get("id") == dispatched[0]["id"] and e["kind"] == "error":
+                    row.update(outcome="dispatch_error", reason=e["error"])
             break
         cmd, terminal, start = recorded_action(step)
         action = proposal["action"]
@@ -498,7 +505,7 @@ def replay(bundle, directory, output):
         candidate.on_action_issued(proposal, before, terminal["action_id"])
         after = features(step, "after", data["station"], fk if metric else None)
         row["outcome"] = candidate.on_result(after, terminal)
-        if row["outcome"] != "achieved":
+        if row["outcome"] not in ("achieved", "waypoint_skipped_no_progress"):
             break
     if not records:
         raise ValueError("no policy decisions in rollout")
@@ -596,7 +603,12 @@ def live(args):
                     reason = json.dumps(preview)
                     trial.annotate("preview_refused", reason)
                     return dict(outcome="preview_refused", phase=proposal["phase"], reason=reason)
-                accepted = trial.value(tool, **request)
+                try:
+                    accepted = trial.value(tool, **request)
+                except RuntimeError as error:
+                    return dict(
+                        outcome="dispatch_error", phase=proposal["phase"], reason=str(error)
+                    )
                 try:
                     candidate.on_action_issued(proposal, before, accepted["action_id"])
                     result = Evo(trial).wait(accepted)
@@ -611,7 +623,7 @@ def live(args):
                         dict(effect=effect, after=after["id"], action_id=accepted["action_id"])
                     ),
                 )
-                if effect != "achieved":
+                if effect not in ("achieved", "waypoint_skipped_no_progress"):
                     return dict(
                         outcome=effect, phase=proposal["phase"], action_id=accepted["action_id"]
                     )
