@@ -302,6 +302,39 @@ def test_wait_helper_returns_only_terminal_result():
     )
 
 
+@pytest.mark.parametrize(
+    ("active_action", "verified", "expected_calls"),
+    [
+        (None, True, ["evo_status", "evo_hold", "evo_action_status"]),
+        (None, False, ["evo_status", "evo_hold", "evo_action_status"]),
+        ("motion", True, ["evo_status"]),
+    ],
+)
+def test_initialize_hold_uses_the_measured_pose(active_action, verified, expected_calls):
+    from auto_research_agent.api.evo import Evo
+
+    calls = []
+
+    class HoldContext:
+        def value(self, name, **args):
+            calls.append(name)
+            if name == "evo_status":
+                return {"active_action": active_action, "state": {"positions": {"left_joint5": 1.65}}}
+            if name == "evo_hold":
+                assert args == {}
+                return {"action_id": "hold-1"}
+            assert name == "evo_action_status" and args == {"action_id": "hold-1"}
+            return {"state": "succeeded", "physical_stop_verified": verified}
+
+    client = Evo(HoldContext())
+    if active_action is not None or not verified:
+        with pytest.raises(RuntimeError):
+            client.initialize_hold()
+    else:
+        assert client.initialize_hold()["physical_stop_verified"]
+    assert calls == expected_calls
+
+
 def test_evo_history_skill_matches_the_tool_contract(tmp_path):
     from services.workspace import Setup, build, recipe_for
 
