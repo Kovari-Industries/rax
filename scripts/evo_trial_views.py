@@ -121,6 +121,12 @@ def attach_joint_panel(board, directory, phase, sensors):
         for name, key in [("q (rad)", "q_rad"), ("dq (rad/s)", "dq_rad_s"), ("torque (Nm)", "torque_nm")]:
             values = ["--" if v is None else f"{v:.2f}" for v in metrics[key]]
             lines.append(f"{name:13}" + " ".join(f"{v:>6}" for v in values))
+        jaw = sample["grippers"][side]
+        jaw_fields = []
+        for key, unit in (("q_rad", "rad"), ("dq_rad_s", "rad/s"), ("drive_torque_nm", "Nm")):
+            value = jaw[key]
+            jaw_fields.append("--" if value is None else f"{value:.3f} {unit}")
+        lines.append("Jaw   " + "    ".join(jaw_fields))
         for row, line in enumerate(lines):
             font_scale = min(.53, (board.shape[1] // 2 - 16) / max(cv2.getTextSize(line, 0, 1, 1)[0][0], 1))
             cv2.putText(strip, line, (x, 25 + 30 * row), 0, font_scale, (35, 35, 35), 1, cv2.LINE_AA)

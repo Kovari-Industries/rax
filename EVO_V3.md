@@ -315,7 +315,7 @@ python scripts/evo_trial_views.py trials/pickup pickup.jpg --phase after \
 python scripts/evo_trial_joints.py trials/contact-stream/sensors.jsonl
 ```
 
-The image shows head RGB, left and right wrist RGB, and registered depth. The viewer selects the head observation referenced by the wrist annotations and checks the recorded image digests. The optional joint panel shows each arm's position, velocity and measured torque at its wrist capture. It reports the time difference for each sample. The second command prints the most recent recorded joint sample. These tools operate offline. A torque change can also result from gravity, acceleration or tracking error. Inspect the fingertip and the table in the paired images when assessing contact.
+The image shows head RGB, left and right wrist RGB, and registered depth. The viewer selects the head observation referenced by the wrist annotations and checks the recorded image digests. The optional joint panel shows the arm joint readings and the gripper angle, speed and motor torque at each wrist capture. A dash marks a missing reading. Gripper torque is in N·m at the drive. It reports the time difference for each sample. The second command prints the most recent recorded joint sample. These tools operate offline. A torque change can also result from gravity, acceleration or tracking error. Inspect the fingertip and the table in the paired images when assessing contact.
 
 To capture the paired inputs, call the helper after a head observation in the same `TrialContext`. Use `"before"` before dispatch and `"after"` after measured feedback. Each wrist producer must publish complete EVR1 files by atomic replacement.
 

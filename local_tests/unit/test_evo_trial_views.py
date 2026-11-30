@@ -39,7 +39,8 @@ def test_proprioception_uses_acquisition_time(tmp_path):
     path = tmp_path / "sensors.jsonl"
     names = [f"{s}_joint{i}" for s in ("left", "right") for i in range(1, 8)]
     base = 9_000_000_000
-    row = dict(source="/joint_states", names=names, position=[0.] * 14, velocity=[], effort=list(range(14)))
+    row = dict(source="/joint_states", names=["right_finger_joint1", *names],
+               position=[-.42] + [0.] * 14, velocity=[], effort=[-.65, *range(14)])
     with path.open("w") as stream:
         for i in range(1800):
             t = base + i * 1_000_000
@@ -50,6 +51,8 @@ def test_proprioception_uses_acquisition_time(tmp_path):
     assert sample["capture_minus_joint_ms"] == pytest.approx(.1)
     assert sample["arms"]["right"]["torque_nm"] == list(range(7, 14))
     assert sample["arms"]["left"]["dq_rad_s"] == [None] * 7
+    assert sample["grippers"]["right"] == {"q_rad": -.42, "dq_rad_s": None, "drive_torque_nm": -.65}
+    assert all(v is None for v in sample["grippers"]["left"].values())
     with pytest.raises(ValueError, match="No measured"):
         at_capture(path, base - 500_000_000)
 

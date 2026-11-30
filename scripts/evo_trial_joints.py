@@ -41,13 +41,20 @@ def window(path, start_ns=None, stop_ns=None):
 def joint_sample(row, capture_ns=None):
     mono = row["acquired_ns"] - (row["wall_ns"] - row["receipt_ns"])
     arms = {}
+    grippers = {}
     for side in SIDES:
         indices = [row["names"].index(f"{side}_joint{i}") for i in range(1, 8)]
         arms[side] = {key: [row[src][i] if i < len(row[src]) else None for i in indices]
                       for key, src in (("q_rad", "position"), ("dq_rad_s", "velocity"), ("torque_nm", "effort"))}
+        finger_name = f"{side}_finger_joint1"
+        finger = row["names"].index(finger_name) if finger_name in row["names"] else None
+        grippers[side] = {
+            key: row[src][finger] if finger is not None and finger < len(row[src]) else None
+            for key, src in (("q_rad", "position"), ("dq_rad_s", "velocity"), ("drive_torque_nm", "effort"))
+        }
     return {"joint_acquired_ns": row["acquired_ns"], "joint_monotonic_estimate_ns": mono,
             "receipt_monotonic_ns": row["receipt_ns"], "capture_minus_joint_ms":
-            None if capture_ns is None else (capture_ns - mono) / 1e6, "arms": arms}
+            None if capture_ns is None else (capture_ns - mono) / 1e6, "arms": arms, "grippers": grippers}
 
 
 def at_capture(path, capture_ns):
