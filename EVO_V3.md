@@ -45,6 +45,14 @@ agent sandbox.
 
 For an idle, powered robot, call `Evo(ctx).initialize_hold()` to hold the measured joint positions. Use this at the start of a policy. It returns after Evo verifies the physical stop.
 
+For side-view pickup trials, fit each fingertip at a measured jaw opening with
+`api.towel_pad_projection.fit_at_opening`. Supply the arm encoders, jaw encoder,
+palm transform, and observed 3D pad positions for each raised view. The fit gives
+each distinct arm pose one vote and reports the largest error on each axis when
+each pose is held out. Use `project` with fresh encoders to predict pad positions
+at that opening. Use camera evidence at the hem and during a proof lift to assess
+cloth retention.
+
 An action returns `action_id` and `state: accepted`. Poll `evo_action_status` for a
 terminal result. `evo_cancel` and `evo_hold` request a stop. Inspect
 `physical_stop_verified` before treating the robot as stopped. A lost or malformed
