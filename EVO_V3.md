@@ -46,6 +46,15 @@ the client lease and triggers a measured stop. Before starting another trial, re
 the stop and acquire a fresh lease. Install the matching Evo backend and RAX controls
 together. Agent tools cannot grant motion permission.
 
+Run these commands from the RAX repository on the Evo host. Set
+`RAX_ARTIFACT_ROOT` to the same directory used to create the session.
+
+```bash
+scripts/rax-operator status
+scripts/rax-operator arm     # With the workspace clear and an operator at the stop, type ARM.
+scripts/rax-operator disarm
+```
+
 Operator `backend_options` are `control_socket` and `socket_timeout_s`.
 Optional elevator services are configured in Evo under `evo_agent_backend.elevator`. The default
 socket is `~/.local/evo/agent/agent.sock`. Configure the exact runtime socket when
