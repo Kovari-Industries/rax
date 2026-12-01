@@ -7,6 +7,7 @@ and controls Evo only through those tools.
 | Harness | CLI | Launch path | Model authentication |
 |---|---|---|---|
 | Claude Code | `claude` | `scripts/start_agent.sh` (manages workspace, host Messages relay, sandbox, and robot service) | Host relay (`claude-login`, `anthropic`, or `openrouter`) |
+| Codex CLI | `codex` | Manual host robot service and a workspace `.codex/config.toml` | `codex login` |
 | Antigravity CLI | `agy` | Manual host robot service + `agy` in the session workspace | Google OAuth, Google Cloud / ADC, or `GEMINI_API_KEY` |
 
 ## Claude Code
@@ -29,6 +30,20 @@ For an API provider, set `--agent-provider` when you create the session. Supply
 `--key-file` to `scripts/start_agent.sh` and keep the file outside the checkout
 with access restricted to its owner. Use `--agent-model` when creating the
 session to select a provider-specific model.
+
+## Codex CLI
+
+Install the Codex CLI and run `codex login` as the CLI user. On a headless
+host, use `codex login --device-auth` if your account supports device sign-in.
+Use `codex login status` to check the login. [Codex CLI setup](https://developers.openai.com/codex/cli/)
+
+The shared setup below writes the `robot` MCP definition to the new
+workspace's `.codex/config.toml`. It also sets a shell permission profile
+with access to system tools and the workspace. The CLI starts the stdio bridge
+and calls RAX tools through it. For this profile, use the MCP tools directly.
+Python controllers that open the session socket from a sandboxed shell need
+access to that socket under the site's permission profile. Keep Evo's native
+socket and operator files private. [Codex permissions](https://developers.openai.com/codex/permissions)
 
 ## Antigravity CLI (`agy`)
 
@@ -116,98 +131,97 @@ Add each path from `RAX_PROTECTED_PATHS` to `permissions.deny` as well. Avoid
 defining a global server named `robot` in `~/.gemini/config/mcp_config.json` so
 the per-session workspace server takes effect.
 
-### Prepare and start a session
+## Prepare the workspace and start the host service
 
-Run these commands from the RAX checkout on the Evo host with
-`RAX_ARTIFACT_ROOT` pointing outside the RAX checkout and outside Evo's private
-runtime directory (and set Evo's trusted `session_root` to
-`$RAX_ARTIFACT_ROOT/sessions`):
+For Codex or Antigravity, create a fresh session with the command under
+[Start a session](../README.md#start-a-session). Keep the same Bash terminal
+open in the RAX checkout. It holds `session_config` and the exported
+`RAX_ARTIFACT_ROOT`. Run the following once for this session.
 
 ```bash
-export RAX_ARTIFACT_ROOT=/abs/path/to/rax-runtime
-PY="${RAX_PYTHON:-python3}"
-
-session_config=$("$PY" scripts/configure_session.py \
-  --robot evo-v3 --task fold_towel --task-file tasks/evo-v3/fold_towel_in_half.md)
-
-{ read -r workspace; read -r rax_socket; } < <(PYTHONPATH="$PWD" "$PY" - "$session_config" <<'PY'
-import json, sys
-from services.controller.config import Configuration
+host_python="${RAX_PYTHON:-python3}"
+workspace="$(dirname "$session_config")/agent-workspace"
+rax_socket=$("$host_python" - "$session_config" <<'PY'
+import json
+import sys
 from harness.claude_cli.launcher import PROJECT, populate_workspace, socket_path
+from services.controller.config import Configuration
 
 config = Configuration.load(sys.argv[1])
 workspace = config.root / "agent-workspace"
-workspace.mkdir(mode=0o700, exist_ok=True)
-# Set gemini=True if you also pass --key-file to services.controller.frontend below.
+workspace.mkdir(mode=0o700)
 populate_workspace(config, workspace, gemini=False)
 sock = socket_path(config.root)
-(workspace / ".agents" / "mcp_config.json").write_text(json.dumps({
-    "mcpServers": {
-        "robot": {
-            "command": sys.executable,
-            "args": [str(PROJECT / "harness/claude_cli/mcp_bridge.py"), str(sock)],
-            "timeoutSeconds": 3600,
-        }
-    }
-}, indent=2) + "\n")
-print(workspace)
+args = ["-I", str(PROJECT / "harness/claude_cli/mcp_bridge.py"), str(sock)]
+
+codex = workspace / ".codex"
+codex.mkdir()
+(codex / "config.toml").write_text(f"""\
+default_permissions = "rax"
+
+[permissions.rax.filesystem]
+":minimal" = "read"
+":workspace_roots" = "write"
+
+[permissions.rax.network]
+enabled = false
+
+[mcp_servers.robot]
+command = {json.dumps(sys.executable, ensure_ascii=False)}
+args = {json.dumps(args, ensure_ascii=False)}
+tool_timeout_sec = 3660
+required = true
+""")
+server = {"command": sys.executable, "args": args, "timeoutSeconds": 3660}
+(workspace / ".agents/mcp_config.json").write_text(
+    json.dumps({"mcpServers": {"robot": server}}, indent=2) + "\n"
+)
 print(sock)
 PY
 )
 ```
 
-`populate_workspace` must run before the robot service starts so `skill-library/`
-is checked out and `skill_library_merge` is enabled. Setting `timeoutSeconds` to
-`3600` (or `-1`) raises `agy`'s default 180-second MCP tool timeout so long
-actions and `request_operator` waits (default 900 s, up to 3600 s) do not time
-out.
+This prepares the task, skills, and skill library. Both client configurations
+point to the same session socket. Their timeouts allow a full operator wait.
+Start the frontend once, after the preparation command succeeds.
 
-1. **Start the host robot service** in one terminal (leave it running for the
-   session):
+```bash
+PYTHONPATH="$PWD" "$host_python" -m services.controller.frontend \
+  --config "$session_config" --socket "$rax_socket" --started-at "$(date +%s)" &
+rax_service_pid=$!
+```
 
-   ```bash
-   PYTHONPATH="$PWD" "$PY" -m services.controller.frontend \
-     --config "$session_config" \
-     --socket "$rax_socket" \
-     --started-at "$(date +%s)"
-   ```
+Wait for `MCP listening on` and check that the printed path matches
+`$rax_socket`. Set the client environment in this terminal. If the session
+sets `--agent-python`, use that interpreter for `RAX_AGENT_PYTHON` here.
 
-2. **Launch `agy`** in another terminal from `"$workspace"` with the session
-   environment:
+```bash
+export RAX_MCP_SOCKET="$rax_socket"
+export PYTHONPATH="$workspace:$workspace/.pylib"
+export PYTHONDONTWRITEBYTECODE=1
+export PATH="$(dirname "${RAX_AGENT_PYTHON:?Set the absolute agent Python path}"):$PATH"
+```
 
-   ```bash
-   agent_bin="$(dirname "${RAX_AGENT_PYTHON:-$(command -v python3)}")"
-   (
-     cd "$workspace"
-     RAX_MCP_SOCKET="$rax_socket" \
-     PYTHONPATH="$workspace:$workspace/.pylib" \
-     PYTHONDONTWRITEBYTECODE=1 \
-     PATH="$agent_bin:$PATH" \
-       agy --sandbox -i "$(cat START_PROMPT.md)"
-   )
-   ```
+Start **one** client from the README. Check the `robot` connection with
+`/mcp`. In Codex, review the local configuration and trust the generated
+workspace when prompted. In Antigravity, `/skills` also lists the workspace
+skills. For a later Antigravity run, `-i "$(cat START_PROMPT.md)"` supplies an
+initial interactive prompt. For a headless run, use `-p "$(cat START_PROMPT.md)"
+--output-format stream-json` from the workspace. Use `agy --continue` to
+resume a conversation. [Codex CLI](../README.md#codex-cli) · [Antigravity CLI](../README.md#antigravity-cli)
 
-   Inside the interactive TUI, run `/mcp` to confirm the `robot` server is
-   connected and `/skills` to confirm the workspace skills loaded. For
-   non-interactive runs, replace `-i "$(cat START_PROMPT.md)"` with
-   `-p "$(cat START_PROMPT.md)" --output-format stream-json` (and add
-   `--model <slug>` or `--effort <level>` as needed). Resume an interrupted
-   conversation with `agy --continue` (`-c`), `agy --conversation <id>`, or
-   `/resume`.
+Use a second operator terminal with the same artifact root for arming, disarming,
+and replies. At the end of the run, disarm and confirm the measured stop, exit
+the CLI, and stop the host frontend in the preparation terminal.
 
-3. **Arm, disarm, and answer requests** from a third terminal with the same
-   `RAX_ARTIFACT_ROOT` using `scripts/rax-operator` (`status`, `arm`,
-   `requests`, `reply`, `disarm`), as described in the
-   [session setup](../README.md#start-a-session).
+```bash
+kill "$rax_service_pid"
+wait "$rax_service_pid"
+```
 
-Because `agy` runs outside `scripts/start_agent.sh`, it talks directly to its
-configured model provider instead of RAX's host Messages relay. As a result,
-`model-usage.jsonl`, `model-calls.json`, and `agent-lifecycle.json` are not
-written, usage-limit waits and automatic shipping do not run (use
-`scripts/rax-operator ship` to archive manually), and the dashboard's Launch,
-Stop, and transcript views apply only to Claude Code sessions—though the
-dashboard still shows session status, frames, `mcp.jsonl`, arming controls, and
-operator requests.
+Manual clients use their own model accounts. RAX still records MCP calls,
+frames, and operator requests. The dashboard's launcher, transcript, model
+usage, and automatic shipping depend on the managed Claude launcher.
 
 ## Optional `gemini_generate` tool
 
@@ -215,7 +229,7 @@ The optional `gemini_generate` tool uses an OpenRouter key at
 `~/.config/rax/openrouter.key` by default. With `scripts/start_agent.sh`, pass a
 different file with `--gemini-key-file`, add `--gemini-provider google` with a
 Google key file for Google's endpoint, or pass `--no-gemini` to omit the tool.
-When starting `services.controller.frontend` manually for `agy`, pass
+When starting `services.controller.frontend` manually for Codex or Antigravity, pass
 `--key-file /abs/path/to/key` (and optionally `--gemini-provider google`) and
 set `gemini=True` in `populate_workspace`. See the
 [session setup](../README.md#start-a-session) and [Evo Gemini notes](../EVO_V3.md#google-gemini).
