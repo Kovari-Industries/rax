@@ -11,6 +11,4 @@ motion, gripper, cameras and calibration, arming and safety rules, and error sha
 a RAX branch this name resolves to the robot's own skill in
 `agent_skills/control/<robot>/robot-interface/`.
 
-To write one for a new robot, start from the
-[robot-interface template](../templates/robot-interface/SKILL.md); the
-[skills README](../README.md#tool-roles) lists the four existing robots' tools.
+For this branch, use the [Evo v3 robot interface](../../agent_skills/control/evo-v3/robot-interface/SKILL.md).

@@ -54,8 +54,9 @@ controller; do not bypass its freshness, deadline, or stop checks.
   exclusive command ownership, recorder operation, and the session root/socket.
 - Use RGB captures and the installed lidar. Check that lidar coverage and
   resolution supply local metric support at the press point. If support is
-  missing, the current primitive must refuse the press. There is no RGB-D camera
-  and no camera-only range fallback in this elevator primitive.
+  missing, the current primitive must refuse the press. This elevator primitive
+  uses lidar point clouds rather than wrist RGB-D depth, and has no camera-only
+  range fallback.
 - Record measured camera intrinsics, sensor-to-robot transforms, pressing-tip
   transforms, label-to-press offsets, arm viewing poses, carriage targets, and the
   complete compact robot envelope. Include attachments in that envelope.
@@ -151,7 +152,7 @@ starting pose.
 | Wrong-button selections in the acceptance set | 0 |
 | False-open decisions in the acceptance set | 0 |
 | Unverified stops accepted as completion | 0 |
-| Automatic retries after uncertain presses | 0 |
+| Automatic retries after uncertain presses (default `allow_repeat=False`) | 0 |
 
 For every attempt, retain:
 

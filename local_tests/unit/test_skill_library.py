@@ -167,3 +167,32 @@ def test_a_skill_must_document_its_perception_checkpoints(tmp_path):
     commit(clone)
     result = lib.merge(config, workspace, 'no checkpoints')
     assert not result['merged'] and 'Perception checkpoints' in ' '.join(result['problems'])
+
+
+def test_sync_updates_only_remote_main_without_agent_git_config(tmp_path):
+    config, workspace, _ = session(tmp_path, 'S1')
+    clone = workspace/'skill-library'
+    lib_config = clone/'.git/config'
+    original = lib_config.read_bytes()
+    lib_config.write_bytes(b'invalid git config\n')
+    library = lib.library_path(config)
+    write_skill(library)
+    commit(library)
+    (clone/'unfinished').write_text('work in progress')
+    lib.sync(config, workspace)
+    assert lib_config.read_bytes() == b'invalid git config\n'
+    lib_config.write_bytes(original)
+    assert git('rev-parse', 'origin/main', cwd=clone) == git('rev-parse', 'main', cwd=library)
+    assert git('show', 'origin/main:skills/pick-box/SKILL.md', cwd=clone).startswith('---')
+    assert (clone/'unfinished').read_text() == 'work in progress'
+    assert not (clone/'skills/pick-box').exists()
+
+
+def test_sync_rejects_linked_git_directory(tmp_path):
+    config, workspace, _ = session(tmp_path, 'S1')
+    clone = workspace/'skill-library'
+    moved = tmp_path/'private-git'
+    (clone/'.git').rename(moved)
+    (clone/'.git').symlink_to(moved, target_is_directory=True)
+    with pytest.raises(OSError):
+        lib.sync(config, workspace)

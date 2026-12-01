@@ -12,18 +12,16 @@ skill, and an absent layer is skipped:
 
 | Layer | Contents |
 | --- | --- |
-| `task/` | `manual-robot-control`, `experience-memory` |
-| `perception/common/` | `live-stream` |
-| `perception/<mode>/` | perception for one observation mode, any robot (none yet) |
-| `perception/<mode>-<robot>/` | `object-localization` for that mode and robot (`depth-rby1`) |
-| `control/common/` | control for any robot (none yet) |
-| `control/<robot>/` | the robot's `robot-interface` and motion skills (`rby1`) |
-| `auto-research/` | `gemini` |
+| `task/` | `manual-robot-control`, `autonomous-control`, `experience-memory`, `continual-learning` |
+| `perception/common/` | Evo `live-stream` |
+| `perception/depth-evo-v3/` | Evo RGB-D `object-localization` (default `rgbd` observation profile) |
+| `perception/rgb-only-evo-v3/` | Evo RGB-only `object-localization` (fallback `rgb-only` observation profile) |
+| `control/evo-v3/` | `robot-interface`, `whole-body-control`, `grasping`, `base-navigation`, `elevator-button-pressing`, `doorway-traversal`, `cloth-handling` |
+| `auto-research/` | `gemini` when enabled |
 
-`<mode>` is `depth` or `rgb-only` (from the observation profile) and `<robot>` is the
-backend key (`rby1`, or `mock` in tests). Agents see one flat `.agents/skills/` with stable, robot-neutral
-names, so task skills link to `robot-interface` or `object-localization` without
-branching on the robot or the observation mode.
+Evo sessions default to the `rgbd` observation profile (`evo_observe` delivers RGB JPEGs plus registered 16-bit millimetre depth PNGs for configured RGB-D cameras, and `evo_pixel_to_position` back-projects pixels into `base_link`; `--observation-profile rgb-only` remains available for sessions or cameras without depth). The workspace builder selects its
+perception and control layers and puts the skills in `.agents/skills/`. Task
+skills link to stable names such as `robot-interface` and `object-localization`.
 
 Robot-specific facts a shared source needs come from `robot.*` (`ROBOT_FACTS` in
 `services/workspace/setup.py`): tool names, cameras, the overview camera.
@@ -32,4 +30,4 @@ Robot-specific facts a shared source needs come from `robot.*` (`ROBOT_FACTS` in
 
 Every `.md` is rendered with Jinja (`services/workspace/templates.py`) against
 `Setup.context()` plus `vocab.*`; unknown names fail the build. Reusable passages are
-registered blocks in `agent_blocks/blocks.toml`, inserted with `{{ block("<id>") }}`.
+registered in `agent_blocks/blocks.toml`. Use the Jinja `block` helper with a registered ID.

@@ -7,6 +7,10 @@ The diagnostic source is retained under `operator_trials/`; it is not registered
 as an agent tool or used as a backend fallback. The physical tracking limitations
 and unqualified towel outcomes remain relevant evidence.
 
+The October 2026 J4 hold-sag trials predate the shared arm gain and friction
+system identification and calibration updates on Evo `v3` (PRs #1301 and #1437).
+Compare measured end poses with commanded targets on the installed revision.
+
 ### Attempt lifecycle verification
 
 Focused RAX tests cover old terminal results, fast refusal, runtime replacement,

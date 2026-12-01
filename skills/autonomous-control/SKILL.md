@@ -29,8 +29,8 @@ A new layout should need new perception and parameters, not new motion code.
   target, never as coordinates from one run.
 - **A perception layer with a fixed output.** One function turns the current scene
   into a small description the motions consume (target pose and size, support height,
-  obstacles). Geometry comes from depth, camera geometry and kinematics; semantic
-  judgements (which object, is it held, did it tip) come from images: in code through
+  obstacles). On Evo, estimate geometry with calibrated RGB rays, measured surfaces,
+  and forward kinematics. Assess object identity and grasp retention in images through
   a [VLM](../vlm-perception/SKILL.md), asked with structured prompts and clear
   references, and through you when a step throws an exception.
 - **Three layers.** Perception, motion primitives (each with its own checks) and a

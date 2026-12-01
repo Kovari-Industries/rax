@@ -208,6 +208,83 @@ def test_partial_observation_is_saved_without_invented_geometry(tmp_path):
         assert not value["cameras"]["base"]["geometry_validated"]
 
 
+def test_rgbd_observation_saves_depth_png_and_validates_format(tmp_path):
+    import struct
+    import zlib
+
+    def make_png(width, height, bit_depth=16, color_type=0):
+        def chunk(tag, body):
+            return (
+                struct.pack(">I", len(body))
+                + tag
+                + body
+                + struct.pack(">I", zlib.crc32(tag + body) & 0xFFFFFFFF)
+            )
+
+        ihdr = struct.pack(">IIBBBBB", width, height, bit_depth, color_type, 0, 0, 0)
+        row_bytes = width * (2 if bit_depth == 16 else 1)
+        raw = b"".join(b"\x00" + b"\x01\xf4" * (row_bytes // 2) for _ in range(height))
+        return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+
+    jpeg = b"\xff\xd8fixture\xff\xd9"
+    depth_png = make_png(4, 3, bit_depth=16, color_type=0)
+    observation = {
+        "ok": True,
+        "observation_id": "capture-rgbd",
+        "depth_available": True,
+        "cameras": {
+            "left_arm": {
+                "jpeg": base64.b64encode(jpeg).decode(),
+                "depth_png": base64.b64encode(depth_png).decode(),
+                "width": 4,
+                "height": 3,
+                "capture_us": 456,
+                "geometry_validated": True,
+                "depth_available": True,
+                "depth_units": "mm",
+                "depth_scale_m": 0.001,
+                "registered": True,
+                "camera_to_base": {"position": [0, 0, 0], "quaternion_xyzw": [0, 0, 0, 1]},
+            }
+        },
+        "errors": {},
+    }
+    with service(tmp_path, lambda _: observation) as (client, _):
+        value, images = client.call("evo_observe", {})
+        assert value["ok"] and value["depth_available"] is True and len(images) == 1
+        cam = value["cameras"]["left_arm"]
+        assert "depth_png" not in cam and cam["depth_path"].endswith("left_arm_depth.png")
+        assert (tmp_path / "agent-workspace" / cam["depth_path"]).read_bytes() == depth_png
+        metadata = json.loads(
+            (tmp_path / "agent-workspace/runtime/frames" / value["frame_id"] / "meta.json").read_text()
+        )
+        assert metadata == value
+        client.validate(
+            "evo_pixel_to_position",
+            {"observation_id": "capture-rgbd", "camera": "left_arm", "pixels": [[1, 2]], "radius": 3},
+        )
+        with pytest.raises(ValueError):
+            client.validate(
+                "evo_pixel_to_position",
+                {"observation_id": "capture-rgbd", "camera": "left_arm", "pixels": []},
+            )
+        with pytest.raises(ValueError):
+            client.validate(
+                "evo_pixel_to_position",
+                {"observation_id": "capture-rgbd", "camera": "left_arm", "pixels": [[1, 2]], "radius": 20},
+            )
+
+    bad = json.loads(json.dumps(observation))
+    bad["cameras"]["left_arm"]["depth_png"] = base64.b64encode(make_png(4, 3, bit_depth=8, color_type=0)).decode()
+    bad_dir = tmp_path / "bad"
+    bad_dir.mkdir()
+    with service(bad_dir, lambda _: bad) as (client, _):
+        with pytest.raises(ValueError, match="depth PNG"):
+            client.call("evo_observe", {})
+        frames_dir = bad_dir / "agent-workspace/runtime/frames"
+        assert list(frames_dir.iterdir()) == []
+
+
 def test_shared_contract_fixture():
     fixtures = json.loads(Path("services/evo_v3/protocol_fixtures.json").read_text())
     assert fixtures["capabilities_request"]["version"] == 1
@@ -223,6 +300,7 @@ def test_shared_contract_fixture():
         "evo_ik",
         "evo_preview",
         "evo_camera_ray",
+        "evo_pixel_to_position",
         "evo_move_body",
         "evo_follow_path",
         "evo_move_pair",
@@ -237,7 +315,6 @@ def test_shared_contract_fixture():
         "evo_action_status",
         "evo_cancel",
         "evo_hold",
-        "evo_camera_geometry",
         "evo_sam_segment",
         "evo_sam_track",
         "evo_sam_result",
@@ -246,22 +323,46 @@ def test_shared_contract_fixture():
 
 
 def test_registry_workspace_and_python_helpers(tmp_path):
-    from services.backends import backend_class
-    from services.workspace import Setup, build, recipe_for
+    from services.backends import BACKENDS, backend_class
+    from services.workspace import ROBOT_FACTS, Setup, build, recipe_for
 
+    assert set(BACKENDS) == set(ROBOT_FACTS) == {"evo-v3", "mock"}
     assert backend_class("evo-v3") is EvoV3Backend
-    setup = Setup(robot="evo-v3", observation_profile="rgb-only", gemini=False)
+    setup = Setup(robot="evo-v3", gemini=False)
+    assert setup.observation_profile == "rgbd" and setup.camera_geometry
     assert {t["name"] for t in TOOLS} <= set(setup.tools)
     workspace = tmp_path / "ws"
-    build(recipe_for(), setup, workspace)
-    text = (workspace / ".agents/skills/robot-interface/SKILL.md").read_text()
-    assert "evo_action_status" in text and "position_rad" in text
+    manifest = build(recipe_for(), setup, workspace)
+    assert manifest["contract"]["robot"] == "evo-v3"
+    assert manifest["contract"]["observation_profile"] == "rgbd"
+    agents = (workspace / "AGENTS.md").read_text()
+    assert "Kovari Evo v3" in agents
+    assert "mock_move" not in (workspace / "MCP_CONTRACT.json").read_text()
+    for name in ("robot-interface", "whole-body-control", "live-stream"):
+        assert f"(.agents/skills/{name}/SKILL.md)" in agents
+    assert ".agents/skills/cloth-handling/" not in agents
+    skills = workspace / ".agents/skills"
+    for name in (
+        "robot-interface", "whole-body-control", "grasping", "base-navigation",
+        "elevator-button-pressing", "doorway-traversal", "cloth-handling",
+        "object-localization", "live-stream",
+    ):
+        assert (skills / name / "SKILL.md").is_file()
+    assert not (skills / "towel-perception-trials").exists()
+    text = (skills / "robot-interface/SKILL.md").read_text()
+    assert "evo_action_status" in text and "position_rad" in text and "evo_pixel_to_position" in text
+    loc = (skills / "object-localization/SKILL.md").read_text()
+    assert "evo_pixel_to_position" in loc and "_depth.png" in loc
     assert (workspace / "api/evo.py").is_file()
     assert (workspace / "api/cloth.py").is_file()
     assert (workspace / "api/cloth_geometry.py").is_file()
-    assert (workspace / ".agents/skills/cloth-handling/SKILL.md").is_file()
-    with pytest.raises(ValueError, match="RGB-only"):
-        Setup(robot="evo-v3", observation_profile="rgbd")
+
+    rgb_ws = tmp_path / "ws-rgb"
+    rgb_setup = Setup(robot="evo-v3", observation_profile="rgb-only", gemini=False)
+    rgb_manifest = build(recipe_for(), rgb_setup, rgb_ws)
+    assert rgb_manifest["contract"]["observation_profile"] == "rgb-only"
+    assert (rgb_ws / ".agents/skills/live-stream/SKILL.md").is_file()
+    assert "In an `rgb-only` session" in (rgb_ws / ".agents/skills/object-localization/SKILL.md").read_text()
 
 
 def test_evo_runtime_paths_and_arming_are_protected(tmp_path):

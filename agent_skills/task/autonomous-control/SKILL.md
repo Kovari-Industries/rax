@@ -1,74 +1,91 @@
 ---
 name: autonomous-control
-description: Run and debug Python robot control, then turn what worked by hand into a step-wise controller that automates the motions while your own perception checks the scene at the decisive points, and test it on the real scene with operator resets. Use for closed-loop scripts, switching between your script and direct control, and test runs.
+description: Run and debug Python robot control, then turn what worked by hand into a modular, closed-loop controller with causal state, reliable perception checks, and stable execution, and test it on the real scene with operator resets. Use for closed-loop scripts, switching between your script and direct control, and test runs.
 ---
 
 # Autonomous control
 
 Follow the workflow in AGENTS.md. The robot and Gemini are external services,
 reachable only through MCP. The deliverable is a controller that completes the task
-from a fresh scene with **code doing the motions and measurements and your perception
-checking the scene where it matters**.
+reliably from fresh observations—combining stable motion execution with targeted
+verification where task outcomes matter.
 
-## Keep your perception in the loop
+## Keep perception grounded without brittle gates
 
-A real scene is not a fixed layout: people move objects, objects shift or tip when
-touched, the light changes, the base slips. Code written against yesterday's scene
-fails quietly on today's. So do not aim for blind full automation:
+Real scenes shift: objects move on contact, lighting changes, and arms temporarily
+occlude targets. Design perception and checks so they catch real failures without
+interrupting nominal execution:
 
-- **Code moves and measures; you look and decide.** Each step returns its measurements
-  and the `frame_id`s it captured. At the decisive points (before the first contact,
-  before closing or opening a gripper, before releasing or placing, after a base move,
-  after any pause) look at the frames yourself{% if gemini %}, or ask Gemini a specific
-  question about them,{% endif %} and only then run the next step.
-- **Steps take perception as input.** A step that acts on an object takes the object's
-  pose (or the pixels you chose) as a parameter that you have just verified, or runs its
-  own localization and returns what it found for you to confirm. It never reuses
-  positions from before the last motion or pause.
-- **Checkpoints, not guesses.** When a check is ambiguous (the object is not where
-  expected, depth is missing, a measurement is near its threshold), the step stops,
-  leaves the robot safe and returns `ok: False` with `why`, the frames and what to look
-  at, instead of carrying on.
-- **Chain without looking only what has proved reliable.** Run steps back to back
-  without your review only after their code checks have caught the failures you saw in
-  testing; keep your review at every point where a mistake would drop, crush or knock
-  something.
-- Record in `memory/RUNS.md` where you looked, what you saw and what you decided, so the
-  checkpoints that matter become visible.
+- **Verify task outcomes, not just command completion.** Each step returns its
+  measurements and `frame_id`s so you can verify meaningful effects (grasp held,
+  object seated, release clear) directly{% if gemini %} or with Gemini{% endif %} at
+  decisive transitions (before tight contact, before release, or on failure). Chain
+  steps autonomously once their checks prove reliable.
+- **Keep safety strict; avoid brittle runtime gates.** Use approximate task
+  constraints to improve targeting and trajectory accuracy rather than turning them
+  into hair-trigger runtime aborts. Temporary occlusion, noisy single-frame
+  detections, or minor deviations should not abort supported nominal execution.
+  Missing evidence is *unknown* (re-observe or check another view), not automatic
+  failure or automatic success.
+- **Maintain causal, confidence-aware state across occlusion.** Track the source,
+  age, and confidence of localized object geometry:
+  - Update estimates when new observations have consistent geometric and visual
+    support; avoid large motion jumps triggered by a single uncertain frame.
+  - Preserve previously reliable estimates across brief occlusion (for example when
+    an arm or wrist blocks the target right before grasp) rather than immediately
+    aborting.
+  - Invalidate or refresh stored estimates after a base move, contact that may have
+    shifted the object, or stronger contradictory evidence—never present stale
+    geometry as a fresh detection.
+- Record in `memory/RUNS.md` what you checked, what failed, and what you changed.
 
 ### Who perceives what
 
-- **Semantically rich perception by subagents**: what the objects are and which one is
+- **Semantically rich perception**: what the objects are and which one is
   the target, whether the gripper is around the object, whether it slipped or tipped,
   whether the scene still matches what the step assumes, why a step failed. These are
-  judgements from images, not rules to hard-code.{% if subagent_cap %} Hand them to a
+  judgements from images, not rules to hard-code.
+{% if subagent_cap and agent_cli != 'claude' %}
+{% if agent_cli == 'agy' %}
+  Use Antigravity's `invoke_subagent` with `research` for
+  read-only analysis.
+{% else %}
+  Use Codex subagents for parallel perception and analysis.
+{% endif %}
+  Give each subagent the frame paths and a precise question. Check its answer
+  against measured geometry. Keep one agent commanding the robot at a time.
+{% elif subagent_cap %}
+  Hand them to a
   subagent (the Agent tool) with the frame paths and one precise question:
-  - **structured perception on a fast model** (`model: haiku`): checks with a fixed
+  - **structured perception on a fast model** (e.g. `haiku`): checks with a fixed
     answer form — is X visible (yes / no), where (pixel), how many, is the path clear,
-    are both fingertips below the edge. We recommend the faster model for these: they are
-    frequent, small and well specified. Use one at every checkpoint; run several in
+    are both fingertips below the edge. Use one at key checkpoints; run several in
     parallel when you need several answers.
-  - **open-ended understanding on a stronger model** (`sonnet` or `opus`): what is going
-    on in this frame, what changed between these two, why did this grasp fail.
+  - **open-ended understanding on a stronger model** (e.g. `sonnet` or `opus`): what is
+    going on in this frame, what changed between these two, why did this grasp fail.
 
   Their answers are evidence, not decisions: you decide, and when a subagent and the
   geometry disagree, observe again before acting. A perception subagent only looks:
-  tell it not to call motion tools.{% else %} This session has no
+  tell it not to call motion tools.
+{% else %}
+  This session has no
   subagents: make these judgements yourself from the images{% if gemini %} or with
-  Gemini{% endif %}.{% endif %}
-- Each step's code returns the frames and the semantic question for its checkpoint, so
-  the check can be delegated without you re-reading the code.
+  Gemini{% endif %}.
+{% endif %}
+- Each step's code returns the frames (and optional checkpoint question) so you can
+  inspect decisive points without re-reading the code.
 
-### Document what each subagent does
+{% if subagent_cap %}
+### Document perception checkpoints
 
-Every checkpoint in your controller is written down where the next reader (you after
-compaction, a later session, the skill library) finds it without reverse-engineering the
-code. A step that ends at a checkpoint returns, next to `ok`, `measured` and `why`:
+Every subagent checkpoint in your controller should be easy to find without
+reverse-engineering the code. A step that ends at a checkpoint returns, next to `ok`,
+`measured` and `why`:
 
 ```python
 "checkpoint": {
-    "subagent": "haiku",                    # fast model for structured checks; sonnet / opus for diagnosis
-    "frames": ["runtime/frames/<id>/head_camera.jpg"],
+    "subagent": "fast",                     # fast model for structured checks; strong for diagnosis
+    "frames": ["runtime/frames/<id>/{{ robot.overview_camera }}.jpg"],
     "question": "Are both fingertips below the box's top edge, one at each end face?",
     "answer": "yes | no, plus the pixel of each fingertip",
     "pass_if": "yes for both fingertips",
@@ -76,10 +93,16 @@ code. A step that ends at a checkpoint returns, next to `ok`, `measured` and `wh
 }
 ```
 
-and `code/<project>/README.md` has a **Perception checkpoints** table with one row per
-checkpoint: step, subagent type, frames, question, expected answer, pass criterion, and
-what you do on fail. Write the question so a subagent that knows nothing else about the
-task can answer it from the frames alone; say what to look at, not what you hope to hear.
+and `code/<project>/README.md` has a **Perception checkpoints** table (step, viewer/model,
+frames, question, expected answer, pass criterion, action on fail). Write each question so
+a reader who knows nothing else about the task can answer it from the frames alone.
+{% else %}
+### Document decisive checkpoints
+
+Keep checkpoint reporting lightweight: have each step return `frames` alongside
+`{ok, measured, why}` at decisive points (before tight contact, before release, or on
+failure) and note the checks in `code/<project>/README.md`.
+{% endif %}
 
 ## Start from your successful manual run
 
@@ -103,7 +126,9 @@ actions.
 {% if robot.move %}
 - Hard-code reusable motion functions and decision rules on the MCP tools
   (`{{ robot.move }}`, `{{ robot.move_joints }}`{% if robot.gripper %}, `{{ robot.gripper }}`{% endif %}) when suitable;
-  [robot-interface](../robot-interface/SKILL.md) has the frames and limits.
+  {% if robot.cameras %}[robot-interface](../robot-interface/SKILL.md) has the frames and limits.
+  {% else %}read `MCP_CONTRACT.json` for the supported inputs.
+  {% endif %}
 {% else %}
 - This backend has no motion tool yet. Compile and test observation and analysis steps only.
   Do not replace a missing tool with direct hardware or shell commands.
@@ -111,7 +136,7 @@ actions.
 {% if gemini %}
 - **For perception in code, read the [gemini skill](../gemini/SKILL.md) before you write
   any detector.** Gemini identifies, points at and segments objects in a few seconds;
-  use its helper module `vlm.py` and keep geometry (depth, kinematics) in your code.
+  use its helper module `vlm.py`. Use {% if camera_geometry %}registered depth (`{{ robot.pixel }}`), calibrated rays,{% else %}calibrated rays{% endif %} and measured joints for geometry.
 {% endif %}
 - Practise and debug functions on the current scene, using direct robot calls to
   rearrange objects into the test conditions you need where that is safe, rather than
@@ -135,9 +160,8 @@ Write the controller so a new layout, a changed scene, or a new task needs new
   inputs.
 - **A perception layer with a fixed output.** One function turns the current scene into a
   small scene description the motions consume, for example `{target: {pose, size, kind},
-  support: {height, edge}, obstacles: [...], free_space: ...}`. Geometry comes from depth
-  and the tools{% if subagent_cap %}; semantic fields (which object is the target, its kind,
-  whether the support is clear) come from perception subagents{% endif %}. A new environment
+  support: {height, edge}, obstacles: [...], free_space: ...}`. Use {% if camera_geometry %}registered depth, calibrated rays, or a measured surface{% else %}calibrated observations and a measured surface or triangulated point{% endif %} for metric geometry.
+  {% if subagent_cap %}Ask perception subagents to identify the target and inspect the support.{% endif %} A new environment
   or object type plugs in a different perception implementation or object description;
   the motions do not change.
 - **Plug-in structure for new tasks.** Keep three layers in separate modules: perception
@@ -147,21 +171,46 @@ Write the controller so a new layout, a changed scene, or a new task needs new
   primitives from the [skill library](../continual-learning/SKILL.md) where they exist.
 - **Parameters as data.** Object descriptions (size ranges, grasp side, how to recognise
   it), tolerances and per-environment settings live in a small config dict or file, not
-  scattered constants, each with the range it was tested on. A scene outside a tested
-  range is a checkpoint: stop and look rather than extrapolate.
+  scattered constants, each with the range it was tested on. When a scene falls outside
+  the tested range, inspect and adapt rather than extrapolating blindly.
+{% if robot.cameras %}
 - **Choose at run time, not at writing time.** Decide which arm, which approach side,
-  whether to drive closer or lean, and whether the torso must help from the perceived
-  scene (reach and posture checks with the robot's planning tools, see
+  and whether the base or carriage must move. Check reach from the measured joint
+  positions (and preview the selected path when checking tight clearances or IK; see
   [robot-interface](../robot-interface/SKILL.md)), so the same code handles the object
   to the left, to the right, nearer or further.
 - **Plan with perception-based heuristics, not brute-force search.** Do not grid-search
   stances, routes, approach angles or IK seeds. Look at the scene, then pick a few
   candidates by reasoning: face the object along its free side, approach straight along
   the surface normal, keep the path through floor you can see is clear, prefer the arm on
-  the object's side. Check those few with depth and the robot's planning tools
+  the object's side. Check each candidate against measured clearance and the robot's planning tools
   ([robot-interface](../robot-interface/SKILL.md)) and take the first that passes. If none pass, observe again or move the
   viewpoint rather than widening the search. A heuristic you can explain from an image is
   easier to verify, debug and reuse than a search result.
+
+{% endif %}
+
+## Reliable perception and stable execution
+
+- **Validate perception across saved frames before tuning control hacks.** Do not accept
+  a visual or depth heuristic just because it worked on one or two frames. Test
+  candidate detectors, masks, and geometry fits offline across multiple saved captures
+  under `{{ vocab.frames }}` (varying pose, viewpoint, occlusion, and lighting). Prefer
+  a smaller set of reliable, discriminative features over many noisy ones; if a feature
+  is unreliable, improve or replace the perception logic instead of masking errors with
+  ad-hoc offsets or loose completion thresholds.
+- **Prioritize stable segment execution over jittery replanning.** Plan cleanly at each
+  step boundary from the current causal state and measured joints, then let the planned
+  segment run consistently rather than regenerating trajectories on every minor tracking
+  deviation or noisy frame. Track execution progress from measured robot state and
+  actually issued commands—never confuse an issued command with physical attainment.
+  Use continuous visual feedback where it clearly helps (such as close-range final
+  alignment).
+- **Distinguish continuing from restarting.** If a motion stops slightly short or
+  partially completes, continue from the live measured state when valid instead of
+  automatically resetting completed progress and restarting the whole step. Avoid
+  arbitrary fixed retry caps that block supported recovery; prevent unproductive loops
+  with lack-of-progress checks, unsupported-state checks, and explicit attempt budgets.
 
 ## Pressure-test across layouts
 

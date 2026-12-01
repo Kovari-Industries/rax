@@ -1,120 +1,225 @@
-# Agent harnesses and model providers
+# Evo agent harnesses and model providers
 
-RAX connects coding agents to robot observation and control tools. The agent
-harness manages the model conversation, tool calls and session history; RAX
-provides the workspace, robot interface, exploration budget and evaluation.
-The model provider supplies inference. These are separate choices: Claude Code,
-for example, can run against a self-hosted DeepSeek endpoint.
+RAX runs the Evo robot service (`services.controller.frontend`) on the host and
+exposes the robot tools over MCP. An agent harness runs in the session workspace
+and controls Evo only through those tools.
 
-## Choose a harness
+| Harness | CLI | Launch path | Model authentication |
+|---|---|---|---|
+| Codex CLI (default) | `codex` | `scripts/start_session.sh` | `codex login` |
+| Antigravity CLI | `agy` | `scripts/start_session.sh` | Google OAuth, ADC or Gemini API key |
+| Claude Code | `claude` | `scripts/start_session.sh` or `scripts/start_agent.sh` | Host Messages relay |
 
-The following backends are available on the DexJoCo, HumanoidArena, LIBERO-PRO and
-RoboDojo/BEHAVIOR simulation branches, in native and container execution.
-
-| Harness | `agent_cli` | Model interface | Provider options |
-| --- | --- | --- | --- |
-| Codex CLI | `codex` | OpenAI Responses | OpenRouter or a compatible endpoint; CLI authentication follows the branch setup guide. |
-| Claude Code | `claude` | Anthropic Messages | OpenRouter, Anthropic API, Claude login or a compatible endpoint. |
-| DeepSeek Harness | `dsh` | Chat Completions for OpenRouter; Messages for DeepSeek/custom | OpenRouter, DeepSeek API, DeepSeek account or a compatible endpoint. |
-| Kimi Code | `kimi` | OpenAI Chat Completions | OpenRouter, Moonshot API, Kimi account or a compatible endpoint. |
-
-Each backend runs its vendor's agent loop. Adapters load when selected, so
-installing an optional harness is independent of using Codex CLI or Claude Code.
-Native execution uses the branch's process sandbox; container execution runs the
-agent in an offline container and relays model requests through the host.
-Credentials stay on the host in both modes.
-
-## Install and configure
-
-Start with the selected simulation branch's `docs/SETUP.md` to install the host
-environment, simulator and sandbox dependencies. Optional harnesses require
-Node.js 24 and npm. Install their pinned releases into runtime storage:
+Create the session under `~/.local/share/rax/sessions`. To use a different
+artifact root, set `RAX_ARTIFACT_ROOT` outside the RAX checkout and Evo's
+private runtime. Set Evo's trusted `session_root` to the selected root's
+`sessions` directory. Choose `--cli codex` or `--cli agy`.
 
 ```bash
-PY=runtime/envs/host/bin/python
-ROOT="${RAX_RUNTIME_ROOT:-$PWD/runtime}"
-
-$PY scripts/install_dsh.py \
-    --prefix "$ROOT/agent-backends/deepseek-harness/tools/dsh-0.2.1-rc.2" --cache "$ROOT/cache"
-$PY scripts/install_native_cli.py --backend kimi \
-    --prefix "$ROOT/agent-backends/kimi-code/tools/kimi-2.2.0" --cache "$ROOT/cache"
+session_config=$(python3 scripts/configure_session.py --cli agy --task inspect \
+  --task-text 'Inspect the camera images and report the robot status.')
+bash scripts/start_session.sh --config "$session_config"
 ```
 
-For Kimi account authentication, add `--with-account` to its installation
-command to build the host-side credential helper. Configure credentials and the
-installed CLI through the selected backend's login setup, then prepare a session
-with the operator dashboard or command line. For example, on DexJoCo:
+The launcher installs the workspace and starts the host frontend. It passes the
+start prompt to the CLI and stops both processes at session exit. For headless
+use, add `--non-interactive` or `--exec-prompt "Read status."`. Use
+`--prepare-only` to inspect files before launch. Launch that prepared session
+with the same command and omit `--prepare-only`. Use `--resume` after a run
+stops. Codex resumes its last conversation for that workspace. Antigravity
+receives the resume prompt in the same workspace and reads the saved progress.
+
+## Autoresearch models
+
+| Path | Model ID | Effort | Speed |
+|---|---|---|---|
+| Codex default | `gpt-6.2-sol` | `xhigh` | Ultrafast |
+| Codex with `--agent-model gpt-6.2-astra` | `gpt-6.2-astra` | `xhigh` | Fast |
+| Antigravity default | `gemini-4-neon-xhigh` | `xhigh` | |
+
+Set `--agent-model` or `--agent-effort` when you create a session. At launch,
+`--model` and `--effort` override those settings. The launcher saves its
+model and effort selections for `--resume`.
+[Codex service tiers](https://learn.chatgpt.com/docs/config-file/config-reference)
+· [Antigravity model selection](https://antigravity.google/docs/models)
+
+## Codex CLI
+
+Install the Codex CLI and run `codex login` as the CLI user. On a headless
+host, use `codex login --device-auth` if your account supports device sign-in.
+Use `codex login status` to check the login. [Codex CLI setup](https://developers.openai.com/codex/cli/)
+
+The launcher writes the `robot` MCP definition to the new
+workspace's `.codex/config.toml`. It also sets a shell permission profile
+with access to system tools and the workspace. The CLI starts the stdio bridge
+and calls RAX tools through it. For this profile, use the MCP tools directly.
+Python controllers that open the session socket from a sandboxed shell need
+access to that socket under the site's permission profile. Keep Evo's native
+socket and operator files private. [Codex permissions](https://developers.openai.com/codex/permissions)
+
+## Antigravity CLI (`agy`)
+
+Antigravity natively loads the generated `AGENTS.md` rule,
+`.agents/skills/*/SKILL.md` skills, and `.agents/mcp_config.json` from the
+session workspace.
+
+### Install and authenticate
+
+Install `agy` on the Evo host (default binary location: `~/.local/bin/agy`):
 
 ```bash
-CONFIG=$($PY scripts/configure_auto_research.py \
-    --task click_mouse --sim-gpu 0 \
-    --agent-cli kimi --agent-provider openrouter --agent-effort max \
-    --episodes 16 --exploration-envs 1 --subagents 0)
-
-# RAX_API_KEY_FILE points to a private OpenRouter key file outside the checkout.
-bash scripts/start_auto_research_agent.sh --config "$CONFIG" \
-    --agent-binary "$ROOT/agent-backends/kimi-code/tools/kimi-2.2.0/node_modules/.bin/kimi" \
-    --agent-key-file "$RAX_API_KEY_FILE" --non-interactive
+curl -fsSL https://antigravity.google/cli/install.sh | bash
+agy --version
 ```
 
-For DeepSeek Harness, select `--agent-cli dsh` and use its installed `dsh` binary. The branch's
-`docs/USAGE.md` describes login records, launch, stop, resume and formal evaluation.
-The added DeepSeek and Kimi adapters use one exploration environment,
-no subagents and code formal evaluation.
+Authenticate using one of the supported CLI methods:
 
-The launcher accepts `--agent-binary` for a custom CLI installation,
-`--agent-model` to select a model, `--agent-key-file` for API credentials,
-`--agent-base-url` for a compatible endpoint and `--agent-auth-home` for a
-dedicated vendor account directory. Keep key files and account directories
-outside the source checkout.
+| Auth method | Setup |
+|---|---|
+| Google OAuth (personal account) | Run `agy` and select **Google OAuth**. Locally this opens a browser; over SSH it prints an authorization URL and prompts for the returned code. |
+| Google Cloud / Gemini Enterprise | Run `agy` and select **Use a Google Cloud project** (or **Use advanced SSO config** for BYOID/WIF). For headless ADC runs, run `gcloud auth application-default login --project <PROJECT>` and export `AGY_ADC_AUTH=true`. |
+| Gemini API key | Set `"modelProvider": "gemini"` in `~/.gemini/antigravity-cli/settings.json` and export `GEMINI_API_KEY` (optionally set `GOOGLE_GEMINI_BASE_URL` for a custom Gemini-compatible endpoint). |
 
-## Authentication and model selection
+Run `agy models` to list available model slugs. Pass `--model <slug>` and
+`--effort <low|medium|high|xhigh|max>` at launch, or switch interactively with
+`/model` and `/effort`.
 
-| Access method | Provider values | Setup |
-| --- | --- | --- |
-| OpenRouter | `openrouter` | Supply an OpenRouter key and a model compatible with the harness interface. |
-| Vendor API | `deepseek-api`, `moonshot-api` | Supply the corresponding vendor API key. |
-| Vendor account | `deepseek-account`, `kimi-account` | Complete the vendor login; account helpers resolve and refresh credentials on the host. |
-| Self-hosted or other compatible API | `custom` | Set the endpoint, model ID and private key file; match the harness's protocol. |
+### Sandbox and permissions
 
-For DeepSeek account login, run the host-side authorization service and complete
-the browser flow it prints:
+Configure `~/.gemini/antigravity-cli/settings.json` before launching on the
+robot. Use absolute paths (not `~`) in `read_file` and `write_file` rules when
+the terminal sandbox is enabled.
+
+Check **Sandbox Mode** in `/config` on the target host before physical use.
+If the CLI hides that option, check the startup log for
+`Terminal sandbox unavailable`. Read `agy.log` in the session directory.
+On Linux, AppArmor can block the unprivileged user namespaces the CLI needs.
+An MCP call to a mock robot can still succeed in this state. [Sandbox availability](https://antigravity.google/docs/sandbox#antigravity-cli)
+
+- **Confine the agent to the workspace:** `agy` starts in `auto` mode where
+  available, which allows non-workspace file reads without prompting and
+  automatically approves commands it classifies as safe outside the sandbox. For
+  stricter confinement closer to the Claude Code launcher, set
+  `"agentMode": "accept-edits"`, `"enableTerminalSandbox": true`,
+  `"toolPermission": "proceed-in-sandbox"`, and
+  `"allowNonWorkspaceAccess": false`.
+- **Allow the robot MCP server and Python runtime:** Unconfigured MCP tools
+  default to **Ask** (and are soft-denied in headless `-p` mode). Add
+  `"mcp(robot/*)"` to `permissions.allow`. If `RAX_AGENT_PYTHON` lives outside
+  `/usr`, add `read_file(<agent_venv_root>)` so sandboxed scripts can run it.
+  Add `write_file(/tmp/rax-<uid>)` (your `id -u`) so sandboxed Python scripts
+  using `api.runtime.Context()` can connect to `RAX_MCP_SOCKET`.
+- **Block protected host paths:** Rules evaluate as `deny > ask > allow`, and
+  denying `read_file` also denies `write_file` and hides the path inside the
+  sandbox. Set `RAX_ARTIFACT_ROOT` to a directory **outside** both the RAX
+  checkout and Evo's private runtime directory so denying the RAX checkout does
+  not block `<session>/agent-workspace` and `agy` does not traverse up into the
+  RAX Git repository.
+
+Example `~/.gemini/antigravity-cli/settings.json` (replace `/abs/path/to/...`
+and `<user>` / `<uid>` with your host's absolute paths):
+
+```json
+{
+  "agentMode": "accept-edits",
+  "enableTerminalSandbox": true,
+  "toolPermission": "proceed-in-sandbox",
+  "allowNonWorkspaceAccess": false,
+  "permissions": {
+    "allow": [
+      "mcp(robot/*)",
+      "read_file(/home/<user>/envs/rax-agent)",
+      "write_file(/tmp/rax-<uid>)"
+    ],
+    "deny": [
+      "read_file(/abs/path/to/rax)",
+      "read_file(/home/<user>/.config/rax)",
+      "read_file(/home/<user>/.gemini)",
+      "read_file(/home/<user>/.local/evo)",
+      "read_file(/home/<user>/evo_ws)",
+      "read_file(/run/evo)"
+    ]
+  }
+}
+```
+
+Add each path from `RAX_PROTECTED_PATHS` to `permissions.deny` as well. Avoid
+defining a global server named `robot` in `~/.gemini/config/mcp_config.json` so
+the per-session workspace server takes effect.
+
+### Ubuntu AppArmor setup for Antigravity
+
+Use this procedure if the startup log names
+`kernel.apparmor_restrict_unprivileged_userns`. Keep the host setting enabled.
+Give the installed CLI permission to create the user namespace for its terminal
+sandbox. The profile attaches to one executable at a root-owned path.
+[Ubuntu user namespace restrictions](https://documentation.ubuntu.com/release-notes/24.04/#unprivileged-user-namespace-restrictions)
+
+After the Google installer verifies the download, run these commands on the
+host. The `sudo` commands require a host administrator.
 
 ```bash
-$PY scripts/dsh_account.py serve --auth-home "$RAX_AUTH_HOME"
-$PY scripts/dsh_account.py status --auth-home "$RAX_AUTH_HOME"
+sudo install -D -o root -g root -m 0755 "$HOME/.local/bin/agy" /opt/antigravity-cli/bin/agy
+sudo tee /etc/apparmor.d/antigravity-cli >/dev/null <<'EOF'
+abi <abi/4.0>,
+include <tunables/global>
+
+profile antigravity-cli /opt/antigravity-cli/bin/agy flags=(unconfined) {
+  userns,
+}
+EOF
+sudo apparmor_parser -r /etc/apparmor.d/antigravity-cli
 ```
 
-For Kimi account login, use the installed CLI's login flow with
-`KIMI_CODE_HOME` set to a dedicated account directory. Pass that directory as
-`--agent-auth-home` when launching a `kimi-account` session. API-key providers
-use `--agent-key-file`; `custom` also takes `--agent-base-url`.
+In the operator shell, select the profiled executable before you start the
+session. Confirm that `command -v agy` prints `/opt/antigravity-cli/bin/agy`.
+To keep this selection for new shells, add the export to your shell startup
+file after other changes to `PATH`.
 
-The OpenRouter configurations used for validation are:
+```bash
+export PATH="/opt/antigravity-cli/bin:$PATH"
+command -v agy
+```
 
-| Harness | Model ID | Reasoning |
-| --- | --- | --- |
-| DeepSeek Harness | `deepseek/deepseek-v4.1-flash-1017` | Maximum |
-| Kimi Code | `moonshotai/kimi-k3` | Maximum |
+Start a fresh CLI session. In `/config`, check that **Sandbox Mode** is on
+and **Tool Permission** is `proceed-in-sandbox`. To check isolation on the
+mock service, run `readlink /proc/self/ns/user` in the host shell. Ask the
+agent to run the same command in its terminal sandbox. The namespace IDs
+must differ. After a CLI update, copy the new verified executable to the
+same root-owned path.
 
-Native and container OpenRouter checks cover image input, tool calls, shell
-execution, session continuation and sandbox boundaries. Vendor API and account
-adapters are implemented; the migration's live service checks used OpenRouter.
-Model availability and account access depend on the selected provider. Save the
-requested model ID with experiment results: an account alias such as
-`deepseek-flash` does not pin a checkpoint revision.
+## Claude Code
 
-## Self-host DeepSeek
+Select `--cli claude` to use Claude Code. `scripts/start_agent.sh` starts a
+host relay that gives Claude Code a Messages endpoint and keeps model
+credentials on the host.
 
-The [DeepSeek serving guide](DEEPSEEK_SERVING.md) describes the tested four-H200
-deployment, with the exact model revision and vLLM image digest. It includes
-weight preparation, GPU checks, startup and readiness, CUDA Graphs and DSpark
-tuning, protocol tests, performance measurements and service cleanup.
+| Session provider | Credential |
+|---|---|
+| `claude-login` (default) | A Claude setup token from the experiment account |
+| `anthropic` | An Anthropic API key |
+| `openrouter` | An OpenRouter API key |
 
-The tested integration connects Claude Code to the service using `custom` and
-the Anthropic Messages protocol. The serving lifecycle is independent of the
-simulator and agent backend, so the same endpoint can serve compatible clients
-across the simulation branches.
+For `claude-login`, run `bash scripts/setup_claude_experiment_login.sh` and follow
+the prompts. This script also rotates the token. The default credential
+directory is `~/.config/rax/`. Set `RAX_CLAUDE_EXPERIMENT_DIR` to override it.
 
-See [DeepSeek model results](https://github.com/robot-agent-exploration/rax/blob/dexjoco/native/docs/DEEPSEEK_MODEL_RESULTS.md)
-for DexJoCo task scores, configurations, API pricing and the Click Mouse harness comparison.
+For an API provider, set `--agent-provider` when you create the session. Supply
+`--key-file` to `scripts/start_session.sh` and keep the file outside the checkout
+with access restricted to its owner. Use `--agent-model` when creating the
+session to select a provider-specific model.
+
+## Optional `gemini_generate` tool
+
+The optional `gemini_generate` tool uses an OpenRouter key at
+`~/.config/rax/openrouter.key` by default. With `scripts/start_session.sh`, pass
+`--gemini-key-file` to select a different credential file. Add
+`--gemini-provider google` for Google's endpoint. Use `--no-gemini` to omit
+the tool. When changing providers on resume, select the new provider's key file.
+Only the host frontend needs the key. [Evo Gemini notes](../EVO_V3.md#google-gemini)
+
+Both providers use Gemini 4 Neon. OpenRouter uses `google/gemini-4-neon`.
+The Google endpoint uses `gemini-4-neon`. The tool has a separate session
+budget and reserves cost at Neon's standard rates. The session's main model
+uses its own account and budget. [OpenRouter model and pricing](https://openrouter.ai/google/gemini-4-neon)
+· [Google Gemini API pricing](https://aistudio.google.com/docs/pricing)

@@ -299,14 +299,16 @@ def test_shadow_and_replay_cannot_issue_unlogged_predictions(tmp_path, monkeypat
         execute=False,
     )
     proposal = runner.live(args)
-    assert proposal["outcome"] == "propose" and ctx.value.call_count == 1
-    ctx.value.assert_called_once_with("evo_observe")
+    assert proposal["outcome"] == "propose"
+    assert [call.args[0] for call in ctx.value.call_args_list] == ["evo_history", "evo_observe"]
     context.reset_mock()
     runner.replay(bundle, args.output, tmp_path / "review.json")
     assert runner.read(tmp_path / "review.json")["steps"][0]["outcome"] == "unissued"
     context.assert_not_called()
 
     def native_refusal(tool, **kwargs):
+        if tool == "evo_history":
+            return {"recording": "/operator/recordings/evo-run"}
         if tool == "evo_observe":
             return {"observation_id": "head1"}
         if tool == "evo_status":
@@ -436,7 +438,7 @@ def test_shadow_and_replay_cannot_issue_unlogged_predictions(tmp_path, monkeypat
     route_bundle = tmp_path / "route.json"
     runner.save(route_bundle, data)
     ctx.value.side_effect = lambda tool, **kwargs: (
-        {"observation_id": "head1"} if tool == "evo_observe" else pytest.fail(tool)
+        {"observation_id": "head1"} if tool in ("evo_history", "evo_observe") else pytest.fail(tool)
     )
     isolated = SimpleNamespace(
         **{

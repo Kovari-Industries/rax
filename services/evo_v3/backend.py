@@ -19,6 +19,7 @@ import uuid
 TOOLS = json.loads(Path(__file__).with_name("tools.json").read_text())
 ELEVATOR_TOOLS = json.loads(Path(__file__).with_name("elevator_tools.json").read_text())
 CLIENT_TOOLS = TOOLS + ELEVATOR_TOOLS
+CAMERAS = ("base", "left_arm", "right_arm")
 BY_NAME = {tool["name"]: tool for tool in CLIENT_TOOLS}
 MOTION = frozenset(
     "evo_" + name
@@ -116,19 +117,13 @@ class EvoRefused(ValueError):
     """A validated server response confirms that the request was refused."""
 
 
-class EvoV3Backend:
-    stop_tools = frozenset({"evo_cancel", "evo_hold"})
-    cancel_tools = frozenset({"evo_sam_cancel"})
-    mutating = MOTION | {"rax_move_base"}
-    priority_tools = frozenset(
-        {"evo_cancel", "evo_hold", "evo_action_status", "evo_status", "evo_sam_cancel"}
-    )
-
-    def __init__(self, config):
-        unknown = set(config.backend_options) - DEFAULTS.keys()
+class EvoReader:
+    """Operator read-only queries. No session directory, lease or heartbeat is needed."""
+    def __init__(self, options):
+        unknown = set(options) - DEFAULTS.keys()
         if unknown:
             raise ValueError(f"unknown Evo options: {sorted(unknown)}")
-        self.options = {**DEFAULTS, **config.backend_options}
+        self.options = {**DEFAULTS, **options}
         path = self.options["control_socket"]
         timeout = self.options["socket_timeout_s"]
         if not isinstance(path, str) or not Path(path).is_absolute():
@@ -139,25 +134,13 @@ class EvoV3Backend:
             or not 0 < timeout <= 30
         ):
             raise ValueError("invalid socket_timeout_s")
-        self.config = config
         self.session_id = None
-        self.closed = False
-        self._session_lock = threading.Lock()
-        self._stop = threading.Event()
-        self._heartbeat_thread = None
-        self._failure = None
-        from .elevator import ElevatorRuntime
-        self.elevator = ElevatorRuntime(self)
 
-    def tools(self):
-        return copy.deepcopy(CLIENT_TOOLS)
-
-    def validate(self, name, arguments):
-        if name not in BY_NAME or not isinstance(arguments, dict):
-            raise ValueError("unknown Evo tool or arguments")
-        validate_value(arguments, BY_NAME[name]["inputSchema"])
-        if self.closed:
-            raise RuntimeError("Evo adapter closed")
+    def read(self, method, **params):
+        if method not in ('status', 'capabilities', 'observe', 'pixel_to_position', 'camera_ray'):
+            raise ValueError('Unsupported read-only operation')
+        validate_value(params, BY_NAME['evo_' + method]['inputSchema'])
+        return self._rpc(method, params)
 
     def _rpc(self, method, params, *, timeout=None):
         request_id = uuid.uuid4().hex
@@ -210,6 +193,36 @@ class EvoV3Backend:
         if not isinstance(value.get("result"), dict):
             raise ValueError("invalid Evo result")
         return value["result"]
+
+
+class EvoV3Backend(EvoReader):
+    stop_tools = frozenset({"evo_cancel", "evo_hold"})
+    cancel_tools = frozenset({"evo_sam_cancel"})
+    mutating = MOTION | {"rax_move_base"}
+    priority_tools = frozenset(
+        {"evo_cancel", "evo_hold", "evo_action_status", "evo_status", "evo_sam_cancel"}
+    )
+
+    def __init__(self, config):
+        super().__init__(config.backend_options)
+        self.config = config
+        self.closed = False
+        self._session_lock = threading.Lock()
+        self._stop = threading.Event()
+        self._heartbeat_thread = None
+        self._failure = None
+        from .elevator import ElevatorRuntime
+        self.elevator = ElevatorRuntime(self)
+
+    def tools(self):
+        return copy.deepcopy(CLIENT_TOOLS)
+
+    def validate(self, name, arguments):
+        if name not in BY_NAME or not isinstance(arguments, dict):
+            raise ValueError("unknown Evo tool or arguments")
+        validate_value(arguments, BY_NAME[name]["inputSchema"])
+        if self.closed:
+            raise RuntimeError("Evo adapter closed")
 
     def _ensure_session(self):
         with self._session_lock:
@@ -265,32 +278,61 @@ class EvoV3Backend:
         )
         root.mkdir(parents=True, exist_ok=False)
         images = []
-        for camera, metadata in value.get("cameras", {}).items():
-            if camera not in ("base", "left_arm", "right_arm") or not isinstance(
-                metadata, dict
-            ):
-                raise ValueError("invalid camera identity")
-            encoded = metadata.pop("jpeg")
-            jpeg = base64.b64decode(encoded, validate=True)
-            if (
-                not 4 <= len(jpeg) <= 8 * 1024 * 1024
-                or not jpeg.startswith(b"\xff\xd8")
-                or not jpeg.endswith(b"\xff\xd9")
-            ):
-                raise ValueError("invalid camera JPEG")
-            target = root / (camera + ".jpg")
-            temporary = target.with_suffix(".tmp")
-            temporary.write_bytes(jpeg)
-            os.replace(temporary, target)
-            metadata["path"] = str(
-                target.relative_to(self.config.root / "agent-workspace")
-            )
-            images.append({"type": "image", "mimeType": "image/jpeg", "data": encoded})
-        value["frame_id"] = root.name
-        temporary = root / "meta.tmp"
-        temporary.write_text(json.dumps(value, allow_nan=False, indent=2))
-        os.replace(temporary, root / "meta.json")
-        return value, images
+        try:
+            for camera, metadata in value.get("cameras", {}).items():
+                if camera not in CAMERAS or not isinstance(metadata, dict):
+                    raise ValueError("invalid camera identity")
+                encoded = metadata.pop("jpeg")
+                jpeg = base64.b64decode(encoded, validate=True)
+                if (
+                    not 4 <= len(jpeg) <= 8 * 1024 * 1024
+                    or not jpeg.startswith(b"\xff\xd8")
+                    or not jpeg.endswith(b"\xff\xd9")
+                ):
+                    raise ValueError("invalid camera JPEG")
+                target = root / (camera + ".jpg")
+                temporary = target.with_suffix(".tmp")
+                temporary.write_bytes(jpeg)
+                os.replace(temporary, target)
+                metadata["path"] = str(
+                    target.relative_to(self.config.root / "agent-workspace")
+                )
+                images.append({"type": "image", "mimeType": "image/jpeg", "data": encoded})
+                if "depth_png" in metadata:
+                    encoded_depth = metadata.pop("depth_png")
+                    if encoded_depth is not None:
+                        if not isinstance(encoded_depth, str):
+                            raise ValueError("invalid camera depth PNG")
+                        depth_png = base64.b64decode(encoded_depth, validate=True)
+                        if (
+                            not 33 <= len(depth_png) <= 8 * 1024 * 1024
+                            or not depth_png.startswith(b"\x89PNG\r\n\x1a\n")
+                            or depth_png[12:16] != b"IHDR"
+                        ):
+                            raise ValueError("invalid camera depth PNG")
+                        width = int.from_bytes(depth_png[16:20], "big")
+                        height = int.from_bytes(depth_png[20:24], "big")
+                        if (
+                            (width, height) != (metadata.get("width"), metadata.get("height"))
+                            or depth_png[24] != 16
+                            or depth_png[25] != 0
+                        ):
+                            raise ValueError("camera depth PNG format or dimensions mismatch")
+                        depth_target = root / (camera + "_depth.png")
+                        depth_tmp = depth_target.with_suffix(".tmp")
+                        depth_tmp.write_bytes(depth_png)
+                        os.replace(depth_tmp, depth_target)
+                        metadata["depth_path"] = str(
+                            depth_target.relative_to(self.config.root / "agent-workspace")
+                        )
+            value["frame_id"] = root.name
+            temporary = root / "meta.tmp"
+            temporary.write_text(json.dumps(value, allow_nan=False, indent=2))
+            os.replace(temporary, root / "meta.json")
+            return value, images
+        except BaseException:
+            shutil.rmtree(root, ignore_errors=True)
+            raise
 
     def _save_sam(self, value):
         """Persist bounded PNG data. Never use server-provided file names."""

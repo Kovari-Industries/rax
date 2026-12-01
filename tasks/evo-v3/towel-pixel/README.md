@@ -8,9 +8,9 @@ before exposure + encoders → policy decision → RAX preview → issued action
                            next exposure ← measured stop + cloth effect
 ```
 
-## Fit and review a revision on Jetson-105
+## Fit and review a revision (example Jetson-105 layout)
 
-Use a Python environment with NumPy and OpenCV. Run these commands from the RAX checkout. The files under `sessions` are the original RAX trials. The output files must have new names for each revision.
+Use a Python environment with NumPy and OpenCV. Run these commands from the RAX checkout, substituting your station recording root and trial directory for the Jetson-105 example paths below. The files under `sessions` are the original RAX trials. The output files must have new names for each revision.
 
 ```sh
 run="$HOME/evo_ws/src/evo/profile-runs/jetson-105/towel-retention-20261130"
@@ -41,7 +41,7 @@ Under `marks`, enter observations of `table`, `near_left`, `near_right`, `far_le
 
 ## Execute and replay
 
-For a new RAX session, supply its agent workspace, both atomic wrist capture paths, and a new output directory. The default run captures observations and logs one decision. `--execute` lets the frozen program dispatch through the armed, recording RAX session. Keep the session MCAP with the trial directories. The live command uses `RAX_MCP_SOCKET`.
+For a new RAX session, supply its agent workspace, both external atomic EVR1 wrist capture paths (`$left_wrist`, `$right_wrist`, written by the station wrist producers separately from `evo_observe`'s own registered wrist depth PNGs), and a new output directory. The default run captures observations and logs one decision. `--execute` lets the frozen program dispatch through the armed, recording RAX session. Keep the session MCAP with the trial directories. The live command uses `RAX_MCP_SOCKET`.
 
 ```sh
 python scripts/evo_pixel_fold.py run policy.json "$workspace" "$left_wrist" "$right_wrist" "$new_trial"

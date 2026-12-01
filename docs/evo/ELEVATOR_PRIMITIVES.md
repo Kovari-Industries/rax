@@ -66,7 +66,7 @@ modules to the agent workspace.
 | `align_carriage_height(label, side)` | Adjust measured tip height; observe after each change |
 | `align_arm_to_button(label, side)` | Align the pressing tip while maintaining distance from the panel |
 | `approach_button(label, side)` | Make bounded inward steps; observe between steps |
-| `press_button(label, side)` | Make one configured stroke and dwell |
+| `press_button(label, side, *, allow_repeat=False)` | Make one configured stroke and dwell; set `allow_repeat=True` to permit an explicit repeat after an uncertain press |
 | `retract_arm(side)` | Withdraw along the last verified panel normal |
 | `verify_button_activation(label, side)` | Report `unknown` with the current label-only detector |
 | `press_elevator_button(label, arm="auto", panel_bearing_rad=None)` | Run the complete press sequence |
@@ -80,6 +80,12 @@ Methods take distances in metres and angles in radians. They do not arm the robo
 or failed physical stop raises an exception and prevents the next stage. An
 interrupted inward movement retains the last approach reference. Stowing or moving
 the carriage is refused until an explicit retraction has completed.
+
+Doorway methods (`observe_doorway`, `wait_for_door_open`, `align_to_doorway`,
+`navigate_into_elevator`, and `navigate_out_of_elevator`) work even when
+`button_detection` is not configured; button detection is required lazily only by
+button methods. `stow_arms()` dispatches configured arm joints, carriage, neck,
+and gripper targets onto their respective Evo tools.
 
 The travel methods perform local doorway traversal. They do not identify an
 arrival floor or navigate through a building. The legacy `evo_elevator` manual
@@ -165,8 +171,10 @@ The local router and detector must also operate without an upstream connection.
 No primitive requires an LLM or cloud service.
 
 Use `/button_recognition/detect` for the existing detector when that service is
-running. These robots have RGB cameras. Do not configure an RGB-D source or assume
-that an RGB capture contains depth. The current lidar configuration uses
+running. The elevator perception pipeline uses lidar point clouds (`PointCloud2`)
+and RGB captures rather than wrist RGB-D depth images—do not assume
+`rax_detect_buttons` captures include depth, and do not add an unqualified RGB-D
+point-cloud source to `elevator.scene`. The current lidar configuration uses
 `/unilidar/cloud`; verify the topic, frame, coverage, and sensor-to-robot transform
 on the selected robot.
 
@@ -207,7 +215,9 @@ pressing needs a separate measured geometry source before physical trials.
 | Press dwell | 2 s |
 
 These are software bounds, not qualified operating values. Supply stricter values
-from the robot's calibration and stopping trials.
+from the robot's calibration and stopping trials. In Python, `ElevatorSettings`
+defaults to `max_observation_age_s=5.0`, `position_tolerance_m=0.015`,
+`approach_step_m=0.04`, and `segment_s=3.0` (capped at `29.9 s`).
 
 Each `ArmProfile` specifies the side, all viewing joints, optional search joint
 poses, the elbow joint and minimum bend, press quaternion, pressing-tip offset in
@@ -235,8 +245,10 @@ with Context() as context:
 ```
 
 A returned stroke does not prove activation. The current detector has no light
-state or elevator acknowledgement. Do not automatically repeat an uncertain press.
-A doorway must independently pass the open gate before entry or exit.
+state or elevator acknowledgement. Do not automatically repeat an uncertain
+press (`press_button` refuses a repeat unless the caller explicitly passes
+`allow_repeat=True`). A doorway must independently pass the open gate before
+entry or exit.
 
 ## Verification and remaining qualification
 
@@ -269,4 +281,5 @@ These tests do not replace a sensor-fed runtime test. Physical calibration,
 a complete isolated runtime replay with moving doors, and supervised physical
 trials remain qualification work. No physical robot runtime was started for this
 implementation. The current detector identifies labels; it does not confirm
-button activation. There is no automatic retry after an uncertain press.
+button activation. There is no automatic retry after an uncertain press (an
+explicit repeat requires `press_button(..., allow_repeat=True)`).

@@ -24,9 +24,9 @@ skill never changes a limit, a safety rule or what a tool does.
 
 ## 1. At the start: read and reuse
 
-1. Read `skill-library/INDEX.md`. Then `git -C skill-library fetch origin && git -C
-   skill-library merge origin/main` to pick up anything merged since your workspace was
-   made.
+1. Read `skill-library/INDEX.md`. The harness checks out the library at session
+   start and refreshes `origin/main` on resume. Run `git -C skill-library merge
+   origin/main` to apply those updates to your session branch.
 2. **Load only the skills relevant to this task.** Use `INDEX.md` to choose. For each
    part of `TASK.md`, open only the skills whose **When to use** matches it, plus the
    skills they list in `uses:`. Do not read every skill or its code up front: unrelated
@@ -41,7 +41,7 @@ skill never changes a limit, a safety rule or what a tool does.
    failure (section 4) and say what differed.
 5. A skill may be older than the tools you have: compare the tools it uses with the
    current tool list and the robot-interface skill. Where a newer tool does a step better
-   (for example the controller's whole-body IK in place of a hand-written solver), upgrade
+   (for example Evo's arm inverse kinematics for a palm target), upgrade
    the skill on your branch, bump its `version`, and re-verify it.
 
 Run a skill's entry from the workspace root, logging to `output/`:
@@ -85,7 +85,7 @@ to a person" and "stack two boxes" without being rewritten.
 **Cut the task into primitives.** A task is a chain of manipulation primitives, each its
 own skill or its own function inside one: perception (`localize-box`: frame -> pose and
 size), positioning (`stance-for-object`: drive and turn to a reach pose), grasping
-(`bimanual-squeeze-grasp`), transport (`torso-lift`, `carry-close`), placing
+(`bimanual-grasp`), transport (`lift-packet`, `carry-close`), placing
 (`place-on-surface`), release and retreat (`release-retreat`). Split at the points where
 the robot is in a stable, describable state; do not split in the middle of a contact.
 
@@ -93,13 +93,13 @@ the robot is in a stable, describable state; do not split in the middle of a con
 
 - inputs as parameters, in base-frame metres / radians / named sides, never constants
   tied to one scene: the object's pose and size, which arm or both, the target surface
-  height, speeds and forces with their tested ranges;
+  height and motion duration with their tested ranges;
 - the state it needs at the start (posture, grippers, what is held, what must be visible)
-  and the state it leaves at the end (for example "arms at `ready`, nothing held" or
-  "box held between both grippers at carry height, torso `ready`"): the end state of one
+  and the state it leaves at the end (for example "fingers open, measured carriage height recorded"
+  or "both wrist views confirm that the packet lifted clear of the support"): the end state of one
   primitive is the start state the next one checks;
 - its return value `{ok, measured, why}`, with what the next step needs in `measured`
-  (the object pose it found, the grip force, the height reached);
+  (the object pose, measured finger positions in radians, and the height reached);
 - on failure: stop in a safe state, say which precondition or check failed, and leave
   enough in `measured` for a caller to retry or recover.
 
@@ -112,7 +112,7 @@ the robot is in a stable, describable state; do not split in the middle of a con
 - `code/run.py:main(ctx, **params)` only chains the skill's own primitives; anything a
   different task could use lives in its own module or its own skill;
 - reuse instead of copying: import another library skill's functions and declare it in
-  the frontmatter (`uses: [localize-box, torso-lift]`; the merge checks those skills
+  the frontmatter (`uses: [localize-box, lift-packet]`; the merge checks those skills
   exist):
 
   ```python
@@ -134,9 +134,9 @@ the robot is in a stable, describable state; do not split in the middle of a con
   and leave the old one working; bump `version` and say in its changelog what changed.
   Check `uses:` in `INDEX.md` / other skills before changing behaviour.
 
-**Prefer the robot's own tools inside primitives** (whole-body IK, Cartesian moves, the
-planning tools) over hand-written solvers: they are measured and they improve without the
-skill changing.
+Use the robot's own model queries and motion tools inside primitives. On Evo,
+use arm IK for a palm target and preview the proposed action. Check the measured
+result before the next step.
 
 **Model the invariant motion, take the scene as input.** A library skill is reused in
 other layouts, environments and tasks, so it stores the part that stays the same and
@@ -163,21 +163,20 @@ never saw, so it must not be a blind script:
   continuing, at which frame, and what it must see (for example "both fingertips below
   the box's top edge, box centred between them"), written as the question to hand to a
   perception subagent;
-- keep geometry in code (depth, pixel to position, forward kinematics) and leave
+- use calibrated image rays, measured surfaces and forward kinematics for geometry. Leave
   semantically rich perception (what the objects are, which is the target, whether a
   grasp holds, why it failed) to perception subagents at those checkpoints rather than
   brittle hand-written rules;
-- document every checkpoint in a `### Perception checkpoints` table under `## Checks`
-  (the merge requires the heading; write "None" if the skill truly has none): step,
-  subagent model (a fast model such as `haiku` for structured perception, which we
-  recommend; `sonnet` / `opus` for open-ended scene understanding or diagnosis), frames,
-  the exact question, expected answer, pass criterion, action on fail. The code returns the same brief in its result, as
-  autonomous-control describes:
+- document any checkpoints in a `### Perception checkpoints` table under `## Checks`
+  (the merge requires the heading; write "None" if the skill has none): step,
+  viewer/model (`self`, or a fast/strong perception subagent when available), frames,
+  question, expected answer, pass criterion, action on fail. When returning a structured
+  checkpoint from code, keep it simple:
 
   ```python
   "checkpoint": {
-      "subagent": "haiku",                    # fast model for structured checks; sonnet / opus for diagnosis
-      "frames": ["runtime/frames/<id>/head_camera.jpg"],
+      "viewer": "self",                       # or fast / strong perception subagent
+      "frames": ["runtime/frames/<id>/{{ robot.overview_camera }}.jpg"],
       "question": "Are both fingertips below the box's top edge, one at each end face?",
       "answer": "yes | no, plus the pixel of each fingertip",
       "pass_if": "yes for both fingertips",
@@ -245,13 +244,14 @@ Entry and how to call it; every parameter with its tested range and default; wha
 returns in `measured`; where it logs.
 
 ## Checks
-The completion check of each step (observable: image, depth, measured opening, wrist
-force, joint state) and the final success check, with thresholds.
+Give each step an observable completion check and a threshold. Use fresh RGB
+images, measured joint positions and terminal action results. Verify the object
+in the images before release.
 
 ### Perception checkpoints
-| Step | Subagent model | Frames | Question | Expected answer | Pass if | On fail |
+| Step | Viewer / model | Frames | Question | Expected answer | Pass if | On fail |
 |---|---|---|---|---|---|---|
-| grasp | haiku | head_camera after the squeeze | Is the box between both fingertips, below its top edge? | yes / no + fingertip pixels | yes | open, back off 3 cm, re-localize, retry once |
+| grasp | self | {{ robot.overview_camera }} after the squeeze | Is the box between both fingertips, below its top edge? | yes / no + fingertip pixels | yes | open, back off 3 cm, re-localize, retry once |
 
 ## Failure modes
 Each failure seen: how it shows, how the code detects it, what it does (stop safely,
@@ -281,8 +281,8 @@ Each line of `evidence/runs.jsonl` (append; never rewrite others' lines):
 ```json
 {"session": "<session name>", "date": "<YYYY-MM-DD>", "commit": "<git commit of the code that ran>",
  "outcome": "success", "unattended": true,
- "conditions": "cardboard box 0.30 x 0.20 x 0.15 m on the floor 0.9 m ahead, robot at ready",
- "checks": {"box_lifted_m": 0.12, "opening_m": 0.21, "wrist_force_n": [12, 11]},
+ "conditions": "folded packet on the measured support, both wrist cameras calibrated",
+ "checks": {"packet_clear_in_both_views": true, "carriage_position_m": 0.12},
  "images": ["evidence/images/2026-10-08-start.jpg", "evidence/images/2026-10-08-end.jpg"],
  "notes": "optional"}
 ```
@@ -308,7 +308,7 @@ new unattended runs of the new code meet the bar, otherwise set it back to `draf
 ```bash
 cd skill-library
 git add -A && git commit -m "<slug>: what changed"
-git fetch origin && git merge origin/main      # take in other sessions' merges; resolve conflicts
+git merge origin/main      # take in other sessions' merges; resolve conflicts
 ```
 
 Then call `skill_library_merge` with a one-line `message`. It replies:
@@ -316,8 +316,9 @@ Then call `skill_library_merge` with a one-line `message`. It replies:
 - `merged: true`: done; later sessions see it.
 - `problems`: the format or evidence rules above that a changed skill breaks; fix, commit,
   call again.
-- `conflicts`: `git fetch origin && git merge origin/main`, resolve (keep both sessions'
-  `runs.jsonl` lines and reconcile the text), commit, call again.
+- `conflicts` lists the files to resolve. The harness has refreshed `origin/main`.
+  In `skill-library/`, run `git merge origin/main`. Keep both sessions' evidence,
+  resolve the text, commit, then call `skill_library_merge` again.
 
 Merge at least when a skill is first automated (as `draft`), when it becomes `verified`
 or changes, and always before you end the session or write your final report, so nothing

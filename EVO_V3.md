@@ -13,14 +13,17 @@ flowchart LR
     D -->|Measured feedback| C
 ```
 
-The adapter exposes discovery, RGB observation and history, FK, IK, preview, camera
-rays, arm motion, grippers, carriage, neck, bounded base velocity, action status,
+The adapter exposes discovery, RGB / RGB-D observation and history, FK, IK,
+preview, calibrated camera rays, depth back-projection (`evo_pixel_to_position`),
+arm motion, grippers, carriage, neck, bounded base velocity, action status,
 cancellation, and hold. Optional calibrated scene control adds measured base moves,
 button detections, and local doorway traversal. See [elevator primitives](docs/evo/ELEVATOR_PRIMITIVES.md)
 for the API, configuration, and qualification limits. RAX task schemas are in `services/evo_v3/elevator_tools.json`.
-`services/evo_v3/tools.json` contains the generic Evo schema. It is
-identical to Evo's `evo_agent_backend/contract/tools.json`. The old towel socket and
-EVJ1 transport are removed; there is no fallback.
+`services/evo_v3/tools.json` mirrors Evo's generic
+`evo_agent_backend/contract/tools.json` schema (RAX extensions such as
+`evo_pixel_to_position` and `evo_normal_slide` require a matching Evo backend
+build). The old towel socket and EVJ1 transport are removed; there is no
+fallback.
 
 Use SI units and named joints. Gripper positions are radians (`position_rad`).
 Carriage position is metres (`position_m`). Cartesian targets name `base_link` or
@@ -32,7 +35,8 @@ leaves metric image geometry unavailable.
 The operator must start Evo's explicit exclusive agent profile and set its trusted
 `session_root` to the directory that directly contains RAX sessions. The usual RAX
 layout is `$RAX_ARTIFACT_ROOT/sessions/<session>`. Keep this artifact root outside
-the private Evo runtime directory. To authorize all trials in one supervised run,
+the RAX checkout and the private Evo runtime directory. The default artifact root is
+`~/.local/share/rax`. To authorize all trials in one supervised run,
 start the exclusive profile at the operator terminal with `evo up active --supervised`
 and the usual profile arguments. Starting a RAX trial then requires no separate ARM
 command. Ordinary startup permits observation. The operator can enable motion from
@@ -45,6 +49,9 @@ An Evo backend restart creates a new permission file. A heartbeat timeout still 
 the client lease and triggers a measured stop. Before starting another trial, review
 the stop and acquire a fresh lease. Install the matching Evo backend and RAX controls
 together. Agent tools cannot grant motion permission.
+
+For first use on a robot, follow the host, camera, and measured stop checks in
+the [Evo v3 adaptation guide](docs/REAL_ROBOT_ADAPTATION.md).
 
 Run these commands from the RAX repository on the Evo host. Set
 `RAX_ARTIFACT_ROOT` to the same directory used to create the session.
@@ -83,25 +90,44 @@ from api.evo import Evo
 
 with Context() as ctx:
     state = ctx.value("evo_status")
-    action = {"kind": "move_neck", "yaw_rad": 0.1, "pitch_rad": 0.0}
-    ctx.value("evo_preview", action=action)
-    result = Evo(ctx).move("evo_move_neck", yaw_rad=0.1, pitch_rad=0.0)
+    result = Evo(ctx).execute("evo_move_neck", yaw_rad=0.1, pitch_rad=0.0)
     assert result["state"] == "succeeded" and result["physical_stop_verified"]
 ```
 
-These calls use the same MCP interface as interactive agent calls. Operator arming
-and fresh measured state are still required. Evo cancel, hold, and status calls
-use a separate frontend dispatcher. A slow observation, model call, or image
-reader cannot occupy that dispatcher. A competing ordinary request is refused
-as busy; it cannot remain queued and start motion after a stop. A Python program must use a separate
-`Context` connection to stop an action while another call is pending.
+Evo runs the same robot-model checks on dispatch; pass `preview=True` to
+`Evo(ctx).execute(...)` (or call `evo_preview` directly) when you want to
+inspect the planned trajectory beforehand.
+
+These calls use the same MCP interface as interactive agent calls. Operator
+arming and fresh measured state are still required. The RAX frontend isolates
+four call lanes so slow observations, model calls, or image writes cannot block
+status or stop requests:
+
+- **Robot stops (`evo_cancel`, `evo_hold`):** separate stop slots bypassing both
+  dispatchers and frontend audit writes. Evo records stop requests and action
+  outcomes in its event log. If a stop RPC fails or is refused, RAX stops lease
+  renewal so Evo stops the action on lease expiry; start a new session before
+  further motion.
+- **Perception cancellation (`evo_sam_cancel`):** separate perception-cancel
+  slots that bypass status and audit writes without consuming robot-stop slots
+  or affecting motion authority.
+- **Priority status (`evo_status`, `evo_action_status`):** separate priority
+  dispatcher that does not wait behind ordinary tool calls.
+- **Ordinary calls:** serialized on one ordinary dispatcher. A competing
+  ordinary request is refused as busy; it cannot remain queued and start motion
+  after a stop. A Python program must use a separate `Context` connection to
+  stop an action while another call is pending.
 
 ```mermaid
 flowchart LR
     A[Ordinary calls] --> B[Ordinary dispatcher]
-    C[Cancel, hold, and status] --> D[Priority dispatcher]
+    P[evo_status and evo_action_status] --> D[Priority dispatcher]
+    C[evo_sam_cancel] --> Q[Perception-cancel slots]
+    S[evo_cancel and evo_hold] --> R[Separate robot-stop slots]
     B --> E[Evo socket]
     D --> E
+    Q --> E
+    R --> E
 ```
 
 Base action duration starts when Evo sends the first velocity command. A delayed
@@ -149,7 +175,7 @@ has a finite attempt budget. A failed handover does not release the source hand.
 
 ```mermaid
 flowchart LR
-    A[Current RGB and metric geometry] --> B[Cloth scene and checks]
+    A[Current RGB / RGB-D and metric geometry] --> B[Cloth scene and checks]
     B --> C[RAX cloth routine]
     C --> D[Public Evo path and grip tools]
     D --> E[Measured action result]
@@ -162,84 +188,26 @@ They do not simulate cloth mechanics or qualify physical folding performance.
 The complete-path mock test also runs the cloth program through the frontend
 socket, with the native model, bridge, and measured mock controllers.
 
-| Verification on Linux ARM64 | Result |
-|---|---|
-| RAX unit suite with composable cloth primitives | 278 passed, 4 skipped |
-| Public actuator and cloth-program path | Passed |
-| Frontend cancel/hold during blocked observation | Passed for base and arm paths |
-| Shared protocol contract | No changes in this cloth update |
-
-The skipped tests require the optional rby1-sdk or FFmpeg dependencies, which
-were not available in this test environment. The
-operator trial code is kept outside the backend and is not an agent fallback.
-
-## Earlier trial evidence
-
-Stop requests (`evo_cancel`, `evo_hold`) have separate frontend admission and do not wait for status calls or frontend audit storage. Evo records stop requests and action outcomes in its event log. If a stop RPC fails or is refused, RAX stops lease renewal; Evo then stops the action on lease expiry. Start a new session before further motion.
-
-The sections below describe earlier perception trials and the replaced observation
-transport. They do not qualify the new motion backend.
-
-## Trial lessons
-
-The local towel trial compared six held-out frames per view. The lower image-edge
-height was more stable than the four corner intersections. These are standard deviations
-in corrected pixels, not metric error or independent accuracy.
-
-| View | SAM line height | Gradient line height | Gradient accepted |
-|---|---:|---:|---:|
-| Head | 0.071 | 0.082 | 6/6 |
-| Left wrist | 0.171 | unavailable | 0/6 |
-| Right wrist | 0.238 | 0.066 | 4/6 |
-
-Use the original SAM line as the baseline. Do not replace every camera with gradient
-refinement. Temporal optical flow is not cross-camera triangulation. The reusable Evo
-trial evaluator is `packages/evo_towel_folding/tools/evaluate_trial_geometry.py`.
-No successful physical alignment or folding skill is claimed.
-
+Reusable skills live in `agent_skills/control/evo-v3/`,
+`agent_skills/perception/common/`, `agent_skills/perception/depth-evo-v3/`, and
+`agent_skills/perception/rgb-only-evo-v3/`. They render into each new RAX
+workspace. See the [test guide](local_tests/README.md) for the current offline
+unit suite and isolated Evo simulation checks.
 
 ## Google Gemini
 
 The launcher accepts `--gemini-provider google --gemini-key-file /absolute/private/key`.
 The host reads the key; it is not copied into the agent workspace. The Google transport
 uses the [documented OpenAI-compatible endpoint](https://ai.google.dev/gemini-api/docs/openai)
-and the fixed model `gemini-3.8-flash`, with the existing bounded inline-image contract.
+and the fixed model `gemini-4-neon`, with the existing bounded inline-image contract.
 It refuses redirects and unsupported OpenRouter reasoning parameters. No remote image
 URLs are fetched. Google does not return billed USD through this interface: the harness
 retains its full cost reservation, which is an estimate, not a provider-enforced price
 ceiling. Use provider-side quotas for an actual billing cap.
 
-A single image-check trial was explicitly approved for three recorded camera images.
-It took 13.18 s and reported 4654 total tokens. The model identified the towel in all
-views but flagged shallow wrist views and gripper-pad ambiguity. This is semantic
-inspection evidence, not metric geometry or a clearance certificate. Do not infer
-permission to upload other scenes from this approval.
-
-## Live adapter trial
-
-The adapter captured 12 complete three-camera observations without motion, with maximum
-capture skew 40.121 ms. MCAP on the robot: `2026-10-20T22-53Z_run-0000`.
-Frames and metadata remain local under the ignored artifact root. The policy-status
-socket was not tested live because the robot still ran the separate recovery runtime.
-Status and cancellation were tested with a mock Unix socket. No RAX motion ran.
-
-Frozen candidate ROIs gave 12/12 accepted head fits, 12/12 left fits, and 9/12 right
-fits in this new capture. SAM line-height standard deviations were 0.111, 0.137,
-and 0.186 pixels respectively. Gradient refinement accepted 11/12, 0/12, and 8/12;
-its spreads were 0.082, unavailable, and 0.234 pixels. The earlier right-wrist benefit
-did not repeat. Keep refinement as a diagnostic, not a promoted control primitive.
-
-Reusable skills live in `agent_skills/control/evo-v3/` and
-`agent_skills/perception/rgb-only-evo-v3/`. They render into each new RAX workspace.
-
-## Preserved operator trials
-
-[Earlier arm-step and J4 hold trials](docs/evo_trials_2026_10_20.md) retain the
-recordings, measured errors, and first observed failures from the target branch.
-Their diagnostic code is in `operator_trials/`. The exclusive backend replaces
-those agent-facing sockets and tools. It does not expose hardware parameter
-changes or hold-correction pulses to the agent. The recorded physical tracking
-problems remain unqualified by the mock-controller tests.
+Semantic image inspection provides evidence for task checks, not metric geometry
+or a clearance certificate. Do not infer permission to upload scenes from an
+earlier single-trial approval.
 
 ## SAM 3.1 tools
 
@@ -311,21 +279,12 @@ The longer clips span about nine seconds. Counts refer to the reviewed target ID
 they are not pixel accuracy or task success. A separate synthetic full-occlusion
 control returned no masks during the hidden interval and resumed the target ID
 afterwards. This does not establish identity through real complete occlusion.
-See Evo's `packages/evo_sam/tracking-motion-2026-10-22.md` for source manifests,
-threshold comparisons, and limits. PNG output size can require fewer frames even
-when a clip is below the frame-count and duration limits.
+PNG output size can require fewer frames even when a clip is below the
+frame-count and duration limits.
 
-
-SAM cancellation bypasses frontend status calls and audit writes. It has separate
-admission slots from robot cancel and hold, so blocked perception cancellations
-cannot consume the robot-stop slots. It does not acquire or revoke motion authority.
-
-```mermaid
-flowchart LR
-    A[Status and ordinary requests] --> Q[Normal frontend queues]
-    C[SAM cancel] --> P[Perception cancellation slots]
-    S[Robot cancel and hold] --> R[Separate robot-stop slots]
-```
+SAM cancellation uses the separate perception-cancel lane described above, so
+blocked perception cancellations cannot consume robot-stop slots and do not
+acquire or revoke motion authority.
 
 `Sam.wait(timeout_s=...)` checks its deadline after status and frame responses.
 It requests cancellation and raises `TimeoutError` instead of returning a late
@@ -346,10 +305,10 @@ python scripts/evo_trial_joints.py trials/contact-stream/sensors.jsonl
 
 The image shows head RGB, left and right wrist RGB, and registered depth. The viewer selects the head observation referenced by the wrist annotations and checks the recorded image digests. The optional joint panel shows the arm joint readings and the gripper angle, speed and motor torque at each wrist capture. A dash marks a missing reading. Gripper torque is in N·m at the drive. It reports the time difference for each sample. The second command prints the most recent recorded joint sample. These tools operate offline. A torque change can also result from gravity, acceleration or tracking error. Inspect the fingertip and the table in the paired images when assessing contact.
 
-To capture the paired inputs, call the helper after a head observation in the same `TrialContext`. Use `"before"` before dispatch and `"after"` after measured feedback. Each wrist producer must publish complete EVR1 files by atomic replacement.
+To capture the paired inputs, call the helper after a head observation in the same `TrialContext`. Use `"before"` before dispatch and `"after"` after measured feedback. Each wrist producer must publish complete EVR1 files by atomic replacement. (Import from `api.evo_wrist_capture` inside an agent workspace, or `auto_research_agent.api.evo_wrist_capture` directly from the RAX checkout.)
 
 ```python
-from auto_research_agent.api.evo_wrist_capture import record_wrist_pair
+from api.evo_wrist_capture import record_wrist_pair
 
 head = trial.value("evo_observe")
 record_wrist_pair(trial, "before", left=left_capture, right=right_capture,
@@ -390,3 +349,32 @@ condition and `unseen` when the sensor loses the feature. The tool journals
 each new sample. During motion it requests cancellation on the latter two
 decisions and returns the measured stop. A geometric crossing needs a separate
 cloth observation before the gripper can close.
+
+## Earlier trial evidence
+
+The notes below preserve earlier perception and transport trials. They do not
+qualify the current motion backend.
+
+### Preserved operator trials
+
+[Earlier arm-step and J4 hold trials](docs/evo_trials_2026_10_20.md) retain the
+recordings, measured errors, and first observed failures from the target branch.
+The October 2026 J4 hold-sag measurements predate the shared arm gain and friction
+system identification and calibration updates on Evo `v3` (PRs #1301 and #1437).
+Compare the measured end pose with the target after each move.
+Their diagnostic code is in `operator_trials/`. The exclusive backend replaces
+those agent-facing sockets and tools. It does not expose hardware parameter
+changes or hold-correction pulses to the agent. The recorded physical tracking
+problems remain unqualified by the mock-controller tests.
+
+### Earlier towel perception trials
+
+An earlier six-frame held-out comparison and a 12-capture live observation run
+(MCAP `2026-10-20T22-53Z_run-0000`, maximum three-camera capture skew
+40.121 ms, no RAX motion) established that lower-edge SAM line height was more
+stable than four-corner intersections, while gradient refinement did not
+consistently improve over the SAM baseline (head/left/right SAM std 0.111 /
+0.137 / 0.186 px across 12/12, 12/12, 9/12 accepted fits; gradient refinement
+accepted 11/12, 0/12, 8/12). Keep gradient refinement as a diagnostic rather
+than a promoted control primitive. Temporal optical flow is not cross-camera
+triangulation.

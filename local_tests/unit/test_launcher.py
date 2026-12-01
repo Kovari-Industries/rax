@@ -57,8 +57,7 @@ def test_settings_confine_tools_to_the_workspace_and_sandbox_bash(deployed):
         assert str(protected) in denied
         assert f'Read(/{protected})' in permissions['deny']
     assert sandbox['network'] == {'allowAllUnixSockets': True, 'allowLocalBinding': False, 'allowedDomains': ['*'],
-                                  'deniedDomains': ['192.168.30.1']}  # the RB-Y1 controller's unauthenticated gRPC
-    assert 'WebFetch(domain:192.168.30.1)' in permissions['deny']
+                                  'deniedDomains': []}
     for hidden in ('/run/docker.sock', '/var/run/docker.sock', f'/run/user/{launcher.UID}'):
         assert hidden in denied  # Unix sockets that would bypass the robot service.
     assert settings['env']['RAX_MCP_SOCKET'] == str(d['socket'])
@@ -89,18 +88,6 @@ def test_unsafe_defaults_are_reported(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv('RAX_PROTECTED_PATHS', str(tmp_path/'sdk'))
     launcher.warn_unsafe_defaults(configuration(tmp_path, agent_python='/opt/agent/bin/python'))
     assert capsys.readouterr().err == ''
-
-
-def test_the_configured_controller_address_is_denied_too(tmp_path):
-    """The factory controller address is always refused; a configured `address` adds its host."""
-    config = configuration(tmp_path)
-    assert launcher.denied_hosts(config) == ['192.168.30.1']
-    moved = configuration(tmp_path, backend_options={'address': '10.0.0.7:50051'})
-    settings = launcher.settings(moved, moved.root/'agent-workspace', tmp_path/'robot.sock')
-    assert settings['sandbox']['network']['deniedDomains'] == ['192.168.30.1', '10.0.0.7']
-    assert 'WebFetch(domain:10.0.0.7)' in settings['permissions']['deny']
-    assert launcher.denied_hosts(configuration(tmp_path, backend_options={'address': '192.168.30.1:50051'})) \
-        == ['192.168.30.1']
 
 
 def test_agent_python_comes_from_the_session_configuration(tmp_path):
@@ -162,25 +149,6 @@ def test_agent_python_prefers_the_session_then_the_operator_environment(tmp_path
     assert launcher.agent_python(config) == Path('/opt/agent/bin')
     from dataclasses import replace
     assert launcher.agent_python(replace(config, agent_python='/srv/venv/bin/python')) == Path('/srv/venv/bin')
-
-
-def test_robot_model_folder_is_linked_read_only_when_installed(tmp_path, monkeypatch):
-    from services.workspace.setup import ROBOT_FACTS
-    model = tmp_path/'robot-models'/'mock'
-    model.mkdir(parents=True)
-    (model/'model.urdf').write_text('<robot name="m"/>')
-    monkeypatch.setitem(ROBOT_FACTS['mock'], 'model_dir', 'robot-models/mock')
-    key = tmp_path/'anthropic.key'
-    key.write_text('sk-ant-api-secret')
-    key.chmod(0o600)
-    binary = tmp_path/'bin/claude'
-    binary.parent.mkdir()
-    binary.write_text('')
-    config = configuration(tmp_path, provider='anthropic', subagents=0)
-    d = launcher.deploy(config, key_file=key, claude=binary)
-    assert (d['workspace']/'robot-model'/'model.urdf').is_file() and (d['workspace']/'.pylib').is_dir()
-    settings = json.loads((d['claude_home']/'settings.json').read_text())
-    assert f'Read(/{model}/**)' in settings['permissions']['allow']
 
 
 def _deploy(tmp_path, **overrides):

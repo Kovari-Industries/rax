@@ -164,7 +164,7 @@ def test_crumpled_towel_to_folded_pile_uses_public_actions_and_verifies_stages()
     assert stages.count("fold_select") == 2
     assert "stack_supported" in stages and stages[-1] == "stack_complete"
     assert all(c.expected for c in perceive.checks)
-    assert sum(t == "evo_preview" for t, _ in context.calls) == len(motions(context))
+    assert sum(t == "evo_preview" for t, _ in context.calls) == 0
     assert sum(t == "evo_action_status" for t, _ in context.calls) == len(
         motions(context)
     )
@@ -265,7 +265,7 @@ def test_stale_perception_wrong_capture_and_uncalibrated_geometry_never_move():
     for problem in ("stale", "capture", "calibration", "base"):
         context, perceive, cloth = fixture()
         if problem == "stale":
-            context.capture_age_s = 20
+            context.capture_age_s = 40
         if problem == "capture":
             perceive.change = lambda s, c: replace(s, observation_id="old")
         if problem == "calibration":
@@ -282,6 +282,17 @@ def test_stale_perception_wrong_capture_and_uncalibrated_geometry_never_move():
         with pytest.raises(ClothUncertain):
             cloth.unfold(LANDING, 0.35)
         assert motions(context) == []
+
+
+def test_cloth_allows_visual_and_wrist_rgbd_geometry_and_reasonable_capture_age():
+    for source in ("wrist_rgbd", "visual"):
+        context, perceive = Context(), Perception("spread")
+        context.simulated = False
+        context.capture_age_s = 15
+        perceive.change = lambda s, c, src=source: replace(s, geometry_source=src)
+        cloth = Cloth(context, perceive, SETTINGS)
+        scene = cloth.observe("check")
+        assert scene.geometry_source == source
 
 
 def test_simulation_geometry_cannot_enable_physical_motion():
@@ -345,6 +356,9 @@ def test_calibrated_triangulation_and_measured_surface_geometry():
     result = triangulate(a, b)
     assert result["position"] == pytest.approx((0, 0, 1))
     assert result["residual_m"] < 1e-8
+    # Live Evo three-camera captures can have ~40 ms capture skew.
+    skewed = triangulate(a, {**b, "capture_us": 1_045_000})
+    assert skewed["position"] == pytest.approx((0, 0, 1))
     assert on_measured_plane(a, (0, 0, 1), (0, 0, 1), verified_on_surface=True)[
         "position"
     ] == pytest.approx((0, 0, 1))
@@ -391,7 +405,7 @@ def test_invalid_preview_cannot_start_a_cloth_action():
     context = InvalidPreview()
     with pytest.raises(ValueError, match="preview"):
         Evo(context).execute(
-            "evo_move_body", targets={"left_joint1": 0.1}, duration_s=3
+            "evo_move_body", targets={"left_joint1": 0.1}, duration_s=3, preview=True
         )
     assert not motions(context)
 

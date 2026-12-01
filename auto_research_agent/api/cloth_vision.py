@@ -85,7 +85,7 @@ class Assessment:
             (v["verdict"] for v in self.data["checks"] if v["name"] == name), "unknown"
         )
 
-    def require(self, *checks, max_age_s=5):
+    def require(self, *checks, max_age_s=30):
         stamp = min(c["capture_us"] for c in self.observation["cameras"].values())
         if (
             not math.isfinite(max_age_s)

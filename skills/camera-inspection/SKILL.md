@@ -1,6 +1,6 @@
 ---
 name: camera-inspection
-description: Get a closer or different view of small, occluded or out-of-view task details by moving a camera the robot carries (a wrist camera on an empty arm, a pan-tilt head, the torso or the base). Use when the overview image cannot settle a task-relevant question, and before motions that sweep space you have not seen.
+description: Inspect a small or hidden detail with a camera on an empty arm or by moving the neck. Use before motion when the overview image leaves clearance uncertain.
 ---
 
 # Camera inspection

@@ -1,8 +1,6 @@
 """Operator motion arming: an operator-owned grant for an Evo run or other robot session.
 
-The agent's sandbox cannot write outside its workspace, so it cannot arm itself. The
-backend re-reads the file before and during every motion; disarming stops a running
-motion within one servo period.
+Evo checks operator arming before and during motion. Use Evo feedback to verify a stop.
 """
 import fcntl
 import json
@@ -10,13 +8,26 @@ import os
 from pathlib import Path
 import re
 import stat
-import tempfile
 import time
+from services.json_io import write_private_json
+
+
+def configured_robot(session_root):
+    """Read the explicit robot identity. Old or unreadable configurations have no authority to arm."""
+    try:
+        return _read_object(Path(session_root)/'operator-input.json').get('robot')
+    except (OSError, ValueError):
+        return None
+
+
+def arm_evo_session(session_root, *, minutes=None, by=None):
+    if configured_robot(session_root) != 'evo-v3':
+        raise PermissionError('Only a configured Evo v3 session can be armed')
+    write(session_root, True, minutes=minutes, by=by)
 
 
 def bind_evo_run(session_root, control_socket, name):
     """Publish the native owner's run directory to the host operator tools."""
-    from services.json_io import write_private_json
     if not isinstance(name, str) or not re.fullmatch(r'motion-run-[a-zA-Z0-9]{6}', name):
         raise ValueError('Evo did not identify its motion run')
     path = Path(control_socket)
@@ -85,18 +96,10 @@ def read(session_root, now=None):
 
 def write(session_root, armed, *, minutes=None, by=None, reason=None):
     path = arm_file(session_root)
-    if path.parent == Path(session_root)/'operator':
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     now = time.time()
     value = {'armed': bool(armed), 'since': now, 'by': by or os.environ.get('USER'),
              'until': now + 60 * minutes if armed and minutes else None,
              'reason': reason}
-    with tempfile.NamedTemporaryFile(dir=path.parent, mode='w', delete=False) as out:
-        temporary = Path(out.name)
-        try:
-            json.dump(value, out)
-            out.flush()
-            os.replace(temporary, path)
-        finally:
-            temporary.unlink(missing_ok=True)
+    write_private_json(path, value, directory_mode=0o700,
+                       create_parent=path.parent == Path(session_root)/'operator')
     return value

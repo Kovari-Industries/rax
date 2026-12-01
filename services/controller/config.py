@@ -7,6 +7,9 @@ from pathlib import Path
 import re
 
 AGENT_EFFORTS = ('high', 'xhigh', 'max')
+CLIS = ('codex', 'agy', 'claude')
+DEFAULT_AGENT_MODELS = {'codex': 'gpt-6.2-sol', 'agy': 'gemini-4-neon-xhigh'}
+CODEX_SERVICE_TIERS = {'gpt-6.2-astra': 'fast', 'gpt-6.2-sol': 'ultrafast'}
 PROVIDERS = ('claude-login', 'openrouter', 'anthropic')
 PROFILES = ('rgbd', 'rgb-only')
 
@@ -21,15 +24,18 @@ class Configuration:
     backend_options: dict = field(default_factory=dict)
     # Interpreter for the agent's own scripts (a venv without robot SDKs); None: the launcher's.
     agent_python: str | None = None
-    observation_profile: str = 'rgb-only'
+    observation_profile: str = 'rgbd'
     agent_provider: str = 'claude-login'
     agent_effort: str = 'xhigh'
-    agent_model: str | None = None  # Provider default (Opus 5.5) when unset.
+    agent_model: str | None = None  # Launcher or provider default when unset.
     session_seconds: int = 4 * 3600
     max_model_calls: int = 4000
-    subagents: int = 0              # 0: the Agent tool is removed.
+    subagents: int = 0              # 0 disables subagent guidance.
+    agent_cli: str = 'codex'
 
     def __post_init__(self):
+        if self.agent_cli not in CLIS:
+            raise ValueError(f'agent_cli must be one of {CLIS}')
         object.__setattr__(self, 'root', Path(self.root).resolve())
         from services.storage_root import ENVIRONMENT, artifact_root
         if not self.root.is_relative_to(artifact_root()):
@@ -46,8 +52,6 @@ class Configuration:
         if self.agent_python is not None and not (isinstance(self.agent_python, str)
                                                   and Path(self.agent_python).is_absolute()):
             raise ValueError('agent_python must be an absolute path to a python executable')
-        if self.robot == 'evo-v3' and self.observation_profile != 'rgb-only':
-            raise ValueError('Evo v3 currently provides RGB-only observations')
         if self.observation_profile not in PROFILES:
             raise ValueError(f'observation_profile must be one of {PROFILES}')
         if self.agent_provider not in PROVIDERS:

@@ -1,44 +1,28 @@
-# Regression tests
+# Evo tests
 
-Run from the repository root in the robot service's Python environment:
-
-```bash
-env -u PYTHONPATH "$RAX_PYTHON" -m pytest -q
-```
-
-`env -u PYTHONPATH` keeps packages a ROS installation puts on `PYTHONPATH` (often from
-`~/.bashrc`) out of the run; their pytest plugins fail to import in this environment.
-
-The suite uses temporary artifact roots, the `mock` robot backend, a simulated RB-Y1
-behind the `SdkRobot` surface with the vendor URDF, and fake model providers. It never
-moves hardware, opens cameras, calls a model or needs credentials. The Rainbow-specific tests need `rby1-sdk`
-(for the vendor kinematics) but no robot. Tests marked `hardware` are excluded by
-default.
-
-## Evo v3 CI
-
-One GitHub Actions job runs on PRs targeting `real/evo-v3` and pushes to that
-branch. It runs the unit suite, including frontend socket cancellation, blocked
-status/audit calls, and SAM result deadlines. It excludes the Rainbow SDK test
-module and does not install a robot SDK, GPU model, or Evo runtime. Archive tests
-run when FFmpeg is available; otherwise they skip.
-
-```text
-PR into real/evo-v3 or branch push → Python unit and frontend socket tests
-```
-
-Reproduce the job in a clean Python 3.13 environment:
+Run the offline unit suite from the repository root. Use a Python environment
+with the test dependencies installed.
 
 ```bash
 python -m pip install -r .github/requirements-tests.txt
-PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 PYTHONPATH= python -m pytest local_tests/unit -q -ra \
-  --ignore=local_tests/unit/test_rby1_backend.py
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 PYTHONPATH= python -m pytest local_tests/unit -q -ra
 ```
+
+The suite uses temporary session directories, fake model responses, and local
+TCP and Unix sockets. It exercises the Evo adapter (including RGB-D wrist depth
+PNGs and `evo_pixel_to_position`), the generated workspace, cloth and elevator
+primitives, the towel pixel policy, and stop requests during blocked calls. It
+needs no robot or model credentials. It also checks the limits and stop checks
+in the [historical Evo operator diagnostics](../operator_trials/README.md) with
+synthetic feedback.
+
+GitHub Actions runs the same suite on pushes to `real/evo-v3` and pull requests
+that target that branch.
 
 ## Evo runtime integration
 
 The Evo complete-path check requires the dedicated mock runtime described in
-`EVO_V3.md`. It checks the runtime's simulation flag before it arms a test session.
+[EVO_V3.md](../EVO_V3.md). It checks the runtime's simulation flag before it arms a test session.
 Run it with the isolated socket and session root:
 
 ```bash
@@ -75,3 +59,8 @@ Run each selected case by its pytest function name. The recorder and shutdown
 checks stop the selected mock process. They check the runtime identity before
 sending a signal. Restart Evo before the replay check and before any later motion
 check. Each case writes its measured result to the test session directory.
+
+The SAM integration test uses the same isolated Evo runtime plus Evo's
+`test/rpc_fixture.py` protocol peer. Set `EVO_SAM_TEST_STATE` to the peer's state
+file and set the same socket and session-root variables. Run
+`python -m pytest local_tests/integration/test_evo_sam_runtime.py -q`.

@@ -7,7 +7,7 @@ Measured on a robot head camera (2026-10, practice_pnp_box session):
 - 640 px wide JPEG (q85, ~35 kB), json_schema, reasoning effort low: 2-6 s, ~$0.004 per call, points within ~6 px
   of depth geometry. A full 1280x720 request timed out after ~65 s and held a large budget reservation.
 - max_tokens is shared with reasoning: 2048 truncated a pointing answer; use the 16384 cap, set speed with effort
-  ('low' for checks and points, 'minimal' for segmentation, 3-6 s).
+  ('low' for checks, points and segmentation).
 - Points and box_2d are [y, x] normalized to 0-1000 over the image sent. Polygon masks came back as [y, x] too,
   even when asked for [x, y]: segment() decides the order per answer by containment in the answer's box_2d.
 - The host serializes MCP calls: a pending Gemini call delays robot calls. Ask between motions.
@@ -32,7 +32,7 @@ SEG_PROMPT = ('Give the segmentation mask for {what}. Output a JSON list of segm
               'segmentation mask in key "mask" as a polygon of points normalized to 0-1000, and the text label in the '
               'key "label".')
 
-_last = {'remaining': None}
+_last = {'remaining': None, 'reasoning_supported': True}
 calls = []                  # (seconds, cost, name) of every call in this process
 
 
@@ -82,11 +82,22 @@ def _call(ctx, name, content, response_format, effort, max_tokens):
     if _last['remaining'] is not None and _last['remaining'] < MIN_BUDGET_USD:
         return {'ok': False, 'why': f"Gemini budget low ({_last['remaining']:.2f} USD left)"}, None
     t0 = time.time()
+    kwargs = {'messages': [{"role": "user", "content": content}],
+              'response_format': response_format, 'max_tokens': max_tokens}
+    if effort and _last['reasoning_supported']:
+        kwargs['reasoning'] = {"effort": effort}
     try:
-        reply = ctx.call("gemini_generate", messages=[{"role": "user", "content": content}],
-                         response_format=response_format, reasoning={"effort": effort}, max_tokens=max_tokens)
+        reply = ctx.call("gemini_generate", **kwargs)
     except RuntimeError as e:
-        return {'ok': False, 'why': f'gemini error: {e}', 'seconds': round(time.time() - t0, 1)}, None
+        if 'reasoning' in kwargs and 'reasoning' in str(e).lower():
+            _last['reasoning_supported'] = False
+            kwargs.pop('reasoning')
+            try:
+                reply = ctx.call("gemini_generate", **kwargs)
+            except RuntimeError as retry_error:
+                return {'ok': False, 'why': f'gemini error: {retry_error}', 'seconds': round(time.time() - t0, 1)}, None
+        else:
+            return {'ok': False, 'why': f'gemini error: {e}', 'seconds': round(time.time() - t0, 1)}, None
     r = json.loads(reply["content"][0]["text"])
     dt = round(time.time() - t0, 1)
     _last['remaining'] = (r.get('budget') or {}).get('session_cost_remaining_usd')
@@ -157,7 +168,7 @@ def point(ctx, frame, prompt, points, flags=None, lists=None, log=None, crop=Non
             'lists': {k: a[k] for k in (lists or {})}, 'seconds': r['seconds'], 'raw': a}
 
 
-def segment(ctx, frame, what, effort='minimal', log=None, camera=None):
+def segment(ctx, frame, what, effort='low', log=None, camera=None):
     """Segmentation masks of `what` in one image (Gemini's box_2d + polygon + label format).
     -> {ok, masks: [{label, box_px (u0, v0, u1, v1), poly_px [[u, v], ...]}], mask (uint8 full-size, 1 inside any
     polygon), seconds}. Each polygon's [y, x] / [x, y] order is decided by which reading lies inside its box_2d."""

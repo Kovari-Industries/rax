@@ -11,7 +11,7 @@ from services import runtime_ship
 def session(root, name, status='exited'):
     path = root/'sessions'/name
     (path/'agent-workspace'/'runtime'/'frames'/'f1').mkdir(parents=True)
-    (path/'agent-workspace'/'runtime'/'frames'/'f1'/'head_camera.jpg').write_bytes(b'\xff\xd8' + b'x' * 1000)
+    (path/'agent-workspace'/'runtime'/'frames'/'f1'/'base.jpg').write_bytes(b'\xff\xd8' + b'x' * 1000)
     (path/'mcp.jsonl').write_text('{"event": "mcp_request"}\n')
     (path/'model-relay.json').write_text('{"key": "secret"}')
     (path/'claude-home'/'projects').mkdir(parents=True)
@@ -41,7 +41,7 @@ def test_finished_session_is_zipped_shipped_and_deleted_without_secrets(artifact
     [package] = list(remote.glob('*.zip'))
     names = zipfile.ZipFile(package).namelist()
     assert 's1/mcp.jsonl' in names and 's1/claude-home/projects/t.jsonl' in names
-    assert 's1/agent-workspace/runtime/frames/f1/head_camera.jpg' in names
+    assert 's1/agent-workspace/runtime/frames/f1/base.jpg' in names
     assert not any('model-relay' in n or '.claude.json' in n for n in names)
     assert not list((artifact_root/'outbox').glob('*.zip'))
     assert 's1' in (artifact_root/'shipped.jsonl').read_text()

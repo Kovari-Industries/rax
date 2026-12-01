@@ -13,7 +13,7 @@ from .templates import render
 
 IGNORE = shutil.ignore_patterns('__pycache__', '*.pyc')
 # Templates may hold machine-local runtime/ state; never copy it.
-TEMPLATE_IGNORE = shutil.ignore_patterns('__pycache__', '*.pyc', 'runtime')
+TEMPLATE_IGNORE = shutil.ignore_patterns('__pycache__', '*.pyc', 'runtime', 'robot-model')
 
 
 def install_skills(skills, layers, source=SKILL_SOURCE):

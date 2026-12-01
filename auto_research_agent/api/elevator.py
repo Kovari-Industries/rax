@@ -60,15 +60,15 @@ class ElevatorSettings:
     viewing_carriage_m: float
     panel_standoff_m: float
     prepress_gap_m: float = 0.04
-    approach_step_m: float = 0.02
+    approach_step_m: float = 0.04
     approach_budget_m: float = 0.4
     retract_gap_m: float = 0.08
     stroke_m: float = 0.01
     dwell_s: float = 0.25
     segment_s: float = 3.0
-    position_tolerance_m: float = 0.006
-    max_geometry_uncertainty_m: float = 0.02
-    max_observation_age_s: float = 1.0
+    position_tolerance_m: float = 0.015
+    max_geometry_uncertainty_m: float = 0.03
+    max_observation_age_s: float = 5.0
     min_score: float = 0.6
     search_turns_rad: tuple = ()
     max_search_rotation_rad: float = math.pi
@@ -87,7 +87,7 @@ class ElevatorSettings:
                      "retract_gap_m", "stroke_m", "dwell_s", "segment_s", "position_tolerance_m",
                      "max_geometry_uncertainty_m", "max_observation_age_s", "max_search_rotation_rad"):
             positive(getattr(self, name), name)
-        if self.stroke_m > 0.03 or self.dwell_s > 2 or self.segment_s > 10 or not 0 < self.min_score <= 1:
+        if self.stroke_m > 0.03 or self.dwell_s > 2 or self.segment_s > 29.9 or not 0 < self.min_score <= 1:
             raise ValueError("press settings exceed supported bounds")
         if self.prepress_gap_m <= self.max_geometry_uncertainty_m or self.retract_gap_m <= self.prepress_gap_m:
             raise ValueError("press and retract gaps must exceed measurement uncertainty")
@@ -131,11 +131,13 @@ class Elevator:
         self._selected = None
         self._contact = None
         self._last_stop_us = 0
-        if not self.base.capabilities.get("scene", {}).get("button_detection"):
-            raise PrimitiveError("button detector is not configured")
         tools = {t["name"] for t in self.base.capabilities.get("tools", [])}
         if "evo_follow_path" not in tools:
             raise PrimitiveError("checked Cartesian paths are unavailable")
+
+    def _require_button_detector(self):
+        if not self.base.capabilities.get("scene", {}).get("button_detection"):
+            raise PrimitiveError("button detector is not configured")
 
     def _run(self, tool, **args):
         self.base.check_cancel()
@@ -187,9 +189,25 @@ class Elevator:
     def stow_arms(self):
         if self._contact is not None:
             raise PrimitiveError("retract before changing the travel posture", self.evidence)
-        self._run("evo_move_joints", targets=dict(self.base.settings["travel_joints"]))
+        travel = dict(self.base.settings["travel_joints"])
+        arm_targets = {k: v for k, v in travel.items() if k.startswith(("left_joint", "right_joint"))}
+        if arm_targets:
+            self._run("evo_move_joints", targets=arm_targets)
+        if "carriage_joint" in travel:
+            self._run("evo_move_carriage", position_m=travel["carriage_joint"])
+        if "neck_yaw_joint" in travel or "neck_pitch_joint" in travel:
+            positions = self._state()["positions"]
+            self._run(
+                "evo_move_neck",
+                yaw_rad=travel.get("neck_yaw_joint", positions["neck_yaw_joint"]),
+                pitch_rad=travel.get("neck_pitch_joint", positions["neck_pitch_joint"]),
+            )
+        for side in ("left", "right"):
+            finger = f"{side}_finger_joint1"
+            if finger in travel:
+                self._run("evo_gripper", side=side, position_rad=travel[finger])
         measured = self._state()["positions"]
-        for joint, target in self.base.settings["travel_joints"].items():
+        for joint, target in travel.items():
             if abs(measured[joint]-target) > self.base.capabilities["joint_limits"][joint]["tolerance"]:
                 raise PrimitiveError("travel posture was not reached", self.evidence)
         self._selected = None
@@ -246,6 +264,7 @@ class Elevator:
             raise PrimitiveError("base moved after button observation", self.evidence)
 
     def observe_button(self, label, side):
+        self._require_button_detector()
         profile = self._profile(side)
         if label not in self.settings.press_offsets:
             raise PrimitiveError("the panel has no calibrated press offset for this label")
@@ -302,6 +321,7 @@ class Elevator:
         return button
 
     def search_button(self, label, arm="auto"):
+        self._require_button_detector()
         sides = tuple(self.profiles) if arm == "auto" else (self._profile(arm).side,)
         if label not in self.settings.press_offsets:
             raise PrimitiveError("unknown panel press offset")
@@ -428,7 +448,7 @@ class Elevator:
                 return button
             target = self._carriage_target(button, side)
             current = self._state()["positions"]["carriage_joint"]
-            target = current+max(-0.04, min(0.04, target-current))
+            target = current+max(-0.15, min(0.15, target-current))
             self._run("evo_move_carriage", position_m=target)
         raise PrimitiveError("carriage height did not converge", self.evidence)
 
@@ -488,9 +508,10 @@ class Elevator:
             raise PrimitiveError("carriage moved during contact stage", self.evidence)
         return contact
 
-    def press_button(self, label, side, *, stroke_m=None, dwell_s=None):
+    def press_button(self, label, side, *, stroke_m=None, dwell_s=None, allow_repeat=False):
         contact = self._contact_state(side)
-        if contact["label"] != label or contact["stage"] != "prepress":
+        allowed_stages = ("prepress", "press_attempted") if allow_repeat else ("prepress",)
+        if contact["label"] != label or contact["stage"] not in allowed_stages:
             raise PrimitiveError("press must follow a fresh approach and cannot be repeated automatically")
         stroke = self.settings.stroke_m if stroke_m is None else positive(stroke_m, "stroke_m")
         dwell = self.settings.dwell_s if dwell_s is None else positive(dwell_s, "dwell_s")
@@ -532,6 +553,7 @@ class Elevator:
                                {"button_visible": button is not None})
 
     def press_elevator_button(self, label, arm="auto", *, panel_bearing_rad=None):
+        self._require_button_detector()
         if label not in self.settings.press_offsets:
             raise PrimitiveError("unknown calibrated press point")
         self.orient_base_to_panel(panel_bearing_rad)

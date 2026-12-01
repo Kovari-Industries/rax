@@ -9,29 +9,20 @@ agent_skills/control/<robot>/robot-interface/SKILL.md and replace every <...>
 placeholder (written \<...> in the body, so GitHub does not hide it as an HTML tag).
 
 Rules:
-- Every number comes from the code, configuration, kinematics or a measurement on this
-  robot (see docs/REAL_ROBOT_ADAPTATION.md, "Characterization protocol"); never an
-  estimate. Say where a number was measured if it can drift.
+- Use numbers from the code, configuration, kinematics, or measurements. Identify
+  the source and the conditions for each measurement.
 - Exact fields, units and per-call limits belong in the tool schemas; this skill owns
   tool choice, interpretation and non-obvious behaviour. Do not let the two disagree.
 - Keep task advice out: no task names, object layouts or episode stories.
 - Delete sections that do not apply (no base, no gripper, no stream), and remove these
   comments.
 
-Worked examples on the RAX branches:
-- Franka FR3, one arm on a table:
-  https://github.com/robot-agent-exploration/rax/blob/real/franka/agent_skills/control/franka/robot-interface/SKILL.md
-- Rainbow RB-Y1, mobile bimanual with torso and head:
-  https://github.com/robot-agent-exploration/rax/blob/real/rainbow/agent_skills/control/rby1/robot-interface/SKILL.md
-- Dual ARX X5 in simulation (RoboDojo):
-  https://github.com/robot-agent-exploration/rax/blob/robodojo-behavior/container/agent_skills/control/robodojo/robot-interface/SKILL.md
-- Galaxea R1Pro in simulation (BEHAVIOR-1K):
-  https://github.com/robot-agent-exploration/rax/blob/robodojo-behavior/container/agent_skills/control/behavior/robot-interface/SKILL.md
+Example: agent_skills/control/evo-v3/robot-interface/SKILL.md
 -->
 
 # \<Robot name> robot interface
 
-<One paragraph: the body (base, torso, arms and their DoF, grippers or hands, head,
+<One paragraph: the body (base, carriage, arms and their DoF, grippers, neck,
 cameras), where it works (table, floor, rooms), and who stands at the emergency stop.
 State that every command is physical and reaches the robot only through these tools.>
 
@@ -57,7 +48,7 @@ State that every command is physical and reaches the robot only through these to
 | Plan / dry run | `<check, FK, preview or planner tool>` | \<what it predicts without moving> | no |
 | Task space | `<pose tool>` | \<one end effector to a pose; per-call limit> | yes |
 | Joint space | `<joint tool>` | \<joint groups, presets> | yes |
-| Gripper | `<gripper tool>` | \<open, close with force, set width> | yes |
+| Gripper | `<gripper tool>` | \<set finger angle, retain the target> | yes |
 | Base | `<base tool>` | \<drive and turn; limits> | yes |
 | Always allowed | `<hold or stop tool>` | \<stop and hold everything> | no |
 
@@ -85,9 +76,8 @@ limits, repeatability, how a short move behaves near limits.>
 
 ## Gripper
 
-- \<Type, maximum opening, finger geometry if custom (measured offsets), force range.>
-- <How a grasp is detected (reported flag, opening, force), and what a position-only
-  command does with a held object.>
+- \<Finger angle range, units and measured contact offsets.>
+- <What the encoder measures and which visual checks establish grasp retention.>
 - <Grasping pattern for this hand: approach height, orientation, descent steps, the
   lowest safe height above the support surface.>
 
@@ -119,7 +109,7 @@ A refusal is a wall, not a fault: choose another approach, never a way around it
   wait>; never work around arming or the emergency stop.
 - \<The operator may disarm at any time: what a running motion does then.>
 - <Vendor and lab rules, with the reason for each: what never to do (for example push
-  against a stop, drive with an arm extended, move the torso with someone between the
+  against a stop, drive with an arm extended, move the carriage with someone between the
   arms and the body).>
 - After a fault or an emergency stop: <no motion and no recovery plan of your own; ask
   the operator, wait, then start with status and a fresh observation>.
