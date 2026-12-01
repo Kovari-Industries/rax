@@ -13,6 +13,7 @@ from pathlib import Path
 import socket
 import shutil
 import threading
+import time
 import uuid
 
 TOOLS = json.loads(Path(__file__).with_name("tools.json").read_text())
@@ -32,6 +33,7 @@ MOTION = frozenset(
         "follow_path",
         "move_pair",
         "set_grip",
+        "normal_slide",
     )
 )
 DEFAULTS = {
@@ -236,13 +238,16 @@ class EvoV3Backend:
         sequence = 0
         while not self._stop.is_set():
             sequence += 1
+            sent = time.monotonic()
             try:
-                self._rpc("heartbeat", {"sequence": sequence}, timeout=0.2)
+                # Schedule from transmission. Leave time for Evo to receive the
+                # next heartbeat inside its 500 ms lease after a delayed reply.
+                self._rpc("heartbeat", {"sequence": sequence}, timeout=0.35)
             except Exception as error:
                 self._failure = str(error)
                 self._stop.set()
                 return  # Evo's own lease watchdog withdraws motion.
-            self._stop.wait(0.1)
+            self._stop.wait(max(0.0, 0.1 - (time.monotonic() - sent)))
 
     def status(self):
         return self._rpc("status", {})
