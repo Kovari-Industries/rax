@@ -27,19 +27,27 @@ def bind_evo_run(session_root, control_socket, name):
                        {'socket': str(path), 'run': name}, directory_mode=0o700)
 
 
+def _read_object(path):
+    value = json.loads(path.read_text())
+    if not isinstance(value, dict):
+        raise ValueError(f'{path.name} must contain a JSON object')
+    return value
+
+
 def arm_file(session_root):
     root = Path(session_root)
     operator = root/'operator'
     binding = operator/'evo-run.json'
     if not binding.exists():
         for config in (root/'configuration.json', root/'operator-input.json'):
-            if config.exists() and json.loads(config.read_text()).get('robot', 'evo-v3') == 'evo-v3':
+            if config.exists() and _read_object(config).get('robot', 'evo-v3') == 'evo-v3':
                 raise FileNotFoundError('Awaiting a connection to the Evo motion run')
         return operator/'armed.json'
-    value = json.loads(binding.read_text())
-    socket = Path(value['socket'])
-    name = value['run']
-    return _live_evo_file(socket, name)
+    value = _read_object(binding)
+    socket, name = value.get('socket'), value.get('run')
+    if not isinstance(socket, str) or not isinstance(name, str):
+        raise ValueError('Invalid Evo motion run binding')
+    return _live_evo_file(Path(socket), name)
 
 
 def _live_evo_file(socket, name):
@@ -63,8 +71,8 @@ def read(session_root, now=None):
     """{'armed': bool, ...}; expired or unreadable arming counts as disarmed."""
     try:
         path = arm_file(session_root)
-        value = json.loads(path.read_text())
-    except (OSError, KeyError, TypeError, ValueError):
+        value = _read_object(path)
+    except (OSError, ValueError):
         return {'armed': False, 'reason': 'not armed by the operator'}
     now = time.time() if now is None else now
     until = value.get('until')

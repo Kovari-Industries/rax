@@ -287,7 +287,13 @@ $('disarm').addEventListener('click', async () => {
 $('disarm-all').addEventListener('click', async () => {
   try {
     const value = await api('/api/disarm-all', {});
-    toast(`disarmed ${value.disarmed.length} session(s); hold: ${value.hold}`, value.hold !== 'ok');
+    const failures = Object.keys(value.failures);
+    const summary = `disarmed ${value.disarmed.length} session(s)`;
+    if (failures.length) {
+      toast(`${summary}. Disarm unconfirmed for ${failures.join(', ')}`, true);
+    } else {
+      toast(summary);
+    }
   } catch (error) { toast(`DISARM ALL FAILED: ${error.message}`, true); }
   refresh();
 });
