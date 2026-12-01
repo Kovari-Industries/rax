@@ -60,7 +60,7 @@ SKILL_MERGE = tool('skill_library_merge',
                  'description': 'What this merge adds or changes, one line.'}}, ['message'])
 GEMINI = {
     'name': 'gemini_generate',
-    'description': ('OpenRouter-style chat completion via Gemini 3.8 Flash: text/images, JSON schema output and '
+    'description': ('OpenRouter-style chat completion via Gemini 4 Neon: text/images, JSON schema output and '
                     'client function calling. Returns the complete assistant message plus usage/cost/API budget; '
                     'Gemini spending is capped for the session. Per-request size/output limits apply. Preserve '
                     'assistant messages including reasoning_details when sending tool results. Tool calls are '

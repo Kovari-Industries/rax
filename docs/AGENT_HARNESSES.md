@@ -29,6 +29,20 @@ with the same command and omit `--prepare-only`. Use `--resume` after a run
 stops. Codex resumes its last conversation for that workspace. Antigravity
 receives the resume prompt in the same workspace and reads the saved progress.
 
+## Autoresearch models
+
+| Path | Model ID | Effort | Speed |
+|---|---|---|---|
+| Codex default | `gpt-6.2-sol` | `xhigh` | Ultrafast |
+| Codex with `--agent-model gpt-6.2-astra` | `gpt-6.2-astra` | `xhigh` | Fast |
+| Antigravity default | `gemini-4-neon-xhigh` | `xhigh` | |
+
+Set `--agent-model` or `--agent-effort` when you create a session. At launch,
+`--model` and `--effort` override those settings. The launcher saves its
+model and effort selections for `--resume`.
+[Codex service tiers](https://learn.chatgpt.com/docs/config-file/config-reference)
+· [Antigravity model selection](https://antigravity.google/docs/models)
+
 ## Codex CLI
 
 Install the Codex CLI and run `codex login` as the CLI user. On a headless
@@ -203,3 +217,9 @@ The optional `gemini_generate` tool uses an OpenRouter key at
 `--gemini-provider google` for Google's endpoint. Use `--no-gemini` to omit
 the tool. When changing providers on resume, select the new provider's key file.
 Only the host frontend needs the key. [Evo Gemini notes](../EVO_V3.md#google-gemini)
+
+Both providers use Gemini 4 Neon. OpenRouter uses `google/gemini-4-neon`.
+The Google endpoint uses `gemini-4-neon`. The tool has a separate session
+budget and reserves cost at Neon's standard rates. The session's main model
+uses its own account and budget. [OpenRouter model and pricing](https://openrouter.ai/google/gemini-4-neon)
+· [Google Gemini API pricing](https://aistudio.google.com/docs/pricing)

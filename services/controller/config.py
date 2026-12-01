@@ -8,6 +8,8 @@ import re
 
 AGENT_EFFORTS = ('high', 'xhigh', 'max')
 CLIS = ('codex', 'agy', 'claude')
+DEFAULT_AGENT_MODELS = {'codex': 'gpt-6.2-sol', 'agy': 'gemini-4-neon-xhigh'}
+CODEX_SERVICE_TIERS = {'gpt-6.2-astra': 'fast', 'gpt-6.2-sol': 'ultrafast'}
 PROVIDERS = ('claude-login', 'openrouter', 'anthropic')
 PROFILES = ('rgbd', 'rgb-only')
 
@@ -25,7 +27,7 @@ class Configuration:
     observation_profile: str = 'rgbd'
     agent_provider: str = 'claude-login'
     agent_effort: str = 'xhigh'
-    agent_model: str | None = None  # CLI or provider default when unset.
+    agent_model: str | None = None  # Launcher or provider default when unset.
     session_seconds: int = 4 * 3600
     max_model_calls: int = 4000
     subagents: int = 0              # 0 disables subagent guidance.

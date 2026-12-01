@@ -5,7 +5,7 @@ NANODOLLARS = 1_000_000_000
 SESSION_LIMIT = 10 * NANODOLLARS
 # OpenRouter prompt/completion caps are USD per million tokens; request/image
 # caps are per unit. The catalog also reports this model's input-image token rate.
-MAX_PRICE = {'prompt': 0.75, 'completion': 3.75, 'request': 0, 'image': 0.00000075}
+MAX_PRICE = {'prompt': 3, 'completion': 15, 'request': 0, 'image': 0.000003}
 
 
 def nanodollars(cost):

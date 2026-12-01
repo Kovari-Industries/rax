@@ -19,7 +19,7 @@ import time
 from services import arming
 from services.backends import BACKENDS
 from services.controller import operator
-from services.controller.config import Configuration
+from services.controller.config import CODEX_SERVICE_TIERS, DEFAULT_AGENT_MODELS, Configuration
 from services.evo_v3.backend import CAMERAS
 from services.storage_root import PROJECT, artifact_root
 
@@ -190,6 +190,12 @@ class Sessions:
         lifecycle = read_json(root/'agent-lifecycle.json', {}) or {}
         runtime = read_json(root/'session-runtime.json', {}) or {}
         cli = lifecycle.get('cli') or ('claude' if (root/'model-relay.json').exists() else config.get('agent_cli', 'codex'))
+        model = runtime.get('model') or config.get('agent_model')
+        service_tier = runtime.get('service_tier')
+        if not lifecycle:
+            model = model or DEFAULT_AGENT_MODELS.get(cli)
+            if cli == 'codex':
+                service_tier = CODEX_SERVICE_TIERS.get(model)
         process = self.process(root)
         status = lifecycle.get('status', 'configured')
         if status in ACTIVE and not process:
@@ -203,7 +209,8 @@ class Sessions:
             'running': bool(process), 'process': process,
             'motion': arming.read(root),
             'requests': operator.pending(root),
-            'model': runtime.get('model') or config.get('agent_model') or 'CLI default',
+            'model': model or 'CLI default',
+            'service_tier': service_tier,
             'provider': config.get('agent_provider') if cli == 'claude' else cli,
             'effort': runtime.get('effort') or config.get('agent_effort'),
             'session_hours': round(config.get('session_seconds', 0) / 3600, 2),

@@ -10,7 +10,7 @@ import tempfile
 import time
 
 from harness.claude_cli import launcher
-from services.controller.config import CLIS, Configuration
+from services.controller.config import CLIS, CODEX_SERVICE_TIERS, DEFAULT_AGENT_MODELS, Configuration
 from services.json_io import write_private_json
 
 
@@ -66,9 +66,12 @@ def prepare(config, args, *, reattach=False):
     key = gemini['gemini_key_file']
     if key and Path(key).resolve().is_relative_to(workspace):
         raise ValueError('Store the Gemini credential outside the agent workspace')
-    runtime.update(cli=config.agent_cli, **gemini,
-                   model=args.model or runtime.get('model', config.agent_model),
+    model = args.model or runtime.get('model') or config.agent_model or DEFAULT_AGENT_MODELS[config.agent_cli]
+    runtime.update(cli=config.agent_cli, **gemini, model=model,
                    effort=args.effort or runtime.get('effort', config.agent_effort))
+    runtime.pop('service_tier', None)
+    if config.agent_cli == 'codex' and model in CODEX_SERVICE_TIERS:
+        runtime['service_tier'] = CODEX_SERVICE_TIERS[model]
     if reattach:
         launcher.refresh_workspace(config, workspace, gemini=bool(key))
     else:
@@ -100,6 +103,9 @@ def cli_command(config, runtime, prompt, *, interactive, resume):
         command.extend(['-m' if interactive else '--model', model])
     if effort:
         command.extend(['-c', f'model_reasoning_effort={json.dumps(effort)}'])
+    service_tier = runtime.get('service_tier')
+    if service_tier:
+        command.extend(['-c', f'service_tier={json.dumps(service_tier)}'])
     for section, entries in codex_settings(launcher.socket_path(config.root)).items():
         if section:
             table = ', '.join(f'{key} = {value}' for key, value in entries.items())

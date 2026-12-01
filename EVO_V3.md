@@ -199,7 +199,7 @@ unit suite and isolated Evo simulation checks.
 The launcher accepts `--gemini-provider google --gemini-key-file /absolute/private/key`.
 The host reads the key; it is not copied into the agent workspace. The Google transport
 uses the [documented OpenAI-compatible endpoint](https://ai.google.dev/gemini-api/docs/openai)
-and the fixed model `gemini-3.8-flash`, with the existing bounded inline-image contract.
+and the fixed model `gemini-4-neon`, with the existing bounded inline-image contract.
 It refuses redirects and unsupported OpenRouter reasoning parameters. No remote image
 URLs are fetched. Google does not return billed USD through this interface: the harness
 retains its full cost reservation, which is an estimate, not a provider-enforced price

@@ -15,9 +15,9 @@ API key or network access is needed in your workspace.
 | `response_format` | `{"type":"text"}`, `{"type":"json_object"}`, or `json_schema` below. |
 | `tools` | Up to 64 client function declarations; optional `description`, `parameters` JSON Schema and boolean `strict`. Names must be unique, 1–64 letters/digits/underscores/hyphens. |
 | `tool_choice` | `auto`, `none`, `required`, or `{"type":"function","function":{"name":"add"}}`. A named choice must refer to a declared function; `auto`/`required` need nonempty `tools`. |
-| `reasoning` | Optional OpenRouter object: `effort` **or** `max_tokens`, plus optional booleans `enabled`/`exclude`. `effort="low"` and `"minimal"` are known to work. Other settings depend on provider support. A reasoning token budget must fit within request `max_tokens`. |
+| `reasoning` | Optional OpenRouter object with `effort` **or** `max_tokens`, plus optional booleans `enabled` and `exclude`. Use `low`, `medium`, `high` or `xhigh` for Neon. Legacy effort values `none` and `minimal` select `low`. A reasoning token budget must fit within request `max_tokens`. |
 
-The model `google/gemini-3.8-flash`, endpoint, non-streaming behavior
+The model `google/gemini-4-neon`, endpoint, non-streaming behavior
 and `provider.require_parameters=true` are fixed. Unsupported parameters fail instead of
 being silently dropped. No model/provider override, plugins, server tools, web
 search, remote files or arbitrary HTTP fields are accepted. `parallel_tool_calls`

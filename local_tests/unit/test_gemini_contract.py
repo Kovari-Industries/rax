@@ -26,9 +26,10 @@ def test_function_choices_and_reasoning_are_preserved(choice):
     options = {'tools': TOOLS, 'tool_choice': choice, 'reasoning': {'effort': 'low'}}
     payload, _ = prepare(**options)
     assert {key: payload[key] for key in options} == options
-    assert payload['model'] == MODEL and payload['provider']['require_parameters'] is True
+    assert payload['model'] == MODEL == 'google/gemini-4-neon'
+    assert payload['provider']['require_parameters'] is True
     assert payload['provider']['allow_fallbacks'] is False
-    assert payload['provider']['max_price'] == {'prompt': .75, 'completion': 3.75, 'request': 0, 'image': .00000075}
+    assert payload['provider']['max_price'] == {'prompt': 3, 'completion': 15, 'request': 0, 'image': .000003}
     assert payload['stream'] is False
 
 

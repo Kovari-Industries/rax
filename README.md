@@ -54,6 +54,17 @@ For Antigravity, use `--cli agy` in the configuration command. For another Evo
 socket, add `--control-socket /absolute/path/to/agent.sock`. Use
 `--observation-profile rgb-only` for an RGB-only session.
 
+| Autoresearch path | Default model |
+|---|---|
+| Codex | GPT-6.2 Sol, `xhigh`, Ultrafast |
+| Antigravity | Gemini 4 Neon, `xhigh` |
+| Optional `gemini_generate` tool | Gemini 4 Neon |
+
+For GPT-6.2 Astra at `xhigh` with Fast, add
+`--agent-model gpt-6.2-astra` to the Codex configuration command. You can
+also select Astra in the dashboard's **Model** field.
+[Model options](docs/AGENT_HARNESSES.md#autoresearch-models)
+
 ### Codex CLI
 
 Run `codex login` before launch. Check the generated workspace path at the

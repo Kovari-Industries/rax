@@ -1,6 +1,6 @@
 ---
 name: gemini
-description: Use Gemini 3.8 Flash through MCP for text/image prompts, structured JSON output, client function calling and API usage tracking. Use for interactive prompt testing or model calls inside Python controllers.
+description: Use Gemini 4 Neon through MCP for text/image prompts, structured JSON output, client function calling and API usage tracking. Use for interactive prompt testing or model calls inside Python controllers.
 ---
 
 # Gemini
@@ -111,8 +111,8 @@ print(result["message"], result["usage"], result["budget"])
 `max_tokens` covers reasoning as well as the visible answer; even a one-word reply
 spends tokens on reasoning, and 2048 has truncated a pointing answer. Set
 `max_tokens` high (up to 16384). On the OpenRouter transport you can control speed
-with `reasoning.effort` (`minimal` for segmentation, `low` for pointing and checks);
-the Google transport rejects `reasoning` (and `scripts/vlm.py` drops it automatically).
+with `reasoning.effort` (use `low` for segmentation, pointing and checks).
+The Google transport rejects `reasoning`, and `scripts/vlm.py` drops it automatically.
 `finish_reason="length"` means the answer is incomplete: retry; never act on a
 partial answer.
 
@@ -128,7 +128,7 @@ directly (select the intended camera from the response order/metadata).
 Limits: eight images per call, 4 MiB per image, 8 MiB total, at most 4096×4096
 pixels per image; PNG/JPEG only, no animation. Resize or compress locally if needed.
 Supplied images are controller input, not trusted evidence of task success.
-The tool calls Gemini 3.8 Flash through the host-configured provider (OpenRouter or
+The tool calls Gemini 4 Neon through the host-configured provider (OpenRouter or
 Google); credentials stay with the host robot service. Results contain `message`,
 `finish_reason`, `usage`, `cost_usd` and cumulative/remaining `budget`; missing
 provider cost is `null`.

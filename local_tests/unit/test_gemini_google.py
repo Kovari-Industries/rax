@@ -6,7 +6,7 @@ def test_google_wire_contract_and_missing_cost():
     response={'model':MODEL,'usage':{'total_tokens':12},'choices':[{'message':{'role':'assistant','content':'visible'},'finish_reason':'stop'}]}
     router=GoogleGeminiRouter('not-a-real-key',send=lambda _:response)
     payload,reserve=router.prepare({'messages':[{'role':'user','content':'Describe visible edges.'}],'max_tokens':128})
-    assert payload['model']==MODEL and 'provider' not in payload
+    assert payload['model']==MODEL=='gemini-4-neon' and 'provider' not in payload
     value,used=router.execute(payload,reserve)
     assert used==12 and value['cost_usd'] is None
     assert 'not-a-real-key' not in str(payload)+str(value)

@@ -329,7 +329,9 @@ def test_configured_cli_partial_frame_and_depth(tmp_path):
     config = Configuration.load(root/'operator-input.json')
     assert config.backend_options['control_socket'] == '/operator/evo.sock'
     assert config.agent_cli == 'agy' and config.observation_profile == 'rgb-only' and config.agent_effort == 'xhigh'
-    assert sessions.summary(root)['cli'] == 'agy' and 'start_session.sh' in sessions.commands(root)['resume']
+    summary = sessions.summary(root)
+    assert summary['cli'] == 'agy' and summary['model'] == 'gemini-4-neon-xhigh'
+    assert 'start_session.sh' in sessions.commands(root)['resume']
     for ident, stamp in [('aa', 100), ('bb', 200)]:
         frame = sessions.frames_dir(root)/ident
         frame.mkdir(parents=True)

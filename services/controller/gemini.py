@@ -12,7 +12,7 @@ import urllib.request
 
 from .billing import MAX_PRICE
 
-MODEL = "google/gemini-3.8-flash"
+MODEL = "google/gemini-4-neon"
 ENDPOINT = "https://openrouter.ai/api/v1/chat/completions"
 MAX_IMAGE_BYTES = 4 * 1024 * 1024
 MAX_IMAGE_TOTAL_BYTES = 8 * 1024 * 1024
@@ -122,6 +122,9 @@ def request_options(arguments):
             raise ValueError('Use effort or a reasoning token budget within max_tokens')
         if any(type(reasoning[key]) is not bool for key in ('enabled', 'exclude') if key in reasoning):
             raise ValueError('Invalid reasoning flag')
+        # Neon starts at low. Accept effort settings from older workspaces.
+        if reasoning.get('effort') in {'none', 'minimal'}:
+            reasoning = {**reasoning, 'effort': 'low'}
         options['reasoning'] = reasoning
     return options
 

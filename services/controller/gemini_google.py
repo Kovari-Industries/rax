@@ -7,7 +7,7 @@ import json
 import urllib.request
 from .gemini import GeminiRouter
 
-MODEL = 'gemini-3.8-flash'
+MODEL = 'gemini-4-neon'
 ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions'
 
 

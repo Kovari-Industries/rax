@@ -26,6 +26,35 @@ def input_file(tmp_path, cli):
     return config, path
 
 
+@pytest.mark.parametrize(('cli', 'selected_model', 'model', 'tier'), [
+    ('codex', None, 'gpt-6.2-sol', 'ultrafast'),
+    ('codex', 'gpt-6.2-astra', 'gpt-6.2-astra', 'fast'),
+    ('agy', None, 'gemini-4-neon-xhigh', None),
+])
+def test_autoresearch_model_selection(tmp_path, monkeypatch, cli, selected_model, model, tier):
+    config, path = input_file(tmp_path, cli)
+    if selected_model:
+        path.write_text(json.dumps(replace(config, agent_model=selected_model).to_dict()))
+    monkeypatch.setenv('RAX_SHIP', '0')
+    commands = []
+    monkeypatch.setattr(session, 'launch', lambda config, runtime, command, seconds: commands.append(command) or 0)
+    args = ['--config', str(path), '--no-gemini']
+    session.main([*args, '--prepare-only'])
+    runtime = json.loads((config.root/'session-runtime.json').read_text())
+    assert (runtime['model'], runtime['effort'], runtime.get('service_tier')) == (model, 'xhigh', tier)
+    for flags in (['--non-interactive'], ['--resume']):
+        with pytest.raises(SystemExit) as exit:
+            session.main([*args, *flags])
+        assert exit.value.code == 0
+    for command in commands:
+        model_flag = '-m' if '-m' in command else '--model'
+        assert command[command.index(model_flag)+1] == model
+        if cli == 'codex':
+            assert 'model_reasoning_effort="xhigh"' in command and f'service_tier="{tier}"' in command
+        else:
+            assert command[command.index('--effort')+1] == 'xhigh'
+
+
 @pytest.mark.parametrize('cli', ['codex', 'agy'])
 def test_prepared_launch_and_resume(tmp_path, monkeypatch, cli):
     config, path = input_file(tmp_path, 'codex')
