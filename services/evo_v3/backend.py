@@ -224,10 +224,12 @@ class EvoV3Backend:
             ident = uuid.uuid4().hex
             value = self._rpc(
                 "open_session",
-                {"session_id": ident, "directory": str(self.config.root.resolve())},
+                {"session_id": ident, "directory": str(self.config.root.resolve()), "motion_scope": "evo_run"},
             )
             if value.get("session_id") != ident or value.get("lease_s") != 0.5:
                 raise ValueError("unexpected Evo session contract")
+            from services.arming import bind_evo_run
+            bind_evo_run(self.config.root, self.options["control_socket"], value.get("motion_run"))
             self.session_id = ident
             self._heartbeat_thread = threading.Thread(
                 target=self._heartbeat, name="evo-session-lease", daemon=True
@@ -409,6 +411,9 @@ class EvoV3Backend:
                 self._failure = str(error)
                 self._stop.set()  # No retry of an action with an unknown result.
             raise
+        if name == "evo_status" and value.get("motion_run") and not (self.config.root / "operator/evo-run.json").exists():
+            from services.arming import bind_evo_run
+            bind_evo_run(self.config.root, self.options["control_socket"], value["motion_run"])
         if name == "evo_capabilities":
             value["tools"] = self.tools()
         if name == "evo_sam_result":

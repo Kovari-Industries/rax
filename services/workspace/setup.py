@@ -106,7 +106,7 @@ ROBOT_FACTS = {
              'motion_example': 'Use evo_preview, then an action tool, then evo_action_status until measured completion.',
              'grasp_example': 'Use evo_set_grip with side, position_rad and retain for cloth; verify grasp from fresh images.',
              'stream': 'evo_history', 'look_around': 'Use bounded neck moves and inspect fresh observations.',
-             'safety': ('Evo owns motion. Operator arming and a live client lease are required. A stop request is not proof of physical stop.',),
+             'safety': ('Evo owns motion. A supervised Evo start authorizes the run. Check live permission and the client lease. A stop request is not proof of physical stop.',),
              'first_reads': (('robot-interface', 'tools, frames, action results and model limits'), ('cloth-handling', 'towel routines, metric perception, grasp and pile checks')),
              'model_dir': None, 'model_note': 'Use Evo FK, IK and preview tools.',
              'read_tools': ('evo_capabilities', 'evo_status', 'evo_observe', 'evo_history', 'evo_fk', 'evo_ik', 'evo_preview', 'evo_camera_ray', 'evo_camera_geometry', 'rax_scene', 'rax_base_preview', 'rax_camera_ray', 'rax_detect_buttons', 'evo_sam_segment', 'evo_sam_track', 'evo_sam_result', 'evo_sam_cancel')},

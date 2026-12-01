@@ -1,4 +1,5 @@
 """Operator dashboard against a temporary artifact root; telemetry and launches are mocked."""
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -141,6 +142,42 @@ def test_disarm_all(dashboard):
     status, value = call(base, '/api/disarm-all', {})
     assert status == 200 and sorted(value['disarmed']) == sorted([first, second])
     assert all(not arming.read(root)['armed'] for root in sessions.roots())
+
+
+@pytest.mark.parametrize('failure', ['malformed binding', 'wrong binding shape', 'write denied'])
+def test_disarm_all_continues_to_live_evo_run(dashboard, tmp_path, monkeypatch, failure):
+    base, _, sessions = dashboard
+    for task in ('a', 'b'):
+        configure(base, task)
+    failed, live = sessions.roots()
+    if failure == 'write denied':
+        arming.write(failed, True)
+        write = arming.write
+
+        def deny_one_session(root, armed, **kwargs):
+            if root == failed:
+                raise PermissionError('grant write denied')
+            return write(root, armed, **kwargs)
+
+        monkeypatch.setattr(arming, 'write', deny_one_session)
+    else:
+        operator = failed/'operator'
+        operator.mkdir(exist_ok=True)
+        (operator/'evo-run.json').write_text('{' if failure == 'malformed binding' else '[]')
+
+    runtime = tmp_path/'runtime'
+    run = runtime/'motion-run-test01'
+    runtime.mkdir(mode=0o700)
+    run.mkdir(mode=0o700)
+    with (run/'owner').open('wb') as owner:
+        fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        arming.bind_evo_run(live, runtime/'evo.sock', run.name)
+        arming.write(live, True)
+        assert arming.read(live)['armed'] is True
+        status, value = call(base, '/api/disarm-all', {})
+        assert status == 200 and value['disarmed'] == [live.name]
+        assert set(value['failures']) == {failed.name}
+        assert arming.read(live)['armed'] is False
 
 
 def test_launch_refused_while_another_runs(dashboard, monkeypatch):

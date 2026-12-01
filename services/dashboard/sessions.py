@@ -116,9 +116,11 @@ class Sessions:
     def process(self, root):
         """The live launcher of a session: {'pid', 'pgid'|None, 'source'} or None."""
         launched = read_json(root/'dashboard-launch.json', {})
-        if pid_alive(launched.get('pid')) and is_launcher(launched['pid']):
+        if isinstance(launched, dict) and pid_alive(launched.get('pid')) and is_launcher(launched['pid']):
             return {'pid': launched['pid'], 'pgid': launched.get('pgid'), 'source': 'dashboard'}
         lifecycle = read_json(root/'agent-lifecycle.json', {})
+        if not isinstance(lifecycle, dict):
+            return None
         pid = lifecycle.get('pid')
         if lifecycle.get('status') in ACTIVE and pid_alive(pid) and is_launcher(pid):
             return {'pid': pid, 'pgid': None, 'source': 'terminal'}
@@ -284,11 +286,23 @@ class Sessions:
 
     def disarm_all(self):
         disarmed = []
+        failures = {}
         for root in self.roots():
-            if arming.arm_file(root).exists() or self.process(root):
-                arming.write(root, False, by='dashboard', reason='DISARM ALL from the dashboard')
-                disarmed.append(root.name)
-        return {'disarmed': disarmed, 'hold': HOLD}
+            try:
+                has_control = arming.arm_file(root).exists()
+            except FileNotFoundError:
+                continue  # The Evo process has exited or this session has no owner yet.
+            except (OSError, ValueError) as error:
+                failures[root.name] = str(error)
+                continue
+            try:
+                if has_control or self.process(root):
+                    arming.write(root, False, by='dashboard', reason='DISARM ALL from the dashboard')
+                    disarmed.append(root.name)
+            except (OSError, ValueError) as error:
+                failures[root.name] = str(error)
+        return {'disarmed': disarmed, 'failures': failures,
+                'hold': 'unconfirmed for some sessions' if failures else HOLD}
 
     # ----- robot ---------------------------------------------------------------------------
     def robot(self):
