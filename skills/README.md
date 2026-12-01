@@ -1,7 +1,7 @@
 # Universal agent skills
 
-This directory contains reusable workflows for robot agents. The Evo v3 harness
-installs the session skills from [agent_skills/](../agent_skills/README.md). The
+This is the human reference catalog for reusable robot workflows. The harness builds
+live session skills from [agent_skills/](../agent_skills/README.md). The
 [Evo robot-interface skill](../agent_skills/control/evo-v3/robot-interface/SKILL.md)
 specifies the Evo tools, limits, and action results.
 

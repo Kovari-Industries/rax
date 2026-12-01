@@ -24,9 +24,9 @@ skill never changes a limit, a safety rule or what a tool does.
 
 ## 1. At the start: read and reuse
 
-1. Read `skill-library/INDEX.md`. Then `git -C skill-library fetch origin && git -C
-   skill-library merge origin/main` to pick up anything merged since your workspace was
-   made.
+1. Read `skill-library/INDEX.md`. The harness checks out the library at session
+   start and refreshes `origin/main` on resume. Run `git -C skill-library merge
+   origin/main` to apply those updates to your session branch.
 2. **Load only the skills relevant to this task.** Use `INDEX.md` to choose. For each
    part of `TASK.md`, open only the skills whose **When to use** matches it, plus the
    skills they list in `uses:`. Do not read every skill or its code up front: unrelated
@@ -308,7 +308,7 @@ new unattended runs of the new code meet the bar, otherwise set it back to `draf
 ```bash
 cd skill-library
 git add -A && git commit -m "<slug>: what changed"
-git fetch origin && git merge origin/main      # take in other sessions' merges; resolve conflicts
+git merge origin/main      # take in other sessions' merges; resolve conflicts
 ```
 
 Then call `skill_library_merge` with a one-line `message`. It replies:
@@ -316,8 +316,9 @@ Then call `skill_library_merge` with a one-line `message`. It replies:
 - `merged: true`: done; later sessions see it.
 - `problems`: the format or evidence rules above that a changed skill breaks; fix, commit,
   call again.
-- `conflicts`: `git fetch origin && git merge origin/main`, resolve (keep both sessions'
-  `runs.jsonl` lines and reconcile the text), commit, call again.
+- `conflicts` lists the files to resolve. The harness has refreshed `origin/main`.
+  In `skill-library/`, run `git merge origin/main`. Keep both sessions' evidence,
+  resolve the text, commit, then call `skill_library_merge` again.
 
 Merge at least when a skill is first automated (as `draft`), when it becomes `verified`
 or changes, and always before you end the session or write your final report, so nothing

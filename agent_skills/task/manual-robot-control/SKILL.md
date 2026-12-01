@@ -5,6 +5,12 @@ description: Solve the task on the real {{ robot.name }} by choosing robot actio
 
 # Manual robot control
 
+{% if not robot.cameras %}
+Read `TASK.md` and call `status`. Use `mock_observe` to read the simulated
+position. Use `mock_move` to set a target in metres. Read the position again
+and compare it with the target.
+{% else %}
+
 This is a real robot with people nearby. Every motion is physical and cannot be
 undone; move slowly, in small inspectable steps, and stop when unsure. First learn how
 to complete the task yourself through the robot tools, then automate what worked.
@@ -84,3 +90,4 @@ Partial visible progress or a clean tool return is not completion. Check every
 condition in `TASK.md` against fresh images from more than one camera. Record the
 successful strategy and evidence in `memory/`, then automate it as AGENTS.md
 describes.
+{% endif %}

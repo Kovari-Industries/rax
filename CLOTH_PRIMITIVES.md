@@ -5,13 +5,13 @@ ownership, recording readiness, and stops. No cloth model runs in Evo.
 
 ```mermaid
 flowchart LR
-    RGB[Saved RGB capture] --> Vision[RAX vision inspection]
+    OBS[Saved RGB / RGB-D capture] --> Vision[RAX vision inspection]
     Vision --> Policy[Agent or learned task policy]
-    Geometry[Calibrated rays and measured surfaces] --> Policy
+    Geometry[Depth back-projection, calibrated rays, and measured surfaces] --> Policy
     Baseline[Optional geometric fold plan] --> Policy
     Policy --> Actions[RAX small interactions]
     Actions --> Evo[Evo validates and executes]
-    Evo --> RGB
+    Evo --> OBS
     Actions --> Trial[Trial journal and offline replay]
 ```
 
@@ -21,12 +21,12 @@ learned policy can choose targets and use the same interface.
 
 | Method | Result or purpose |
 |---|---|
-| `observe` | Save a new RGB capture through `evo_observe` |
+| `observe` | Save a new RGB / RGB-D capture through `evo_observe` (including registered wrist `depth_path` PNGs when configured) |
 | `inspect` | Ask the configured Gemini tool for checks and pixel candidates |
-| `move` | Preview and execute left and/or right palm targets in `base_link` |
+| `move` | Validate on dispatch and execute left and/or right palm targets in `base_link` |
 | `grip` | Set a measured finger angle and retention flag |
-| `lift` | One vertical increment, at most 0.04 m |
-| `spread_increment` | Increase hand separation by at most 0.04 m |
+| `lift` | One vertical increment, default `max_step_m=0.25` (configurable) |
+| `spread_increment` | Increase hand separation, default `max_step_m=0.25` (configurable) |
 | `release_checked` | Require fresh named visual checks, then open one hand |
 
 Motion results describe the robot. They do not prove grasp retention, layer
@@ -57,22 +57,25 @@ with Context() as context:
     # Choose the next interaction from this evidence and measured geometry.
 ```
 
-`Assessment.locate(context, candidate_id)` uses two corresponding calibrated
-camera rays. A single ray requires an explicit measured plane and
-`verified_on_surface=True`. Never use a table plane for a suspended or crumpled
-point. Missing calibration is an error. The model's confidence and the ray
-intersection residual are not calibrated grasp uncertainty estimates. Measure
+When registered wrist depth is available (`rgbd` profile), use
+`evo_pixel_to_position` to back-project captured wrist pixels directly into 3D.
+`Assessment.locate(context, candidate_id)` triangulates two corresponding
+calibrated camera rays, or intersects a single ray with an explicit measured
+plane when `verified_on_surface=True`. Never use a table plane for a suspended
+or crumpled point. Missing calibration is an error. The model's confidence and
+ray intersection residual are not calibrated grasp uncertainty estimates. Measure
 the contact-to-palm offset separately. Use SI units and xyzw quaternions.
 
-`Assessment.require` and `locate` reject old captures. The default age limit is
-five seconds. A slow model response can therefore be useful for analysis but
-unsuitable for a release check. Improve capture/inference latency before physical
-use; do not treat an expired capture as current evidence.
+`Assessment.require` rejects stale captures; its default `max_age_s` is 30
+seconds (configurable, matching `ClothSettings.max_observation_age_s`). Choose a
+tighter `max_age_s` when the scene may change quickly, and do not reuse a stale
+capture from before the latest motion for release checks.
 
 The existing `api.cloth.Cloth` recipes still accept a task-specific
 `perceive(observation, check) -> Scene` function. Use the vision adapter for visual
-checks and a measured estimator for metric fields. The adapter does not invent a
-complete `Scene` from RGB. A desired `check.target` is a goal, not evidence.
+checks and depth back-projection or a measured estimator for metric fields. The
+adapter does not invent a complete `Scene` from RGB alone. A desired `check.target`
+is a goal, not evidence.
 
 ## Optional geometric baseline
 
@@ -93,9 +96,11 @@ or `Evo.execute`. Do not add cloth-specific constraints to Evo to enforce it.
 Wrap an existing Context with `api.cloth_trial.TrialContext(context, directory,
 workspace=...)`. Use a new directory for each trial. The wrapper writes each
 request before dispatch. It saves results, errors, image bytes, hashes, and
-capture metadata. Use `annotate(outcome, note)` for operator judgments. An I/O or
-tool error prevents further calls through that wrapper. Keep the underlying
-Context available for stops. Close the journal after the trial.
+capture metadata. Use `annotate(outcome, note)` for operator judgments. A
+journal or artifact I/O failure latches the wrapper closed so partial logs
+cannot continue; recoverable tool errors are logged and re-raised while keeping
+the trial open. Keep the underlying Context available for stops. Close the
+journal after the trial.
 
 At trial start the wrapper reads `evo_history` and saves Evo's recording path
 in `recording.json`. Use this path to find the operator recording for the same

@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 
 AGENT_EFFORTS = ('high', 'xhigh', 'max')
+CLIS = ('codex', 'agy', 'claude')
 PROVIDERS = ('claude-login', 'openrouter', 'anthropic')
 PROFILES = ('rgbd', 'rgb-only')
 
@@ -24,12 +25,15 @@ class Configuration:
     observation_profile: str = 'rgbd'
     agent_provider: str = 'claude-login'
     agent_effort: str = 'xhigh'
-    agent_model: str | None = None  # Provider default (Opus 5.5) when unset.
+    agent_model: str | None = None  # CLI or provider default when unset.
     session_seconds: int = 4 * 3600
     max_model_calls: int = 4000
-    subagents: int = 0              # 0: the Agent tool is removed.
+    subagents: int = 0              # 0 disables subagent guidance.
+    agent_cli: str = 'codex'
 
     def __post_init__(self):
+        if self.agent_cli not in CLIS:
+            raise ValueError(f'agent_cli must be one of {CLIS}')
         object.__setattr__(self, 'root', Path(self.root).resolve())
         from services.storage_root import ENVIRONMENT, artifact_root
         if not self.root.is_relative_to(artifact_root()):

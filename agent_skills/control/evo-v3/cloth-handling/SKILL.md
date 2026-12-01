@@ -17,12 +17,12 @@ For most cloth tasks (including visual servoing or learned policies without a re
 - `cloth.spread_increment(distance_m)` — widens hand separation via `evo_move_pair` (does not measure tension).
 - `cloth.inspect(observation, checks)` and `cloth.release_checked(...)` — optional structured Gemini checks via `api.cloth_vision.ClothVision` (requires `gemini_generate`).
 
-Use `api.cloth_trial.TrialContext` if you want a durable call/image journal for offline replay with `ReplayContext`. Keep a separate live `Context` if you need to issue `evo_hold` while a call is pending.
+Use `api.trial.TrialContext` if you want a durable call/image journal for offline replay with `ReplayContext`. Keep a separate live `Context` if you need to issue `evo_hold` while a call is pending.
 
 ## Localization and palm offsets
 
 - `Grasp.position` is a **palm** target (`[x, y, z]` + xyzw quaternion); `Grasp.feature_position` (optional) is the cloth contact point. Account for the palm-to-pad offset or close the last few centimetres visually from wrist + head RGB.
-- Use calibrated rays (`api.cloth_geometry.triangulate` / `on_measured_plane`), visual servoing, or host-mounted wrist RGB-D when available — see [object-localization](../object-localization/SKILL.md). Only use `on_measured_plane` for cloth lying flat on that surface, not crumpled or lifted corners.
+- Use calibrated rays (`api.geometry.triangulate` / `on_measured_plane`), visual servoing, or host-mounted wrist RGB-D when available — see [object-localization](../object-localization/SKILL.md). Only use `on_measured_plane` for cloth lying flat on that surface, not crumpled or lifted corners.
 
 ## Optional structured pipeline (`api.cloth.Cloth`)
 

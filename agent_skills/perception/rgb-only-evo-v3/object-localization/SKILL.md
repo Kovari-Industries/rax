@@ -25,7 +25,7 @@ When `geometry_validated` is true for the cameras you use, pass `observation_id`
 Pick the same physical feature in two views (e.g. `base` and `left_arm`, or both wrists) and triangulate:
 
 ```python
-from api.cloth_geometry import triangulate
+from api.geometry import triangulate
 
 obs_id = observation["observation_id"]
 ray1 = ctx.value("evo_camera_ray", observation_id=obs_id, camera="base", pixel=head_uv)
@@ -44,7 +44,7 @@ Keep the base and object stationary. Take one observation and ray, move an empty
 For a point lying on a known surface (such as a tabletop contact point — not an object's top or a suspended corner):
 
 ```python
-from api.cloth_geometry import on_measured_plane
+from api.geometry import on_measured_plane
 
 point = on_measured_plane(ray, plane_point, plane_normal, verified_on_surface=True)
 ```

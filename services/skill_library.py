@@ -24,7 +24,9 @@ Format (enforced by `validate_tree`, documented in the library README and the ag
 """
 from __future__ import annotations
 
+from contextlib import ExitStack
 import fcntl
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -32,6 +34,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import uuid
 
 LIBRARY_DIR = 'skill-library'
 ENVIRONMENT = 'RAX_SKILL_LIBRARY'
@@ -78,9 +81,9 @@ class LibraryError(RuntimeError):
     pass
 
 
-def _git(*args, cwd=None, check=True):
+def _git(*args, cwd=None, check=True, input_text=None):
     result = subprocess.run(['git', *args], cwd=cwd, capture_output=True, text=True, timeout=60,
-                            env={**os.environ, **GIT_ENV})
+                            env={**os.environ, **GIT_ENV}, input=input_text)
     if check and result.returncode:
         raise LibraryError(f"git {' '.join(args)}: {(result.stderr or result.stdout).strip()[:500]}")
     return result
@@ -130,6 +133,52 @@ def checkout(config, workspace):
     _git('config', 'user.email', 'agent@rax.local', cwd=clone)
     return {'library': str(library), 'clone': str(clone), 'branch': branch_name(config),
             'skills': len(list((clone/'skills').glob('*/SKILL.md')))}
+
+
+def sync(config, workspace):
+    """Publish trusted objects and origin/main without running Git in the agent repository."""
+    workspace = Path(workspace)
+    if workspace.is_symlink() or (workspace/LIBRARY_DIR).is_symlink():
+        raise LibraryError('The workspace and skill library must be real directories')
+    library = ensure_library(library_path(config), config.robot)
+    head = _git('rev-parse', 'refs/heads/main', cwd=library).stdout.strip()
+    # Open each destination directory without following links. Replace directory entries
+    # atomically so even a hard-linked destination cannot redirect a host write.
+    with ExitStack() as stack:
+        def directory(name, parent=None, *, create=False):
+            if create:
+                try:
+                    os.mkdir(name, 0o700, dir_fd=parent)
+                except FileExistsError:
+                    pass
+            fd = os.open(name, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+            stack.callback(os.close, fd)
+            return fd
+
+        def publish(parent, name, source):
+            temporary = '.rax-' + uuid.uuid4().hex
+            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent)
+            try:
+                with os.fdopen(fd, 'wb') as target:
+                    shutil.copyfileobj(source, target)
+                os.replace(temporary, name, src_dir_fd=parent, dst_dir_fd=parent)
+            finally:
+                try:
+                    os.unlink(temporary, dir_fd=parent)
+                except FileNotFoundError:
+                    pass
+
+        clone = directory(LIBRARY_DIR, directory(workspace))
+        git = directory('.git', clone)
+        packs = directory('pack', directory('objects', git), create=True)
+        remotes = directory('remotes', directory('refs', git), create=True)
+        origin = directory('origin', remotes, create=True)
+        scratch = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=config.root)))
+        _git('pack-objects', '--revs', str(scratch/'pack'), cwd=library, input_text=head+'\n')
+        for pack in sorted(scratch.glob('pack-*'), reverse=True):  # publish .pack before .idx
+            with pack.open('rb') as source:
+                publish(packs, pack.name, source)
+        publish(origin, 'main', BytesIO((head+'\n').encode('ascii')))
 
 
 # ----- validation (files of a commit, read as data) --------------------------------------------
@@ -341,13 +390,14 @@ def merge(config, workspace, message):
         if result.returncode:
             conflicts = _git('diff', '--name-only', '--diff-filter=U', cwd=library, check=False).stdout.split()
             _git('merge', '--abort', cwd=library, check=False)
+            sync(config, workspace)
             return {'merged': False, 'branch': branch, 'head': head, 'conflicts': conflicts,
-                    'do': 'in skill-library/: git fetch origin && git merge origin/main, resolve the conflicts '
+                    'do': 'in skill-library/: git merge origin/main, resolve the conflicts '
                           '(keep both sessions\' evidence), commit, and call skill_library_merge again'}
         after = _git('rev-parse', 'main', cwd=library).stdout.strip()
         return {'merged': True, 'branch': branch, 'head': head, 'library_main': after, 'previous_main': before,
                 'skills': slugs, 'changed_files': len(changed),
-                'next': 'git fetch origin in skill-library/ to see the merged main'}
+                'next': 'The harness refreshes origin/main on resume'}
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
         fcntl.flock(lock, fcntl.LOCK_UN)

@@ -34,6 +34,6 @@ Cartesian tools (`evo_follow_path`, `evo_move_eef`, `evo_move_pair`) target `lef
 
 ## Specialized helpers
 
-- **Sensor-terminated relative joint move:** `api.evo_table.move_until(trial, side, deltas_rad, observe)` runs a relative arm joint move and cancels on `reached` or `unseen` (requires a `TrialContext`, not a bare `Context`).
+- **Sensor-terminated relative joint move:** `api.evo_table.move_until(trial, side, deltas_rad, observe)` runs a relative arm joint move and cancels on `reached` or `unseen` (requires an `api.trial.TrialContext`, not a bare `Context`).
 - **Calibrated table slide:** `evo_normal_slide` applies a bounded table-normal correction when an operator-calibrated fixture and arm setup are configured.
 - **Cloth:** See [cloth-handling](../cloth-handling/SKILL.md) for bimanual unfolding, folding, and stacking routines.

@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -39,22 +40,27 @@ def read_json(path, default=None):
         return default
 
 
-def capture_time_us(frame):
-    """Oldest camera timestamp of a complete Evo observation. meta.json is published last."""
-    meta = read_json(frame/'meta.json')
+def camera_stamps(frame, meta):
+    cameras = meta.get('cameras')
+    stamps = {}
+    if isinstance(cameras, dict):
+        for name in CAMERAS:
+            camera = cameras.get(name)
+            stamp = camera.get('capture_us') if isinstance(camera, dict) else None
+            if type(stamp) is int and stamp > 0 and (frame/f'{name}.jpg').is_file():
+                stamps[name] = stamp
+    return stamps
+
+
+def capture_time_us(frame, meta=None, stamps=None):
+    """Oldest camera timestamp of a complete observation. Evo publishes meta.json last."""
+    if meta is None:
+        meta = read_json(frame/'meta.json')
     if not isinstance(meta, dict) or meta.get('ok', True) is not True or meta.get('errors'):
         return None
-    cameras = meta.get('cameras')
-    if not isinstance(cameras, dict):
-        return None
-    stamps = []
-    for name in CAMERAS:
-        camera = cameras.get(name)
-        stamp = camera.get('capture_us') if isinstance(camera, dict) else None
-        if type(stamp) is not int or stamp <= 0 or not (frame/f'{name}.jpg').is_file():
-            return None
-        stamps.append(stamp)
-    return min(stamps)
+    if stamps is None:
+        stamps = camera_stamps(frame, meta)
+    return min(stamps.values()) if len(stamps) == len(CAMERAS) else None
 
 
 def tail_lines(path, limit, max_bytes=TAIL_BYTES):
@@ -91,10 +97,15 @@ def pid_alive(pid):
 
 def is_launcher(pid):
     try:
-        command = Path(f'/proc/{pid}/cmdline').read_bytes().replace(b'\0', b' ').decode(errors='replace')
+        argv = Path(f'/proc/{pid}/cmdline').read_bytes().decode(errors='replace').rstrip('\0').split('\0')
     except OSError:
         return False
-    return 'harness.claude_cli.launcher' in command or 'start_agent.sh' in command
+    modules = ('harness.session_launcher', 'harness.claude_cli.launcher')
+    if any(arg == '-m' and following in modules for arg, following in zip(argv, argv[1:])):
+        return True
+    scripts = {str(PROJECT/'harness/session_launcher.py'), str(PROJECT/'scripts/start_session.sh'),
+               str(PROJECT/'scripts/start_agent.sh')}
+    return any(arg in scripts for arg in argv[:2])
 
 
 def truncate(value, limit):
@@ -110,7 +121,7 @@ class Sessions:
         self.telemetry = telemetry
         self.project = Path(project)
         self.python = python or sys.executable
-        self.launcher = launcher or ['bash', str(self.project/'scripts/start_agent.sh')]
+        self.launcher = launcher or ['bash', str(self.project/'scripts/start_session.sh')]
         self.lock = threading.Lock()
 
     # ----- discovery -------------------------------------------------------------------
@@ -177,12 +188,14 @@ class Sessions:
     def summary(self, root):
         config = read_json(root/'operator-input.json', {}) or {}
         lifecycle = read_json(root/'agent-lifecycle.json', {}) or {}
+        runtime = read_json(root/'session-runtime.json', {}) or {}
+        cli = lifecycle.get('cli') or ('claude' if (root/'model-relay.json').exists() else config.get('agent_cli', 'codex'))
         process = self.process(root)
         status = lifecycle.get('status', 'configured')
         if status in ACTIVE and not process:
             status = f'{status} (launcher gone)'
         return {
-            'id': root.name, 'task': config.get('task'), 'robot': config.get('robot'),
+            'id': root.name, 'task': config.get('task'), 'cli': cli, 'robot': config.get('robot'),
             'created': (root/'operator-input.json').stat().st_mtime,
             'status': status, 'returncode': lifecycle.get('returncode'),
             'started_at': lifecycle.get('started_at'), 'finished_at': lifecycle.get('finished_at'),
@@ -190,8 +203,9 @@ class Sessions:
             'running': bool(process), 'process': process,
             'motion': arming.read(root),
             'requests': operator.pending(root),
-            'model': config.get('agent_model') or 'provider default (Opus 5.5)',
-            'provider': config.get('agent_provider'), 'effort': config.get('agent_effort'),
+            'model': runtime.get('model') or config.get('agent_model') or 'CLI default',
+            'provider': config.get('agent_provider') if cli == 'claude' else cli,
+            'effort': runtime.get('effort') or config.get('agent_effort'),
             'session_hours': round(config.get('session_seconds', 0) / 3600, 2),
             'observation_profile': config.get('observation_profile'),
             'usage': self.usage(root),
@@ -203,9 +217,9 @@ class Sessions:
         return [self.summary(root) for root in self.roots()]
 
     def commands(self, root):
-        config = root/'operator-input.json'
-        script = self.project/'scripts/start_agent.sh'
-        here = f'cd {self.project} && '
+        config = shlex.quote(str(root/'operator-input.json'))
+        script = shlex.quote(str(self.project/'scripts/start_session.sh'))
+        here = f'cd {shlex.quote(str(self.project))} && '
         return {'interactive': f'{here}bash {script} --config {config}',
                 'headless': f'{here}bash {script} --config {config} --non-interactive',
                 'resume': f'{here}bash {script} --config {config} --resume'}
@@ -217,11 +231,13 @@ class Sessions:
             raise ValueError('task id: letters, digits, _ and - only')
         command = [self.python, str(self.project/'scripts/configure_session.py'), '--task', task,
                    '--task-text', str(form.get('task_text', '')), '--robot', self.robot_kind,
-                   '--agent-effort', str(form.get('effort') or 'max'),
+                   '--cli', str(form.get('cli') or 'codex'), '--agent-effort', str(form.get('effort') or 'xhigh'),
                    '--agent-provider', str(form.get('provider') or 'claude-login'),
                    '--session-hours', str(float(form.get('session_hours') or 4)),
                    '--observation-profile', str(form.get('observation_profile') or 'rgbd'),
                    '--subagents', str(int(form['subagents']) if form.get('subagents') not in (None, '') else 2)]
+        if form.get('control_socket'):
+            command += ['--control-socket', str(form['control_socket']).strip()]
         if form.get('model'):
             command += ['--agent-model', str(form['model'])]
         result = subprocess.run(command, cwd=self.project, capture_output=True, text=True, timeout=60)
@@ -239,7 +255,9 @@ class Sessions:
             if running:
                 raise RuntimeError(f'session {running[0]} is running; one robot, one session at a time')
             lifecycle = read_json(root/'agent-lifecycle.json')
-            if lifecycle and not resume:
+            if lifecycle and lifecycle.get('status') == 'prepared-only' and resume:
+                raise RuntimeError('The session was only prepared; launch it instead')
+            if lifecycle and lifecycle.get('status') != 'prepared-only' and not resume:
                 raise RuntimeError('this session was already launched; use Resume')
             if resume and not lifecycle:
                 raise RuntimeError('nothing to resume: this session was never launched')
@@ -340,17 +358,31 @@ class Sessions:
         directory = self.frames_dir(root)
         if not directory.is_dir():
             return None
-        complete = []
+        complete, partial = [], []
         for frame in directory.iterdir():
-            if frame.is_dir() and FRAME_ID.fullmatch(frame.name):
-                stamp = capture_time_us(frame)
-                if stamp is not None:
-                    complete.append((stamp, frame.name))
-        if not complete:
+            if not frame.is_dir() or not FRAME_ID.fullmatch(frame.name):
+                continue
+            meta = read_json(frame/'meta.json')
+            if not isinstance(meta, dict):
+                continue
+            stamps = camera_stamps(frame, meta)
+            if not stamps:
+                continue
+            stamp = capture_time_us(frame, meta, stamps)
+            if stamp is not None:
+                complete.append((stamp, frame, list(stamps)))
+            else:
+                partial.append((min(stamps.values()), frame, list(stamps)))
+        candidates = complete or partial
+        if not candidates:
             return None
-        stamp, frame_id = max(complete)
-        return {'frame_id': frame_id, 'cameras': list(CAMERAS), 'time': stamp / 1_000_000,
-                'count': len(complete)}
+        stamp, frame, cameras = max(candidates)
+        result = {'frame_id': frame.name, 'time': stamp / 1_000_000, 'cameras': cameras,
+                  'count': len(candidates), 'complete': bool(complete),
+                  'depth_cameras': [c for c in cameras if (frame/f'{c}_depth.png').is_file()]}
+        if not complete:
+            result['missing'] = [c for c in CAMERAS if c not in cameras]
+        return result
 
     def frame_image(self, session_id, frame_id, camera):
         if not FRAME_ID.fullmatch(frame_id or '') or not CAMERA.fullmatch(camera or ''):
@@ -422,6 +454,7 @@ class Sessions:
             'transcript': self.transcript_events(tail_lines(transcript, 400), limit) if transcript else [],
             'mcp': mcp[-40:],
             'frontend_log': tail_lines(root/'frontend.log', 60),
+            'agy_log': tail_lines(root/'agy.log', 60) if (root/'agy.log').is_file() else None,
             'launcher_log': tail_lines(root/'launcher.log', 60),
         }
 

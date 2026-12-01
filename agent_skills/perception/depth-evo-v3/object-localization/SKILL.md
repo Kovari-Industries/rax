@@ -63,13 +63,13 @@ Head `base` (or any camera with `depth_available: false`) supplies calibrated RG
 
 - **Two-view or two-pose triangulation:** Pick the same physical feature in two views (e.g. `base` + `left_arm`, or one camera before and after a carriage/arm move) and triangulate:
   ```python
-  from api.cloth_geometry import triangulate
+  from api.geometry import triangulate
 
   ray1 = ctx.value("evo_camera_ray", observation_id=obs["observation_id"], camera="base", pixel=head_uv)
   ray2 = ctx.value("evo_camera_ray", observation_id=obs["observation_id"], camera="left_arm", pixel=wrist_uv)
   point = triangulate(ray1, ray2)  # check residual_m before trusting correspondence
   ```
-- **Single ray onto a measured surface:** For a point known to rest on a measured plane (such as a tabletop contact point — not an object's top or a suspended corner), call `api.cloth_geometry.on_measured_plane(ray, plane_point, plane_normal, verified_on_surface=True)`.
+- **Single ray onto a measured surface:** For a point known to rest on a measured plane (such as a tabletop contact point — not an object's top or a suspended corner), call `api.geometry.on_measured_plane(ray, plane_point, plane_normal, verified_on_surface=True)`.
 - **External local capture:** `evo_camera_geometry` returns capture-time geometry if `capture_us` is within 1 s of now and matches a joint sample within 20 ms.
 - **Visual servoing (when depth or calibration is unavailable or disagrees):** Move an empty hand into view, take small relative steps (2–5 cm in `base_link`), and align visually across **two views** before closing or making contact.
 - **Panel point-cloud depth:** When `evo_capabilities.scene.configured` is true, `rax_detect_buttons` and `rax_camera_ray` project panel pixels onto local lidar depth; see [elevator-button-pressing](../elevator-button-pressing/SKILL.md).

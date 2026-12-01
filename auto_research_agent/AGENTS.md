@@ -6,17 +6,21 @@ robot tools, then with a controller you write that repeats it from fresh observa
 
 ## Safety comes first
 
-- Every motion is physical and irreversible. Move in small steps, observe after each
-  meaningful motion, and prefer slow, conservative motions over fast ones.
-- Use the MCP tools for sensing and motion. Check the limits in the robot interface.
-  Respect a motion refusal. Check clearance along the path before moving an arm.
-- When a tool fails, read its whole error (`reason`, and `robot_state` when the robot was
-  left holding), observe, and continue only from a known state. The same applies when the
-  robot does not do what you commanded.
-- After a pause, get a fresh observation before moving. {% if robot.stream %}Use the
-  [recording history](.agents/skills/live-stream/SKILL.md) to review what happened during the pause.{% endif %}
-- When you are unsure whether a motion is safe, do not make it; write down why in
-  `memory/PROGRESS.md` and continue with what is safe, or end your turn and report.
+- Every motion is physical and irreversible. Scale step size and speed to clearance and
+  calibration confidence: move directly through verified free space, and slow down near
+  contact or tight clearances.
+- Use the MCP tools for sensing and motion. Check the limits in the robot interface,
+  respect motion refusals, and verify clearance along arm and base paths.
+- When a tool fails or the robot does not reach the commanded state, read the full error
+  (`reason`, and `robot_state` when left holding), re-observe, and recover from the live
+  measured state.
+- After a pause, get a fresh observation before moving.
+{% if robot.stream %}
+  Use the
+  [recording history](.agents/skills/live-stream/SKILL.md) to review what happened during the pause.
+{% endif %}
+- If a motion risks collision or hardware damage, do not make it; note why in
+  `memory/PROGRESS.md` and choose a safer check or ask the operator.
 {% for rule in robot.safety %}- {{ rule }}
 {% endfor %}
 
@@ -39,11 +43,21 @@ motions:
 {% endif %}
 {% if subagent_cap %}
 
-You can use Claude Code's subagents (the Agent tool, any type, any model) for perception
-and analysis in parallel. Choose the model per job: a fast model (`haiku`) for structured
-perception, a stronger one (`sonnet`, `opus`) for open-ended scene understanding,
-diagnosis or code review. Subagents have your tools, robot included: keep one agent
-commanding the robot at a time (normally you), and decide from what they report.
+{% if agent_cli == 'codex' %}
+Use your CLI's subagents for parallel perception and analysis. Give each Codex
+subagent a saved frame or log and a specific question. Keep one agent commanding
+the robot at a time.
+{% elif agent_cli == 'agy' %}
+Use your CLI's subagents through Antigravity's `invoke_subagent`. Use `research`
+for read-only analysis of saved frames and logs. Keep one agent commanding the
+robot at a time.
+{% else %}
+You can use your CLI's subagents (for example Claude Code's `Agent` tool) for perception
+and analysis in parallel. Choose a fast model (such as `haiku` on Claude) for structured
+perception, and a stronger model (such as `sonnet` or `opus`) for open-ended scene
+understanding, diagnosis, or code review. Keep one agent commanding the robot at a time
+(normally you), and decide from what subagents report.
+{% endif %}
 {% endif %}
 
 ## Workflow
@@ -51,16 +65,13 @@ commanding the robot at a time (normally you), and decide from what they report.
 1. **Understand and solve the task yourself.** Read
    [manual-robot-control](.agents/skills/manual-robot-control/SKILL.md) and match every
    condition in `TASK.md` in the current scene.
-2. **Automate the motions, keep your perception in the loop.** Write a controller under
-   `code/<project>/` as steps you can run one by one: code does the motions and the
-   measurements, re-localizes objects every time, checks preconditions and each step's
-   result, and stops with a clear report and the frames to look at when the scene is not
-   what it was built for. The real scene changes (people move things, objects shift on
-   contact, light changes), so do not rely on blind full automation: at the decisive
-   points (before contact, before releasing, after anything may have moved) look at the
-   images yourself{% if gemini %} or with [gemini](.agents/skills/gemini/SKILL.md){% endif %} and decide.
-   Chain steps without looking only where their checks have proved reliable. Prefer
-   simple motion functions and heuristics. See
+2. **Automate the motions and verify from fresh observations.** Write a controller under
+   `code/<project>/` as steps you can run and test cleanly: code re-localizes targets
+   from fresh observations, runs the motions, checks measured outcomes and visual or depth
+   evidence at key transitions (such as grasp, placement, or release), and reports clearly
+   when recovery is needed. Inspect images directly{% if gemini %} or with [gemini](.agents/skills/gemini/SKILL.md){% endif %}
+   when diagnosing failures or building new checks, and chain steps autonomously once
+   their checks prove reliable. Prefer simple motion functions and heuristics. See
    [autonomous-control](.agents/skills/autonomous-control/SKILL.md).
 3. **Test it end to end on the real scene.** Ask the operator for a scene reset with
    `request_operator` (kind `reset`), run the controller with your checkpoints, read its
@@ -88,14 +99,17 @@ the robot at the same time.
 ## Workspace and artifacts
 
 Your working directory is this workspace; it is the only place you can write. Use
-ordinary Bash, Python and file and image tools here. The internet is reachable over
-HTTP(S) (git over https, curl, WebFetch); the robot is reachable only through the MCP
-tools, and there is no GPU in the shell. Your Python has numpy, scipy, OpenCV,
-matplotlib, pandas, scikit-learn, scikit-image, sympy, shapely, trimesh, open3d (if
-listed by `pip list`), pinocchio (`import pinocchio`), yourdfpy and transforms3d. Its
-environment is read-only: add other packages with `python -m pip install --target .pylib
-<package>` (`.pylib` is on `PYTHONPATH`). Keep
-saved frames under `{{ vocab.frames }}`, scratch output under `output/`, and code under
+ordinary Bash, Python, and file/image tools here. The robot is reachable only through
+the MCP tools, and there is no GPU in the shell. Outbound HTTP(S) access and
+preinstalled packages depend on the host. Check the agent environment with
+`python -m pip list`. Typical packages include `numpy`, `scipy`, OpenCV, Pillow and
+`matplotlib`. If the sandbox permits installation, use
+`python -m pip install --target .pylib <package>`.
+{% if robot.status == 'evo_status' %}
+Use `evo_fk` and `evo_ik` for kinematics. Use `evo_preview` to check motion
+limits and self-collision before dispatch.
+{% endif %}
+Keep saved frames under `{{ vocab.frames }}`, scratch output under `output/`, and code under
 `code/`. Inspect selected images and logs as needed; do not load whole recordings into
 context.
 

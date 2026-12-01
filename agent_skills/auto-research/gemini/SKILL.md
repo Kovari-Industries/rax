@@ -59,6 +59,7 @@ spec.loader.exec_module(vlm)
 - **Treat a failure as no answer.** A timeout, a refusal or a truncated reply means
   no answer. Check `budget` and stop calling when little remains.
 
+{% if robot.cameras %}
 ### Pointing for triangulation
 
 Ask for the same named, distinctive point on the target in each camera view.
@@ -75,6 +76,7 @@ Accept the answers only when every view marks the same physical feature, and
 confirm with measured motion as in [object-localization](../object-localization/SKILL.md).
 Keep a non-Gemini fallback.
 
+{% endif %}
 {% endif %}
 ## MCP usage
 

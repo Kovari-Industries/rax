@@ -117,19 +117,13 @@ class EvoRefused(ValueError):
     """A validated server response confirms that the request was refused."""
 
 
-class EvoV3Backend:
-    stop_tools = frozenset({"evo_cancel", "evo_hold"})
-    cancel_tools = frozenset({"evo_sam_cancel"})
-    mutating = MOTION | {"rax_move_base"}
-    priority_tools = frozenset(
-        {"evo_cancel", "evo_hold", "evo_action_status", "evo_status", "evo_sam_cancel"}
-    )
-
-    def __init__(self, config):
-        unknown = set(config.backend_options) - DEFAULTS.keys()
+class EvoReader:
+    """Operator read-only queries. No session directory, lease or heartbeat is needed."""
+    def __init__(self, options):
+        unknown = set(options) - DEFAULTS.keys()
         if unknown:
             raise ValueError(f"unknown Evo options: {sorted(unknown)}")
-        self.options = {**DEFAULTS, **config.backend_options}
+        self.options = {**DEFAULTS, **options}
         path = self.options["control_socket"]
         timeout = self.options["socket_timeout_s"]
         if not isinstance(path, str) or not Path(path).is_absolute():
@@ -140,25 +134,13 @@ class EvoV3Backend:
             or not 0 < timeout <= 30
         ):
             raise ValueError("invalid socket_timeout_s")
-        self.config = config
         self.session_id = None
-        self.closed = False
-        self._session_lock = threading.Lock()
-        self._stop = threading.Event()
-        self._heartbeat_thread = None
-        self._failure = None
-        from .elevator import ElevatorRuntime
-        self.elevator = ElevatorRuntime(self)
 
-    def tools(self):
-        return copy.deepcopy(CLIENT_TOOLS)
-
-    def validate(self, name, arguments):
-        if name not in BY_NAME or not isinstance(arguments, dict):
-            raise ValueError("unknown Evo tool or arguments")
-        validate_value(arguments, BY_NAME[name]["inputSchema"])
-        if self.closed:
-            raise RuntimeError("Evo adapter closed")
+    def read(self, method, **params):
+        if method not in ('status', 'capabilities', 'observe', 'pixel_to_position', 'camera_ray'):
+            raise ValueError('Unsupported read-only operation')
+        validate_value(params, BY_NAME['evo_' + method]['inputSchema'])
+        return self._rpc(method, params)
 
     def _rpc(self, method, params, *, timeout=None):
         request_id = uuid.uuid4().hex
@@ -211,6 +193,36 @@ class EvoV3Backend:
         if not isinstance(value.get("result"), dict):
             raise ValueError("invalid Evo result")
         return value["result"]
+
+
+class EvoV3Backend(EvoReader):
+    stop_tools = frozenset({"evo_cancel", "evo_hold"})
+    cancel_tools = frozenset({"evo_sam_cancel"})
+    mutating = MOTION | {"rax_move_base"}
+    priority_tools = frozenset(
+        {"evo_cancel", "evo_hold", "evo_action_status", "evo_status", "evo_sam_cancel"}
+    )
+
+    def __init__(self, config):
+        super().__init__(config.backend_options)
+        self.config = config
+        self.closed = False
+        self._session_lock = threading.Lock()
+        self._stop = threading.Event()
+        self._heartbeat_thread = None
+        self._failure = None
+        from .elevator import ElevatorRuntime
+        self.elevator = ElevatorRuntime(self)
+
+    def tools(self):
+        return copy.deepcopy(CLIENT_TOOLS)
+
+    def validate(self, name, arguments):
+        if name not in BY_NAME or not isinstance(arguments, dict):
+            raise ValueError("unknown Evo tool or arguments")
+        validate_value(arguments, BY_NAME[name]["inputSchema"])
+        if self.closed:
+            raise RuntimeError("Evo adapter closed")
 
     def _ensure_session(self):
         with self._session_lock:

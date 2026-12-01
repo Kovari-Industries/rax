@@ -83,7 +83,7 @@ function renderSessions(value) {
     },
       el('div', { class: 'row' }, el('strong', {}, s.task), badgeFor(s.status, s.running),
         s.motion.armed ? el('span', { class: 'badge bad' }, 'ARMED') : null),
-      el('div', { class: 'muted' }, `${s.id} · ${s.effort} · ${fmt(s.usage.calls)} calls`)));
+      el('div', { class: 'muted' }, `${s.id} · ${s.cli} · ${s.effort} · ${fmt(s.usage.calls)} calls`)));
   }
   renderDetail();
 }
@@ -96,7 +96,7 @@ function renderDetail() {
   $('arm').textContent = s.robot === 'evo-v3' ? 'Enable Evo run' : 'ARM motion';
   $('disarm').textContent = s.robot === 'evo-v3' ? 'Disarm Evo run' : 'DISARM';
   const anyRunning = state.sessions.some((x) => x.running);
-  const launched = !['configured'].includes(s.status);
+  const launched = !['configured', 'prepared-only'].includes(s.status);
   const u = s.usage;
   detail.replaceChildren(
     el('h2', {}, `Session ${s.task}`),
@@ -153,17 +153,19 @@ async function refreshFrame() {
   lastFrameResponse = request;
   const box = $('cameras');
   if (!frame) {
-    $('frame-info').textContent = 'No complete Evo observation available.';
+    $('frame-info').textContent = 'No Evo observation available.';
     state.frameId = null;
     box.replaceChildren();
     return;
   }
-  $('frame-info').textContent = `${frame.frame_id} · captured ${when(frame.time)} · complete observations: ${frame.count}`;
+  const status = frame.complete ? `complete observations: ${frame.count}` :
+    `partial observation: missing ${frame.missing.join(', ') || 'none (capture error)'}`;
+  $('frame-info').textContent = `${frame.frame_id} · captured ${when(frame.time)} · ${status}`;
   if (frame.frame_id === state.frameId) return;
   state.frameId = frame.frame_id;
   box.replaceChildren(...frame.cameras.map((camera) => el('figure', {},
     el('img', { src: `/api/session/${state.selected}/frame/${frame.frame_id}/${camera}.jpg`, alt: camera, loading: 'lazy' }),
-    el('figcaption', {}, camera))));
+    el('figcaption', {}, camera, ' ', el('span', { class: 'badge' }, frame.depth_cameras.includes(camera) ? 'RGB-D' : 'RGB')))));
 }
 
 function renderActivity(value) {
@@ -182,7 +184,8 @@ function renderActivity(value) {
   } else {
     box.replaceChildren(
       el('label', {}, 'launcher.log'), el('pre', {}, value.launcher_log.join('\n') || '(empty)'),
-      el('label', {}, 'frontend.log (robot service)'), el('pre', {}, value.frontend_log.join('\n') || '(empty)'));
+      el('label', {}, 'frontend.log (robot service)'), el('pre', {}, value.frontend_log.join('\n') || '(empty)'),
+      ...(value.agy_log ? [el('label', {}, 'agy.log'), el('pre', {}, value.agy_log.join('\n') || '(empty)')] : []));
   }
   if (atBottom) box.scrollTop = box.scrollHeight;
 }

@@ -6,6 +6,7 @@ The native model, Unix server, bridge, ROS controllers, and measured feedback
 are supplied by the running Evo profile, not replaced by Python stubs.
 """
 import json
+import math
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
@@ -152,6 +153,9 @@ def test_all_actuators_and_stop_paths(monkeypatch):
         ), "refusing to arm a non-simulation runtime"
         assert capabilities["control"] == "exclusive_agent"
         assert capabilities["tools"] == backend.tools()
+        depth_cameras = capabilities["depth_cameras"]
+        assert isinstance(depth_cameras, list) and set(depth_cameras) <= {"base", "left_arm", "right_arm"}
+        assert capabilities["depth"] is bool(depth_cameras)
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
             status = call("evo_status")
@@ -309,16 +313,21 @@ def test_all_actuators_and_stop_paths(monkeypatch):
             old["cameras"]["base"]["capture_us"]
             == observation["cameras"]["base"]["capture_us"]
         )
-        assert all(not v["geometry_validated"] for v in observation["cameras"].values())
-        rejected = frontend.call(
-            "evo_camera_ray",
-            {
-                "observation_id": observation["observation_id"],
-                "camera": "base",
-                "pixel": [480, 270],
-            },
-        )
-        assert rejected["isError"]
+        for camera in depth_cameras:
+            frame = observation["cameras"][camera]
+            path = Path(frame["depth_path"])
+            assert path.name == f"{camera}_depth.png"
+            assert (directory / "agent-workspace" / path).read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+            depth = call("evo_pixel_to_position", observation_id=observation["observation_id"], camera=camera,
+                         pixels=[[frame["width"] // 2, frame["height"] // 2]], radius=3)
+            point, = depth["points"]
+            assert depth["frame"] == "base_link" and point["valid_fraction"] > 0
+            assert len(point["position"]) == 3 and all(math.isfinite(v) for v in point["position"])
+        for camera, frame in observation["cameras"].items():
+            if not frame["geometry_validated"]:
+                rejected = frontend.call("evo_camera_ray", {"observation_id": observation["observation_id"],
+                                         "camera": camera, "pixel": [frame["width"] // 2, frame["height"] // 2]})
+                assert rejected["isError"]
         rejected = frontend.call("evo_move_joints", {"targets": {"left_joint1": 100}})
         assert rejected["isError"]
         rejected = frontend.call(

@@ -20,6 +20,7 @@ import secrets
 import urllib.parse
 
 from services.dashboard.sessions import Sessions
+from services.dashboard.telemetry import EvoTelemetry
 
 STATIC = Path(__file__).resolve().parent/'static'
 ASSETS = {'/': ('index.html', 'text/html; charset=utf-8'),
@@ -181,7 +182,11 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def make_server(host, port, sessions=None, token=None):
-    handler = type('BoundHandler', (Handler,), {'sessions': sessions or Sessions(),
+    if sessions is None:
+        sessions = Sessions()
+        if sessions.robot_kind == 'evo-v3':
+            sessions.telemetry = EvoTelemetry()
+    handler = type('BoundHandler', (Handler,), {'sessions': sessions,
                                                 'token': token or secrets.token_urlsafe(24)})
     return ThreadingHTTPServer((host, port), handler), handler.token
 

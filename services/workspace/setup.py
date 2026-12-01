@@ -1,5 +1,6 @@
 """The facts a workspace is generated from; roles live in recipes, not here."""
 from dataclasses import dataclass
+from services.controller.config import CLIS
 from services.evo_v3.backend import CAMERAS, CLIENT_TOOLS as EVO_TOOLS
 
 # Words shared sources use for the robot instead of branching on it. Tool names are the
@@ -27,14 +28,13 @@ ROBOT_FACTS = {
              'motion_example': 'ctx.value("mock_move", position=[x, y, z])', 'grasp_example': None,
              'stream': None, 'look_around': None, 'safety': (), 'first_reads': (), 'read_tools': ('mock_observe',)},
 }
-CLIS = ('claude',)
 
 
 @dataclass(frozen=True)
 class Setup:
     robot: str = 'evo-v3'
     task: str | None = None
-    cli: str = 'claude'
+    cli: str = 'codex'
     observation_profile: str = 'rgbd'
     subagents: int = 0
     gemini: bool = True
@@ -49,7 +49,7 @@ class Setup:
 
     @classmethod
     def from_config(cls, config, *, gemini=True):
-        return cls(config.robot, config.task, 'claude', config.observation_profile, config.subagents, gemini)
+        return cls(config.robot, config.task, config.agent_cli, config.observation_profile, config.subagents, gemini)
 
     @property
     def camera_geometry(self):

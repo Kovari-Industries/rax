@@ -9,10 +9,12 @@ PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 PYTHONPATH= python -m pytest local_tests/unit -
 ```
 
 The suite uses temporary session directories, fake model responses, and local
-TCP and Unix sockets. It exercises the Evo adapter, the generated workspace,
-and stop requests during blocked calls. It needs no robot or model credentials.
-It also checks the limits and stop checks in the [historical Evo operator
-diagnostics](../operator_trials/README.md) with synthetic feedback.
+TCP and Unix sockets. It exercises the Evo adapter (including RGB-D wrist depth
+PNGs and `evo_pixel_to_position`), the generated workspace, cloth and elevator
+primitives, the towel pixel policy, and stop requests during blocked calls. It
+needs no robot or model credentials. It also checks the limits and stop checks
+in the [historical Evo operator diagnostics](../operator_trials/README.md) with
+synthetic feedback.
 
 GitHub Actions runs the same suite on pushes to `real/evo-v3` and pull requests
 that target that branch.
@@ -20,7 +22,7 @@ that target that branch.
 ## Evo runtime integration
 
 The Evo complete-path check requires the dedicated mock runtime described in
-`EVO_V3.md`. It checks the runtime's simulation flag before it arms a test session.
+[EVO_V3.md](../EVO_V3.md). It checks the runtime's simulation flag before it arms a test session.
 Run it with the isolated socket and session root:
 
 ```bash

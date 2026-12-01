@@ -16,6 +16,7 @@ import pytest
 from services.dashboard import sessions as sessions_module
 from services.dashboard.server import COOKIE, make_server
 from services.dashboard.sessions import Sessions
+from services.controller.config import Configuration
 from services import arming
 
 PROJECT = Path(__file__).resolve().parents[2]
@@ -113,7 +114,7 @@ def test_configure_and_list(dashboard, artifact_root):
     base, token, _ = dashboard
     value = configure(base)
     config = json.loads(Path(value['config_path']).read_text())
-    assert config['agent_effort'] == 'max' and config['agent_provider'] == 'claude-login'
+    assert config['agent_effort'] == 'xhigh' and config['agent_provider'] == 'claude-login'
     assert config['task'] == 'fold_towel' and config['observation_profile'] == 'rgbd'
     assert config['robot'] == 'evo-v3'
     assert value['commands']['interactive'].endswith(f"--config {value['config_path']}")
@@ -275,7 +276,8 @@ def test_frames_and_activity(dashboard):
     (capture('d'*32, 5_000_000)/'meta.json').unlink()
     status, value = call(base, f'/api/session/{session_id}/frame')
     assert status == 200 and value['frame'] == {
-        'frame_id': frame.name, 'time': 2, 'cameras': ['base', 'left_arm', 'right_arm'], 'count': 2}
+        'frame_id': frame.name, 'time': 2, 'cameras': ['base', 'left_arm', 'right_arm'], 'count': 2,
+        'depth_cameras': [], 'complete': True}
     with urlopen(Request(base + f'/api/session/{session_id}/frame/{frame.name}/base.jpg',
                          headers={'X-Operator-Token': token}), timeout=5) as response:
         assert response.read() == b'\xff\xd8jpeg'
@@ -298,3 +300,74 @@ def test_frames_and_activity(dashboard):
     assert '[image]' in value['transcript'][2]['text']
     assert value['mcp'][0]['tool'] == 'evo_observe'
     assert call(base, '/api/session/nope/activity')[0] == 404
+
+
+def test_evo_telemetry_socket(tmp_path, monkeypatch):
+    from services.dashboard.telemetry import EvoTelemetry
+    from test_evo_v3_backend import service
+    from test_evo_health_check import EvoFixture
+    fixture = EvoFixture()
+    with service(tmp_path, lambda r: fixture.read(r['method'], **r['params'])) as (backend, received):
+        monkeypatch.setenv('EVO_AGENT_SOCKET', backend.options['control_socket'])
+        snapshot = EvoTelemetry().snapshot()
+        assert snapshot['kind'] == 'evo-v3' and snapshot['ok'] and snapshot['joint_count'] == 1
+        assert snapshot['depth_cameras'] == ['left_arm'] and not snapshot['armed']
+        assert [(r['method'], r['session_id']) for r in received] == [('status', None), ('capabilities', None)]
+
+
+def test_evo_telemetry_missing_socket(tmp_path):
+    from services.dashboard.telemetry import EvoTelemetry
+    report = EvoTelemetry(tmp_path/'missing.sock').snapshot()
+    assert report['kind'] == 'evo-v3' and report['ok'] is False and report['error']
+
+
+def test_configured_cli_partial_frame_and_depth(tmp_path):
+    sessions = Sessions(project=PROJECT)
+    session_id = sessions.configure({'task': 'inspect', 'cli': 'agy', 'observation_profile': 'rgb-only',
+                                     'control_socket': '/operator/evo.sock'})['id']
+    root = sessions.root(session_id)
+    config = Configuration.load(root/'operator-input.json')
+    assert config.backend_options['control_socket'] == '/operator/evo.sock'
+    assert config.agent_cli == 'agy' and config.observation_profile == 'rgb-only' and config.agent_effort == 'xhigh'
+    assert sessions.summary(root)['cli'] == 'agy' and 'start_session.sh' in sessions.commands(root)['resume']
+    for ident, stamp in [('aa', 100), ('bb', 200)]:
+        frame = sessions.frames_dir(root)/ident
+        frame.mkdir(parents=True)
+        (frame/'base.jpg').touch()
+        (frame/'base_depth.png').touch()
+        (frame/'right_arm.jpg').touch()
+        (frame/'meta.json').write_text(json.dumps({'ok': False, 'errors': {'left_arm': 'unavailable'},
+                                                   'cameras': {'base': {'capture_us': stamp},
+                                                               'right_arm': {'capture_us': True}}}))
+    preview = sessions.latest_frame(session_id)
+    assert preview == {'frame_id': 'bb', 'time': .0002, 'complete': False, 'count': 2,
+                       'cameras': ['base'], 'missing': ['left_arm', 'right_arm'], 'depth_cameras': ['base']}
+    for ident, stamps in [('cc', [90, 100, 110]), ('dd', [91, 92, 93])]:
+        frame = sessions.frames_dir(root)/ident
+        frame.mkdir()
+        cameras = {}
+        for name, stamp in zip(sessions_module.CAMERAS, stamps):
+            (frame/f'{name}.jpg').touch()
+            cameras[name] = {'capture_us': stamp}
+        (frame/'left_arm_depth.png').touch()
+        (frame/'meta.json').write_text(json.dumps({'cameras': cameras}))
+    preview = sessions.latest_frame(session_id)
+    assert preview['complete'] and preview['frame_id'] == 'dd' and preview['time'] == .000091
+    assert preview['depth_cameras'] == ['left_arm'] and preview['count'] == 2
+    (root/'agy.log').write_text('session started\n')
+    assert sessions.activity(session_id)['agy_log'] == ['session started']
+
+
+def test_telemetry_uses_only_read_calls(monkeypatch, tmp_path):
+    from services.dashboard import telemetry
+    calls = []
+    def read(client, method):
+        calls.append(method)
+        assert client.session_id is None and client.options['socket_timeout_s'] == .5
+        if method == 'status':
+            return {'state': {'positions': {'j': .1}}, 'armed': False, 'feedback_fresh': True,
+                    'recording': True, 'owner': None, 'active_action': None}
+        return {'robot': 'evo-v3', 'depth': False, 'depth_cameras': [], 'simulated': True}
+    monkeypatch.setattr(telemetry.EvoReader, 'read', read)
+    assert telemetry.EvoTelemetry(tmp_path/'evo.sock').snapshot()['positions'] == {'j': .1}
+    assert calls == ['status', 'capabilities']

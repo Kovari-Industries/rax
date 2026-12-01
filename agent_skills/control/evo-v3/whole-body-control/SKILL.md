@@ -48,6 +48,6 @@ Path actions (`evo_follow_path`, `evo_move_pair`) allow up to **32 waypoints** a
 ## Practical reaching tips
 
 1. **Height vs horizontal reach:** If `evo_ik` fails horizontally, reposition the base ([base-navigation](../base-navigation/SKILL.md)). If it fails vertically, adjust `carriage_joint` (keep arms clear of nearby obstacles, and re-observe targets after moving the carriage since the head camera moves with it).
-2. **Gravity sag and thermals:** Under extended reaches or heavier payloads, arm joints (especially J4) can sag a few millimetres below nominal FK and drives can warm up over sustained holds. Carry loads close to the body and check fresh images (or FK from measured joints) when precision matters.
+2. **Measured end poses and temperature.** The October 2026 J4 hold-sag trials predate the shared arm gain and friction system identification and calibration updates on Evo `v3` (PRs #1301 and #1437). Carry loads close to the body. Check drive temperature during sustained holds. Compare the target with FK from measured joints and inspect a fresh image.
 3. **Avoid calling `Evo(ctx).initialize_hold()` while holding an object:** It invokes `evo_hold`, which clears retained grips.
 4. **Reuse what works:** When you find reliable working postures (e.g., compact travel, tabletop viewing, stow), save the joint dicts in `memory/TIPS.md` for reuse. If `evo_capabilities.scene.configured` is true, `scene.settings.travel_joints` gives the operator's travel posture.

@@ -9,38 +9,7 @@ import math
 import time
 from .evo import Evo
 from .towel_planner import plan_half_fold, footprint_matches, placement_yaw
-
-
-def _vector(value, size=3):
-    value = tuple(value)
-    if len(value) != size or any(
-        type(v) not in (int, float) or not math.isfinite(v) for v in value
-    ):
-        raise ValueError(f"expected {size} finite coordinates")
-    return value
-
-
-def _add(a, b):
-    return tuple(x + y for x, y in zip(a, b))
-
-
-def _sub(a, b):
-    return tuple(x - y for x, y in zip(a, b))
-
-
-def _scale(a, factor):
-    return tuple(x * factor for x in a)
-
-
-def _norm(a):
-    return math.sqrt(sum(x * x for x in a))
-
-
-def _unit(a):
-    length = _norm(a)
-    if length < 1e-8:
-        raise ValueError("direction has zero length")
-    return _scale(a, 1 / length)
+from .geometry import _add, _norm, _scale, _sub, _unit, _vector
 
 
 def _mean(points):

@@ -1,7 +1,7 @@
 """Write a new session configuration under the artifact root; starts nothing.
 
-    python scripts/configure_session.py --task fold_towel --task-file tasks/evo-v3/fold_towel_in_half.md
-    bash scripts/start_agent.sh --config <printed path>
+    python scripts/configure_session.py --cli codex --task fold_towel --task-file tasks/evo-v3/fold_towel_in_half.md
+    bash scripts/start_session.sh --config <printed path>
 """
 import argparse
 from datetime import datetime, timezone
@@ -12,7 +12,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from services.backends import BACKENDS  # noqa: E402
-from services.controller.config import AGENT_EFFORTS, PROFILES, PROVIDERS, Configuration  # noqa: E402
+from services.controller.config import AGENT_EFFORTS, CLIS, PROFILES, PROVIDERS, Configuration  # noqa: E402
 from services.storage_root import artifact_root  # noqa: E402
 
 
@@ -22,6 +22,8 @@ def main():
     parser.add_argument('--task-file', type=Path, help='Markdown task description (TASK.md body)')
     parser.add_argument('--task-text', help='Task description text, instead of --task-file')
     parser.add_argument('--robot', choices=BACKENDS, default='evo-v3')
+    parser.add_argument('--cli', choices=CLIS, default='codex')
+    parser.add_argument('--control-socket', type=Path, help='Absolute Evo agent socket path')
     parser.add_argument('--backend-options', type=Path, help='JSON file of backend settings')
     parser.add_argument('--agent-python', help="Python for the agent's own scripts (a venv without robot SDKs)")
     parser.add_argument('--observation-profile', choices=PROFILES, default='rgbd')
@@ -31,16 +33,21 @@ def main():
     parser.add_argument('--session-hours', type=float, default=4.0)
     parser.add_argument('--max-model-calls', type=int, default=4000)
     parser.add_argument('--subagents', type=int, default=2,
-                        help='Concurrent subagents (0 removes the Agent tool); they never command the robot')
+                        help='Subagents for read-only perception and analysis (0 disables subagent guidance)')
     args = parser.parse_args()
     if args.task_file and args.task_text:
         parser.error('use --task-file or --task-text, not both')
+    options = json.loads(args.backend_options.read_text()) if args.backend_options else {}
+    if args.control_socket:
+        if args.robot != 'evo-v3' or not args.control_socket.is_absolute():
+            parser.error('--control-socket requires evo-v3 and an absolute path')
+        options['control_socket'] = str(args.control_socket)
     description = args.task_file.read_text() if args.task_file else (args.task_text or '')
     stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
     root = artifact_root()/'sessions'/f'{stamp}_{args.task}_{secrets.token_hex(3)}'
     config = Configuration(
         root=root, task=args.task, task_description=description, robot=args.robot,
-        backend_options=json.loads(args.backend_options.read_text()) if args.backend_options else {},
+        agent_cli=args.cli, backend_options=options,
         agent_python=args.agent_python,
         observation_profile=args.observation_profile, agent_provider=args.agent_provider,
         agent_effort=args.agent_effort, agent_model=args.agent_model,

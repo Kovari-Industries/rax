@@ -1,9 +1,8 @@
 # Unfold, fold, and stack a crumpled towel
 
-Start with a crumpled towel in the robot workspace and a measured empty placement
-region or towel pile. Read the `robot-interface` and `cloth-handling` skills. Use
-fresh calibrated images, measured palm grasp targets, measured surface height,
-and a fresh pile top. Do not reuse historical contact coordinates.
+Start with a crumpled towel in the robot workspace and a clear placement region
+or existing towel pile. Unfold the towel flat, fold it into a neat packet, and
+place the folded packet cleanly onto the placement region or pile.
 
 ```mermaid
 flowchart LR
@@ -16,13 +15,24 @@ flowchart LR
     G --> H[Place on pile and verify release]
 ```
 
-Use `Cloth.crumpled_to_pile` with measured landing palm poses, a bounded span, and
-a fold pattern that fits the robot workspace. Its perception function must provide
-current scene and grasp evidence. Keep the base fixed. Record the observations,
-actions, and first failed check. Stop when a second grasp is not visible, the
-unfold attempt budget is exhausted, a motion fails, or a grasp or layer check is
-uncertain. Use a new observation to choose a recovery; do not retry blindly.
+## Guidance
 
-Success requires a released folded packet, verified support on the pile, and a
-stable final image. Report success, failure, uncertain, or blocked before motion.
-Include image and recording paths. Motion completion is not cloth success.
+- Read the `robot-interface`, `whole-body-control`, `object-localization`, and
+  `cloth-handling` skills.
+- Localize towel points, surface height, and the pile top from fresh observations
+  (registered wrist depth via `evo_pixel_to_position`, calibrated rays, or
+  closed-loop visual servoing). Do not reuse hardcoded historical coordinates.
+- You may use `api.cloth.Cloth.crumpled_to_pile` as a structured baseline,
+  compose interactions with `api.cloth_actions.ClothActions`, or command motions
+  directly through `api.evo.Evo` (`evo_follow_path`, `evo_move_pair`,
+  `evo_set_grip`). Reposition the carriage or base if needed for reachability.
+- Verify grasps, full-layer packet capture, support on the pile, and release from
+  fresh observations. When a grasp slips, a second grasp is occluded, or a check
+  fails, re-observe and adapt your recovery rather than retrying blindly.
+
+## Result
+
+Success requires a released folded packet, verified support on the pile or target
+region, and a stable final image. Report `success`, `failure`, `uncertain`, or
+`blocked-before-motion`, with supporting image paths and the Evo recording path
+from `evo_history`. Motion completion alone is not cloth success.

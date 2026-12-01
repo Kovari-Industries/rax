@@ -27,4 +27,4 @@ with Context() as ctx:
     previous = ctx.value("evo_history", observation_id=observation["observation_id"])
 ```
 
-Copy frames you need later to `output/` (or log through `api.cloth_trial.TrialContext`) before eviction. Ordered capture IDs from one camera can be passed to `evo_sam_track` (up to 64 frames, <= 10 s). Always take a fresh `evo_observe` before deciding on new motion.
+Copy frames you need later to `output/` (or log through `api.trial.TrialContext`) before eviction. Ordered capture IDs from one camera can be passed to `evo_sam_track` (up to 64 frames, <= 10 s). Always take a fresh `evo_observe` before deciding on new motion.
