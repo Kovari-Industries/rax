@@ -138,6 +138,47 @@ Add each path from `RAX_PROTECTED_PATHS` to `permissions.deny` as well. Avoid
 defining a global server named `robot` in `~/.gemini/config/mcp_config.json` so
 the per-session workspace server takes effect.
 
+### Ubuntu AppArmor setup for Antigravity
+
+Use this procedure if the startup log names
+`kernel.apparmor_restrict_unprivileged_userns`. Keep the host setting enabled.
+Give the installed CLI permission to create the user namespace for its terminal
+sandbox. The profile attaches to one executable at a root-owned path.
+[Ubuntu user namespace restrictions](https://documentation.ubuntu.com/release-notes/24.04/#unprivileged-user-namespace-restrictions)
+
+After the Google installer verifies the download, run these commands on the
+host. The `sudo` commands require a host administrator.
+
+```bash
+sudo install -D -o root -g root -m 0755 "$HOME/.local/bin/agy" /opt/antigravity-cli/bin/agy
+sudo tee /etc/apparmor.d/antigravity-cli >/dev/null <<'EOF'
+abi <abi/4.0>,
+include <tunables/global>
+
+profile antigravity-cli /opt/antigravity-cli/bin/agy flags=(unconfined) {
+  userns,
+}
+EOF
+sudo apparmor_parser -r /etc/apparmor.d/antigravity-cli
+```
+
+In the operator shell, select the profiled executable before you start the
+session. Confirm that `command -v agy` prints `/opt/antigravity-cli/bin/agy`.
+To keep this selection for new shells, add the export to your shell startup
+file after other changes to `PATH`.
+
+```bash
+export PATH="/opt/antigravity-cli/bin:$PATH"
+command -v agy
+```
+
+Start a fresh CLI session. In `/config`, check that **Sandbox Mode** is on
+and **Tool Permission** is `proceed-in-sandbox`. To check isolation on the
+mock service, run `readlink /proc/self/ns/user` in the host shell. Ask the
+agent to run the same command in its terminal sandbox. The namespace IDs
+must differ. After a CLI update, copy the new verified executable to the
+same root-owned path.
+
 ## Prepare the workspace and start the host service
 
 For Codex or Antigravity, create a fresh session with the command under

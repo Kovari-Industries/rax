@@ -103,8 +103,11 @@ saves a large reply, ask it to read the output file named by the tool.
 Before a physical task, open `/config` and confirm that **Sandbox Mode** is
 available and enabled. Some Linux hosts prevent the CLI from starting its sandbox
 even with `--sandbox`. Keep the check on the mock service if that setting is
-unavailable. Once the robot ID is `evo-v3` and the host is ready, ask the agent
-to read `START_PROMPT.md` and follow the task. [Antigravity terminal sandbox](https://antigravity.google/docs/sandbox#antigravity-cli)
+unavailable. If the log names AppArmor, follow the
+[Ubuntu host setup](docs/AGENT_HARNESSES.md#ubuntu-apparmor-setup-for-antigravity)
+and start a fresh CLI session. Once the robot ID is `evo-v3` and the host is
+ready, ask the agent to read `START_PROMPT.md` and follow the task.
+[Antigravity terminal sandbox](https://antigravity.google/docs/sandbox#antigravity-cli)
 
 ### Operator controls
 
