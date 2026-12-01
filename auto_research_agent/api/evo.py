@@ -65,6 +65,17 @@ class Evo:
     def move(self, tool, **arguments):
         return self.wait(self.context.value(tool, **arguments))
 
+    def initialize_hold(self, timeout_s=5):
+        """Hold the current encoder pose and return the measured stop from Evo."""
+        _validate_timeout(timeout_s)
+        status = self.context.value("evo_status")
+        if status.get("active_action") is not None:
+            raise RuntimeError("Finish the active action before initializing the hold")
+        result = self.wait(self.context.value("evo_hold"), timeout_s)
+        if result.get("state") != "succeeded" or result.get("physical_stop_verified") is not True:
+            raise EvoActionFailed(result)
+        return result
+
     def execute(self, tool, *, wait_timeout_s=40, cancelled=None, **arguments):
         """Preview, execute, and require measured success before the next stage."""
         allowed = {
@@ -72,6 +83,7 @@ class Evo:
             "evo_move_eef",
             "evo_gripper",
             "evo_set_grip",
+            "evo_normal_slide",
             "evo_move_body",
             "evo_follow_path",
             "evo_move_pair",

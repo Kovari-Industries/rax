@@ -1,0 +1,24 @@
+{
+  "examples": [
+    {
+      "trial": "20261130T201347Z_towel-guarded-slide_e010dd/trials/verify-tented-stitch",
+      "phase": "left.lift",
+      "effect": "achieved"
+    },
+    {
+      "trial": "20261130T201347Z_towel-guarded-slide_e010dd/trials/pull-retained-stitch",
+      "phase": "left.pull",
+      "effect": "failed"
+    },
+    {
+      "trial": "20261130T201347Z_towel-guarded-slide_e010dd/trials/open-for-deeper-ridge",
+      "phase": "left.open",
+      "effect": "failed"
+    },
+    {
+      "trial": "20261130T204815Z_towel-bare-strip_e1bf2e/trials/free-jaw-reobserved",
+      "phase": "left.open",
+      "effect": "failed"
+    }
+  ]
+}

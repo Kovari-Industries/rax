@@ -226,6 +226,7 @@ def test_shared_contract_fixture():
         "evo_move_body",
         "evo_follow_path",
         "evo_move_pair",
+        "evo_normal_slide",
         "evo_set_grip",
         "evo_move_joints",
         "evo_move_eef",
@@ -306,6 +307,39 @@ def test_wait_helper_returns_only_terminal_result():
         name == "evo_action_status" and args == {"action_id": "a"}
         for name, args in context.calls
     )
+
+
+@pytest.mark.parametrize(
+    ("active_action", "verified", "expected_calls"),
+    [
+        (None, True, ["evo_status", "evo_hold", "evo_action_status"]),
+        (None, False, ["evo_status", "evo_hold", "evo_action_status"]),
+        ("motion", True, ["evo_status"]),
+    ],
+)
+def test_initialize_hold_uses_the_measured_pose(active_action, verified, expected_calls):
+    from auto_research_agent.api.evo import Evo
+
+    calls = []
+
+    class HoldContext:
+        def value(self, name, **args):
+            calls.append(name)
+            if name == "evo_status":
+                return {"active_action": active_action, "state": {"positions": {"left_joint5": 1.65}}}
+            if name == "evo_hold":
+                assert args == {}
+                return {"action_id": "hold-1"}
+            assert name == "evo_action_status" and args == {"action_id": "hold-1"}
+            return {"state": "succeeded", "physical_stop_verified": verified}
+
+    client = Evo(HoldContext())
+    if active_action is not None or not verified:
+        with pytest.raises(RuntimeError):
+            client.initialize_hold()
+    else:
+        assert client.initialize_hold()["physical_stop_verified"]
+    assert calls == expected_calls
 
 
 def test_evo_history_skill_matches_the_tool_contract(tmp_path):
@@ -684,3 +718,21 @@ def test_status_discovers_run_without_claiming_or_enabling_motion(tmp_path):
         assert [call["method"] for call in calls] == ["status"]
         assert arming.arm_file(tmp_path) == tmp_path / "motion-run-test01/armed.json"
         assert not arming.read(tmp_path)["armed"]
+
+
+def test_delayed_heartbeat_ack_uses_send_cadence(monkeypatch, tmp_path):
+    backend = EvoV3Backend(SimpleNamespace(root=tmp_path, backend_options={}))
+    clock = iter([0., .24, .24, .25])
+    monkeypatch.setattr("services.evo_v3.backend.time.monotonic", lambda: next(clock))
+    delays = []
+    monkeypatch.setattr(backend._stop, "wait", delays.append)
+    def rpc(method, args, *, timeout):
+        assert method == "heartbeat"
+        assert .24 < timeout < .5
+        if args["sequence"] == 2:
+            backend._stop.set()
+        return {"lease_s": .5}
+    monkeypatch.setattr(backend, "_rpc", rpc)
+    backend._heartbeat()
+    assert delays == pytest.approx([0., .09])
+    assert backend._failure is None

@@ -62,6 +62,16 @@ using an isolated simulation. Unknown options are refused. The launcher hides th
 Evo socket, runtime files, Evo workspace, and session operator directory from the
 agent sandbox.
 
+For an idle, powered robot, call `Evo(ctx).initialize_hold()` to hold the measured joint positions. Use this at the start of a policy. It returns after Evo verifies the physical stop.
+
+For side-view pickup trials, fit each fingertip at a measured jaw opening with
+`api.towel_pad_projection.fit_at_opening`. Supply the arm encoders, jaw encoder,
+palm transform, and observed 3D pad positions for each raised view. The fit gives
+each distinct arm pose one vote and reports the largest error on each axis when
+each pose is held out. Use `project` with fresh encoders to predict pad positions
+at that opening. Use camera evidence at the hem and during a proof lift to assess
+cloth retention.
+
 An action returns `action_id` and `state: accepted`. Poll `evo_action_status` for a
 terminal result. `evo_cancel` and `evo_hold` request a stop. Inspect
 `physical_stop_verified` before treating the robot as stopped. A lost or malformed
@@ -323,3 +333,60 @@ result. A cancellation failure is reported as the cause. The helper does not
 interrupt an in-flight synchronous socket call; use a separate `Context` for
 urgent cancellation. Cancelling an already completed job does not erase its
 successful terminal state.
+
+### Inspect a recorded pickup
+
+Use the trial directory that contains `events.jsonl` and the two recorded EVR1 wrist captures for the selected phase. Use an environment with NumPy and OpenCV.
+
+```bash
+python scripts/evo_trial_views.py trials/pickup pickup.jpg --phase after \
+  --sensors trials/contact-stream/sensors.jsonl --joint-output pickup-joints.json
+python scripts/evo_trial_joints.py trials/contact-stream/sensors.jsonl
+```
+
+The image shows head RGB, left and right wrist RGB, and registered depth. The viewer selects the head observation referenced by the wrist annotations and checks the recorded image digests. The optional joint panel shows the arm joint readings and the gripper angle, speed and motor torque at each wrist capture. A dash marks a missing reading. Gripper torque is in N·m at the drive. It reports the time difference for each sample. The second command prints the most recent recorded joint sample. These tools operate offline. A torque change can also result from gravity, acceleration or tracking error. Inspect the fingertip and the table in the paired images when assessing contact.
+
+To capture the paired inputs, call the helper after a head observation in the same `TrialContext`. Use `"before"` before dispatch and `"after"` after measured feedback. Each wrist producer must publish complete EVR1 files by atomic replacement.
+
+```python
+from auto_research_agent.api.evo_wrist_capture import record_wrist_pair
+
+head = trial.value("evo_observe")
+record_wrist_pair(trial, "before", left=left_capture, right=right_capture,
+                  head_observation_id=head["observation_id"])
+```
+
+### Recorded table steps
+
+Use `api.evo_table.execute_step` in one open `TrialContext` for the pickup,
+proof pull and carry. Supply the versioned table action, its compiled movement
+and an observation callback. Return the placement, frame ID, acquisition and
+delivery time, clock, joint positions and the measured pad position in the
+same table frame. Include the camera frame IDs, joint sample, jaw encoder,
+torques, and the source of each pad or cloth estimate in that observation.
+Use `null` for an occluded pad. For a close step, mark whether the view shows
+cloth between the pads. For a retained close, set `jaw.retain` to true.
+
+```text
+table request + before frame → Evo preview and action → measured stop + after frame
+```
+
+Relative arm moves use the measured starting encoders and Evo's joint smoother.
+Each result includes the signed XYZ error where an observation of the pad exists.
+
+`api.evo_table.TableFold(trial, station).run()` calls both pickups, the paired
+carry, release and settled inspection. The station supplies its camera
+observations, calibrated tools and recovery paths. The dispatcher writes
+`fold.jsonl` beside the RAX tool journal. The Evo primitive CLI can replay
+that file offline. A station can select `normal_slide` for insertion after
+its held-out scale calibration passes. The ordinary relative-joint path is
+available before calibration.
+
+For a sensor-terminated relative move, call
+`api.evo_table.move_until(trial, side, deltas_rad, observe)`. Return the
+capture time, observation ID and one decision from the sensor callback.
+Use `advance` while the feature is visible, `reached` at the requested
+condition and `unseen` when the sensor loses the feature. The tool journals
+each new sample. During motion it requests cancellation on the latter two
+decisions and returns the measured stop. A geometric crossing needs a separate
+cloth observation before the gripper can close.
