@@ -25,10 +25,15 @@ specifies the Evo tools, limits, and action results.
 | Need | Session skill |
 |---|---|
 | Observe, preview, move, and verify a stop | [Robot interface](../agent_skills/control/evo-v3/robot-interface/SKILL.md) |
-| Recover recent observations | [Live stream](../agent_skills/perception/rgb-only-evo-v3/live-stream/SKILL.md) |
-| Use calibrated RGB rays to estimate a position | [Object localization](../agent_skills/perception/rgb-only-evo-v3/object-localization/SKILL.md) |
-| Fold or stack a towel with measured checks | [Cloth handling](../agent_skills/control/evo-v3/cloth-handling/SKILL.md) |
-| Ask a model about saved images | [Gemini](../agent_skills/auto-research/gemini/SKILL.md) |
+| Plan a reach with the base, carriage, and arms | [Whole-body control](../agent_skills/control/evo-v3/whole-body-control/SKILL.md) |
+| Pick, carry, and place an object | [Grasping](../agent_skills/control/evo-v3/grasping/SKILL.md) |
+| Drive the swerve base or make a measured lidar move | [Base navigation](../agent_skills/control/evo-v3/base-navigation/SKILL.md) |
+| Locate an elevator button and make one measured stroke | [Elevator button pressing](../agent_skills/control/evo-v3/elevator-button-pressing/SKILL.md) |
+| Align with an open doorway and verify full clearance | [Doorway traversal](../agent_skills/control/evo-v3/doorway-traversal/SKILL.md) |
+| Recover recent observations | [Live stream](../agent_skills/perception/common/live-stream/SKILL.md) |
+| Estimate 3-D positions with RGB-D back-projection, calibrated rays, or visual servoing | [Object localization (RGB-D)](../agent_skills/perception/depth-evo-v3/object-localization/SKILL.md), [Object localization (RGB-only)](../agent_skills/perception/rgb-only-evo-v3/object-localization/SKILL.md) |
+| Fold or stack a towel | [Cloth handling](../agent_skills/control/evo-v3/cloth-handling/SKILL.md) |
+| Ask a model about saved images when enabled | [Gemini](../agent_skills/auto-research/gemini/SKILL.md) |
 
 Python and interactive calls use the same tools. In Python, import
 `Context` from `api.runtime` and call `ctx.value(tool, **arguments)` for the

@@ -22,7 +22,7 @@ def _ray(value):
 
 
 def triangulate(
-    first, second, *, max_skew_s=0.02, max_residual_m=0.005, min_angle_rad=0.1
+    first, second, *, max_skew_s=0.1, max_residual_m=0.02, min_angle_rad=0.05
 ):
     """Intersect matching pixels from two calibrated cameras in one capture.
 

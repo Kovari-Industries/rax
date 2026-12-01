@@ -123,6 +123,9 @@ class RobotContext:
                 self.last_result.update(state="failed", reason="injected failure", physical_stop_verified=False)
                 return {"action_id": action_id, "state": "accepted"}
             if tool == "evo_move_joints":
+                arm_joints = {f"{s}_joint{i}" for s in ("left", "right") for i in range(1, 8)}
+                if not args["targets"] or set(args["targets"]) - arm_joints:
+                    raise RuntimeError("move_joints accepts named arm joints only")
                 self.joints.update(args["targets"])
             if tool == "evo_move_carriage":
                 delta = args["position_m"]-self.joints["carriage_joint"]
@@ -233,8 +236,18 @@ def test_no_arm_motion_or_second_press_is_allowed_in_contact_stage():
     task.press_button("2", side)
     with pytest.raises(PrimitiveError, match="repeated"):
         task.press_button("2", side)
+    assert task.press_button("2", side, allow_repeat=True).outcome == "stroke_complete_unconfirmed"
     task.retract_arm(side)
     assert task._contact is None
+
+
+def test_doorway_traversal_works_without_button_detector():
+    context = RobotContext()
+    context.capabilities["scene"]["button_detection"] = False
+    task = Elevator(context, settings())
+    assert task.navigate_into_elevator(goal_depth_m=.5).measured["location"] == "inside"
+    with pytest.raises(PrimitiveError, match="button detector"):
+        task.observe_button("2", "left")
 
 
 def test_target_lost_during_approach_stops_sequence():
@@ -298,7 +311,7 @@ def test_unverified_stop_aborts_the_task():
 
 def test_cancellation_requires_verified_stop_even_if_action_just_finished():
     context = RobotContext()
-    action = context.value("evo_move_joints", targets={})
+    action = context.value("evo_move_joints", targets={"left_joint1": 0.0})
     with pytest.raises(EvoActionFailed, match="cancelled") as error:
         Evo(context).wait(action, cancelled=lambda: True)
     assert error.value.result["physical_stop_verified"] is True
@@ -324,7 +337,7 @@ def test_elbow_branch_and_invalid_profile_refused():
 
 def test_cancel_active_action_sends_stop_and_waits_for_verification():
     context = RobotContext()
-    action = context.value("evo_move_joints", targets={})
+    action = context.value("evo_move_joints", targets={"left_joint1": 0.0})
     context.last_result["state"] = "running"
     with pytest.raises(EvoActionFailed, match="cancelled"):
         Evo(context).wait(action, cancelled=lambda: True)
@@ -432,8 +445,13 @@ def test_elevator_api_and_scene_reads_reach_generated_workspace(tmp_path):
     assert names <= set(contract["tools"])
     assert {"rax_move_base", "rax_scene", "rax_detect_buttons", "evo_sam_result", "evo_sam_cancel"} <= names
     assert {"rax_scene", "rax_detect_buttons", "evo_sam_result", "evo_sam_cancel"} <= set(ROBOT_FACTS["evo-v3"]["read_tools"])
-    interface = (workspace / ".agents/skills/robot-interface/SKILL.md").read_text()
+    skills = workspace / ".agents/skills"
+    interface = (skills / "robot-interface/SKILL.md").read_text()
     assert "## Elevator primitives" in interface and "## SAM perception" in interface
+    pointers = interface.split("## Elevator primitives", 1)[1].split("\n## ", 1)[0]
+    for name in ("base-navigation", "elevator-button-pressing", "doorway-traversal"):
+        assert f"(../{name}/SKILL.md)" in pointers
+        assert (skills / name / "SKILL.md").is_file()
 
 
 @pytest.mark.parametrize("timeout", [True, 0, -1, float("inf"), float("nan"), "1", None])

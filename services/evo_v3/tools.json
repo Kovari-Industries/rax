@@ -21,7 +21,7 @@
   },
   {
     "name": "evo_observe",
-    "description": "Read fresh RGB images and capture-time state. Missing calibration is explicit.",
+    "description": "Read fresh RGB images, registered wrist depth PNGs when configured, and capture-time state. Missing calibration or depth is explicit.",
     "inputSchema": {
       "type": "object",
       "properties": {},
@@ -145,7 +145,7 @@
   },
   {
     "name": "evo_camera_ray",
-    "description": "Return a calibrated base-frame ray from a saved observation. This does not supply depth.",
+    "description": "Return a calibrated base-frame ray from a saved observation. Use evo_pixel_to_position for registered depth back-projection.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -172,6 +172,49 @@
         "observation_id",
         "camera",
         "pixel"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "evo_pixel_to_position",
+    "description": "Back-project full-resolution captured pixels from a saved RGB-D observation into base_link using median registered depth in a (2*radius+1)^2 window.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "observation_id": {
+          "type": "string"
+        },
+        "camera": {
+          "enum": [
+            "base",
+            "left_arm",
+            "right_arm"
+          ]
+        },
+        "pixels": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "minItems": 1,
+          "maxItems": 64
+        },
+        "radius": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 15
+        }
+      },
+      "required": [
+        "observation_id",
+        "camera",
+        "pixels"
       ],
       "additionalProperties": false
     }

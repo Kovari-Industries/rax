@@ -43,16 +43,22 @@ class ClothActions:
         assessment.require(*checks)
         return self.grip(side, position_rad, retain=False)
 
-    def lift(self, hands, distance_m, *, duration_s=3):
+    def lift(self, hands, distance_m, *, duration_s=3, max_step_m=0.25):
         """One bounded vertical increment; inspect cloth response before repeating."""
         if not hands or len(set(hands)) != len(hands) or set(hands) - {"left", "right"}:
             raise ValueError("select distinct hands")
         if (
+            type(max_step_m) not in (int, float)
+            or not math.isfinite(max_step_m)
+            or max_step_m <= 0
+        ):
+            raise ValueError("max_step_m must be finite and positive")
+        if (
             type(distance_m) not in (int, float)
             or not math.isfinite(distance_m)
-            or not 0 < distance_m <= 0.04
+            or not 0 < distance_m <= max_step_m
         ):
-            raise ValueError("lift increment must be in (0, .04] metres")
+            raise ValueError(f"lift increment must be in (0, {max_step_m}] metres")
         poses = self.context.value("evo_fk", links=[s + "_palm" for s in hands])[
             "poses"
         ]
@@ -68,14 +74,20 @@ class ClothActions:
         }
         return self.move(targets, duration_s=duration_s)
 
-    def spread_increment(self, distance_m, *, duration_s=3):
-        """Increase hand separation by at most 4 cm. This does not measure tension."""
+    def spread_increment(self, distance_m, *, duration_s=3, max_step_m=0.25):
+        """Increase hand separation by up to max_step_m. This does not measure tension."""
+        if (
+            type(max_step_m) not in (int, float)
+            or not math.isfinite(max_step_m)
+            or max_step_m <= 0
+        ):
+            raise ValueError("max_step_m must be finite and positive")
         if (
             type(distance_m) not in (int, float)
             or not math.isfinite(distance_m)
-            or not 0 < distance_m <= 0.04
+            or not 0 < distance_m <= max_step_m
         ):
-            raise ValueError("spread increment must be in (0, .04] metres")
+            raise ValueError(f"spread increment must be in (0, {max_step_m}] metres")
         poses = self.context.value("evo_fk", links=["left_palm", "right_palm"])["poses"]
         left, right = poses["left_palm"], poses["right_palm"]
         delta = [a - b for a, b in zip(left["position"], right["position"])]

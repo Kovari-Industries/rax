@@ -34,6 +34,9 @@ Use these skills as needed rather than loading every reference up front:
 {% if camera_geometry %}
 - [Object localization](../object-localization/SKILL.md) for metric positions of
   visible object points from the current images and depth.
+{% elif robot.calibrated_rays %}
+- [Object localization](../object-localization/SKILL.md) to locate targets with
+  calibrated RGB rays, closed-loop visual servoing, or wrist RGB-D when available.
 {% else %}
 - [Object localization](../object-localization/SKILL.md) to locate visible object
   points from the current images.
@@ -50,9 +53,10 @@ The camera sees only what it faces. When the target, a placement spot, an obstac
 a person may be beside or behind the robot, move the viewpoint yourself instead of
 guessing. {{ robot.look_around }}
 
-Before a turn or reverse move, check the full swept area in fresh RGB views.
-Use calibrated geometry when a distance matters. If part of the area stays
-hidden or clearance is uncertain, stop and ask the operator.
+Before a turn or reverse move, check the swept area in fresh RGB views.
+Use calibrated geometry when distance matters. If part of the area stays
+hidden, move the viewpoint or reposition for a clearer look; ask the operator
+only if the path stays blocked.
 
 Keep the arms close to the body, call `{{ robot.observe }}` at each view, and note
 the joint angles and odometry of each view so you can relate it to the robot's
@@ -70,9 +74,9 @@ Observe the result of each meaningful action and adapt. When a tool call fails, 
 its full error (`reason`, `robot_state`) and observe before the next motion; do not
 repeat the motion blindly: reason about what happened, and continue only from a known
 state. If the robot refuses a target
-(workspace or joint limit), treat it as a wall, not a fault. If localization fails or
-is uncertain, take a new view; never replace missing geometry with guessed
-coordinates.
+(workspace or joint limit), treat it as a wall, not a fault. If calibrated
+localization fails or is unavailable, take a new view or switch to small
+visually guided steps rather than blind open-loop coordinates.
 
 ## Confirm success
 

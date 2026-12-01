@@ -24,7 +24,7 @@ def main():
     parser.add_argument('--robot', choices=BACKENDS, default='evo-v3')
     parser.add_argument('--backend-options', type=Path, help='JSON file of backend settings')
     parser.add_argument('--agent-python', help="Python for the agent's own scripts (a venv without robot SDKs)")
-    parser.add_argument('--observation-profile', choices=PROFILES, default='rgb-only')
+    parser.add_argument('--observation-profile', choices=PROFILES, default='rgbd')
     parser.add_argument('--agent-provider', choices=PROVIDERS, default='claude-login')
     parser.add_argument('--agent-effort', choices=AGENT_EFFORTS, default='xhigh')
     parser.add_argument('--agent-model')

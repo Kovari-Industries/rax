@@ -6,6 +6,8 @@ from pathlib import Path
 def describe(setup) -> str:
     if setup.camera_geometry:
         geometry = 'RGB images, depth and camera calibration are supplied.'
+    elif setup.context()['robot'].get('calibrated_rays'):
+        geometry = 'RGB images, measured robot state, and calibrated camera rays (when configured) are supplied.'
     else:
         geometry = 'Only RGB images and measured robot state are supplied.'
     listing = ('Tools: ' + ', '.join(f'`{name}`' for name in setup.tools)

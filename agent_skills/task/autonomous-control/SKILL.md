@@ -38,36 +38,36 @@ fails quietly on today's. So do not aim for blind full automation:
 
 ### Who perceives what
 
-- **Semantically rich perception by subagents**: what the objects are and which one is
+- **Semantically rich perception**: what the objects are and which one is
   the target, whether the gripper is around the object, whether it slipped or tipped,
   whether the scene still matches what the step assumes, why a step failed. These are
   judgements from images, not rules to hard-code.{% if subagent_cap %} Hand them to a
   subagent (the Agent tool) with the frame paths and one precise question:
-  - **structured perception on a fast model** (`model: haiku`): checks with a fixed
+  - **structured perception on a fast model** (e.g. `haiku`): checks with a fixed
     answer form — is X visible (yes / no), where (pixel), how many, is the path clear,
-    are both fingertips below the edge. We recommend the faster model for these: they are
-    frequent, small and well specified. Use one at every checkpoint; run several in
+    are both fingertips below the edge. Use one at key checkpoints; run several in
     parallel when you need several answers.
-  - **open-ended understanding on a stronger model** (`sonnet` or `opus`): what is going
-    on in this frame, what changed between these two, why did this grasp fail.
+  - **open-ended understanding on a stronger model** (e.g. `sonnet` or `opus`): what is
+    going on in this frame, what changed between these two, why did this grasp fail.
 
   Their answers are evidence, not decisions: you decide, and when a subagent and the
   geometry disagree, observe again before acting. A perception subagent only looks:
   tell it not to call motion tools.{% else %} This session has no
   subagents: make these judgements yourself from the images{% if gemini %} or with
   Gemini{% endif %}.{% endif %}
-- Each step's code returns the frames and the semantic question for its checkpoint, so
-  the check can be delegated without you re-reading the code.
+- Each step's code returns the frames (and optional checkpoint question) so you can
+  inspect decisive points without re-reading the code.
 
-### Document what each subagent does
+{% if subagent_cap %}
+### Document perception checkpoints
 
-Every checkpoint in your controller is written down where the next reader (you after
-compaction, a later session, the skill library) finds it without reverse-engineering the
-code. A step that ends at a checkpoint returns, next to `ok`, `measured` and `why`:
+Every subagent checkpoint in your controller should be easy to find without
+reverse-engineering the code. A step that ends at a checkpoint returns, next to `ok`,
+`measured` and `why`:
 
 ```python
 "checkpoint": {
-    "subagent": "haiku",                    # fast model for structured checks; sonnet / opus for diagnosis
+    "subagent": "fast",                     # fast model for structured checks; strong for diagnosis
     "frames": ["runtime/frames/<id>/{{ robot.overview_camera }}.jpg"],
     "question": "Are both fingertips below the box's top edge, one at each end face?",
     "answer": "yes | no, plus the pixel of each fingertip",
@@ -76,10 +76,16 @@ code. A step that ends at a checkpoint returns, next to `ok`, `measured` and `wh
 }
 ```
 
-and `code/<project>/README.md` has a **Perception checkpoints** table with one row per
-checkpoint: step, subagent type, frames, question, expected answer, pass criterion, and
-what you do on fail. Write the question so a subagent that knows nothing else about the
-task can answer it from the frames alone; say what to look at, not what you hope to hear.
+and `code/<project>/README.md` has a **Perception checkpoints** table (step, viewer/model,
+frames, question, expected answer, pass criterion, action on fail). Write each question so
+a reader who knows nothing else about the task can answer it from the frames alone.
+{% else %}
+### Document decisive checkpoints
+
+Keep checkpoint reporting lightweight: have each step return `frames` alongside
+`{ok, measured, why}` at decisive points (before tight contact, before release, or on
+failure) and note the checks in `code/<project>/README.md`.
+{% endif %}
 
 ## Start from your successful manual run
 

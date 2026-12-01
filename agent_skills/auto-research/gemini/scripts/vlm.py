@@ -32,7 +32,7 @@ SEG_PROMPT = ('Give the segmentation mask for {what}. Output a JSON list of segm
               'segmentation mask in key "mask" as a polygon of points normalized to 0-1000, and the text label in the '
               'key "label".')
 
-_last = {'remaining': None}
+_last = {'remaining': None, 'reasoning_supported': True}
 calls = []                  # (seconds, cost, name) of every call in this process
 
 
@@ -82,11 +82,22 @@ def _call(ctx, name, content, response_format, effort, max_tokens):
     if _last['remaining'] is not None and _last['remaining'] < MIN_BUDGET_USD:
         return {'ok': False, 'why': f"Gemini budget low ({_last['remaining']:.2f} USD left)"}, None
     t0 = time.time()
+    kwargs = {'messages': [{"role": "user", "content": content}],
+              'response_format': response_format, 'max_tokens': max_tokens}
+    if effort and _last['reasoning_supported']:
+        kwargs['reasoning'] = {"effort": effort}
     try:
-        reply = ctx.call("gemini_generate", messages=[{"role": "user", "content": content}],
-                         response_format=response_format, reasoning={"effort": effort}, max_tokens=max_tokens)
+        reply = ctx.call("gemini_generate", **kwargs)
     except RuntimeError as e:
-        return {'ok': False, 'why': f'gemini error: {e}', 'seconds': round(time.time() - t0, 1)}, None
+        if 'reasoning' in kwargs and 'reasoning' in str(e).lower():
+            _last['reasoning_supported'] = False
+            kwargs.pop('reasoning')
+            try:
+                reply = ctx.call("gemini_generate", **kwargs)
+            except RuntimeError as retry_error:
+                return {'ok': False, 'why': f'gemini error: {retry_error}', 'seconds': round(time.time() - t0, 1)}, None
+        else:
+            return {'ok': False, 'why': f'gemini error: {e}', 'seconds': round(time.time() - t0, 1)}, None
     r = json.loads(reply["content"][0]["text"])
     dt = round(time.time() - t0, 1)
     _last['remaining'] = (r.get('budget') or {}).get('session_cost_remaining_usd')

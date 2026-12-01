@@ -167,16 +167,15 @@ never saw, so it must not be a blind script:
   semantically rich perception (what the objects are, which is the target, whether a
   grasp holds, why it failed) to perception subagents at those checkpoints rather than
   brittle hand-written rules;
-- document every checkpoint in a `### Perception checkpoints` table under `## Checks`
-  (the merge requires the heading; write "None" if the skill truly has none): step,
-  subagent model (a fast model such as `haiku` for structured perception, which we
-  recommend; `sonnet` / `opus` for open-ended scene understanding or diagnosis), frames,
-  the exact question, expected answer, pass criterion, action on fail. The code returns the same brief in its result, as
-  autonomous-control describes:
+- document any checkpoints in a `### Perception checkpoints` table under `## Checks`
+  (the merge requires the heading; write "None" if the skill has none): step,
+  viewer/model (`self`, or a fast/strong perception subagent when available), frames,
+  question, expected answer, pass criterion, action on fail. When returning a structured
+  checkpoint from code, keep it simple:
 
   ```python
   "checkpoint": {
-      "subagent": "haiku",                    # fast model for structured checks; sonnet / opus for diagnosis
+      "viewer": "self",                       # or fast / strong perception subagent
       "frames": ["runtime/frames/<id>/{{ robot.overview_camera }}.jpg"],
       "question": "Are both fingertips below the box's top edge, one at each end face?",
       "answer": "yes | no, plus the pixel of each fingertip",
@@ -250,9 +249,9 @@ images, measured joint positions and terminal action results. Verify the object
 in the images before release.
 
 ### Perception checkpoints
-| Step | Subagent model | Frames | Question | Expected answer | Pass if | On fail |
+| Step | Viewer / model | Frames | Question | Expected answer | Pass if | On fail |
 |---|---|---|---|---|---|---|
-| grasp | haiku | {{ robot.overview_camera }} after the squeeze | Is the box between both fingertips, below its top edge? | yes / no + fingertip pixels | yes | open, back off 3 cm, re-localize, retry once |
+| grasp | self | {{ robot.overview_camera }} after the squeeze | Is the box between both fingertips, below its top edge? | yes / no + fingertip pixels | yes | open, back off 3 cm, re-localize, retry once |
 
 ## Failure modes
 Each failure seen: how it shows, how the code detects it, what it does (stop safely,

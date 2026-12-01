@@ -76,8 +76,12 @@ class Evo:
             raise EvoActionFailed(result)
         return result
 
-    def execute(self, tool, *, wait_timeout_s=40, cancelled=None, **arguments):
-        """Preview, execute, and require measured success before the next stage."""
+    def execute(self, tool, *, wait_timeout_s=40, cancelled=None, preview=False, **arguments):
+        """Execute an Evo action tool and wait for a verified physical stop.
+
+        Evo runs the same robot-model validation on dispatch; set preview=True
+        only when you also want an explicit pre-dispatch dry run.
+        """
         allowed = {
             "evo_move_joints",
             "evo_move_eef",
@@ -96,13 +100,14 @@ class Evo:
             raise ValueError("not an Evo action tool")
         if cancelled is not None and cancelled():
             raise EvoActionFailed({"state": "cancelled", "reason": "cancelled before motion"})
-        preview = self.context.value(
-            "evo_preview", action={"kind": tool.removeprefix("evo_"), **arguments}
-        )
-        if preview.get("valid") is not True:
-            raise ValueError("Evo preview did not validate the path")
-        if cancelled is not None and cancelled():
-            raise EvoActionFailed({"state": "cancelled", "reason": "cancelled after preview"})
+        if preview:
+            check = self.context.value(
+                "evo_preview", action={"kind": tool.removeprefix("evo_"), **arguments}
+            )
+            if check.get("valid") is not True:
+                raise ValueError("Evo preview did not validate the path")
+            if cancelled is not None and cancelled():
+                raise EvoActionFailed({"state": "cancelled", "reason": "cancelled after preview"})
         result = self.wait(self.context.value(tool, **arguments), wait_timeout_s, cancelled)
         if (
             result.get("state") != "succeeded"

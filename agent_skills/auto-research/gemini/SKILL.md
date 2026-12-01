@@ -43,9 +43,10 @@ spec.loader.exec_module(vlm)
 
 - **Send small images.** Downscale to about 640 px wide JPEG. A full-size request
   timed out after about 65 s and held a large budget reservation.
-- **Use Gemini for 2-D questions; use depth for 3-D ones.** Gemini is reliable for
+- **Use Gemini for 2-D questions; use calibrated geometry for 3-D ones.** Gemini is reliable for
   identity, visibility, gross state, points and masks. It is not reliable for small
-  3-D changes such as "lifted?" or "touching?"; measure those with depth.
+  3-D changes such as "lifted?" or "touching?"; measure those with calibrated rays,
+  measured surfaces, depth (when available), or small visually checked motions.
 - **Know the coordinate format.** Points and `box_2d` come back as [y, x],
   normalized to 0-1000 over the full image. Polygon masks usually come back as
   [y, x] too, even when the prompt asks for [x, y]; decide the order per answer by
@@ -63,7 +64,12 @@ spec.loader.exec_module(vlm)
 Ask for the same named, distinctive point on the target in each camera view.
 {% if camera_geometry %}
 Accept the answers only when `{{ robot.pixel }}` places them at the same base-frame
-point (small spread between views and in the local depth).
+point (small spread between views and in the local depth). For RGB-only views, fall back
+to `{{ robot.ray }}` triangulation ([object-localization](../object-localization/SKILL.md)).
+{% elif robot.calibrated_rays %}
+Pass each full-resolution pixel to `{{ robot.ray }}` and triangulate the two rays
+(see [object-localization](../object-localization/SKILL.md)); check that the ray
+residual is reasonable before trusting the correspondence.
 {% else %}
 Accept the answers only when every view marks the same physical feature, and
 confirm with measured motion as in [object-localization](../object-localization/SKILL.md).
@@ -72,8 +78,9 @@ Keep a non-Gemini fallback.
 {% endif %}
 ## MCP usage
 
-The tool follows OpenRouter's **chat-completions** format, not the Google SDK's
-`contents`/`generationConfig` format. Read [API reference](references/api.md) for
+The tool uses an OpenAI/OpenRouter-style **chat-completions** format (routed via
+OpenRouter or Google's OpenAI-compatible endpoint depending on host config), not the
+Google SDK's `contents`/`generationConfig` format. Read [API reference](references/api.md) for
 request fields, structured-output schemas, conversation history and a complete
 function-calling round trip. Supply only fields you need. The model and credentials
 are fixed for you.
@@ -101,8 +108,9 @@ print(result["message"], result["usage"], result["budget"])
 
 `max_tokens` covers reasoning as well as the visible answer; even a one-word reply
 spends tokens on reasoning, and 2048 has truncated a pointing answer. Set
-`max_tokens` high (up to 16384) and control speed with `reasoning.effort`
-(`minimal` for segmentation, `low` for pointing and checks).
+`max_tokens` high (up to 16384). On the OpenRouter transport you can control speed
+with `reasoning.effort` (`minimal` for segmentation, `low` for pointing and checks);
+the Google transport rejects `reasoning` (and `scripts/vlm.py` drops it automatically).
 `finish_reason="length"` means the answer is incomplete: retry; never act on a
 partial answer.
 
@@ -118,9 +126,10 @@ directly (select the intended camera from the response order/metadata).
 Limits: eight images per call, 4 MiB per image, 8 MiB total, at most 4096×4096
 pixels per image; PNG/JPEG only, no animation. Resize or compress locally if needed.
 Supplied images are controller input, not trusted evidence of task success.
-The tool calls Gemini 3.8 Flash through OpenRouter; credentials stay with the host
-robot service. Results contain `message`, `finish_reason`, `usage`, `cost_usd`
-and cumulative/remaining `budget`; missing provider cost is `null`.
+The tool calls Gemini 3.8 Flash through the host-configured provider (OpenRouter or
+Google); credentials stay with the host robot service. Results contain `message`,
+`finish_reason`, `usage`, `cost_usd` and cumulative/remaining `budget`; missing
+provider cost is `null`.
 Spending is capped; see [Spending limit](references/api.md#spending-limit), and check
 the returned `budget` before further calls. Function requests in
 `message.tool_calls` are data, never automatically executed. Validate and dispatch

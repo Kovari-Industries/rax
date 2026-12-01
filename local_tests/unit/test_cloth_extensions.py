@@ -207,11 +207,11 @@ def test_vision_no_implicit_depth_and_workspace_escape(tmp_path):
 def test_generic_actions_need_no_rectangle_and_enforce_increment_bounds():
     context = Context()
     actions = ClothActions(context)
-    actions.lift(["left"], 0.02)
-    actions.spread_increment(0.01)
+    actions.lift(["left"], 0.12)
+    actions.spread_increment(0.10)
     assert len(motions(context)) == 2
     before = len(context.calls)
-    for value in (0, -1, 0.05, float("nan")):
+    for value in (0, -1, 0.30, float("nan")):
         with pytest.raises(ValueError):
             actions.lift(["left"], value)
         with pytest.raises(ValueError):
@@ -265,20 +265,23 @@ def test_trial_replays_fk_coordinate_frame(tmp_path):
     assert replay.value("evo_fk", links=["left_palm"]) == result
 
 
-def test_trial_failure_latches_and_incomplete_log_refused(tmp_path):
-    class Fails:
+def test_trial_records_recoverable_tool_errors_and_refuses_incomplete_log(tmp_path):
+    class FailsMotion:
         def value(self, tool, **args):
-            raise RuntimeError("controller failed")
+            if tool == "evo_follow_path":
+                raise RuntimeError("controller refused target")
+            return {"ok": True}
 
-    trial = TrialContext(Fails(), tmp_path / "trial")
-    with pytest.raises(RuntimeError, match="controller failed"):
+    trial = TrialContext(FailsMotion(), tmp_path / "trial")
+    with pytest.raises(RuntimeError, match="controller refused target"):
         trial.value("evo_follow_path")
-    with pytest.raises(RuntimeError, match="closed"):
-        trial.value("evo_follow_path")
+    # Tool refusals are recorded without permanently bricking the trial journal.
+    assert trial.value("evo_status") == {"ok": True}
     trial.close()
     replay = ReplayContext(tmp_path / "trial")
     with pytest.raises(RuntimeError, match="recorded error"):
         replay.value("evo_follow_path")
+    assert replay.value("evo_status") == {"ok": True}
     log = tmp_path / "trial" / "events.jsonl"
     log.write_text(log.read_text().splitlines()[0] + "\n")
     with pytest.raises(ValueError, match="incomplete"):

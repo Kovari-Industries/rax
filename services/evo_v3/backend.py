@@ -266,30 +266,61 @@ class EvoV3Backend:
         )
         root.mkdir(parents=True, exist_ok=False)
         images = []
-        for camera, metadata in value.get("cameras", {}).items():
-            if camera not in CAMERAS or not isinstance(metadata, dict):
-                raise ValueError("invalid camera identity")
-            encoded = metadata.pop("jpeg")
-            jpeg = base64.b64decode(encoded, validate=True)
-            if (
-                not 4 <= len(jpeg) <= 8 * 1024 * 1024
-                or not jpeg.startswith(b"\xff\xd8")
-                or not jpeg.endswith(b"\xff\xd9")
-            ):
-                raise ValueError("invalid camera JPEG")
-            target = root / (camera + ".jpg")
-            temporary = target.with_suffix(".tmp")
-            temporary.write_bytes(jpeg)
-            os.replace(temporary, target)
-            metadata["path"] = str(
-                target.relative_to(self.config.root / "agent-workspace")
-            )
-            images.append({"type": "image", "mimeType": "image/jpeg", "data": encoded})
-        value["frame_id"] = root.name
-        temporary = root / "meta.tmp"
-        temporary.write_text(json.dumps(value, allow_nan=False, indent=2))
-        os.replace(temporary, root / "meta.json")
-        return value, images
+        try:
+            for camera, metadata in value.get("cameras", {}).items():
+                if camera not in CAMERAS or not isinstance(metadata, dict):
+                    raise ValueError("invalid camera identity")
+                encoded = metadata.pop("jpeg")
+                jpeg = base64.b64decode(encoded, validate=True)
+                if (
+                    not 4 <= len(jpeg) <= 8 * 1024 * 1024
+                    or not jpeg.startswith(b"\xff\xd8")
+                    or not jpeg.endswith(b"\xff\xd9")
+                ):
+                    raise ValueError("invalid camera JPEG")
+                target = root / (camera + ".jpg")
+                temporary = target.with_suffix(".tmp")
+                temporary.write_bytes(jpeg)
+                os.replace(temporary, target)
+                metadata["path"] = str(
+                    target.relative_to(self.config.root / "agent-workspace")
+                )
+                images.append({"type": "image", "mimeType": "image/jpeg", "data": encoded})
+                if "depth_png" in metadata:
+                    encoded_depth = metadata.pop("depth_png")
+                    if encoded_depth is not None:
+                        if not isinstance(encoded_depth, str):
+                            raise ValueError("invalid camera depth PNG")
+                        depth_png = base64.b64decode(encoded_depth, validate=True)
+                        if (
+                            not 33 <= len(depth_png) <= 8 * 1024 * 1024
+                            or not depth_png.startswith(b"\x89PNG\r\n\x1a\n")
+                            or depth_png[12:16] != b"IHDR"
+                        ):
+                            raise ValueError("invalid camera depth PNG")
+                        width = int.from_bytes(depth_png[16:20], "big")
+                        height = int.from_bytes(depth_png[20:24], "big")
+                        if (
+                            (width, height) != (metadata.get("width"), metadata.get("height"))
+                            or depth_png[24] != 16
+                            or depth_png[25] != 0
+                        ):
+                            raise ValueError("camera depth PNG format or dimensions mismatch")
+                        depth_target = root / (camera + "_depth.png")
+                        depth_tmp = depth_target.with_suffix(".tmp")
+                        depth_tmp.write_bytes(depth_png)
+                        os.replace(depth_tmp, depth_target)
+                        metadata["depth_path"] = str(
+                            depth_target.relative_to(self.config.root / "agent-workspace")
+                        )
+            value["frame_id"] = root.name
+            temporary = root / "meta.tmp"
+            temporary.write_text(json.dumps(value, allow_nan=False, indent=2))
+            os.replace(temporary, root / "meta.json")
+            return value, images
+        except BaseException:
+            shutil.rmtree(root, ignore_errors=True)
+            raise
 
     def _save_sam(self, value):
         """Persist bounded PNG data. Never use server-provided file names."""

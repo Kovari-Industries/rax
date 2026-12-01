@@ -13,8 +13,9 @@ flowchart LR
     D -->|Measured feedback| C
 ```
 
-The adapter exposes discovery, RGB observation and history, FK, IK, preview, camera
-rays, arm motion, grippers, carriage, neck, bounded base velocity, action status,
+The adapter exposes discovery, RGB / RGB-D observation and history, FK, IK,
+preview, calibrated camera rays, depth back-projection (`evo_pixel_to_position`),
+arm motion, grippers, carriage, neck, bounded base velocity, action status,
 cancellation, and hold. Optional calibrated scene control adds measured base moves,
 button detections, and local doorway traversal. See [elevator primitives](docs/evo/ELEVATOR_PRIMITIVES.md)
 for the API, configuration, and qualification limits. RAX task schemas are in `services/evo_v3/elevator_tools.json`.
@@ -231,7 +232,8 @@ and 0.186 pixels respectively. Gradient refinement accepted 11/12, 0/12, and 8/1
 its spreads were 0.082, unavailable, and 0.234 pixels. The earlier right-wrist benefit
 did not repeat. Keep refinement as a diagnostic, not a promoted control primitive.
 
-Reusable skills live in `agent_skills/control/evo-v3/` and
+Reusable skills live in `agent_skills/control/evo-v3/`,
+`agent_skills/perception/common/`, `agent_skills/perception/depth-evo-v3/`, and
 `agent_skills/perception/rgb-only-evo-v3/`. They render into each new RAX workspace.
 
 ## Preserved operator trials

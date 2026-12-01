@@ -6,20 +6,22 @@ from services.evo_v3.backend import CAMERAS, CLIENT_TOOLS as EVO_TOOLS
 # backend's MCP tools (services/backends.py); keep them in sync with the backend.
 ROBOT_FACTS = {
     'evo-v3': {'name': 'Kovari Evo v3', 'status': 'evo_status', 'observe': 'evo_observe',
-             'move': 'evo_move_eef', 'gripper': 'evo_gripper', 'pixel': 'evo_camera_ray',
+             'move': 'evo_follow_path', 'gripper': 'evo_set_grip',
+             'pixel': 'evo_pixel_to_position', 'ray': 'evo_camera_ray',
+             'calibrated_rays': True,
              'tools': tuple(t['name'] for t in EVO_TOOLS),
-             'overview_camera': 'base', 'overview': 'head RGB camera',
+             'overview_camera': 'base', 'overview': 'head camera (`base`)',
              'cameras': CAMERAS,
              'body': 'mobile two-arm robot with carriage and neck', 'move_joints': 'evo_move_joints',
              'neutral': 'read measured joints; no automatic home command',
-             'motion_example': 'Use evo_preview, then an action tool, then evo_action_status until measured completion.',
-             'grasp_example': 'Use evo_set_grip with side, position_rad and retain for cloth; verify grasp from fresh images.',
-             'stream': 'evo_history', 'look_around': 'Use bounded neck moves and inspect fresh observations.',
+             'motion_example': 'Evo(ctx).execute("evo_follow_path", frame="base_link", waypoints=[...])',
+             'grasp_example': 'Evo(ctx).execute("evo_set_grip", side="left", position_rad=close_rad, retain=True)',
+             'stream': 'evo_history', 'look_around': 'Use bounded neck moves (neck_yaw_joint and neck_pitch_joint) or a wrist camera on an empty arm. Inspect fresh observations.',
              'safety': ('Evo owns motion. A supervised Evo start authorizes the run. Check live permission and the client lease. A stop request is not proof of physical stop.',),
-             'first_reads': (('robot-interface', 'tools, frames, action results and model limits'), ('cloth-handling', 'towel routines, metric perception, grasp and pile checks')),
-             'read_tools': ('evo_capabilities', 'evo_status', 'evo_observe', 'evo_history', 'evo_fk', 'evo_ik', 'evo_preview', 'evo_camera_ray', 'evo_camera_geometry', 'rax_scene', 'rax_base_preview', 'rax_camera_ray', 'rax_detect_buttons', 'evo_sam_segment', 'evo_sam_track', 'evo_sam_result', 'evo_sam_cancel')},
+             'first_reads': (('robot-interface', 'tools, frames, action results and model limits'), ('whole-body-control', 'carriage, arms, neck, motion-tool selection and reach planning')),
+             'read_tools': ('evo_capabilities', 'evo_status', 'evo_observe', 'evo_history', 'evo_fk', 'evo_ik', 'evo_preview', 'evo_camera_ray', 'evo_pixel_to_position', 'evo_camera_geometry', 'rax_scene', 'rax_base_preview', 'rax_camera_ray', 'rax_detect_buttons', 'evo_sam_segment', 'evo_sam_track', 'evo_sam_result', 'evo_sam_cancel')},
     'mock': {'name': 'mock robot', 'status': 'status', 'observe': 'mock_observe', 'move': 'mock_move',
-             'gripper': 'mock_move', 'pixel': 'mock_observe', 'tools': ('mock_observe', 'mock_move'),
+             'gripper': 'mock_move', 'pixel': 'mock_observe', 'ray': None, 'calibrated_rays': False, 'tools': ('mock_observe', 'mock_move'),
              'overview_camera': 'none', 'overview': 'no camera', 'cameras': (),
              'body': 'simulated arm', 'move_joints': 'mock_move', 'neutral': 'the mock at rest',
              'motion_example': 'ctx.value("mock_move", position=[x, y, z])', 'grasp_example': None,
@@ -33,15 +35,13 @@ class Setup:
     robot: str = 'evo-v3'
     task: str | None = None
     cli: str = 'claude'
-    observation_profile: str = 'rgb-only'
+    observation_profile: str = 'rgbd'
     subagents: int = 0
     gemini: bool = True
 
     def __post_init__(self):
         if self.robot not in ROBOT_FACTS:
             raise ValueError(f'Unknown robot {self.robot!r}')
-        if self.robot == 'evo-v3' and self.observation_profile != 'rgb-only':
-            raise ValueError('Evo v3 currently provides RGB-only observations')
         if self.cli not in CLIS:
             raise ValueError('Unknown agent CLI')
         if self.observation_profile not in ('rgbd', 'rgb-only'):

@@ -18,4 +18,4 @@ were away. Compare capture times with the measured robot state.
 On Evo, call `evo_history {}` for the recent state and observation index. Call
 `evo_history {"observation_id": "..."}` to fetch a capture from that index. Call
 `evo_observe` for the current scene. See the
-[Evo live-stream skill](../../agent_skills/perception/rgb-only-evo-v3/live-stream/SKILL.md).
+[Evo live-stream skill](../../agent_skills/perception/common/live-stream/SKILL.md).

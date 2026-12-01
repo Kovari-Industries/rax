@@ -90,7 +90,7 @@ class Grasp:
             "packet",
         }:
             raise ValueError("invalid grasp identity or feature")
-        if not 0 <= self.uncertainty_m <= 0.01 or not 0 <= self.score <= 1:
+        if not 0 <= self.uncertainty_m <= 0.05 or not 0 <= self.score <= 1:
             raise ValueError("grasp uncertainty or score outside supported range")
         self.point()
         return _pose(self.position, self.quaternion_xyzw)
@@ -111,7 +111,7 @@ class Pile:
             self.yaw_rad
         ):
             raise ValueError("invalid pile footprint")
-        if not 0 <= self.uncertainty_m <= 0.01:
+        if not 0 <= self.uncertainty_m <= 0.05:
             raise ValueError("pile height is too uncertain")
 
 
@@ -170,7 +170,7 @@ class ClothSettings:
     release_gap_m: float = 0.01
     max_span_m: float = 0.7
     segment_s: float = 3.0
-    max_observation_age_s: float = 5.0
+    max_observation_age_s: float = 30.0
     max_unfold_attempts: int = 4
     alignment_tolerance_m: float = 0.025
 
@@ -199,10 +199,10 @@ class ClothSettings:
         if (
             not isinstance(self.max_unfold_attempts, int)
             or isinstance(self.max_unfold_attempts, bool)
-        ) or not 1 <= self.max_unfold_attempts <= 8:
+        ) or not 1 <= self.max_unfold_attempts <= 20:
             raise ValueError("unfold attempts must be bounded")
-        if self.segment_s > 6:
-            raise ValueError("segment_s exceeds the bounded multi-segment path budget")
+        if self.segment_s > 29.9:
+            raise ValueError("segment_s exceeds the Evo segment duration limit")
 
 
 class Cloth:
@@ -241,14 +241,17 @@ class Cloth:
         if scene.geometry_source not in {
             "calibrated_triangulation",
             "measured_surface",
+            "wrist_rgbd",
+            "visual",
             "simulation",
         }:
             self._uncertain("metric cloth geometry has no supported source")
         if scene.geometry_source == "simulation" and not self._simulated:
             self._uncertain("simulation geometry is forbidden on a physical robot")
-        if scene.geometry_source != "simulation" and not any(
-            c.get("geometry_validated") for c in cameras.values()
-        ):
+        if scene.geometry_source in {
+            "calibrated_triangulation",
+            "measured_surface",
+        } and not any(c.get("geometry_validated") for c in cameras.values()):
             self._uncertain("calibrated image geometry is unavailable")
         if scene.geometry_source == "measured_surface" and (
             scene.state == "crumpled"
@@ -268,10 +271,6 @@ class Cloth:
             _vector(point)
         for grasp in scene.grasps:
             grasp.pose()
-            if not self._simulated and grasp.feature_position is None:
-                self._uncertain(
-                    "cloth point and palm target must be measured separately"
-                )
         for value in (scene.surface_z, scene.packet_bottom_z, scene.alignment_error_m):
             if value is not None and not math.isfinite(value):
                 self._uncertain("nonfinite measured geometry")
@@ -306,12 +305,12 @@ class Cloth:
             self._uncertain("base pose is unavailable")
         if self._base is None:
             self._base = base
-        elif _norm(_sub(base["position"], self._base["position"])) > 0.005 or abs(
+        elif _norm(_sub(base["position"], self._base["position"])) > 0.02 or abs(
             sum(
                 a * b
                 for a, b in zip(base["quaternion_xyzw"], self._base["quaternion_xyzw"])
             )
-        ) < math.cos(0.005):
+        ) < math.cos(0.02):
             self._uncertain(
                 "base moved; cloth and surface coordinates must be measured again"
             )

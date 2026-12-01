@@ -23,7 +23,7 @@ def artifacts(value):
 
 
 class TrialContext:
-    """Wrap Context.value. Each request is durable before dispatch; errors latch closed.
+    """Wrap Context.value. Each request is durable before dispatch; journal I/O errors latch closed.
 
     Callers retain ownership of the underlying context. Use a new directory per trial.
     This log supplements the Evo recorder; it does not replace it.
@@ -105,8 +105,8 @@ class TrialContext:
                 )
                 return result
             except BaseException as exc:
-                self.failed = True
-                self._write({"kind": "error", "id": self.sequence, "error": str(exc)})
+                if not self.failed:
+                    self._write({"kind": "error", "id": self.sequence, "error": str(exc)})
                 raise
 
     def _copy_artifacts(self, value, prefix):
@@ -114,16 +114,24 @@ class TrialContext:
             source = (self.workspace / artifact["path"]).resolve()
             if not source.is_relative_to(self.workspace):
                 raise ValueError("capture is outside workspace")
-            data = source.read_bytes()
+            try:
+                data = source.read_bytes()
+            except OSError:
+                self.failed = True
+                raise
             digest = hashlib.sha256(data).hexdigest()
             if "sha256" in artifact and artifact["sha256"] != digest:
                 raise ValueError("model artifact digest mismatch")
             suffix = ".png" if artifact.get("mime_type") == "image/png" else ".jpg"
             name = f"{prefix}-{index}{suffix}"
-            with (self.directory / name).open("xb") as image:
-                image.write(data)
-                image.flush()
-                os.fsync(image.fileno())
+            try:
+                with (self.directory / name).open("xb") as image:
+                    image.write(data)
+                    image.flush()
+                    os.fsync(image.fileno())
+            except OSError:
+                self.failed = True
+                raise
             artifact["path"] = name
             artifact["trial_sha256"] = digest
 

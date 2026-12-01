@@ -31,7 +31,7 @@ flowchart LR
    `scripts/configure_session.py` a JSON file with `--backend-options` and
    set `control_socket` to its absolute path. Use a separate socket and
    session root for the Evo simulator.
-4. Configure the session with `--robot evo-v3 --observation-profile rgb-only`.
+4. Configure the session with `--robot evo-v3` (defaults to `--observation-profile rgbd`; pass `--observation-profile rgb-only` when running without depth cameras).
    Keep the operator directory, native socket, and Evo workspace outside the
    agent sandbox. Use the host and session commands in the [README](../README.md).
 

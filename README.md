@@ -1,9 +1,10 @@
 # RAX for Kovari Evo v3
 
 This branch runs RAX on Kovari Evo v3. An agent or a Python program can read the
-head and wrist RGB cameras, preview arm and body motion, and check the measured
-result of each action. The robot backend is `evo-v3`. Sessions use the
-`rgb-only` observation profile.
+head and wrist cameras (RGB plus registered wrist depth PNGs when configured),
+preview arm and body motion, and check the measured result of each action. The
+robot backend is `evo-v3`. Sessions default to the `rgbd` observation profile
+(`--observation-profile rgb-only` remains available for setups without depth).
 
 ```mermaid
 flowchart LR
