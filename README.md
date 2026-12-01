@@ -93,9 +93,18 @@ Then run this in the preparation terminal. [Antigravity CLI commands](https://an
 (cd "$workspace" && agy --sandbox --mode accept-edits)
 ```
 
-Open `/mcp` and check that `robot` is connected. Ask Antigravity to call
-`evo_capabilities` and report the robot ID. When it reports `evo-v3`, ask it
-to read `START_PROMPT.md` and follow the task. [Antigravity MCP configuration](https://antigravity.google/docs/mcp?tab=cli)
+When Antigravity asks which folder to trust, check that the displayed path is
+`$workspace`. In that session, open `/mcp` and look for a check mark beside
+`robot` and the tool `evo_capabilities`. Press Esc to return to the prompt.
+Ask Antigravity to call `evo_capabilities` and report the robot ID. If it
+saves a large reply, ask it to read the output file named by the tool.
+[Antigravity MCP configuration](https://antigravity.google/docs/mcp?tab=cli)
+
+Before a physical task, open `/config` and confirm that **Sandbox Mode** is
+available and enabled. Some Linux hosts prevent the CLI from starting its sandbox
+even with `--sandbox`. Keep the check on the mock service if that setting is
+unavailable. Once the robot ID is `evo-v3` and the host is ready, ask the agent
+to read `START_PROMPT.md` and follow the task. [Antigravity terminal sandbox](https://antigravity.google/docs/sandbox#antigravity-cli)
 
 ### Operator controls
 

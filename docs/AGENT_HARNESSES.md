@@ -81,6 +81,13 @@ Configure `~/.gemini/antigravity-cli/settings.json` before launching on the
 robot. Use absolute paths (not `~`) in `read_file` and `write_file` rules when
 the terminal sandbox is enabled.
 
+Check **Sandbox Mode** in `/config` on the target host before physical use.
+If the CLI hides that option, check the startup log for
+`Terminal sandbox unavailable`. To select the log location, add
+`--log-file "$(dirname "$session_config")/agy.log"` to the launch command.
+On Linux, AppArmor can block the unprivileged user namespaces the CLI needs.
+An MCP call to a mock robot can still succeed in this state. [Sandbox availability](https://antigravity.google/docs/sandbox#antigravity-cli)
+
 - **Confine the agent to the workspace:** `agy` starts in `auto` mode where
   available, which allows non-workspace file reads without prompting and
   automatically approves commands it classifies as safe outside the sandbox. For
@@ -202,9 +209,11 @@ export PYTHONDONTWRITEBYTECODE=1
 export PATH="$(dirname "${RAX_AGENT_PYTHON:?Set the absolute agent Python path}"):$PATH"
 ```
 
-Start **one** client from the README. Check the `robot` connection with
-`/mcp`. In Codex, review the local configuration and trust the generated
-workspace when prompted. In Antigravity, `/skills` also lists the workspace
+Start **one** client from the README. Review the generated workspace path
+before accepting the trust prompt. Check the `robot` connection with
+`/mcp` in that session. In Antigravity, the standalone `agy mcp list` command
+can show an empty list when the session has an active workspace server.
+The `/skills` command also lists the workspace
 skills. For a later Antigravity run, `-i "$(cat START_PROMPT.md)"` supplies an
 initial interactive prompt. For a headless run, use `-p "$(cat START_PROMPT.md)"
 --output-format stream-json` from the workspace. Use `agy --continue` to
