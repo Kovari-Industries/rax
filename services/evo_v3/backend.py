@@ -19,6 +19,7 @@ import uuid
 TOOLS = json.loads(Path(__file__).with_name("tools.json").read_text())
 ELEVATOR_TOOLS = json.loads(Path(__file__).with_name("elevator_tools.json").read_text())
 CLIENT_TOOLS = TOOLS + ELEVATOR_TOOLS
+CAMERAS = ("base", "left_arm", "right_arm")
 BY_NAME = {tool["name"]: tool for tool in CLIENT_TOOLS}
 MOTION = frozenset(
     "evo_" + name
@@ -266,9 +267,7 @@ class EvoV3Backend:
         root.mkdir(parents=True, exist_ok=False)
         images = []
         for camera, metadata in value.get("cameras", {}).items():
-            if camera not in ("base", "left_arm", "right_arm") or not isinstance(
-                metadata, dict
-            ):
+            if camera not in CAMERAS or not isinstance(metadata, dict):
                 raise ValueError("invalid camera identity")
             encoded = metadata.pop("jpeg")
             jpeg = base64.b64decode(encoded, validate=True)

@@ -29,10 +29,11 @@ def jsonable(value: Any) -> Any:
     return str(value)
 
 
-def write_private_json(path: Path, value: Any, *, directory_mode: int = 0o777) -> None:
+def write_private_json(path: Path, value: Any, *, directory_mode: int = 0o777, create_parent: bool = True) -> None:
     """Atomically write operator-owned JSON readable only by its owner (0600)."""
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True, mode=directory_mode)
+    if create_parent:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=directory_mode)
     temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:

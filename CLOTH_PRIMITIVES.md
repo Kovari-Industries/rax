@@ -97,6 +97,12 @@ capture metadata. Use `annotate(outcome, note)` for operator judgments. An I/O o
 tool error prevents further calls through that wrapper. Keep the underlying
 Context available for stops. Close the journal after the trial.
 
+At trial start the wrapper reads `evo_history` and saves Evo's recording path
+in `recording.json`. Use this path to find the operator recording for the same
+trial. Replay exposes it as `ReplayContext.recording_path`. A missing path,
+including in an older trial, gives `None`. Replay uses the journal and saved
+images and works without access to the operator recording.
+
 `ReplayContext(directory)` needs no live Context. It checks exact tool names and
 arguments, returns recorded values, and refuses mismatches, incomplete logs,
 changed images, and calls after the trace ends. It never resumes robot motion.

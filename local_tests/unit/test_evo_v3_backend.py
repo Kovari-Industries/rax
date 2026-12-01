@@ -246,14 +246,22 @@ def test_shared_contract_fixture():
 
 
 def test_registry_workspace_and_python_helpers(tmp_path):
-    from services.backends import backend_class
-    from services.workspace import Setup, build, recipe_for
+    from services.backends import BACKENDS, backend_class
+    from services.workspace import ROBOT_FACTS, Setup, build, recipe_for
 
+    assert set(BACKENDS) == set(ROBOT_FACTS) == {"evo-v3", "mock"}
     assert backend_class("evo-v3") is EvoV3Backend
     setup = Setup(robot="evo-v3", observation_profile="rgb-only", gemini=False)
     assert {t["name"] for t in TOOLS} <= set(setup.tools)
     workspace = tmp_path / "ws"
-    build(recipe_for(), setup, workspace)
+    manifest = build(recipe_for(), setup, workspace)
+    assert manifest["contract"]["robot"] == "evo-v3"
+    agents = (workspace / "AGENTS.md").read_text()
+    assert "Kovari Evo v3" in agents
+    assert "mock_move" not in (workspace / "MCP_CONTRACT.json").read_text()
+    for name in ("robot-interface", "cloth-handling", "live-stream"):
+        link = f".agents/skills/{name}/SKILL.md"
+        assert f"({link})" in agents and (workspace / link).is_file()
     text = (workspace / ".agents/skills/robot-interface/SKILL.md").read_text()
     assert "evo_action_status" in text and "position_rad" in text
     assert (workspace / "api/evo.py").is_file()

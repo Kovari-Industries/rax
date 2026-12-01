@@ -12,18 +12,14 @@ skill, and an absent layer is skipped:
 
 | Layer | Contents |
 | --- | --- |
-| `task/` | `manual-robot-control`, `experience-memory` |
-| `perception/common/` | `live-stream` |
-| `perception/<mode>/` | perception for one observation mode, any robot (none yet) |
-| `perception/<mode>-<robot>/` | `object-localization` for that mode and robot (`depth-rby1`) |
-| `control/common/` | control for any robot (none yet) |
-| `control/<robot>/` | the robot's `robot-interface` and motion skills (`rby1`) |
+| `task/` | `manual-robot-control`, `autonomous-control`, `experience-memory`, `continual-learning` |
+| `perception/rgb-only-evo-v3/` | Evo `object-localization` and `live-stream` |
+| `control/evo-v3/` | Evo `robot-interface`, `cloth-handling`, and `towel-perception-trials` |
 | `auto-research/` | `gemini` |
 
-`<mode>` is `depth` or `rgb-only` (from the observation profile) and `<robot>` is the
-backend key (`rby1`, or `mock` in tests). Agents see one flat `.agents/skills/` with stable, robot-neutral
-names, so task skills link to `robot-interface` or `object-localization` without
-branching on the robot or the observation mode.
+Evo uses the `rgb-only` observation profile. The workspace builder selects its
+perception and control layers and puts the skills in `.agents/skills/`. Task
+skills link to stable names such as `robot-interface` and `object-localization`.
 
 Robot-specific facts a shared source needs come from `robot.*` (`ROBOT_FACTS` in
 `services/workspace/setup.py`): tool names, cameras, the overview camera.

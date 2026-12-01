@@ -224,6 +224,8 @@ def test_trial_replay_preserves_images_without_live_connection(tmp_path):
 
     class Captures:
         def value(self, tool, **args):
+            if tool == "evo_history":
+                return {"recording": "/operator/recordings/evo-run"}
             return copy.deepcopy(observation)
 
     trial = TrialContext(Captures(), tmp_path / "trial", workspace=tmp_path)
@@ -232,6 +234,7 @@ def test_trial_replay_preserves_images_without_live_connection(tmp_path):
     trial.close()
     (tmp_path / "capture.jpg").unlink()
     replay = ReplayContext(tmp_path / "trial")
+    assert replay.recording_path == "/operator/recordings/evo-run"
     with pytest.raises(ValueError, match="differs"):
         replay.value("evo_drive")
     saved = replay.value("evo_observe")
@@ -255,7 +258,11 @@ def test_trial_replays_fk_coordinate_frame(tmp_path):
     trial = TrialContext(Kinematics(), directory)
     assert trial.value("evo_fk", links=["left_palm"]) == result
     trial.close()
-    assert ReplayContext(directory).value("evo_fk", links=["left_palm"]) == result
+    assert ReplayContext(directory).recording_path is None
+    (directory / "recording.json").unlink()  # Journals created before recording links.
+    replay = ReplayContext(directory)
+    assert replay.recording_path is None
+    assert replay.value("evo_fk", links=["left_palm"]) == result
 
 
 def test_trial_failure_latches_and_incomplete_log_refused(tmp_path):
@@ -284,7 +291,7 @@ def test_journal_write_failure_prevents_dispatch(tmp_path):
     trial.stream.close()
     with pytest.raises(ValueError):
         trial.value("evo_drive")
-    assert not context.calls
+    assert context.calls == [("evo_history", {})]
 
 
 def test_vision_localization_uses_capture_bound_calibrated_rays(tmp_path):

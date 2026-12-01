@@ -1,8 +1,7 @@
 """Operator-side session and robot access for the dashboard (trusted, never agent-facing).
 
-Everything here reads session artifacts directly or runs the same operator scripts a human
-would: scripts/configure_session.py, scripts/start_agent.sh and services.arming. Live robot
-state comes from the robot's registered read-only telemetry (services.backends.TELEMETRY).
+Read session artifacts directly and use the same session, launch, and arming commands
+as the operator.
 """
 from __future__ import annotations
 
@@ -17,7 +16,10 @@ import threading
 import time
 
 from services import arming
+from services.backends import BACKENDS
 from services.controller import operator
+from services.controller.config import Configuration
+from services.evo_v3.backend import CAMERAS
 from services.storage_root import PROJECT, artifact_root
 
 SESSION_ID = re.compile(r'[A-Za-z0-9_-]+')
@@ -28,8 +30,6 @@ WORKSPACE_NAME = 'agent-workspace'
 HOME_NAME = 'claude-home'
 TAIL_BYTES = 256 * 1024
 STOP_GRACE_SECONDS = 45  # the launcher stops the agent, then the robot service (30 s grace)
-# Disarming needs no extra call: the session's backend re-reads arming every control period and holds.
-HOLD = 'ok (the robot service holds on disarm)'
 
 
 def read_json(path, default=None):
@@ -37,6 +37,24 @@ def read_json(path, default=None):
         return json.loads(Path(path).read_text())
     except (OSError, ValueError):
         return default
+
+
+def capture_time_us(frame):
+    """Oldest camera timestamp of a complete Evo observation. meta.json is published last."""
+    meta = read_json(frame/'meta.json')
+    if not isinstance(meta, dict) or meta.get('ok', True) is not True or meta.get('errors'):
+        return None
+    cameras = meta.get('cameras')
+    if not isinstance(cameras, dict):
+        return None
+    stamps = []
+    for name in CAMERAS:
+        camera = cameras.get(name)
+        stamp = camera.get('capture_us') if isinstance(camera, dict) else None
+        if type(stamp) is not int or stamp <= 0 or not (frame/f'{name}.jpg').is_file():
+            return None
+        stamps.append(stamp)
+    return min(stamps)
 
 
 def tail_lines(path, limit, max_bytes=TAIL_BYTES):
@@ -86,8 +104,9 @@ def truncate(value, limit):
 
 class Sessions:
     def __init__(self, *, project=PROJECT, python=None, launcher=None, robot=None, telemetry=None):
-        from services.controller.config import Configuration
         self.robot_kind = robot or os.environ.get('RAX_ROBOT') or Configuration.__dataclass_fields__['robot'].default
+        if self.robot_kind not in BACKENDS:
+            raise ValueError(f'Unknown robot backend {self.robot_kind!r}')
         self.telemetry = telemetry
         self.project = Path(project)
         self.python = python or sys.executable
@@ -103,14 +122,15 @@ class Sessions:
         if not isinstance(session_id, str) or not SESSION_ID.fullmatch(session_id):
             raise ValueError('invalid session id')
         root = self.base/session_id
-        if not (root/'operator-input.json').is_file():
+        if arming.configured_robot(root) != self.robot_kind:
             raise KeyError(f'unknown session {session_id}')
         return root
 
-    def roots(self):
+    def roots(self, *, all_robots=False):
         if not self.base.is_dir():
             return []
-        return sorted((p for p in self.base.iterdir() if (p/'operator-input.json').is_file()),
+        return sorted((p for p in self.base.iterdir() if (p/'operator-input.json').is_file()
+                       and (all_robots or arming.configured_robot(p) == self.robot_kind)),
                       key=lambda p: p.name, reverse=True)
 
     def process(self, root):
@@ -127,7 +147,7 @@ class Sessions:
         return None
 
     def running(self):
-        return [root.name for root in self.roots() if self.process(root)]
+        return [root.name for root in self.roots(all_robots=True) if self.process(root)]
 
     @staticmethod
     def usage(root):
@@ -188,8 +208,7 @@ class Sessions:
         here = f'cd {self.project} && '
         return {'interactive': f'{here}bash {script} --config {config}',
                 'headless': f'{here}bash {script} --config {config} --non-interactive',
-                'resume': f'{here}bash {script} --config {config} --resume',
-                'arm': f'{self.python} {self.project/"scripts/arm_robot.py"} {root} arm'}
+                'resume': f'{here}bash {script} --config {config} --resume'}
 
     # ----- configure / launch / stop ---------------------------------------------------
     def configure(self, form):
@@ -273,7 +292,7 @@ class Sessions:
             minutes = float(minutes)
             if not 0 < minutes <= 24 * 60:
                 raise ValueError('minutes must be in (0, 1440]')
-        arming.write(root, True, minutes=minutes, by='dashboard')
+        arming.arm_evo_session(root, minutes=minutes, by='dashboard')
         return arming.read(root)
 
     def reply(self, session_id, request_id, text, *, done=True):
@@ -282,12 +301,12 @@ class Sessions:
     def disarm(self, session_id):
         root = self.root(session_id)
         arming.write(root, False, by='dashboard', reason='disarmed from the dashboard')
-        return {'motion': arming.read(root), 'hold': HOLD}
+        return {'motion': arming.read(root)}
 
     def disarm_all(self):
         disarmed = []
         failures = {}
-        for root in self.roots():
+        for root in self.roots(all_robots=True):
             try:
                 has_control = arming.arm_file(root).exists()
             except FileNotFoundError:
@@ -301,17 +320,13 @@ class Sessions:
                     disarmed.append(root.name)
             except (OSError, ValueError) as error:
                 failures[root.name] = str(error)
-        return {'disarmed': disarmed, 'failures': failures,
-                'hold': 'unconfirmed for some sessions' if failures else HOLD}
+        return {'disarmed': disarmed, 'failures': failures}
 
     # ----- robot ---------------------------------------------------------------------------
     def robot(self):
+        if self.telemetry is None:
+            return {'kind': self.robot_kind, 'ok': False, 'error': f'robot {self.robot_kind!r} has no telemetry'}
         try:
-            if self.telemetry is None:
-                from services.backends import make_telemetry
-                self.telemetry = make_telemetry(self.robot_kind)
-            if self.telemetry is None:
-                return {'kind': self.robot_kind, 'ok': False, 'error': f'robot {self.robot_kind!r} has no telemetry'}
             return self.telemetry.snapshot()
         except Exception as exc:
             return {'kind': self.robot_kind, 'ok': False, 'error': str(exc)[:300]}
@@ -325,15 +340,17 @@ class Sessions:
         directory = self.frames_dir(root)
         if not directory.is_dir():
             return None
-        frames = sorted((p for p in directory.iterdir() if p.is_dir() and FRAME_ID.fullmatch(p.name)),
-                        key=lambda p: p.name)
-        for frame in reversed(frames):
-            cameras = sorted(p.stem for p in frame.glob('*.jpg') if CAMERA.fullmatch(p.stem))
-            if cameras:
-                meta = read_json(frame/'meta.json', {}) or {}
-                return {'frame_id': frame.name, 'cameras': cameras, 'time': meta.get('time', frame.stat().st_mtime),
-                        'tcp_position': meta.get('tcp_position'), 'count': len(frames)}
-        return None
+        complete = []
+        for frame in directory.iterdir():
+            if frame.is_dir() and FRAME_ID.fullmatch(frame.name):
+                stamp = capture_time_us(frame)
+                if stamp is not None:
+                    complete.append((stamp, frame.name))
+        if not complete:
+            return None
+        stamp, frame_id = max(complete)
+        return {'frame_id': frame_id, 'cameras': list(CAMERAS), 'time': stamp / 1_000_000,
+                'count': len(complete)}
 
     def frame_image(self, session_id, frame_id, camera):
         if not FRAME_ID.fullmatch(frame_id or '') or not CAMERA.fullmatch(camera or ''):

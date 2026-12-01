@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# RAX operator command. Works with any configured robot. Symlink it onto PATH, e.g. ~/.local/bin/rax-operator.
-#   rax-operator arm [minutes]      arm the newest session until the run ends or `disarm` (no time limit
+# RAX operator command for Evo sessions. Symlink it onto PATH, e.g. ~/.local/bin/rax-operator.
+#   rax-operator arm [minutes]      enable the run bound to the newest Evo session (no time limit
 #                           unless minutes are given; asks you to confirm the e-stop)
-#   rax-operator disarm             disarm EVERY session (a running motion stops and the robot holds)
+#   rax-operator disarm             disarm every session
 #   rax-operator status             arming state of recent sessions
 #   rax-operator requests           what the agent is asking the operator for
 #   rax-operator reply [text]       answer the oldest open request ("done" for a reset)
@@ -27,6 +27,8 @@ from services.storage_root import artifact_root
 sessions = sorted((p.parent for p in (artifact_root()/'sessions').glob('*/operator-input.json')),
                   key=lambda p: (p/'operator-input.json').stat().st_mtime)
 action = sys.argv[1] if len(sys.argv) > 1 else 'status'
+if action != 'disarm':
+    sessions = [root for root in sessions if arming.configured_robot(root) == 'evo-v3']
 
 def ask(prompt):
     """Prompt on the terminal: this script's own stdin is the program text."""
@@ -45,19 +47,28 @@ def line(root):
     return f"{'ARMED   ' if state['armed'] else 'disarmed'}{extra}  {root.name}"
 
 if action == 'disarm':
+    failed = False
     for root in sessions:
-        if arming.read(root)['armed']:
-            arming.write(root, False, reason='disarmed by the operator')
-    print('all sessions disarmed; a running motion stops within one control period and the robot holds')
+        try:
+            if arming.arm_file(root).is_file():
+                arming.write(root, False, reason='disarmed by the operator')
+        except FileNotFoundError:
+            continue  # The Evo run ended or the session has no binding yet.
+        except (OSError, ValueError) as error:
+            print(f'Disarm unconfirmed for {root.name}: {error}', file=sys.stderr)
+            failed = True
+    if failed:
+        sys.exit('Confirm the stop on Evo.')
+    print('All sessions disarmed. Confirm the stop on Evo.')
 elif action == 'arm':
     if not sessions:
-        sys.exit('no sessions')
+        sys.exit('no Evo v3 sessions')
     root = sessions[-1]
     minutes = float(sys.argv[2]) if len(sys.argv) > 2 else None
     print(f'session: {root.name}')
-    if ask('Person at the emergency stop, base path and arm workspace clear? Type ARM: ') != 'ARM':
+    if ask('Enable motion for this Evo run, including later sessions on it? With a person at the emergency stop and the workspace clear, type ARM: ') != 'ARM':
         sys.exit('not armed')
-    arming.write(root, True, minutes=minutes)
+    arming.arm_evo_session(root, minutes=minutes)
     print(line(root))
 elif action == 'status':
     for root in sessions[-5:]:

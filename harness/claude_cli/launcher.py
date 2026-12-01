@@ -68,12 +68,6 @@ SITE_PROTECTED_ENVIRONMENT = 'RAX_PROTECTED_PATHS'
 UID = os.getuid()
 HIDDEN_SOCKETS = (Path('/run/docker.sock'), Path('/var/run/docker.sock'), Path('/run/containerd'),
                   Path('/run/dbus'), Path(f'/run/user/{UID}'), Path('/tmp/.X11-unix'))
-# Hosts the sandbox proxy refuses even though other internet hosts are allowed: the RB-Y1's
-# controller serves unauthenticated gRPC (:50051) and its web UI (:5173), so a script with the
-# vendor SDK could command the robot past the backend. The proxy matches the literal host
-# (no CIDR ranges), so every address that reaches a controller must be listed: the factory
-# address here, plus the host of the session's `address` backend option (denied_hosts).
-DENIED_HOSTS = ('192.168.30.1',)
 MAX_USAGE_WAITS = 10
 # OpenRouter key for gemini_generate, read only by the host robot service (never the agent).
 DEFAULT_GEMINI_KEY = Path.home()/'.config/rax/openrouter.key'
@@ -108,15 +102,6 @@ def agent_python(config):
     return Path(config.agent_python or os.environ.get('RAX_AGENT_PYTHON') or sys.executable).parent
 
 
-def robot_model_dir(config):
-    """The robot's model folder (URDF + meshes) under the artifact root, if the operator installed it."""
-    from services.storage_root import artifact_root
-    from services.workspace.setup import ROBOT_FACTS
-    relative = ROBOT_FACTS.get(config.robot, {}).get('model_dir')
-    path = artifact_root()/relative if relative else None
-    return path if path is not None and path.is_dir() else None
-
-
 def site_protected_paths():
     """The operator's site paths that grant direct robot access (RAX_PROTECTED_PATHS)."""
     paths = [Path(part).expanduser() for part in os.environ.get(SITE_PROTECTED_ENVIRONMENT, '').split(':') if part]
@@ -145,21 +130,16 @@ def protected_paths(config):
 
 
 def denied_hosts(config):
-    """DENIED_HOSTS plus the host of the session's controller address (backend option `address`)."""
-    hosts = list(DENIED_HOSTS)
-    if getattr(config, 'robot', None) == 'evo-v3':
-        local = {'localhost', '127.0.0.1', '::1', socket.gethostname()}
-        try:
-            local.update(item[4][0] for item in socket.getaddrinfo(socket.gethostname(), None))
-        except OSError:
-            pass
-        hosts.extend(sorted(local - set(hosts)))
-    address = config.backend_options.get('address')
-    if address:
-        host = (str(address).rpartition(':')[0] or str(address)).strip('[]')
-        if host not in hosts:
-            hosts.append(host)
-    return hosts
+    """Keep the Evo agent from reaching local services through the sandbox proxy."""
+    if config.robot != 'evo-v3':
+        return []
+    hostname = socket.gethostname()
+    hosts = {'localhost', '127.0.0.1', '::1', hostname}
+    try:
+        hosts.update(item[4][0] for item in socket.getaddrinfo(hostname, None))
+    except OSError:
+        pass
+    return sorted(hosts)
 
 
 def warn_unsafe_defaults(config):
@@ -178,8 +158,6 @@ def settings(config, workspace, socket):
     """Claude Code settings: dontAsk permissions confined to the workspace, sandboxed Bash."""
     ws = f'/{workspace}'  # Permission rules spell absolute paths //like/this.
     allow = [f'Read({ws}/**)', f'Edit({ws}/**)',  # Edit rules cover every file-editing tool.
-             f'Read(/{config.root}/stream/**)',  # the read-only live recording (runtime/stream)
-             *([f'Read(/{robot_model_dir(config)}/**)'] if robot_model_dir(config) else []),  # robot-model/
              'Bash', 'Glob', 'Grep', 'TodoWrite', 'WebFetch', f'mcp__{MCP_SERVER}']
     if config.subagents:  # Claude Code's native subagents, every type, any model
         allow.append('Agent')
@@ -223,12 +201,6 @@ def populate_workspace(config, workspace, *, gemini=True):
     from services.workspace import Setup, build, recipe_for
     for name in ('code', 'memory', 'output', 'runtime/frames', 'tmp', '.pylib'):
         (workspace/name).mkdir(parents=True, exist_ok=True)
-    model = robot_model_dir(config)
-    if model is not None:  # the vendor's URDF and meshes, shared read-only by every session
-        (workspace/'robot-model').symlink_to(model, target_is_directory=True)
-    # The live camera/robot recording lives outside the workspace: readable, never writable.
-    (config.root/'stream').mkdir(mode=0o755, exist_ok=True)
-    (workspace/'runtime'/'stream').symlink_to(config.root/'stream', target_is_directory=True)
     built = build(recipe_for(), Setup.from_config(config, gemini=gemini), workspace)
     (workspace/'TASK.md').write_text(f'# Task: {config.task}\n\n{config.task_description.strip()}\n')
     (workspace/'CLAUDE.md').write_text('@AGENTS.md\n')
@@ -330,9 +302,6 @@ def refresh_harness(config, deployed):
                 shutil.copy2(source, target)
     for name in ('.pylib',):
         (workspace/name).mkdir(exist_ok=True)
-    model = robot_model_dir(config)
-    if model is not None and not (workspace/'robot-model').exists():
-        (workspace/'robot-model').symlink_to(model, target_is_directory=True)
     if not (workspace/'skill-library'/'.git').is_dir():
         from services import skill_library
         skill_library.checkout(config, workspace)

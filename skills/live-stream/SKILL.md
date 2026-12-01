@@ -1,38 +1,21 @@
 ---
 name: live-stream
-description: The continuous, read-only recording of the robot's cameras and state over the recent past. Use before acting after any pause, to see what changed while you were not looking, and to review what happened during a motion or a script run.
+description: Review recent robot states and images. Get a fresh observation before moving.
 ---
 
-# Live stream: the world keeps changing
+# Live stream
 
-On a real robot, people move or remove objects, things settle, slide or fall, and
-seconds to minutes pass while you think or write code. A frame you looked at earlier
-describes the past, not the present. Where the harness records continuously,
-`runtime/stream/` (read-only) holds a rolling window of every camera and the robot's
-state; older data is deleted, so copy what you need to keep into `output/`.
+Use recent observations to see what changed while the robot moved or while you
+were away. Compare capture times with the measured robot state.
 
-## Two ways in
+- Before motion after a pause, get a fresh observation. If the scene changed,
+  localize the target again and check the path.
+- To review a motion, fetch selected observations from before, during, and after
+  the action. Save the capture IDs with the result.
+- Use calibrated observations and [object localization](../object-localization/SKILL.md)
+  for metric geometry.
 
-- **As a tool:** `<stream>` returns frames from chosen moments ("seconds ago") with the
-  robot state then, or a contact sheet per camera over a time span. It moves nothing and
-  needs no arming.
-- **As files,** for code and bulk analysis: the stream helper module
-  (`python -m api.stream ...`, or `from api import stream`) lists recent frames, builds
-  contact sheets, finds the moments an image changed, and reads the robot-state history.
-
-## When to look
-
-- **Before any motion that follows a pause:** check that the scene still matches what
-  you planned against. If something moved, localize again before moving.
-- **What changed while you were away:** look at a contact sheet over that span, or list
-  the moments the image changed and fetch frames at those moments. Compare with the
-  robot-state history: a change while the robot was still was caused by something else.
-- **After a motion or a script run:** review the frames during it (a slip, a knocked
-  object, an arm that stopped early) instead of guessing from the end state.
-- **In controllers:** check that the scene is quiet before committing to a motion, and
-  keep evidence frames of each step.
-
-Metric geometry still comes from `<observe>` frames and
-[object-localization](../object-localization/SKILL.md); the stream is for timing,
-change and review. Look at a few selected frames or sheets, never whole minutes of
-images.
+On Evo, call `evo_history {}` for the recent state and observation index. Call
+`evo_history {"observation_id": "..."}` to fetch a capture from that index. Call
+`evo_observe` for the current scene. See the
+[Evo live-stream skill](../../agent_skills/perception/rgb-only-evo-v3/live-stream/SKILL.md).

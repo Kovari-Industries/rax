@@ -31,4 +31,4 @@ jobs:
           cache: pip
           cache-dependency-path: .github/requirements-tests.txt
       - run: python -m pip install -r .github/requirements-tests.txt
-      - run: python -m pytest local_tests/unit -q -ra --ignore=local_tests/unit/test_rby1_backend.py
+      - run: python -m pytest local_tests/unit -q -ra

@@ -12,35 +12,14 @@ owner) and implements:
 
 Optional: ``mutating`` (set of tool names that can move hardware; a failure in one
 marks control uncertain) and ``validate(name, arguments)`` (raise before any motion).
-
-A robot may also register read-only telemetry for the operator dashboard: a class whose
-``snapshot()`` returns a JSON-safe dict with ``kind`` and ``ok``. It must never command
-the robot, since it runs next to a session's backend.
 """
 from importlib import import_module
 
 # registry key -> "module:Class"; the module is imported only when selected.
 BACKENDS = {
     'evo-v3': 'services.evo_v3.backend:EvoV3Backend',
-    'rby1': 'services.rby1.backend:Rby1Backend',
     'mock': 'services.mock_backend:MockBackend',
 }
-
-
-# registry key -> "module:Class" of the dashboard telemetry; robots without one show no live state.
-TELEMETRY = {
-    'rby1': 'services.rby1.telemetry:Telemetry',
-}
-
-
-def _load(spec):
-    module, _, attribute = spec.partition(':')
-    return getattr(import_module(module), attribute)
-
-
-def make_telemetry(name):
-    """The robot's read-only dashboard telemetry, or None when it registers none."""
-    return _load(TELEMETRY[name])() if name in TELEMETRY else None
 
 
 def backend_class(name):

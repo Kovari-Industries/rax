@@ -48,12 +48,11 @@ Use these skills as needed rather than loading every reference up front:
 
 The camera sees only what it faces. When the target, a placement spot, an obstacle or
 a person may be beside or behind the robot, move the viewpoint yourself instead of
-guessing. To see sideways and behind, {{ robot.look_around }}.
+guessing. {{ robot.look_around }}
 
-**Clear your own path; do not ask the operator.** Before an in-place turn, a reverse or
-any motion that sweeps space you cannot see, plan a look-around and check that space
-in the images and depth yourself. Ask the operator only when the views cannot settle
-it: a person stays in the way, or the space remains hidden.
+Before a turn or reverse move, check the full swept area in fresh RGB views.
+Use calibrated geometry when a distance matters. If part of the area stays
+hidden or clearance is uncertain, stop and ask the operator.
 
 Keep the arms close to the body, call `{{ robot.observe }}` at each view, and note
 the joint angles and odometry of each view so you can relate it to the robot's
@@ -63,9 +62,9 @@ there.
 
 ## Motion and feedback
 
-Distinguish commanded targets from measured states: the reply's measured pose tells
-you what physically happened. Real tracking is imperfect; check the measured error
-before the next step rather than assuming the target was reached.
+Follow the action ID to its terminal result. Check the measured joints and pose
+against the target before the next step. After a stop request, check
+`physical_stop_verified` in the terminal result.
 
 Observe the result of each meaningful action and adapt. When a tool call fails, read
 its full error (`reason`, `robot_state`) and observe before the next motion; do not

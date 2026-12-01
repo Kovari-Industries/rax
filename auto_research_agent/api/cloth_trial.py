@@ -34,6 +34,19 @@ class TrialContext:
         self.directory = Path(directory).resolve()
         self.directory.mkdir(parents=True, exist_ok=False)
         self.workspace = Path(workspace).resolve()
+        # Link the operator's recording without copying it or adding a call to replay.
+        recording = {"time_ns": time.time_ns(), "path": None}
+        try:
+            history = context.value("evo_history")
+            path = history.get("recording") if isinstance(history, dict) else None
+            if isinstance(path, str) and path:
+                recording["path"] = path
+        except (OSError, RuntimeError, ValueError) as error:
+            recording["error"] = str(error)
+        with (self.directory / "recording.json").open("x") as metadata:
+            json.dump(recording, metadata, allow_nan=False)
+            metadata.flush()
+            os.fsync(metadata.fileno())
         self.stream = (self.directory / "events.jsonl").open("x")
         self.lock = threading.Lock()
         self.failed = False
@@ -137,6 +150,10 @@ class ReplayContext:
 
     def __init__(self, directory):
         self.directory = Path(directory).resolve()
+        recording = self.directory / "recording.json"
+        self.recording_path = (
+            json.loads(recording.read_text())["path"] if recording.exists() else None
+        )
         events = [
             json.loads(line)
             for line in (self.directory / "events.jsonl").read_text().splitlines()

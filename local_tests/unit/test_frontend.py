@@ -60,7 +60,7 @@ def test_an_unexpected_error_reaches_the_agent_whole_with_its_traceback(tmp_path
 def test_unknown_tools_and_bad_arguments_are_refused(tmp_path):
     f = frontend(tmp_path)
     try:
-        assert f.call('robodojo_step', {})['isError']
+        assert f.call('unknown_robot_tool', {})['isError']
         assert f.call('status', {'x': 1})['isError']
         assert f.call('mock_move', [1, 2])['isError']
         assert f.handle({'jsonrpc': '2.0', 'id': 1, 'method': 'resources/list'})['error']

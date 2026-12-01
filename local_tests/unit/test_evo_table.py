@@ -108,6 +108,7 @@ def test_full_trial_log_still_stops_the_accepted_action(tmp_path, monkeypatch):
 
     context = Mock()
     context.value.side_effect = [
+        {"recording": "/operator/recordings/evo-run"},
         dict(armed=True, feedback_fresh=True, recording=True, active_action=None,
              state=dict(positions={"left_joint1": 0.5})),
         {"valid": True},
@@ -128,8 +129,9 @@ def test_full_trial_log_still_stops_the_accepted_action(tmp_path, monkeypatch):
     try:
         with pytest.raises(RuntimeError, match="closed after an error"):
             move_until(trial, "left", {"left_joint1": 0.01}, observe)
-        assert [call.args[0] for call in context.value.call_args_list[3:]] == [
-            "evo_action_status", "evo_cancel", "evo_action_status"
+        assert [call.args[0] for call in context.value.call_args_list] == [
+            "evo_history", "evo_status", "evo_preview", "evo_move_joints",
+            "evo_action_status", "evo_cancel", "evo_action_status",
         ]
         with pytest.raises(RuntimeError, match="closed after an error"):
             trial.value("evo_move_joints", targets={"left_joint1": 0.5})

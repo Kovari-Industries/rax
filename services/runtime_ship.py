@@ -94,7 +94,7 @@ def make_zip(root, outbox, status):
     with zipfile.ZipFile(partial, 'w', allowZip64=True) as archive:
         for path in sorted(root.rglob('*')):
             if path.is_symlink() or not path.is_file() or path.name == MARKER:
-                continue  # agent-workspace/runtime/stream links back into the session
+                continue  # Do not include linked files in the archive.
             if secret(path.relative_to(root)):
                 continue
             method = zipfile.ZIP_STORED if path.suffix.lower() in STORED else zipfile.ZIP_DEFLATED

@@ -26,7 +26,7 @@ fails quietly on today's. So do not aim for blind full automation:
   own localization and returns what it found for you to confirm. It never reuses
   positions from before the last motion or pause.
 - **Checkpoints, not guesses.** When a check is ambiguous (the object is not where
-  expected, depth is missing, a measurement is near its threshold), the step stops,
+  expected, metric geometry is unavailable, a measurement is near its threshold), the step stops,
   leaves the robot safe and returns `ok: False` with `why`, the frames and what to look
   at, instead of carrying on.
 - **Chain without looking only what has proved reliable.** Run steps back to back
@@ -68,7 +68,7 @@ code. A step that ends at a checkpoint returns, next to `ok`, `measured` and `wh
 ```python
 "checkpoint": {
     "subagent": "haiku",                    # fast model for structured checks; sonnet / opus for diagnosis
-    "frames": ["runtime/frames/<id>/head_camera.jpg"],
+    "frames": ["runtime/frames/<id>/{{ robot.overview_camera }}.jpg"],
     "question": "Are both fingertips below the box's top edge, one at each end face?",
     "answer": "yes | no, plus the pixel of each fingertip",
     "pass_if": "yes for both fingertips",
@@ -111,7 +111,7 @@ actions.
 {% if gemini %}
 - **For perception in code, read the [gemini skill](../gemini/SKILL.md) before you write
   any detector.** Gemini identifies, points at and segments objects in a few seconds;
-  use its helper module `vlm.py` and keep geometry (depth, kinematics) in your code.
+  use its helper module `vlm.py`. Use calibrated rays and measured joints for geometry.
 {% endif %}
 - Practise and debug functions on the current scene, using direct robot calls to
   rearrange objects into the test conditions you need where that is safe, rather than
@@ -135,9 +135,9 @@ Write the controller so a new layout, a changed scene, or a new task needs new
   inputs.
 - **A perception layer with a fixed output.** One function turns the current scene into a
   small scene description the motions consume, for example `{target: {pose, size, kind},
-  support: {height, edge}, obstacles: [...], free_space: ...}`. Geometry comes from depth
-  and the tools{% if subagent_cap %}; semantic fields (which object is the target, its kind,
-  whether the support is clear) come from perception subagents{% endif %}. A new environment
+  support: {height, edge}, obstacles: [...], free_space: ...}`. Use calibrated
+  observations and a measured surface or triangulated point for metric geometry.
+  {% if subagent_cap %}Ask perception subagents to identify the target and inspect the support.{% endif %} A new environment
   or object type plugs in a different perception implementation or object description;
   the motions do not change.
 - **Plug-in structure for new tasks.** Keep three layers in separate modules: perception
@@ -150,15 +150,15 @@ Write the controller so a new layout, a changed scene, or a new task needs new
   scattered constants, each with the range it was tested on. A scene outside a tested
   range is a checkpoint: stop and look rather than extrapolate.
 - **Choose at run time, not at writing time.** Decide which arm, which approach side,
-  whether to drive closer or lean, and whether the torso must help from the perceived
-  scene (reach and posture checks with the robot's planning tools, see
+  and whether the base or carriage must move. Check reach from the measured
+  joint positions and preview the selected path (see
   [robot-interface](../robot-interface/SKILL.md)), so the same code handles the object
   to the left, to the right, nearer or further.
 - **Plan with perception-based heuristics, not brute-force search.** Do not grid-search
   stances, routes, approach angles or IK seeds. Look at the scene, then pick a few
   candidates by reasoning: face the object along its free side, approach straight along
   the surface normal, keep the path through floor you can see is clear, prefer the arm on
-  the object's side. Check those few with depth and the robot's planning tools
+  the object's side. Check each candidate against measured clearance and the robot's planning tools
   ([robot-interface](../robot-interface/SKILL.md)) and take the first that passes. If none pass, observe again or move the
   viewpoint rather than widening the search. A heuristic you can explain from an image is
   easier to verify, debug and reuse than a search result.

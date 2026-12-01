@@ -1,6 +1,6 @@
 """Write a new session configuration under the artifact root; starts nothing.
 
-    python scripts/configure_session.py --task stack_cups --task-file task.md [--robot rby1]
+    python scripts/configure_session.py --task fold_towel --task-file tasks/evo-v3/fold_towel_in_half.md
     bash scripts/start_agent.sh --config <printed path>
 """
 import argparse
@@ -11,6 +11,7 @@ import secrets
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from services.backends import BACKENDS  # noqa: E402
 from services.controller.config import AGENT_EFFORTS, PROFILES, PROVIDERS, Configuration  # noqa: E402
 from services.storage_root import artifact_root  # noqa: E402
 
@@ -20,7 +21,7 @@ def main():
     parser.add_argument('--task', required=True, help='Short task id, e.g. stack_cups')
     parser.add_argument('--task-file', type=Path, help='Markdown task description (TASK.md body)')
     parser.add_argument('--task-text', help='Task description text, instead of --task-file')
-    parser.add_argument('--robot', default='evo-v3')
+    parser.add_argument('--robot', choices=BACKENDS, default='evo-v3')
     parser.add_argument('--backend-options', type=Path, help='JSON file of backend settings')
     parser.add_argument('--agent-python', help="Python for the agent's own scripts (a venv without robot SDKs)")
     parser.add_argument('--observation-profile', choices=PROFILES, default='rgb-only')

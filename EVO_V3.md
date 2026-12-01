@@ -46,6 +46,9 @@ the client lease and triggers a measured stop. Before starting another trial, re
 the stop and acquire a fresh lease. Install the matching Evo backend and RAX controls
 together. Agent tools cannot grant motion permission.
 
+For first use on a robot, follow the host, camera, and measured stop checks in
+the [Evo v3 adaptation guide](docs/REAL_ROBOT_ADAPTATION.md).
+
 Run these commands from the RAX repository on the Evo host. Set
 `RAX_ARTIFACT_ROOT` to the same directory used to create the session.
 
@@ -169,9 +172,8 @@ socket, with the native model, bridge, and measured mock controllers.
 | Frontend cancel/hold during blocked observation | Passed for base and arm paths |
 | Shared protocol contract | No changes in this cloth update |
 
-The skipped tests require the optional rby1-sdk or FFmpeg dependencies, which
-were not available in this test environment. The
-operator trial code is kept outside the backend and is not an agent fallback.
+See the [test guide](local_tests/README.md) for the current suite. The historical
+results in this table describe the original cloth update.
 
 ## Earlier trial evidence
 

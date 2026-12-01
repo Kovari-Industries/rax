@@ -9,8 +9,8 @@ differs, until the code's own checks have proved reliable there.
 
 ## Who perceives what
 
-- **Code** measures geometry: depth, pixel-to-position, kinematics, gripper opening,
-  forces.
+- **Code** uses calibrated image rays and measured joint positions to estimate geometry.
+  On Evo, log the measured gripper angle and capture time.
 - **Images** settle semantics: what the objects are, which one is the target, whether
   the gripper is around the object, whether it slipped or tipped, whether the scene
   still matches what the step assumes, why a step failed.

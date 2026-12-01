@@ -6,5 +6,5 @@ interfaces. They are not part of the current Evo backend, tool registry, or agen
 workspace. There is no fallback from the current backend to these interfaces.
 
 The [trial record](../docs/evo_trials_2026_10_20.md) gives the recorded outcomes and
-physical limitations. Unit tests retain the finite bounds, target identity,
-arming, driver-profile, and stop-result checks. They do not enable a physical trial.
+physical limitations. See the [test guide](../local_tests/README.md) for checks of
+the current Evo backend.
