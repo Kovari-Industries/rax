@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import math
 import sys
 import struct
 import time
@@ -23,6 +24,10 @@ from api.runtime import Context
 from api import towel_pixel_policy as policy
 from api import towel_fold_geometry as geometry
 from api import towel_planner
+
+MAX_DISPATCH_AGE_NS = 1_000_000_000
+MAX_JOINT_DRIFT_RAD = 0.02
+MAX_CARRIAGE_DRIFT_M = 0.005
 
 
 def read(path):
@@ -282,8 +287,11 @@ def recorded_action(directory):
     ]
     if not terminal:
         raise ValueError(f"no terminal result for {ident}")
+    # The policy records its command's start pose before preview. A second status
+    # check can admit the same command, but it does not change those arguments.
+    start_index = next((i for i, e in enumerate(log) if e.get("outcome") == "dispatch_observation"), len(log))
     statuses = [
-        by_id[e["id"]] for e in log if e.get("tool") == "evo_status" and e["id"] < cmd["id"]
+        by_id[e["id"]] for e in log[:start_index] if e.get("tool") == "evo_status" and e["id"] < cmd["id"]
     ]
     start = statuses[-1]["state"]["positions"] if statuses else None
     return cmd, terminal[-1], start
@@ -494,6 +502,8 @@ def replay(bundle, directory, output):
                     row.update(outcome="preview_refused", reason=e["error"])
                 if e.get("outcome") == "preview_refused":
                     row.update(outcome="preview_refused", reason=e["note"])
+                if e.get("outcome") == "dispatch_refused":
+                    row.update(outcome="dispatch_refused", **json.loads(e["note"]))
             break
         if dispatched[0]["id"] not in results:
             row["outcome"] = "dispatch_unconfirmed"
@@ -514,6 +524,46 @@ def replay(bundle, directory, output):
     if not records:
         raise ValueError("no policy decisions in rollout")
     save(output, dict(bundle_sha256=digest(bundle), mode="policy_replay", steps=records))
+
+
+def check_dispatch(trial, before, wrists, *, preview_positions=None):
+    """Require current images and a measured pose that still matches the decision."""
+    status = trial.value("evo_status")
+    positions = (status.get("state") or {}).get("positions", {})
+    monotonic_ns = time.monotonic_ns()
+    ages_ns = {side: monotonic_ns - wrists[side]["capture_ns"] for side in policy.SIDES}
+    ages_ns["head"] = time.time_ns() - before["capture_us"] * 1000
+    detail = dict(
+        stage="before_preview" if preview_positions is None else "after_preview",
+        image_age_s={camera: age / 1e9 for camera, age in ages_ns.items()},
+        feedback_fresh=status.get("feedback_fresh"),
+        native_owner=status.get("owner"),
+    )
+    if not status.get("recording"):
+        return positions, detail, "recorder_inactive"
+    if status.get("feedback_fresh") is not True or status.get("active_action") is not None:
+        return positions, detail, "fresh idle robot feedback is unavailable"
+    if any(not 0 <= age <= MAX_DISPATCH_AGE_NS for age in ages_ns.values()):
+        return positions, detail, "camera exposures are stale or future-dated"
+
+    capture_positions = before["body_positions"]
+    angular_drift = 0.0
+    carriage_drift = 0.0
+    for joint, captured in capture_positions.items():
+        current = positions.get(joint)
+        if type(current) not in (int, float) or not math.isfinite(current) or not math.isfinite(captured):
+            return positions, detail, f"invalid measured position for {joint}"
+        drift = abs(current - captured)
+        if preview_positions is not None:
+            drift = max(drift, abs(current - preview_positions[joint]))
+        if joint == "carriage_joint":
+            carriage_drift = drift
+        else:
+            angular_drift = max(angular_drift, drift)
+    detail.update(pose_drift_rad=angular_drift, carriage_drift_m=carriage_drift)
+    if angular_drift > MAX_JOINT_DRIFT_RAD or carriage_drift > MAX_CARRIAGE_DRIFT_M:
+        return positions, detail, "measured pose changed since capture or preview"
+    return positions, detail, None
 
 
 def live(args):
@@ -550,9 +600,9 @@ def live(args):
                             for side, ref in wrists.items()
                         }
                         save(trial.directory / ("proprio-" + when + ".json"), paired)
-                    return features(trial.directory, when, data["station"], fk if metric else None)
+                    return features(trial.directory, when, data["station"], fk if metric else None), wrists
 
-                before = sample("before")
+                before, wrists = sample("before")
                 proposal = (
                     candidate.predict(before, lambda q: fk({**before["body_positions"], **q}))
                     if metric
@@ -591,27 +641,15 @@ def live(args):
                     continue
                 if proposal["outcome"] != "propose" or not args.execute:
                     return proposal
-                status = trial.value("evo_status")
                 # RAX acquires the operator's lease on the first dispatched action.
                 # Native status can show owner=null and armed=false until then.
-                if not status["recording"]:
-                    return dict(outcome="recorder_inactive", phase=proposal["phase"])
+                positions, detail, refusal = check_dispatch(trial, before, wrists)
+                if refusal:
+                    trial.annotate("dispatch_refused", json.dumps({**detail, "reason": refusal}))
+                    outcome = "recorder_inactive" if refusal == "recorder_inactive" else "dispatch_refused"
+                    return dict(outcome=outcome, phase=proposal["phase"], reason=refusal)
+                trial.annotate("dispatch_observation", json.dumps(detail))
                 action = proposal["action"]
-                positions = status["state"]["positions"]
-                drift = max(
-                    abs(positions[k] - before["positions"][k]) for k in policy.JOINTS + policy.JAWS
-                )
-                trial.annotate(
-                    "dispatch_observation",
-                    json.dumps(
-                        dict(
-                            pose_drift_rad=drift,
-                            age_s=time.time() - before["capture_us"] / 1e6,
-                            feedback_fresh=status["feedback_fresh"],
-                            native_owner=status.get("owner"),
-                        )
-                    ),
-                )
                 request = policy.arguments(action, positions)
                 tool = action["tool"]
                 try:
@@ -624,6 +662,10 @@ def live(args):
                     reason = json.dumps(preview)
                     trial.annotate("preview_refused", reason)
                     return dict(outcome="preview_refused", phase=proposal["phase"], reason=reason)
+                _, detail, refusal = check_dispatch(trial, before, wrists, preview_positions=positions)
+                if refusal:
+                    trial.annotate("dispatch_refused", json.dumps({**detail, "reason": refusal}))
+                    return dict(outcome="dispatch_refused", phase=proposal["phase"], reason=refusal)
                 try:
                     accepted = trial.value(tool, **request)
                 except RuntimeError as error:
@@ -636,7 +678,7 @@ def live(args):
                 except BaseException:
                     Evo(ctx)._stop_and_wait(accepted["action_id"])
                     raise
-                after = sample("after")
+                after, _ = sample("after")
                 effect = candidate.on_result(after, result)
                 trial.annotate(
                     "pixel_effect",

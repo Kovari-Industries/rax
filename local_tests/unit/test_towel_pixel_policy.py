@@ -255,15 +255,21 @@ def test_shadow_and_replay_cannot_issue_unlogged_predictions(tmp_path, monkeypat
     from types import SimpleNamespace
     from unittest.mock import MagicMock
 
+    now_ns = 2_000_000_000
+    wall_ns = 1_700_000_000_000_000_000
+    monkeypatch.setattr(runner, "time", SimpleNamespace(
+        time_ns=lambda: wall_ns, monotonic_ns=lambda: now_ns,
+    ))
     obs = dict(
         id="head1",
-        capture_us=123,
+        capture_us=(wall_ns - 100_000_000) // 1000,
         serials={"left": "L", "right": "R"},
         positions={k: 0.0 for k in JOINTS + JAWS},
         outline=[[0, 10], [10, 10], [10, 0], [0, 0]],
         left_stitch=None,
         hashes={},
     )
+    obs["body_positions"] = {**obs["positions"], "carriage_joint": 0.0}
     for name in ("head", "left", "right", "left_depth", "right_depth"):
         obs[name] = [2, 3, 4]
     action = dict(tool="evo_move_joints", deltas_rad={"left_joint4": 0.012})
@@ -282,7 +288,8 @@ def test_shadow_and_replay_cannot_issue_unlogged_predictions(tmp_path, monkeypat
     ctx = context.return_value.__enter__.return_value
     ctx.value.return_value = {"observation_id": "head1"}
     monkeypatch.setattr(runner, "Context", context)
-    monkeypatch.setattr(runner, "record_wrist_pair", lambda *args, **kw: {})
+    wrists = {side: {"capture_ns": now_ns - 100_000_000} for side in ("left", "right")}
+    monkeypatch.setattr(runner, "record_wrist_pair", lambda *args, **kw: wrists)
     args = SimpleNamespace(
         bundle=bundle,
         workspace=tmp_path,
@@ -308,7 +315,7 @@ def test_shadow_and_replay_cannot_issue_unlogged_predictions(tmp_path, monkeypat
                 armed=False,
                 recording=True,
                 feedback_fresh=True,
-                state={"positions": {**obs["positions"], "left_joint4": 0.03}},
+                state={"positions": {**obs["body_positions"], "left_joint4": 0.01}},
             )
         if tool == "evo_preview":
             raise RuntimeError("self collision: camera mount")
@@ -334,6 +341,82 @@ def test_shadow_and_replay_cannot_issue_unlogged_predictions(tmp_path, monkeypat
     runner.replay(bundle, refused.output, tmp_path / "disarmed.json")
     row = runner.read(tmp_path / "disarmed.json")["steps"][0]
     assert row["outcome"] == "dispatch_error" and "disarmed" in row["reason"]
+
+    def check_refusal(name, expected_stage, expected_reason, *, status_changes=None, during_preview=None):
+        def native(tool, **kwargs):
+            if tool == "evo_preview":
+                assert expected_stage == "after_preview"
+                during_preview()
+                return {"valid": True}
+            if tool == "evo_status":
+                status = native_refusal(tool, **kwargs)
+                status.update(status_changes or {})
+                return status
+            return native_refusal(tool, **kwargs)
+
+        ctx.value.side_effect = native
+        refused.output = tmp_path / name
+        assert runner.live(refused)["outcome"] == "dispatch_refused"
+        output = tmp_path / f"{name}.json"
+        runner.replay(bundle, refused.output, output)
+        row = runner.read(output)["steps"][0]
+        assert row["outcome"] == "dispatch_refused"
+        assert row["stage"] == expected_stage and expected_reason in row["reason"]
+
+    check_refusal("stale-feedback", "before_preview", "fresh idle", status_changes={"feedback_fresh": False})
+    check_refusal("pose-drift", "before_preview", "measured pose changed", status_changes={
+        "state": {"positions": {**obs["body_positions"], "left_joint4": 0.4}},
+    })
+    wrist_capture = wrists["right"]["capture_ns"]
+    wrists["right"]["capture_ns"] = now_ns - 1_100_000_000
+    check_refusal("old-wrist", "before_preview", "stale or future-dated")
+    wrists["right"]["capture_ns"] = wrist_capture
+    head_capture = obs["capture_us"]
+    obs["capture_us"] = (wall_ns - 30_000_000_000) // 1000
+    check_refusal("old-head", "before_preview", "stale or future-dated")
+    obs["capture_us"] = head_capture
+
+    def expire_during_preview():
+        nonlocal now_ns, wall_ns
+        now_ns += 1_000_000_000
+        wall_ns += 1_000_000_000
+
+    check_refusal("slow-preview", "after_preview", "stale or future-dated", during_preview=expire_during_preview)
+    now_ns -= 1_000_000_000
+    wall_ns -= 1_000_000_000
+
+    drift_status = {}
+    check_refusal("pose-changed-during-preview", "after_preview", "measured pose changed",
+                  status_changes=drift_status, during_preview=lambda: drift_status.update(
+                      state={"positions": {**obs["body_positions"], "left_joint4": -0.015}}))
+
+    previewed = False
+
+    def dispatch_after_small_drift(tool, **kwargs):
+        nonlocal previewed
+        if tool == "evo_preview":
+            previewed = True
+            return {"valid": True}
+        if tool == "evo_status":
+            status = native_refusal(tool, **kwargs)
+            if previewed:
+                status["state"]["positions"]["left_joint4"] = 0.011
+            return status
+        if tool == "evo_move_joints":
+            assert kwargs == {"targets": {"left_joint4": 0.022}}
+            return {"action_id": "move1", "state": "accepted"}
+        if tool == "evo_action_status":
+            return {"action_id": "move1", "state": "succeeded", "physical_stop_verified": True}
+        return native_refusal(tool, **kwargs)
+
+    ctx.value.side_effect = dispatch_after_small_drift
+    refused.output = tmp_path / "dispatched"
+    live_result = runner.live(refused)
+    assert live_result["action_id"] == "move1"
+    runner.replay(bundle, refused.output, tmp_path / "dispatched.json")
+    row = runner.read(tmp_path / "dispatched.json")["steps"][0]
+    assert row["outcome"] == live_result["outcome"]
+
     data = runner.read(bundle)
     data["examples"][0]["action"]["deltas_rad"]["left_joint4"] = 0.01
     revision = tmp_path / "new.json"
