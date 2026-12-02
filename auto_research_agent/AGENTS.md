@@ -69,17 +69,31 @@ understanding, diagnosis, or code review. Keep one agent commanding the robot at
    `code/<project>/` as steps you can run and test cleanly: code re-localizes targets
    from fresh observations, runs the motions, checks measured outcomes and visual or depth
    evidence at key transitions (such as grasp, placement, or release), and reports clearly
-   when recovery is needed. Inspect images directly{% if gemini %} or with [gemini](.agents/skills/gemini/SKILL.md){% endif %}
-   when diagnosing failures or building new checks, and chain steps autonomously once
+   when recovery is needed. Inspect recorded images directly{% if gemini %} or with [gemini](.agents/skills/gemini/SKILL.md){% endif %} when diagnosing
+   failures or building new checks, and chain steps autonomously once
    their checks prove reliable. Prefer simple motion functions and heuristics. See
    [autonomous-control](.agents/skills/autonomous-control/SKILL.md).
-3. **Test it end to end on the real scene.** Ask the operator for a scene reset with
-   `request_operator` (kind `reset`), run the controller with your checkpoints, read its
-   report and the checkpoint frames, fix the code and repeat on varied layouts. Record
-   every run in `memory/RUNS.md`, including where you looked and what you decided.
+3. **Test it end to end on the real scene.**
+{% if towel_campaign %}
+   Follow [fold-towel-in-half](.agents/skills/fold-towel-in-half/SKILL.md). Between practice trials,
+   call `towel_reset_start`, observe the towel, and stage it under the guard. Call
+   `towel_reset_finish` with the outcome and evidence. When ready, call `towel_start(kind="practice")`.
+   Use `request_operator` only when recovery through the tools fails, for example if the towel
+   falls off the table or a hardware fault persists.
+{% else %}
+   Ask the operator for a scene reset with `request_operator` (kind `reset`).
+{% endif %}
+   Run the controller with your checkpoints. Read the report and checkpoint frames, fix the
+   code, and repeat on varied layouts. Record every run in `memory/RUNS.md`, including
+   where you looked and what you decided.
+{% if towel_campaign %}
+   Record one hypothesis, one change and its observed effect. Hand the calibrated revision
+   to the operator for a frozen rehearsal and five independent placements.
+{% else %}
    There is no formal evaluation; aim for repeated clean successes. Use
    `request_operator` (kind `help`) when you are blocked by something you cannot fix
    through the tools.
+{% endif %}
 4. **Teach later sessions.** Put every reusable procedure that worked into the skill
    library as an executable, checked skill with its evidence and images, or improve the
    library skill you used; commit on your branch and merge it with
@@ -101,10 +115,10 @@ the robot at the same time.
 Your working directory is this workspace; it is the only place you can write. Use
 ordinary Bash, Python, and file/image tools here. The robot is reachable only through
 the MCP tools, and there is no GPU in the shell. Outbound HTTP(S) access and
-preinstalled packages depend on the host. Check the agent environment with
-`python -m pip list`. Typical packages include `numpy`, `scipy`, OpenCV, Pillow and
-`matplotlib`. If the sandbox permits installation, use
-`python -m pip install --target .pylib <package>`.
+package downloads depend on the host. New sessions use the workspace uv project.
+Run Python with `.venv/bin/python`. During development use `uv add PACKAGE` and
+keep the updated `pyproject.toml` and `uv.lock` with your candidate. Use
+`uv sync --locked` to restore it. Report any missing dependency on a legacy session.
 {% if robot.status == 'evo_status' %}
 Use `evo_fk` and `evo_ik` for kinematics. Use `evo_preview` to check motion
 limits and self-collision before dispatch.

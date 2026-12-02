@@ -8,6 +8,7 @@ import copy
 import base64
 import json
 import math
+import os
 from pathlib import Path
 import time
 
@@ -153,6 +154,8 @@ class ClothVision:
                 raise ValueError("invalid capture metadata")
         if not 1 <= len(cameras) <= 3:
             raise ValueError("provide one to three camera views")
+        if os.environ.get('RAX_TOWEL_CAMPAIGN') == '1':
+            raise ValueError('Towel cycle execution uses deterministic visual measurements')
         content = [
             {
                 "type": "text",
@@ -236,6 +239,10 @@ class ClothVision:
 
     @staticmethod
     def _validate(data, observation, checks):
+        # Each name identifies one image, including before:<camera> and after:<camera>.
+        cameras = observation["cameras"]
+        if not 1 <= len(cameras) <= 3:
+            raise ValueError("provide one to three camera views")
         if (
             not isinstance(data, dict)
             or set(data) != set(SCHEMA["properties"])
@@ -281,11 +288,11 @@ class ClothVision:
                 if (
                     set(v) != {"camera", "pixel"}
                     or v["camera"] in seen
-                    or v["camera"] not in observation["cameras"]
+                    or v["camera"] not in cameras
                 ):
                     raise ValueError("invalid candidate camera")
                 seen.add(v["camera"])
-                cam = observation["cameras"][v["camera"]]
+                cam = cameras[v["camera"]]
                 if len(v["pixel"]) != 2 or any(
                     type(x) not in (int, float)
                     or not math.isfinite(x)

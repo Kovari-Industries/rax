@@ -33,7 +33,18 @@ class Configuration:
     subagents: int = 0              # 0 disables subagent guidance.
     agent_cli: str = 'codex'
 
+    towel_station: str | None = None  # Operator-owned campaign and thermal settings.
+
+    towel_profile: str | None = None  # Native robot-active.yaml used to start this Evo run.
+
     def __post_init__(self):
+        if self.towel_station and (self.robot != 'evo-v3' or self.agent_cli != 'codex'
+                                   or self.observation_profile != 'rgbd'
+                                   or not Path(self.towel_station).is_absolute()):
+            raise ValueError('Towel campaigns require physical Evo RGB-D, Codex, and an absolute station file')
+        if self.towel_station and (not isinstance(self.towel_profile, (str, Path))
+                                   or not Path(self.towel_profile).is_absolute()):
+            raise ValueError('Towel campaigns require an absolute towel_profile path')
         if self.agent_cli not in CLIS:
             raise ValueError(f'agent_cli must be one of {CLIS}')
         object.__setattr__(self, 'root', Path(self.root).resolve())

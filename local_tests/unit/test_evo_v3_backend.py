@@ -837,3 +837,20 @@ def test_delayed_heartbeat_ack_uses_send_cadence(monkeypatch, tmp_path):
     backend._heartbeat()
     assert delays == pytest.approx([0., .09])
     assert backend._failure is None
+
+
+def test_heartbeat_recovers_from_single_timeout_when_evo_confirms_lease(monkeypatch, tmp_path):
+    backend = EvoV3Backend(SimpleNamespace(root=tmp_path, backend_options={}))
+    calls = []
+    def rpc(method, args, *, timeout):
+        assert method == "heartbeat" and .4 <= timeout < .5
+        calls.append(args["sequence"])
+        if len(calls) == 1:
+            raise TimeoutError("timed out")
+        backend._stop.set()
+        return {"lease_s": .5}
+    monkeypatch.setattr(backend, "_rpc", rpc)
+    backend._heartbeat()
+    assert calls == [1, 2]
+    assert backend._failure is None
+

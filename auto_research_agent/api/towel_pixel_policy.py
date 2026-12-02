@@ -78,11 +78,24 @@ def footprint_overlap(initial, final):
     import cv2
 
     corners = np.asarray(initial, dtype=np.float32)
-    if corners.shape != (4, 2) or np.asarray(final).shape != (4, 2):
+    observed = np.asarray(final, dtype=np.float32)
+    if (corners.shape != (4, 2) or observed.ndim != 2 or observed.shape[1] != 2
+            or len(observed) < 3 or not np.isfinite(observed).all()):
         return 0.0
     near_l, near_r, far_r, far_l = corners
     expected = np.float32([(near_l + far_l) / 2, (near_r + far_r) / 2, far_r, far_l])
-    observed = np.float32(final)
+    if not cv2.isContourConvex(observed):
+        # Preserve inward folds in the measured contour. Both shapes use the
+        # same affine map so this also works with normalized image coordinates.
+        all_points = np.vstack((expected, observed))
+        origin = all_points.min(axis=0)
+        scale = 510 / np.maximum(np.ptp(all_points, axis=0), 1e-9)
+        masks = []
+        for polygon in (expected, observed):
+            mask = np.zeros((512, 512), np.uint8)
+            cv2.fillPoly(mask, [np.rint((polygon-origin)*scale).astype(np.int32)], 1)
+            masks.append(mask)
+        return float(np.sum(masks[0] & masks[1]) / max(1, np.sum(masks[0] | masks[1])))
     intersect, _ = cv2.intersectConvexConvex(expected, observed)
     union = cv2.contourArea(expected) + cv2.contourArea(observed) - intersect
     return float(intersect / union) if union > 0 else 0.0
@@ -104,6 +117,9 @@ class Policy:
         self.issued = []
         self.last_ns = 0
         self.terminal = None
+
+    def clear_pending(self):
+        self.pending = None
 
     def approach(self, obs):
         """Join the measured route and drive one arm at a time from fresh encoders."""

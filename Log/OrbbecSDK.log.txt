@@ -1,0 +1,10 @@
+[12/01 17:29:36.913438][info][266040][HostTimestampProvider.cpp:36] Update clock type to: realtime(0)
+[12/01 17:29:37.015818][info][266040][LinuxUsbPal.cpp:334] Create PollingDeviceWatcher!
+[12/01 17:29:37.015855][info][266040][DeviceManager.cpp:25] Current found device(s): (2)
+[12/01 17:29:37.015861][info][266040][DeviceManager.cpp:34] 	- Name: Gemini 305g, PID: 0x0842, SN/ID: CV3N861000A8, Connection: GMSL2
+[12/01 17:29:37.015863][info][266040][DeviceManager.cpp:34] 	- Name: Gemini 305g, PID: 0x0842, SN/ID: CV3H7610000K, Connection: GMSL2
+[12/01 17:29:37.015867][info][266040][DeviceManager.cpp:463] Enable net device enumeration: true
+[12/01 17:29:38.020550][info][266040][DeviceManager.cpp:25] Current device(s) list: (2)
+[12/01 17:29:38.020572][info][266040][DeviceManager.cpp:34] 	- Name: Gemini 305g, PID: 0x0842, SN/ID: CV3N861000A8, Connection: GMSL2
+[12/01 17:29:38.020575][info][266040][DeviceManager.cpp:34] 	- Name: Gemini 305g, PID: 0x0842, SN/ID: CV3H7610000K, Connection: GMSL2
+[12/01 17:29:38.020581][info][266040][DeviceManager.cpp:463] Enable net device enumeration: false

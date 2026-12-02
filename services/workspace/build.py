@@ -43,6 +43,11 @@ def apply_role(recipe, setup, workspace):
             if path.exists():
                 _no_link(path, 'skills')
                 shutil.rmtree(path)
+    if setup.towel_campaign:
+        target = skills/'fold-towel-in-half'/'scripts'
+        target.mkdir(parents=True, exist_ok=True)
+        for name in ('evo_pixel_fold.py','evo_trial_views.py','evo_trial_joints.py'):
+            shutil.copy2(SKILL_SOURCE.parent/'scripts'/name, target/name)
     for metadata in sorted(skills.glob('*/agents/openai.yaml')):  # Codex-only skill metadata.
         metadata.unlink()
         if not any(metadata.parent.iterdir()):

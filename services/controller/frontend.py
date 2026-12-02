@@ -22,6 +22,7 @@ import time
 import uuid
 
 from services.backends import make_backend
+from services.evo_v3.backend import validate_value
 from services.json_io import jsonable
 from .billing import reserve_cost
 from .config import Configuration
@@ -58,6 +59,27 @@ SKILL_MERGE = tool('skill_library_merge',
     'it returns problems to fix, or conflicts to resolve by merging origin/main, or the merged commit.',
     {'message': {'type': 'string', 'maxLength': 500,
                  'description': 'What this merge adds or changes, one line.'}}, ['message'])
+TOWEL_TOOLS = [
+    tool('towel_cycle_start', 'Record a cycle before staging or motion.',
+         {'key': {'type': 'string', 'minLength': 1, 'maxLength': 160},
+          'kind': {'enum': ['practice', 'rehearsal', 'evaluation']}}, ['key', 'kind']),
+    tool('towel_cycle_finish', 'Close the cycle using its physical trial and reset receipts.',
+         {'ident': {'type': 'integer', 'minimum': 1}}, ['ident']),
+    tool('towel_start', 'Charge the next physical placement and return its trial ID.',
+         {'kind': {'enum': ['practice', 'rehearsal', 'evaluation']}, 'bundle': {'type': 'string'},
+          'reset_mode': {'enum': ['auto', 'operator']}, 'measured_placement': {'type': 'object'}}, ['kind']),
+    tool('towel_checkpoint', 'Record the phase in the active trial.',
+         {'ident': {'type': 'integer'}, 'phase': {'type': 'string', 'maxLength': 159}}, ['ident', 'phase']),
+    tool('towel_finish', 'Record the outcome and physical evidence for this trial.',
+         {'ident': {'type': 'integer'}, 'outcome': {'enum': ['success', 'failure', 'indeterminate', 'blocked-before-motion']},
+          'evidence': {'type': 'object', 'minProperties': 1}},
+         ['ident', 'outcome', 'evidence']),
+    tool('towel_reset_start', 'Start a guarded reset between towel trials.', {'reason': {'type': 'string'}}),
+    tool('towel_reset_finish', 'Finish the active towel reset and record the evidence.',
+         {'outcome': {'enum': ['ready', 'operator_needed', 'aborted']},
+          'evidence': {'type': 'object', 'minProperties': 1}}, ['outcome', 'evidence']),
+]
+TOWEL_SCHEMAS = {t['name']: t['inputSchema'] for t in TOWEL_TOOLS}
 GEMINI = {
     'name': 'gemini_generate',
     'description': ('OpenRouter-style chat completion via Gemini 4 Neon: text/images, JSON schema output and '
@@ -86,6 +108,7 @@ GEMINI = {
 class Frontend:
     def __init__(self, session, backend, gemini=None, *, started_at=None):
         self.s, self.backend, self.gemini = session, backend, gemini
+        self.towel = None
         self.started_at = started_at
         self.timings = Timings()
         # Interlocks (arming, workspace limits, holds) belong to the backend itself; errors reach
@@ -98,21 +121,28 @@ class Frontend:
         self._cancel_tools = frozenset(getattr(backend, "cancel_tools", ()))
         self._interrupt_tools = self._stop_tools | self._cancel_tools
         self._backend_tools = {t['name']: t for t in backend.tools()}
-        reserved = {'status', 'gemini_generate', 'request_operator', 'skill_library_merge'} & set(self._backend_tools)
+        reserved = {'status', 'sol_inspect', 'gemini_generate', 'request_operator', 'skill_library_merge',
+                    *TOWEL_SCHEMAS} & self._backend_tools.keys()
         # The persistent skill library clone, when the launcher created one for this workspace.
         self.workspace = Path(session.config.root)/'agent-workspace'
         self.library = (self.workspace/'skill-library'/'.git').is_dir()
         if reserved:
             raise ValueError(f'Backend tools may not reuse harness tool names: {sorted(reserved)}')
+        if getattr(session.config, 'towel_station', None):
+            from .towel_guard import TowelGuard
+            self.towel = TowelGuard(session.config, backend)
+            self.gemini = None
 
     def tools(self):
-        return [STATUS, OPERATOR, *self._backend_tools.values(), *([GEMINI] if self.gemini else []),
+        return [STATUS, OPERATOR, *(TOWEL_TOOLS if self.towel else ()), *self._backend_tools.values(), *([GEMINI] if self.gemini else []),
                 *([SKILL_MERGE] if self.library else [])]
 
     def status(self):
         config = self.s.config
         value = {'task': config.task, 'robot': config.robot, 'observation_profile': config.observation_profile,
                  'api_budget': self.s.budget()}
+        if self.towel:
+            value['towel_campaign'] = self.towel.campaign.status()
         if self.started_at is not None:
             value['session_seconds'] = config.session_seconds
             value['seconds_since_launch'] = round(time.time() - self.started_at, 1)
@@ -135,6 +165,60 @@ class Frontend:
         value['budget'] = self.s.budget()
         return value, []
 
+    def towel_call(self, name, arguments):
+        guard = self.towel
+        campaign = guard.campaign
+        if name == 'towel_cycle_start':
+            runner = os.environ.get('RAX_TOWEL_KIND') or 'practice'
+            if arguments['kind'] != runner:
+                raise ValueError('Cycle kind must match the session')
+            return campaign.cycle_start(**arguments)
+        if name == 'towel_cycle_finish':
+            return campaign.cycle_finish(**arguments)
+        if name == 'towel_checkpoint':
+            return campaign.checkpoint(**arguments)
+        if name == 'towel_start':
+            from .towel_campaign import placement_mode
+            kind = arguments['kind']
+            mode = placement_mode(kind, arguments.get('reset_mode'))
+            runner = os.environ.get('RAX_TOWEL_KIND')
+            if (kind != 'practice' or runner) and (kind != runner or
+                    arguments.get('bundle') != os.environ.get('RAX_TOWEL_REVISION')):
+                raise ValueError('Start this run with the operator frozen runner')
+            placement = campaign.next_placement(kind, arguments.get('bundle', ''))
+            guard.physical()
+            if mode == 'operator':
+                req = operator.open_request(self.s.config.root, 'reset',
+                    f'Stage {placement} relative to the marked towel center. Confirm the towel is flat and the area is clear.')
+                print(f"OPERATOR REQUEST [reset] {req['message']}", file=sys.stderr, flush=True)
+                if operator.wait(self.s.config.root, req, 900).get('done') is not True:
+                    raise ValueError('Placement has not been confirmed')
+            with guard.lock:
+                guard.idle(guard.check())
+                row = campaign.start(**arguments)
+                guard.observed_at = 0
+                return row
+        if name == 'towel_reset_start':
+            guard.check_reset_runner(arguments.get('reason'))
+            guard.physical()
+            with guard.lock:
+                guard.idle(guard.check())
+                revision = None
+                if os.environ.get('RAX_TOWEL_KIND') in ('evaluation', 'rehearsal'):
+                    revision = os.environ.get('RAX_TOWEL_REVISION')
+                row = campaign.reset_start(**arguments, revision=revision)
+                guard.observed_at = 0
+                return row
+        with guard.lock:
+            guard.require_stopped(guard.check())
+            if name == 'towel_reset_finish':
+                guard.check_reset_runner()
+                return campaign.reset_finish(**arguments)
+            row = campaign.trial
+            if row and row['kind'] != 'practice' and row['bundle'] != os.environ.get('RAX_TOWEL_REVISION'):
+                raise ValueError('Finish the independent run with its original frozen runner')
+            return campaign.finish(**arguments)
+
     def call(self, name, arguments):
         """One tools/call; returns an MCP CallToolResult."""
         call_id = uuid.uuid4().hex
@@ -146,6 +230,8 @@ class Frontend:
             try:
                 if self._closing.is_set():
                     raise RuntimeError('Frontend is closing')
+                if self.towel and isinstance(name, str) and name in TOWEL_SCHEMAS:
+                    failure['stage'] = 'validation'
                 if not isinstance(arguments, dict):
                     raise ValueError('Arguments must be an object')
                 # Backend interruptions must not wait for frontend audit I/O.
@@ -155,6 +241,10 @@ class Frontend:
                     if arguments:
                         raise ValueError('status takes no arguments')
                     value, images = self.status(), []
+                elif self.towel and name in TOWEL_SCHEMAS:
+                    validate_value(arguments, TOWEL_SCHEMAS[name])
+                    failure['stage'] = 'towel_execution'
+                    value, images = self.towel_call(name, arguments), []
                 elif name == 'request_operator':
                     failure['stage'] = 'validation'
                     if set(arguments) - {'kind', 'message', 'timeout_s'}:
@@ -162,6 +252,8 @@ class Frontend:
                     timeout = float(arguments.get('timeout_s', 900))
                     if not 30 <= timeout <= 3600:
                         raise ValueError('timeout_s must be 30..3600')
+                    if self.towel and self.towel.campaign.trial:
+                        self.towel.campaign.mark_intervention()
                     request = operator.open_request(self.s.config.root, arguments.get('kind'), arguments.get('message'))
                     print(f"OPERATOR REQUEST [{request['kind']}] {request['message']}", file=sys.stderr, flush=True)
                     failure['stage'] = 'operator_wait'
@@ -184,8 +276,33 @@ class Frontend:
                     validate = getattr(self.backend, 'validate', None)
                     if validate:
                         validate(name, arguments)
+                    if self.towel and name == 'evo_preview':
+                        action = arguments['action']
+                        self.towel.check_neck('evo_' + action['kind'], action)
                     failure['stage'] = 'robot_execution'
-                    value, images = self.backend.call(name, arguments)
+                    if self.towel and name in self.backend.mutating:
+                        value, images = self.towel.dispatch(name, arguments)
+                    else:
+                        value, images = self.backend.call(name, arguments)
+                    if name == 'evo_capabilities':
+                        # The Evo backend admits only known optional contract extensions.
+                        self._backend_tools = {t['name']: t for t in self.backend.tools()}
+                    if self.towel:
+                        if name == 'evo_observe':
+                            from .towel_views import capture
+                            self.towel.observed_at = capture(self.backend, self.towel.campaign, value, images,
+                                                             floor=self.towel.observation_floor())
+                        if name == 'evo_status' and self.towel.campaign.active:
+                            self.towel.check(value)
+                        if name == 'evo_hold' and self.towel.campaign.pause and value.get('action_id'):
+                            with self.towel.campaign.lock:
+                                if self.towel.campaign.pause:
+                                    self.towel.campaign.pause['stop_id'] = value['action_id']
+                                    self.towel.campaign.save()
+                        if name == 'evo_action_status' and value.get('action_id') == self.towel.campaign.data.get('dispatched'):
+                            self.towel.result(value)
+                        images = []  # Campaign image inspections go through the metered tool.
+                        failure['stage'] = 'response'
                 else:
                     raise PermissionError('Unknown tool')
                 value = jsonable(value)
@@ -195,6 +312,10 @@ class Frontend:
                                   'result': result['content'][0]['text'][:65536], 'images': len(images)})
                 return result
             except Exception as exc:
+                if (self.towel and self.towel.campaign.active and failure['stage'] == 'robot_execution'
+                        and name in ('evo_observe', 'evo_action_status', 'evo_status')
+                        and not isinstance(exc, (ValueError, PermissionError))):
+                    self.towel.incident(f'{name}: {exc}', arguments.get('action_id'))
                 # Expected refusals and handled stops carry their own complete message; anything else
                 # also gets its traceback tail.
                 handled = isinstance(exc, (ValueError, PermissionError)) or getattr(exc, 'handled_stop', False)
@@ -360,6 +481,8 @@ class Frontend:
     def close(self):
         self._closing.set()
         try:
+            if self.towel:
+                self.towel.close()
             self.backend.close()
         finally:
             self.s.close()

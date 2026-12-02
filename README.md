@@ -24,10 +24,9 @@ on hardware, follow the [Evo v3 adaptation guide](docs/REAL_ROBOT_ADAPTATION.md)
 ## Set up the host
 
 1. Install your chosen CLI, Git, and Python with Jinja2, NumPy, and Pillow. Install
-   Bubblewrap for the managed Claude Code launcher. Set
-   `RAX_PYTHON` to that Python executable if it differs from `python3`. Use a
-   separate environment for the agent's Python programs and set
-   `RAX_AGENT_PYTHON` to its executable.
+   Bubblewrap for the managed Claude Code launcher. Install `uv` on the host. Set
+   `RAX_PYTHON` to the service interpreter if it differs from `python3`.
+   RAX creates a locked workspace `.venv` for each new agent session.
 2. Start the exclusive Evo agent profile. Set its trusted `session_root` to
    the RAX artifact root's `sessions` directory. The default artifact root is
    `~/.local/share/rax`. Keep it outside the checkout and Evo's private runtime directory.
@@ -130,7 +129,7 @@ default under `~/.local/share/rax/skill-library/evo-v3/`.
 |---|---|
 | `EVO_AGENT_SOCKET` | Socket for the dashboard’s live telemetry. The default is `~/.local/evo/agent/agent.sock`. For a custom session socket, select the same path here. |
 | `RAX_PYTHON` | Python for the RAX tool service and host scripts |
-| `RAX_AGENT_PYTHON` | Python for agent scripts. The session's `--agent-python` takes precedence. |
+| `RAX_AGENT_PYTHON` | Optional base interpreter for the session venv. The session's `--agent-python` takes precedence. |
 | `RAX_PROTECTED_PATHS` | Additional paths hidden by the managed Claude launcher, separated by colons |
 | `RAX_ARTIFACT_ROOT` | Session and artifact root. The default is `~/.local/share/rax`. |
 | `RAX_SKILL_LIBRARY` | Override the skill library directory |
@@ -146,6 +145,7 @@ Use `scripts/rax-operator ship --dry-run` to preview a manual shipping run.
 | CLI sign-in, sandbox settings, and managed MCP setup | [Agent harnesses](docs/AGENT_HARNESSES.md) |
 | Evo tools, simulation, and stops | [Evo v3 backend](EVO_V3.md) |
 | Cloth perception and actions | [Cloth primitives](CLOTH_PRIMITIVES.md) |
+| On-robot towel exploration, recovery and evaluation | [Physical towel campaign](tasks/evo-v3/towel-pixel/CAMPAIGN.md) |
 | Code-first towel half-fold policy | [Towel pixel policy](tasks/evo-v3/towel-pixel/README.md) |
 | Elevator perception and measured base control | [Elevator primitives](docs/evo/ELEVATOR_PRIMITIVES.md) |
 | Agent workspace and skills | [Agent skills](agent_skills/README.md) |

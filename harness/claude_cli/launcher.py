@@ -24,6 +24,7 @@ robot service hidden, and the repository, credentials, the operator's RAX_PROTEC
 The robot is reachable only through the MCP tools.
 """
 import argparse
+from harness import agent_environment as agent_env
 from contextlib import contextmanager
 from dataclasses import replace
 import fcntl
@@ -148,10 +149,6 @@ def denied_hosts(config):
 
 def warn_unsafe_defaults(config):
     """Say so when the agent could reach robot software: no site paths listed, or no agent environment."""
-    if not (config.agent_python or os.environ.get('RAX_AGENT_PYTHON')):
-        print('warning: neither the session\'s agent_python nor RAX_AGENT_PYTHON is set, so the agent\'s scripts '
-              'run in the robot service\'s interpreter, which has the robot SDK. Point RAX_AGENT_PYTHON at an '
-              'environment without it.', file=sys.stderr)
     if not site_protected_paths():
         print(f'warning: {SITE_PROTECTED_ENVIRONMENT} is empty, so the agent\'s sandbox can read every robot '
               'controller checkout, vendor SDK environment and robot server on this host. List each of them '
@@ -188,9 +185,8 @@ def settings(config, workspace, socket):
         'autoUpdates': False, 'includeCoAuthoredBy': False, 'cleanupPeriodDays': 3650,
         'env': {
             'RAX_MCP_SOCKET': str(socket),
-            # .pylib: packages the agent adds itself (pip install --target .pylib); its env is read-only.
-            'PYTHONPATH': f'{workspace}:{workspace}/.pylib', 'PYTHONDONTWRITEBYTECODE': '1',
-            'PATH': f'{agent_python(config)}:/usr/local/bin:/usr/bin:/bin',
+            **agent_env.shell_environment(workspace, agent_python(config)),
+            'PYTHONDONTWRITEBYTECODE': '1',
             'API_TIMEOUT_MS': str(timeout_ms), 'MCP_TOOL_TIMEOUT': str(timeout_ms), 'MCP_TIMEOUT': '60000',
             'BASH_DEFAULT_TIMEOUT_MS': '600000', 'BASH_MAX_TIMEOUT_MS': str(config.session_seconds * 1000),
             'CLAUDE_CODE_MAX_RETRIES': '20', 'DISABLE_AUTOUPDATER': '1', 'DISABLE_TELEMETRY': '1', 'DISABLE_ERROR_REPORTING': '1',
@@ -203,15 +199,17 @@ def settings(config, workspace, socket):
 def populate_workspace(config, workspace, *, gemini=True):
     """Template, skills, TASK.md and the contract for a new agent workspace."""
     from services.workspace import Setup, build, recipe_for
-    for name in ('code', 'memory', 'output', 'runtime/frames', 'tmp', '.pylib'):
+    for name in ('code', 'memory', 'output', 'runtime/frames', 'tmp'):
         (workspace/name).mkdir(parents=True, exist_ok=True)
     built = build(recipe_for(), Setup.from_config(config, gemini=gemini), workspace)
+    agent_env.prepare(workspace, config, new=True)
     (workspace/'TASK.md').write_text(f'# Task: {config.task}\n\n{config.task_description.strip()}\n')
     if config.agent_cli == 'claude':
         (workspace/'CLAUDE.md').write_text('@AGENTS.md\n')
         (workspace/'.claude').mkdir(exist_ok=True)
         (workspace/'.claude/skills').symlink_to('../.agents/skills', target_is_directory=True)
     from services import skill_library  # the persistent, agent-written task skills (separate from .agents/skills)
+    built['python_environment'] = 'uv'
     built['skill_library'] = skill_library.checkout(config, workspace)
     return built
 
@@ -321,7 +319,7 @@ def refresh_workspace(config, workspace, *, gemini):
                 shutil.copytree(source, target)
             else:
                 shutil.copy2(source, target)
-    (workspace/'.pylib').mkdir(exist_ok=True)
+    agent_env.prepare(workspace, config, new=False)
     if os.path.lexists(workspace/skill_library.LIBRARY_DIR):
         skill_library.sync(config, workspace)
     else:
@@ -421,6 +419,10 @@ def start_robot_service(config, deployed, log, *, started_at, timeout=120, runti
     if relay.get('gemini_key_file'):
         args += ['--key-file', relay['gemini_key_file'], '--gemini-provider', relay.get('gemini_provider', 'openrouter')]
     environment = {**os.environ, 'PYTHONPATH': str(PROJECT)}
+    for key in ('RAX_TOWEL_REVISION', 'RAX_TOWEL_KIND'):
+        environment.pop(key, None)
+    if config.towel_station and relay.get('frozen_revision'):
+        environment.update(RAX_TOWEL_REVISION=relay['frozen_revision'], RAX_TOWEL_KIND=relay['frozen_kind'])
     server = subprocess.Popen(args, cwd=PROJECT, env=environment, stdout=log, stderr=log)
     deadline = time.monotonic() + timeout
     try:
@@ -581,6 +583,10 @@ def launch_attempt(config, args):
             if args.prepare_only:
                 raise ValueError('--prepare-only and --resume cannot be combined')
             seconds -= attempt_seconds(attempts)
+            if config.towel_station:
+                from services.controller.towel_campaign import launcher_pause, ledger_path, station_settings
+                ledger = ledger_path(station_settings(config.towel_station))
+                seconds += sum(launcher_pause(ledger, row['started_at'], row['finished_at']) for row in attempts)
             if seconds <= 0 or (config.agent_cli == 'claude' and int(seconds) < 60):
                 raise SystemExit('The session has no wall-clock budget left to resume')
         elif previous and not prepared:

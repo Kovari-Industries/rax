@@ -378,3 +378,52 @@ consistently improve over the SAM baseline (head/left/right SAM std 0.111 /
 accepted 11/12, 0/12, 8/12). Keep gradient refinement as a diagnostic rather
 than a promoted control primitive. Temporal optical flow is not cross-camera
 triangulation.
+
+### Read actuator dynamics offline or through the client
+
+`services.evo_v3.dynamics.query_dynamics(ctx, side)` reads the native dynamics tool
+when the runtime advertises it. On older runtimes, it reads encoders and queries
+palm FK. The fallback supplies a Jacobian and impedance. Gravity torque requires
+an independent model or a native dynamics reading.
+
+```mermaid
+flowchart LR
+    A[Joint feedback and actuator config] --> B[Arm Jacobian and joint gains]
+    B --> C[Cartesian stiffness and damping]
+    A --> D[Measured torque minus gravity and friction]
+    B --> E[Estimated wrench]
+    D --> E
+    E --> F[Contact fit and event time]
+    G[Jaw angle and effort] --> H[Jaw fit]
+    C --> I[Action digest]
+    F --> I
+    H --> I
+```
+
+The numerical API is in `auto_research_agent/api/dynamics_impedance.py`.
+Use `ActuatorImpedanceConfig.from_damiao_config` for recorded settings.
+`jetson105_default(side)` supplies the shared Evo gains and the unloaded
+Jetson-105 friction calibration. POS_FORCE stiffness and damping are model
+inputs. The firmware gains are unknown.
+
+| Result | Units or convention |
+|---|---|
+| `K_trans`, `D_trans` | N/m and N·s/m along the base axes |
+| `K_x`, `D_x` | Linear then angular axes in `base_link` |
+| `principal[name]["axes"]` | Eigenvectors in columns, largest eigenvalue first |
+| `sag_mm` | Predicted linear deflection from uncompensated MIT gravity load |
+| `wrench_base` | Fx, Fy, Fz in N, then Tx, Ty, Tz in N·m |
+| `peak_event_stamp_s` | Original sample time of peak estimated force magnitude |
+
+For an action digest, supply time-ordered samples with `stamp_s`,
+`jacobian_6x7`, and either `wrench_base` or `tau_meas` and `tau_gravity`.
+Add joint `velocities` for friction correction. Add `pos_m` and `vel_m_s`
+for the contact fit. Start with an unloaded sample. Supply `reference_pos_m`
+to compare measured displacement with predicted sag at the peak event.
+Slip and jaw classifications use changes in measured effort. Validate these
+indicators for the material and actuator before using them for decisions.
+
+To inspect a closed recording, run
+`.venv/bin/python scripts/evo_dynamics_audit.py path/to/segment.mcap`.
+Missing channels have a zero topic count. Unavailable estimates have a null value.
+The static tracking error can include friction, payload, contact, and gravity.

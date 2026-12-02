@@ -1,4 +1,5 @@
 """Prepare and run a managed Codex, Antigravity or Claude Code robot session."""
+import argparse
 from dataclasses import replace
 import json
 import os
@@ -9,6 +10,7 @@ import sys
 import tempfile
 import time
 
+from harness import agent_environment as agent_env
 from harness.claude_cli import launcher
 from services.controller.config import CLIS, CODEX_SERVICE_TIERS, DEFAULT_AGENT_MODELS, Configuration
 from services.json_io import write_private_json
@@ -18,24 +20,57 @@ def bridge_arguments(sock):
     return ['-I', str(launcher.PROJECT/'harness/claude_cli/mcp_bridge.py'), str(sock)]
 
 
-def codex_settings(sock):
+def codex_runtime_dir():
+    binary = shutil.which('codex')
+    if not binary:
+        return None
+    directory = Path(binary).resolve().parent
+    if any(directory.is_relative_to(root) for root in (Path('/usr'), Path('/bin'), Path('/lib'))):
+        return None
+    return directory
+
+
+def codex_settings(sock, campaign=None):
     # Supply these trusted settings at invocation too. A fresh, non-Git workspace
     # can be untrusted in headless Codex, which skips project configuration.
     server = {'command': json.dumps(sys.executable), 'args': json.dumps(bridge_arguments(sock)),
-              'tool_timeout_sec': '3660', 'required': 'true'}
-    return {'': {'default_permissions': '"rax"'},
-            'permissions.rax.filesystem': {'":minimal"': '"read"', '":workspace_roots"': '"write"'},
+              'tool_timeout_sec': '3660', 'required': 'true',
+              'default_tools_approval_mode': '"approve"'}
+    filesystem = {'":minimal"': '"read"', '":workspace_roots"': '"write"'}
+    runtime_dir = codex_runtime_dir()
+    if runtime_dir:
+        filesystem[json.dumps(str(runtime_dir))] = '"read"'
+    settings = {'': {'default_permissions': '"rax"'},
+            'permissions.rax.filesystem': filesystem,
             'permissions.rax.network': {'enabled': 'false'}, 'mcp_servers.robot': server}
+    if campaign:
+        from services.controller.towel_campaign import station_settings
+        station = station_settings(campaign)
+        # Scripted geometry can read the live SDK files. Keep private station state host-side.
+        files = [device['file'] for device in station.get('wrists', {}).values()]
+        if station.get('sensors_file'):
+            files.append(station['sensors_file'])
+        for path in files:
+            settings['permissions.rax.filesystem'][json.dumps(str(Path(path).parent))] = '"read"'
+        settings['permissions.rax.filesystem'][json.dumps(str(Path(sock).parent))] = '"write"'
+        settings['permissions.rax.network'] = {
+            'enabled': 'true',
+            'allow_unix_sockets': json.dumps([str(sock)]),
+            'domains': '{}',
+        }
+        settings['features'] = {'view_image': 'false', 'image_generation': 'false', 'multi_agent': 'false',
+                                'multi_agent_v2': 'false'}
+    return settings
 
 
-def write_mcp_configs(workspace, sock):
+def write_mcp_configs(workspace, sock, campaign=None):
     for name in ('.codex', '.agents'):
         directory = workspace/name
         if directory.is_symlink():
             raise ValueError(f'Unsafe workspace configuration directory: {name}')
         directory.mkdir(exist_ok=True)
     lines = []
-    for section, entries in codex_settings(sock).items():
+    for section, entries in codex_settings(sock, campaign).items():
         if section:
             lines.extend(['', f'[{section}]'])
         lines.extend(f'{key} = {value}' for key, value in entries.items())
@@ -63,10 +98,14 @@ def prepare(config, args, *, reattach=False):
         raise FileExistsError('Use a fresh session root')
 
     gemini = launcher.gemini_options(args, runtime)
+    if config.towel_station:
+        gemini['gemini_key_file'] = None
     key = gemini['gemini_key_file']
     if key and Path(key).resolve().is_relative_to(workspace):
         raise ValueError('Store the Gemini credential outside the agent workspace')
     model = args.model or runtime.get('model') or config.agent_model or DEFAULT_AGENT_MODELS[config.agent_cli]
+    if config.towel_station and model not in ('gpt-6.2-sol', 'gpt-6.2-astra'):
+        raise ValueError('Towel campaign requires gpt-6.2-sol or gpt-6.2-astra')
     runtime.update(cli=config.agent_cli, **gemini, model=model,
                    effort=args.effort or runtime.get('effort', config.agent_effort))
     runtime.pop('service_tier', None)
@@ -78,7 +117,7 @@ def prepare(config, args, *, reattach=False):
         workspace.mkdir(mode=0o700)
         manifest = launcher.populate_workspace(config, workspace, gemini=bool(key))
         write_private_json(root/'workspace-manifest.json', manifest)
-    write_mcp_configs(workspace, launcher.socket_path(root))
+    write_mcp_configs(workspace, launcher.socket_path(root), config.towel_station)
     write_private_json(private, runtime)
     write_private_json(root/'configuration.json', config.to_dict())
     return runtime
@@ -106,7 +145,7 @@ def cli_command(config, runtime, prompt, *, interactive, resume):
     service_tier = runtime.get('service_tier')
     if service_tier:
         command.extend(['-c', f'service_tier={json.dumps(service_tier)}'])
-    for section, entries in codex_settings(launcher.socket_path(config.root)).items():
+    for section, entries in codex_settings(launcher.socket_path(config.root), config.towel_station).items():
         if section:
             table = ', '.join(f'{key} = {value}' for key, value in entries.items())
             command.extend(['-c', f'{section}={{{table}}}'])
@@ -123,9 +162,10 @@ def agent_environment(config, binary, workspace, sock):
     else:
         keep.extend(['AGY_ADC_AUTH', 'GOOGLE_CLOUD_PROJECT', 'GEMINI_API_KEY', 'GOOGLE_GEMINI_BASE_URL'])
     env = {key: os.environ[key] for key in keep if key in os.environ}
-    env.update(RAX_MCP_SOCKET=str(sock), PYTHONPATH=f'{workspace}:{workspace}/.pylib',
-               PYTHONDONTWRITEBYTECODE='1',
-               PATH=f'{launcher.agent_python(config)}:{Path(binary).parent}:/usr/local/bin:/usr/bin:/bin')
+    env.update(RAX_MCP_SOCKET=str(sock), PYTHONDONTWRITEBYTECODE='1',
+               **agent_env.shell_environment(workspace, launcher.agent_python(config), [Path(binary).parent]))
+    if config.towel_station:
+        env['RAX_TOWEL_CAMPAIGN'] = '1'
     return env
 
 
@@ -137,13 +177,32 @@ def launch(config, runtime, command, seconds):
     sock = launcher.socket_path(config.root)
     deployed = {'socket': sock, 'configuration': config.root/'configuration.json'}
     deadline = time.monotonic() + seconds
-    env = agent_environment(config, binary, workspace, sock)
+    if runtime.get('frozen_revision'):
+        # The operator-approved program runs from its own environment.
+        # Keep session-written executables and model credentials out of its search paths.
+        env = dict(RAX_MCP_SOCKET=str(sock), RAX_TOWEL_CAMPAIGN='1', PYTHONDONTWRITEBYTECODE='1',
+                   PATH=f'{Path(binary).parent}:/usr/local/bin:/usr/bin:/bin')
+    else:
+        env = agent_environment(config, binary, workspace, sock)
     with (config.root/'frontend.log').open('ab') as log:
         server = agent = None
         try:
             server = launcher.start_robot_service(config, deployed, log, started_at=time.time(),
                                                   timeout=min(120, seconds), runtime=runtime)
             agent = subprocess.Popen([binary, *command[1:]], env=env, cwd=workspace)
+            if config.towel_station:
+                from services.controller.towel_campaign import launcher_pause, ledger_path, station_settings
+                ledger = ledger_path(station_settings(config.towel_station))
+                start = time.time()
+                while agent.poll() is None:
+                    remaining = deadline - time.monotonic() + launcher_pause(ledger, start, time.time())
+                    if remaining <= 0:
+                        raise subprocess.TimeoutExpired(command, seconds)
+                    try:
+                        agent.wait(timeout=min(2, remaining))
+                    except subprocess.TimeoutExpired:
+                        pass
+                return agent.returncode
             return agent.wait(timeout=max(0, deadline - time.monotonic()))
         finally:
             try:
@@ -156,6 +215,12 @@ def main(argv=None):
     parser = launcher.argument_parser()
     parser.description = __doc__
     parser.add_argument('--cli', choices=CLIS, help='Override the configured CLI')
+    parser.add_argument('--fold-trial', choices=('practice','rehearsal','evaluation'),
+                        help='Run the frozen Python controller directly on a physical placement')
+    parser.add_argument('--fold-inputs', type=Path, help='Operator JSON paths: bundle, left, right, sensors')
+    parser.add_argument('--cycles', type=int, help='Number of autonomous practice cycles')
+    parser.add_argument('--sol-review', action='store_true', help=argparse.SUPPRESS)
+    parser.add_argument('--reset-mode', choices=('auto', 'operator'), help='How to stage the fold trial')
     args = parser.parse_args(argv)
     config = Configuration.load(args.config)
     # Older lifecycle files belong to the original Claude launcher. A CLI override
@@ -163,7 +228,19 @@ def main(argv=None):
     record = config.root/'agent-lifecycle.json'
     cli = args.cli or (json.loads(record.read_text()).get('cli', 'claude') if record.exists() else config.agent_cli)
     config = replace(config, agent_cli=cli)
-    if cli == 'claude':
+    if bool(args.fold_trial) != bool(args.fold_inputs) or (args.fold_trial and not config.towel_station):
+        parser.error('--fold-trial and --fold-inputs require a towel station and must be supplied together')
+    if args.reset_mode and not args.fold_trial:
+        parser.error('--reset-mode requires --fold-trial')
+    if args.fold_trial == 'evaluation' and args.reset_mode == 'auto':
+        parser.error('Evaluation placements must be staged by the operator')
+    if args.cycles is None:
+        args.cycles = 2 if args.fold_trial == 'practice' and args.reset_mode != 'operator' else 1
+    if args.cycles < 1 or args.cycles != 1 and (args.fold_trial != 'practice' or args.reset_mode == 'operator'):
+        parser.error('--cycles requires autonomous practice')
+    if args.sol_review and args.fold_trial != 'practice':
+        parser.error('--sol-review requires practice')
+    if cli == 'claude' and not args.fold_trial:
         return launcher.main(config=config, args=args)
     if args.key_file:
         parser.error('--key-file selects a Claude model credential; use --gemini-key-file for gemini_generate')
@@ -180,7 +257,25 @@ def main(argv=None):
         elif prompt is None:
             prompt = (workspace/'START_PROMPT.md').read_text().strip()
         interactive = not args.non_interactive and args.exec_prompt is None
-        command = cli_command(config, runtime, prompt, interactive=interactive, resume=args.resume)
+        if args.fold_trial:
+            from services.controller.towel_revision import freeze
+            from services.controller.towel_campaign import ledger_path, station_settings
+            inputs = json.loads(args.fold_inputs.read_text())
+            paths = {k: Path(inputs[k]).resolve(strict=True) for k in ('bundle','left','right','sensors')}
+            ledger = ledger_path(station_settings(config.towel_station))
+            environment = Path(inputs['environment']).resolve(strict=True) if 'environment' in inputs else None
+            revision_id, snapshot = freeze(paths['bundle'], ledger.parent/'bundles', environment)
+            runtime.update(frozen_revision=revision_id, frozen_kind=args.fold_trial)
+            python = agent_env.sync(snapshot, config.root/'frozen-envs'/revision_id)
+            command = [str(python), '-E', '-s', str(snapshot/'scripts/evo_pixel_fold.py'), 'run',
+                       str(snapshot/'policy.json'), str(workspace), str(paths['left']), str(paths['right']),
+                       str(config.root/'trials'/f'fold-{time.time_ns()}'),
+                       '--sensors', str(paths['sensors']), '--execute', '--trial-kind', args.fold_trial,
+                       '--revision', revision_id, '--cycles', str(args.cycles)]
+            if args.reset_mode:
+                command.extend(['--reset-mode', args.reset_mode])
+        else:
+            command = cli_command(config, runtime, prompt, interactive=interactive, resume=args.resume)
         lifecycle['status'] = 'running'
         write_private_json(record, lifecycle)
         remaining = seconds - (time.time() - lifecycle['started_at'])

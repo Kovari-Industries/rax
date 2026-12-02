@@ -36,10 +36,15 @@ def remote(tmp_path, monkeypatch):
 
 def test_finished_session_is_zipped_shipped_and_deleted_without_secrets(artifact_root, remote):
     root = session(artifact_root, 's1')
+    (root/'agent-workspace/uv.lock').write_text('test lock')
+    for name in ('agent-workspace/.venv', 'agent-workspace/tmp/uv-cache', 'frozen-envs/digest'):
+        (root/name).mkdir(parents=True)
+        (root/name/'wheel-data').write_bytes(b'installed')
     assert runtime_ship.ship(root, runtime_ship.settings())
     assert not root.exists()
     [package] = list(remote.glob('*.zip'))
     names = zipfile.ZipFile(package).namelist()
+    assert 's1/agent-workspace/uv.lock' in names and not any(n.endswith('wheel-data') for n in names)
     assert 's1/mcp.jsonl' in names and 's1/claude-home/projects/t.jsonl' in names
     assert 's1/agent-workspace/runtime/frames/f1/base.jpg' in names
     assert not any('model-relay' in n or '.claude.json' in n for n in names)

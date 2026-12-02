@@ -20,6 +20,10 @@ def wrist(directory, entry):
     raw = artifact(directory, entry["path"]).read_bytes()
     if hashlib.sha256(raw).hexdigest() != entry["sha256"]:
         raise ValueError("Wrist frame hash mismatch")
+    return decode_wrist(raw, entry)
+
+
+def decode_wrist(raw, entry=None):
     magic, meta_size, rgb_size, depth_size = struct.unpack_from("<4I", raw)
     offset = 16 + meta_size
     if magic != 0x31525645 or len(raw) != offset + rgb_size + depth_size:
@@ -28,7 +32,7 @@ def wrist(directory, entry):
     height, width = meta["height"], meta["width"]
     if rgb_size != 2 * height * width or depth_size != rgb_size:
         raise ValueError("Unexpected EVR1 plane dimensions")
-    if meta["sequence"] != entry["sequence"] or meta["capture_ns"] != entry["capture_ns"]:
+    if entry and (meta["sequence"] != entry["sequence"] or meta["capture_ns"] != entry["capture_ns"]):
         raise ValueError("Wrist frame identity mismatch")
     rgb = np.frombuffer(raw, np.uint8, rgb_size, offset).reshape(height, width, 2)
     depth = np.frombuffer(raw, "<u2", height * width, offset + rgb_size).reshape(height, width)

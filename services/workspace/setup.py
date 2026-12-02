@@ -38,6 +38,7 @@ class Setup:
     observation_profile: str = 'rgbd'
     subagents: int = 0
     gemini: bool = True
+    towel_campaign: bool = False
 
     def __post_init__(self):
         if self.robot not in ROBOT_FACTS:
@@ -49,7 +50,9 @@ class Setup:
 
     @classmethod
     def from_config(cls, config, *, gemini=True):
-        return cls(config.robot, config.task, config.agent_cli, config.observation_profile, config.subagents, gemini)
+        campaign = bool(getattr(config, 'towel_station', None))
+        return cls(config.robot, config.task, config.agent_cli, config.observation_profile,
+                   config.subagents, gemini and not campaign, campaign)
 
     @property
     def camera_geometry(self):
@@ -59,6 +62,8 @@ class Setup:
     def tools(self):
         """Every MCP tool the session exposes, sorted."""
         return tuple(sorted({'status', 'request_operator', 'skill_library_merge', *ROBOT_FACTS[self.robot]['tools'],
+                             *(('towel_cycle_start', 'towel_cycle_finish', 'towel_start', 'towel_finish', 'towel_checkpoint',
+                                'towel_reset_start', 'towel_reset_finish') if self.towel_campaign else ()),
                              *(('gemini_generate',) if self.gemini else ())}))
 
     def axes(self):
@@ -74,5 +79,6 @@ class Setup:
             'camera_geometry': self.camera_geometry,
             'subagent_cap': self.subagents,
             'gemini': self.gemini,
+            'towel_campaign': self.towel_campaign,
             'robot': ROBOT_FACTS[self.robot],
         }

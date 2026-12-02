@@ -8,6 +8,8 @@ import pytest
 from conftest import configuration
 from harness.claude_cli import launcher
 
+pytestmark = pytest.mark.usefixtures('mock_uv_sync')
+
 
 @pytest.fixture
 def deployed(tmp_path):
@@ -61,7 +63,8 @@ def test_settings_confine_tools_to_the_workspace_and_sandbox_bash(deployed):
     for hidden in ('/run/docker.sock', '/var/run/docker.sock', f'/run/user/{launcher.UID}'):
         assert hidden in denied  # Unix sockets that would bypass the robot service.
     assert settings['env']['RAX_MCP_SOCKET'] == str(d['socket'])
-    assert settings['env']['PYTHONPATH'] == f'{workspace}:{workspace}/.pylib'  # the workspace, then the agent's own packages
+    assert settings['env']['PYTHONPATH'] == str(workspace)
+    assert settings['env']['VIRTUAL_ENV'] == str(Path(workspace)/'.venv')
     assert len(str(d['socket'])) < 100
 
 
@@ -84,7 +87,7 @@ def test_unsafe_defaults_are_reported(tmp_path, monkeypatch, capsys):
     monkeypatch.delenv('RAX_AGENT_PYTHON', raising=False)
     launcher.warn_unsafe_defaults(configuration(tmp_path))
     warnings = capsys.readouterr().err
-    assert 'RAX_PROTECTED_PATHS is empty' in warnings and 'RAX_AGENT_PYTHON is set' in warnings
+    assert 'RAX_PROTECTED_PATHS is empty' in warnings
     monkeypatch.setenv('RAX_PROTECTED_PATHS', str(tmp_path/'sdk'))
     launcher.warn_unsafe_defaults(configuration(tmp_path, agent_python='/opt/agent/bin/python'))
     assert capsys.readouterr().err == ''

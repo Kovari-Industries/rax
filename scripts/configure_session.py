@@ -30,6 +30,8 @@ def main():
     parser.add_argument('--agent-provider', choices=PROVIDERS, default='claude-login')
     parser.add_argument('--agent-effort', choices=AGENT_EFFORTS, default='xhigh')
     parser.add_argument('--agent-model')
+    parser.add_argument('--towel-station', type=Path, help='Operator station JSON for the physical towel campaign')
+    parser.add_argument('--towel-profile', type=Path, help='Active native Evo configuration for this station')
     parser.add_argument('--session-hours', type=float, default=4.0)
     parser.add_argument('--max-model-calls', type=int, default=4000)
     parser.add_argument('--subagents', type=int, default=2,
@@ -42,6 +44,16 @@ def main():
         if args.robot != 'evo-v3' or not args.control_socket.is_absolute():
             parser.error('--control-socket requires evo-v3 and an absolute path')
         options['control_socket'] = str(args.control_socket)
+    if args.towel_station:
+        from services.controller.towel_campaign import station_settings
+        station_settings(args.towel_station)
+        if not args.towel_profile:
+            parser.error('Supply the native robot-active.yaml with --towel-profile')
+        from services.controller.towel_guard import physical_profile
+        physical_profile(args.towel_profile)
+        if not args.task_text and not args.task_file:
+            args.task_file = Path(__file__).resolve().parents[1]/'tasks/evo-v3/fold_towel_in_half.md'
+        args.subagents = 0
     description = args.task_file.read_text() if args.task_file else (args.task_text or '')
     stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
     root = artifact_root()/'sessions'/f'{stamp}_{args.task}_{secrets.token_hex(3)}'
@@ -52,7 +64,8 @@ def main():
         observation_profile=args.observation_profile, agent_provider=args.agent_provider,
         agent_effort=args.agent_effort, agent_model=args.agent_model,
         session_seconds=int(args.session_hours * 3600), max_model_calls=args.max_model_calls,
-        subagents=args.subagents)
+        subagents=args.subagents, towel_profile=str(args.towel_profile.resolve()) if args.towel_profile else None,
+        towel_station=str(args.towel_station.resolve()) if args.towel_station else None)
     root.mkdir(parents=True, mode=0o700)
     path = root/'operator-input.json'
     path.write_text(json.dumps(config.to_dict(), indent=2) + '\n')

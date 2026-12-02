@@ -13,7 +13,8 @@ SKILL_LAYERS = ('task', 'perception/common', 'perception/{perception}', 'percept
 # No OpenRouter key, no gemini_generate tool: leave its skill out instead of advertising it.
 # Likewise a robot without a live recording does not get that skill.
 AGENT = Recipe('real-robot/agent', PROJECT / 'auto_research_agent', SKILL_LAYERS, vocab=VOCAB,
-               omit_skills=(SkillRule('gemini', lambda setup: not setup.gemini),
+               omit_skills=(SkillRule('fold-towel-in-half', lambda setup: not setup.towel_campaign),
+                            SkillRule('gemini', lambda setup: not setup.gemini),
                             SkillRule('live-stream', lambda setup: not ROBOT_FACTS[setup.robot]['stream'])))
 
 

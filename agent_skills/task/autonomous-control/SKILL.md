@@ -68,9 +68,13 @@ interrupting nominal execution:
   geometry disagree, observe again before acting. A perception subagent only looks:
   tell it not to call motion tools.
 {% else %}
+{% if towel_campaign %}
+  Record the observation ID and measured cloth travel for asynchronous development review.
+{% else %}
   This session has no
   subagents: make these judgements yourself from the images{% if gemini %} or with
   Gemini{% endif %}.
+{% endif %}
 {% endif %}
 - Each step's code returns the frames (and optional checkpoint question) so you can
   inspect decisive points without re-reading the code.

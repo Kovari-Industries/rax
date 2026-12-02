@@ -28,3 +28,19 @@ def frontend(base, gemini=None):
     from services.mock_backend import MockBackend
     config = configuration(base)
     return Frontend(Session(config), MockBackend(config), gemini)
+
+
+@pytest.fixture
+def mock_uv_sync(monkeypatch):
+    """Unit tests for workspace layout and CLI arguments can run without a package index."""
+    from harness import agent_environment
+    from shlex import quote
+
+    def create(project, venv, python=None):
+        interpreter = venv/'bin/python'
+        interpreter.parent.mkdir(parents=True, exist_ok=True)
+        interpreter.write_text(f'#!/bin/sh\nexec {quote(sys.executable)} "$@"\n')
+        interpreter.chmod(0o755)
+        return interpreter
+
+    monkeypatch.setattr(agent_environment, 'sync', create)

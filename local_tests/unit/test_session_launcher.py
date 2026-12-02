@@ -17,6 +17,8 @@ from conftest import configuration
 from harness import session_launcher as session
 from harness.claude_cli import launcher
 
+pytestmark = pytest.mark.usefixtures('mock_uv_sync')
+
 
 def input_file(tmp_path, cli):
     config = configuration(tmp_path, agent_cli=cli, subagents=2)
@@ -92,11 +94,15 @@ def test_prepared_launch_and_resume(tmp_path, monkeypatch, cli):
         assert all((workspace/name/'keep').read_text() == 'agent work' for name in ('memory', 'code', 'output', 'runtime'))
         assert (workspace/'TASK.md').read_bytes() == task
         toml = tomllib.loads((workspace/'.codex/config.toml').read_text())
+        expected_fs = {':minimal': 'read', ':workspace_roots': 'write'}
+        if session.codex_runtime_dir():
+            expected_fs[str(session.codex_runtime_dir())] = 'read'
         assert toml['default_permissions'] == 'rax' and toml['permissions']['rax'] == {
-            'filesystem': {':minimal': 'read', ':workspace_roots': 'write'}, 'network': {'enabled': False}}
+            'filesystem': expected_fs, 'network': {'enabled': False}}
         bridge = session.bridge_arguments(launcher.socket_path(config.root))
         assert toml['mcp_servers']['robot'] == {'command': sys.executable, 'args': bridge,
-                                               'tool_timeout_sec': 3660, 'required': True}
+                                               'tool_timeout_sec': 3660, 'required': True,
+                                               'default_tools_approval_mode': 'approve'}
         assert json.loads((workspace/'.agents/mcp_config.json').read_text())['mcpServers']['robot'] == {
             'command': sys.executable, 'args': bridge, 'timeoutSeconds': 3660}
     (first, _), (second, _), (third, budget) = capture
@@ -233,3 +239,86 @@ def test_legacy_configuration_defaults_to_codex_outside_the_checkout(tmp_path, m
     assert Configuration.from_dict(inputs).agent_cli == 'codex'
     with pytest.raises(ValueError, match='agent_cli'):
         Configuration.from_dict({**inputs, 'agent_cli': 'other'})
+
+
+@pytest.fixture
+def towel_inputs(tmp_path):
+    from services.controller.towel_campaign import JOINTS
+
+    config, path = input_file(tmp_path, 'codex')
+    station = tmp_path/'station.json'
+    wrists = {side: dict(serial=side, file=f'/dev/shm/{side}/wrist.evr') for side in ('left', 'right')}
+    station.write_text(json.dumps(dict(campaign_id='launch', wrists=wrists, sensors_file='/dev/shm/joints/live.jsonl',
+        temperature_file=str(tmp_path/'temperature.json'), limits_c={k: [55, 50] for k in JOINTS},
+        practice=[f'p{i}' for i in range(20)], evaluation=[f'e{i}' for i in range(5)])))
+    config = replace(config, robot='evo-v3', towel_station=str(station), towel_profile=str(tmp_path/'robot.yaml'),
+                     agent_model='gpt-6.2-astra')
+    path.write_text(json.dumps(config.to_dict()))
+    return config, path
+
+
+def test_towel_launcher_astra_and_parent_directory_permissions(towel_inputs, monkeypatch):
+    from services.workspace.setup import Setup
+
+    config, path = towel_inputs
+    monkeypatch.setenv('RAX_SHIP', '0')
+    args = ['--config', str(path), '--no-gemini', '--prepare-only']
+    session.main(args)
+    runtime = json.loads((config.root/'session-runtime.json').read_text())
+    assert (runtime['model'], runtime['service_tier']) == ('gpt-6.2-astra', 'fast')
+    toml = tomllib.loads((config.root/'agent-workspace/.codex/config.toml').read_text())
+    fs = toml['permissions']['rax']['filesystem']
+    sock = launcher.socket_path(config.root)
+    expected_fs = {':minimal': 'read', ':workspace_roots': 'write', '/dev/shm/left': 'read',
+                   '/dev/shm/right': 'read', '/dev/shm/joints': 'read', str(sock.parent): 'write'}
+    if session.codex_runtime_dir():
+        expected_fs[str(session.codex_runtime_dir())] = 'read'
+    assert fs == expected_fs
+    assert toml['permissions']['rax']['network'] == {
+        'enabled': True, 'allow_unix_sockets': [str(sock)], 'domains': {}}
+    assert toml['mcp_servers']['robot']['default_tools_approval_mode'] == 'approve'
+    assert {'towel_reset_start', 'towel_reset_finish'} <= set(Setup.from_config(config).tools)
+
+
+def test_towel_launcher_rejects_unknown_model(towel_inputs):
+    _, path = towel_inputs
+    with pytest.raises(ValueError, match='requires gpt-6.2-sol or gpt-6.2-astra'):
+        session.main(['--config', str(path), '--no-gemini', '--prepare-only', '--model', 'other'])
+
+
+@pytest.mark.parametrize('profile', [None, 'robot.yaml'])
+def test_station_requires_absolute_profile(towel_inputs, profile):
+    config, _ = towel_inputs
+    with pytest.raises(ValueError, match='absolute towel_profile'):
+        replace(config, towel_profile=profile)
+
+
+@pytest.mark.parametrize('kind,mode', [('rehearsal', 'auto'), ('rehearsal', 'operator'), ('evaluation', 'operator')])
+def test_frozen_runner_reset_mode(towel_inputs, tmp_path, monkeypatch, kind, mode):
+    config, path = towel_inputs
+    inputs = tmp_path/'inputs.json'
+    files = {k: str(tmp_path/k) for k in ('bundle', 'left', 'right', 'sensors')}
+    for file in files.values():
+        Path(file).write_text('{}')
+    inputs.write_text(json.dumps(files))
+    monkeypatch.setenv('RAX_SHIP', '0')
+    commands = []
+    monkeypatch.setattr(session, 'launch', lambda config, runtime, command, seconds: commands.append(command) or 0)
+    args = ['--config', str(path), '--no-gemini']
+    with pytest.raises(SystemExit) as invalid:
+        session.main([*args, '--reset-mode', mode])
+    assert invalid.value.code == 2
+    with pytest.raises(SystemExit) as invalid:
+        session.main([*args, '--fold-inputs', str(inputs), '--fold-trial', 'evaluation', '--reset-mode', 'auto'])
+    assert invalid.value.code == 2
+    with pytest.raises(SystemExit) as exit:
+        session.main([*args, '--fold-inputs', str(inputs), '--fold-trial', kind, '--reset-mode', mode])
+    assert exit.value.code == 0
+    command, = commands
+    assert Path(command[3]).name == 'evo_pixel_fold.py'
+    assert command[1:3] == ['-E', '-s'] and 'frozen-envs' in Path(command[0]).parts
+    assert command[command.index('--reset-mode')+1] == mode
+    assert command[command.index('--trial-kind')+1] == kind
+    # Check the parser in the frozen snapshot, too.
+    help_text = subprocess.check_output([*command[:5], '--help'], text=True)
+    assert '--reset-mode {auto,operator}' in help_text

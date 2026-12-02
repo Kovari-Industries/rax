@@ -25,6 +25,23 @@ def test_tools_are_status_plus_backend_tools(tmp_path):
         f.close()
 
 
+def test_legacy_config_without_towel_station(tmp_path):
+    from types import SimpleNamespace
+    from services.controller.frontend import Frontend
+    from services.evo_v3.backend import EvoV3Backend
+    from services.workspace.setup import Setup
+
+    config = SimpleNamespace(root=tmp_path, robot='evo-v3', task='inspect', agent_cli='codex',
+                             backend_options={}, observation_profile='rgbd', subagents=0)
+    setup = Setup.from_config(config)
+    frontend = Frontend(SimpleNamespace(config=config, close=lambda: None), EvoV3Backend(config))
+    try:
+        assert frontend.towel is None and not setup.towel_campaign
+        assert 'towel_reset_start' not in {t['name'] for t in frontend.tools()}
+    finally:
+        frontend.close()
+
+
 def test_validation_failure_moves_nothing_and_reports_the_whole_reason(tmp_path):
     f = frontend(tmp_path)
     try:
@@ -79,13 +96,15 @@ def test_every_call_is_audited(tmp_path):
     assert [e['event'] for e in events] == ['mcp_request', 'mcp_result', 'mcp_request', 'mcp_error']
 
 
-def test_backend_tools_may_not_shadow_harness_tools(tmp_path):
+@pytest.mark.parametrize('name', ['status', 'sol_inspect', 'towel_start', 'towel_finish', 'towel_checkpoint',
+                                  'towel_reset_start', 'towel_reset_finish'])
+def test_backend_tools_may_not_shadow_harness_tools(tmp_path, name):
     from services.controller.frontend import Frontend
     from services.controller.session import Session
 
     class Shadow:
         def tools(self):
-            return [{'name': 'status', 'description': '', 'inputSchema': {'type': 'object'}}]
+            return [{'name': name, 'description': '', 'inputSchema': {'type': 'object'}}]
     config = configuration(tmp_path)
     session = Session(config)
     try:

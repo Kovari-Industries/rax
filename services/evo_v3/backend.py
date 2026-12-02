@@ -16,7 +16,20 @@ import threading
 import time
 import uuid
 
-TOOLS = json.loads(Path(__file__).with_name("tools.json").read_text())
+OPTIONAL_DYNAMICS = {"evo_dynamics", "evo_set_impedance"}
+
+
+def contract_tools():
+    """Use optional schemas from the packaged Evo contract or its RAX mirror."""
+    tools = json.loads(Path(__file__).with_name("tools.json").read_text())
+    contract = Path(__file__).parent / "contract" / "tools.json"
+    if contract.is_file():
+        optional = [t for t in json.loads(contract.read_text()) if t["name"] in OPTIONAL_DYNAMICS]
+        tools = [t for t in tools if t["name"] not in {x["name"] for x in optional}] + optional
+    return tools
+
+
+TOOLS = contract_tools()
 ELEVATOR_TOOLS = json.loads(Path(__file__).with_name("elevator_tools.json").read_text())
 CLIENT_TOOLS = TOOLS + ELEVATOR_TOOLS
 CAMERAS = ("base", "left_arm", "right_arm")
@@ -137,7 +150,8 @@ class EvoReader:
         self.session_id = None
 
     def read(self, method, **params):
-        if method not in ('status', 'capabilities', 'observe', 'pixel_to_position', 'camera_ray'):
+        if (method not in ('status', 'capabilities', 'observe', 'pixel_to_position', 'camera_ray', 'dynamics')
+                or 'evo_' + method not in BY_NAME):
             raise ValueError('Unsupported read-only operation')
         validate_value(params, BY_NAME['evo_' + method]['inputSchema'])
         return self._rpc(method, params)
@@ -198,13 +212,14 @@ class EvoReader:
 class EvoV3Backend(EvoReader):
     stop_tools = frozenset({"evo_cancel", "evo_hold"})
     cancel_tools = frozenset({"evo_sam_cancel"})
-    mutating = MOTION | {"rax_move_base"}
+    mutating = MOTION | {"rax_move_base", "evo_set_impedance"}
     priority_tools = frozenset(
         {"evo_cancel", "evo_hold", "evo_action_status", "evo_status", "evo_sam_cancel"}
     )
 
     def __init__(self, config):
         super().__init__(config.backend_options)
+        self._schemas = dict(BY_NAME)
         self.config = config
         self.closed = False
         self._session_lock = threading.Lock()
@@ -215,12 +230,12 @@ class EvoV3Backend(EvoReader):
         self.elevator = ElevatorRuntime(self)
 
     def tools(self):
-        return copy.deepcopy(CLIENT_TOOLS)
+        return copy.deepcopy(list(self._schemas.values()))
 
     def validate(self, name, arguments):
-        if name not in BY_NAME or not isinstance(arguments, dict):
+        if name not in self._schemas or not isinstance(arguments, dict):
             raise ValueError("unknown Evo tool or arguments")
-        validate_value(arguments, BY_NAME[name]["inputSchema"])
+        validate_value(arguments, self._schemas[name]["inputSchema"])
         if self.closed:
             raise RuntimeError("Evo adapter closed")
 
@@ -257,7 +272,18 @@ class EvoV3Backend(EvoReader):
             try:
                 # Schedule from transmission. Leave time for Evo to receive the
                 # next heartbeat inside its 500 ms lease after a delayed reply.
-                self._rpc("heartbeat", {"sequence": sequence}, timeout=0.35)
+                self._rpc("heartbeat", {"sequence": sequence}, timeout=0.48)
+            except TimeoutError as error:
+                if self._stop.is_set():
+                    return
+                # Confirm directly with Evo whether the lease survived a transient socket stall.
+                sequence += 1
+                try:
+                    self._rpc("heartbeat", {"sequence": sequence}, timeout=0.48)
+                except Exception as retry_error:
+                    self._failure = str(retry_error or error)
+                    self._stop.set()
+                    return  # Evo's own lease watchdog withdraws motion.
             except Exception as error:
                 self._failure = str(error)
                 self._stop.set()
@@ -419,7 +445,7 @@ class EvoV3Backend(EvoReader):
                 self._stop.set()
                 raise
         if self.elevator is not None and self.elevator.active:
-            if name in MOTION:
+            if name in self.mutating:
                 raise EvoRefused("RAX base goal is active; cancel and verify stop first")
             if name == "evo_hold":
                 try:
@@ -428,14 +454,15 @@ class EvoV3Backend(EvoReader):
                     self._failure = str(error)
                     self._stop.set()
                     raise
-        if name in MOTION or name in ("evo_action_status", "evo_cancel", "evo_hold"):
+        if name in self.mutating or name in ("evo_action_status", "evo_cancel", "evo_hold"):
             if not (name in ("evo_cancel", "evo_hold") and self.session_id):
                 self._ensure_session()
         try:
+            timeout = 0.2 if name in self.stop_tools else (15.0 if name == "evo_preview" else None)
             value = self._rpc(
                 name.removeprefix("evo_"),
                 arguments,
-                **({"timeout": 0.2} if name in self.stop_tools else {}),
+                **({"timeout": timeout} if timeout else {}),
             )
             if name in MOTION and (
                 value.get("state") != "accepted"
@@ -449,7 +476,7 @@ class EvoV3Backend(EvoReader):
                 self._stop.set()
             raise
         except Exception as error:
-            if name in MOTION or name in self.stop_tools:
+            if name in self.mutating or name in self.stop_tools:
                 self._failure = str(error)
                 self._stop.set()  # No retry of an action with an unknown result.
             raise
@@ -457,6 +484,15 @@ class EvoV3Backend(EvoReader):
             from services.arming import bind_evo_run
             bind_evo_run(self.config.root, self.options["control_socket"], value["motion_run"])
         if name == "evo_capabilities":
+            # Evo publishes contract/tools.json on discovery. Accept only the two
+            # known extensions and continue to validate against their input schemas.
+            self._schemas = {n: t for n, t in BY_NAME.items() if n not in OPTIONAL_DYNAMICS}
+            for tool in value.get("tools", ()):
+                if isinstance(tool, str):
+                    tool = BY_NAME.get(tool, {})
+                if (tool.get("name") in OPTIONAL_DYNAMICS and
+                        tool.get("inputSchema", {}).get("type") == "object"):
+                    self._schemas[tool["name"]] = copy.deepcopy(tool)
             value["tools"] = self.tools()
         if name == "evo_sam_result":
             if value.get("job_id") != arguments["job_id"]:

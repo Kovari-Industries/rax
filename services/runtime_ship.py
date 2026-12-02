@@ -74,8 +74,23 @@ def finished(root):
     return life['status']
 
 
+def archive_files(root):
+    """Archive the locked projects and journals. The installed wheels can be restored."""
+    excluded = {root/'frozen-envs'}
+    workspace = root/'agent-workspace'
+    if (workspace/'uv.lock').is_file():
+        excluded.update((workspace/'.venv', workspace/'tmp/uv-cache'))
+    for directory, dirs, files in os.walk(root):
+        parent = Path(directory)
+        dirs[:] = sorted(d for d in dirs if parent/d not in excluded)
+        for name in sorted(files):
+            path = parent/name
+            if name != MARKER and not path.is_symlink() and path.is_file() and not secret(path.relative_to(root)):
+                yield path
+
+
 def last_change(root):
-    return max((p.stat().st_mtime for p in root.rglob('*') if p.is_file() and p.name != MARKER), default=0.0)
+    return max((p.stat().st_mtime for p in archive_files(root)), default=0.0)
 
 
 def shipped_since_change(root):
@@ -92,11 +107,7 @@ def make_zip(root, outbox, status):
     target = outbox/f'{root.name}__{status}__{stamp}.zip'
     partial = target.with_suffix('.zip.part')
     with zipfile.ZipFile(partial, 'w', allowZip64=True) as archive:
-        for path in sorted(root.rglob('*')):
-            if path.is_symlink() or not path.is_file() or path.name == MARKER:
-                continue  # Do not include linked files in the archive.
-            if secret(path.relative_to(root)):
-                continue
+        for path in archive_files(root):
             method = zipfile.ZIP_STORED if path.suffix.lower() in STORED else zipfile.ZIP_DEFLATED
             archive.write(path, Path(root.name)/path.relative_to(root), compress_type=method, compresslevel=6)
     digest = hashlib.sha256()
@@ -146,7 +157,7 @@ def ship(root, config, *, dry_run=False, lock_wait=0.0):
                 time.sleep(1)
         if finished(root) is None or shipped_since_change(root):  # re-check under the lock
             return False
-        size = sum(p.stat().st_size for p in root.rglob('*') if p.is_file() and not p.is_symlink())
+        size = sum(p.stat().st_size for p in archive_files(root))
         if dry_run:
             log(f"would ship {root.name} ({size / 1e9:.2f} GB, {status}) to {config['dest']}")
             return True
