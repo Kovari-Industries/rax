@@ -648,6 +648,9 @@ class CampaignRobot:
             return {"poses": {s + "_palm": dict(position=self.palm(kw["joints"], s),
                                                 quaternion_xyzw=[0, 0, 0, 1]) for s in self.jaws}}
         if tool == "evo_preview":
+            if self.fault == "scaled" and self.phase == "hover" and not self.fired:
+                self.fired = True
+                return dict(valid=False, reason="workspace limit")
             if self.fault == "preview" and not self.nudged and self.phase == "hover":
                 if kw["action"]["kind"] == "move_joints" and abs(kw["action"]["targets"].get(
                         "left_joint3", self.q["left_joint3"]) - self.q["left_joint3"]) < 0.03:
@@ -710,7 +713,7 @@ class CampaignRobot:
         return {"action_id": stop["action_id"]}
 
 
-@pytest.mark.parametrize("fault", ["preview", "dispatch", "stale", "hover", "lift", "first_miss", "slip", "repeat_slip", "pause_withdraw", "withdraw_stalls"])
+@pytest.mark.parametrize("fault", ["preview", "dispatch", "stale", "hover", "lift", "first_miss", "slip", "repeat_slip", "pause_withdraw", "withdraw_stalls", "scaled"])
 def test_campaign_recovers_and_completes_same_trial(fault, tmp_path, monkeypatch, metric_scene):
     from types import SimpleNamespace
     candidate, frame = metric_scene
@@ -723,7 +726,7 @@ def test_campaign_recovers_and_completes_same_trial(fault, tmp_path, monkeypatch
     args = SimpleNamespace(bundle=bundle, workspace=tmp_path, output=tmp_path/"journal", execute=True)
     def sample(trial, args, station, fk, when):
         obs, wrists = robot.scene()
-        if fault == "first_miss":
+        if fault in ("first_miss", "scaled"):
             runner.save(trial.directory / (when + "-features.json"), obs)
         return obs, wrists
     monkeypatch.setattr(runner, "sample_frame", sample)
@@ -764,14 +767,28 @@ def test_campaign_recovers_and_completes_same_trial(fault, tmp_path, monkeypatch
     if fault == "first_miss":
         assert robot.fired and outcome["phase_budget"]["grasp"]["retry"] == 1
         assert outcome["contradiction"]["effect"] == "retention_unconfirmed"
+    if fault in ("first_miss", "scaled"):
         calls = len(robot.calls)
         monkeypatch.setattr(runner, "features", lambda folder, when, *a: json.loads(
             (folder / (when + "-features.json")).read_text()))
         output = tmp_path / "replayed.json"
         runner.replay(bundle, tmp_path / "journal", output)
         steps = json.loads(output.read_text())["steps"]
-        assert [s["retry"] for s in steps if "retry" in s] == ["retention_unconfirmed"]
+        if fault == "first_miss":
+            assert [s["retry"] for s in steps if "retry" in s] == ["retention_unconfirmed"]
+        else:
+            assert sum("issued_action" in s for s in steps) == 1
         assert steps[-1]["proposal"]["outcome"] == "folded", steps[-1]
+        if fault == "scaled":
+            changed, = (step for step in steps if "issued_action" in step)
+            journal = tmp_path / "journal" / changed["step"] / "events.jsonl"
+            events = [json.loads(line) for line in journal.read_text().splitlines()]
+            refused = next(e for e in events if e.get("value", {}).get("valid") is False)
+            refused["value"]["valid"] = True
+            journal.write_text("".join(json.dumps(e) + "\n" for e in events))
+            other = tmp_path / "diverged.json"
+            runner.replay(bundle, tmp_path / "journal", other)
+            assert json.loads(other.read_text())["steps"][-1]["outcome"] == "different_issued_action"
         assert len(robot.calls) == calls
     if fault == "slip":
         assert outcome["phase_budget"]["grasp"]["retry"] == 1
@@ -885,6 +902,7 @@ def test_release_peak_is_attributed_to_the_window_with_missing_middle():
     observe("withdraw", "c", .737)
     observe("withdraw", "d", .73)
     assert record.verdict() == "hem_followed_pad"
+    assert record.windows["withdraw"]["peak_observation"] == "c"
     assert record.windows["withdraw"]["peak_rise_m"] == pytest.approx(.007)
     assert record.windows["release"]["missing_sites"] == ["mid"]
 

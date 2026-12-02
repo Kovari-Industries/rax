@@ -136,7 +136,7 @@ Record `indeterminate` for missing visual proof. Record the failed phase for a p
 
 ## Autonomous practice and replay
 
-A cycle records the fold result before it starts the reset. Each reset receipt names its parent trial. The next trial records the measured starting corners, center and yaw.
+A cycle records the fold result before it starts the reset. Each reset receipt names its parent trial. The next trial records the measured starting corners, center and yaw. If the operator helps during reset, exclude that cycle from the autonomous success count.
 
 ```text
 observe → acquire both corners → carry → lay down → release → score
@@ -199,9 +199,9 @@ These are the Jetson-105 coefficients for `model_angle = scale * encoder_angle +
 Set `flatten_method` to `anchor_and_iron` to select the closed-pad sweep.
 Supply measured `table_bounds` in base-frame metres. The sweep keeps at least
 55 mm from each edge. The iron lifts 60 mm before the anchor lifts.
-The default method is `spread`.
+The default method is `spread`. During reset, the controller measures corner separation as it opens the fold. It measures the height of raised material and the footprint as it flattens the towel. A stroke that makes progress keeps the retry available.
 
-A thermal rest uses one arm at a time. The controller lifts the extended arm,
+With a calibrated tabletop, a thermal rest requires a visible support plane and both pad tips before the first lift. The temperature report identifies the hottest motor and the motor with the least headroom. A thermal rest uses one arm at a time. The controller lifts the extended arm,
 parks it, and checks its encoders before it moves the other arm.
 To supply measured station park poses, set `rest_targets.left` and
 `rest_targets.right` to maps of the seven named arm joints in encoder radians.

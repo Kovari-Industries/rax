@@ -40,6 +40,9 @@ def attach_wrists(root, observation, images, wrists):
 
     workspace = root/'agent-workspace'
     folder = workspace/'runtime'/'frames'/observation['frame_id']
+    # The policy journals each pair. Keep just the latest pair in the handoff.
+    handoff = workspace/'runtime'/'towel-wrists'
+    handoff.mkdir(mode=0o700, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=folder) as staging:
         for name, (meta, stamp, raw) in wrists.items():
             color, _ = decode_wrist(raw)
@@ -48,8 +51,13 @@ def attach_wrists(root, observation, images, wrists):
                 raise ValueError(f'Cannot encode {name} wrist RGB')
             target = folder/(name+'.jpg')
             (Path(staging)/target.name).write_bytes(jpeg)
+            raw_path = handoff/(name+'.evr')
+            temporary = Path(staging)/raw_path.name
+            temporary.write_bytes(raw)
+            temporary.replace(raw_path)
             observation['cameras'][name] = dict(width=meta['width'], height=meta['height'], capture_us=stamp,
-                serial=meta['serial'], evr_sha256=hashlib.sha256(raw).hexdigest(), path=str(target.relative_to(workspace)))
+                serial=meta['serial'], evr_snapshot_path=str(raw_path.relative_to(workspace)),
+                evr_sha256=hashlib.sha256(raw).hexdigest(), path=str(target.relative_to(workspace)))
             images.append(dict(type='image', mimeType='image/jpeg', data=base64.b64encode(jpeg).decode('ascii')))
         for name in wrists:
             jpeg = Path(staging)/(name+'.jpg')
