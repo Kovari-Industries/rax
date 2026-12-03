@@ -709,12 +709,27 @@ def ensure_thermal_headroom(ctx, *, max_c=58.0, resume_c=46.0, min_headroom_c=12
                 overrides.keys() - park_poses[side].keys() or not np.isfinite(list(overrides.values())).all()):
             raise ValueError("Rest targets must be finite encoder angles for the named arm")
         park_poses[side].update(overrides)
+
+    def table_clearance(frame):
+        if frame is None or frame.get("table_bounds") is None:
+            return None
+        points = frame["points"]
+        # Validate both arms before the first release or lift. An unseen tip
+        # must only cause another observation, even when the other arm is clear.
+        missing = {"table", "left_tip", "right_tip"} - points.keys()
+        if missing:
+            raise ValueError("Thermal park landmarks unseen: " + ", ".join(sorted(missing)))
+        tips = {s: _point(points[s + "_tip"], 3) for s in SIDES}
+        return _bounds(frame["table_bounds"]), _point(points["table"], 3)[2] + .04, tips
+
+    clearance = table_clearance(obs)
     if obs is not None and jaws and any(
             abs(obs["positions"][s + "_finger_joint1"] - jaws[s]["open"]) > .06 for s in SIDES):
         _manipulate(ctx, obs, raw_fk, jaws, "release", step_fn=move, observe_fn=observe_fn,
                     wrist_model_map=wrist_model_map)
         if observe_fn is not None:
             obs = observe_fn()
+            clearance = table_clearance(obs)
 
     def measured():
         return ctx.value("evo_status")["state"]["positions"]
@@ -735,12 +750,11 @@ def ensure_thermal_headroom(ctx, *, max_c=58.0, resume_c=46.0, min_headroom_c=12
             continue
         q = _joint_translate(ctx, side, q, fk, np.array([0., 0., .065]), move)
         # Check the encoder-space park path against the measured tabletop when available.
-        if obs is not None and obs.get("table_bounds") is not None:
-            bounds = _bounds(obs["table_bounds"])
+        if clearance is not None:
+            bounds, floor, tips = clearance
             initial = poses[link]
             offset = Rotation.from_quat(initial["quaternion_xyzw"]).inv().apply(
-                _point(obs["points"][side + "_tip"], 3) - initial["position"])
-            floor = obs["points"]["table"][2] + .04
+                tips[side] - initial["position"])
             for fraction in np.linspace(0, 1, 33):
                 intermediate = {n: q[n] + fraction * (v - q[n]) for n, v in park.items()}
                 pose = fk({**q, **intermediate})[link]
@@ -759,7 +773,7 @@ def ensure_thermal_headroom(ctx, *, max_c=58.0, resume_c=46.0, min_headroom_c=12
     deadline = time.monotonic() + max_wait_s
     while True:
         thermal = snapshot()
-        if thermal is not None and thermal["max_c"] <= resume_c:
+        if thermal is not None and thermal["max_c"] <= resume_c and thermal["headroom_c"] > min_headroom_c:
             return dict(cooled=True, max_c=thermal["max_c"])
         if budget:
             budget.check()
@@ -829,6 +843,26 @@ def autonomous_reset(ctx, observe_fn, fk, *, jaws, reach_bounds=None, target_xy=
     except CooldownPending as exc:
         # Stage 2 prohibits reset_finish during cooldown. Resume the same receipt after rearm.
         return dict(outcome="cooldown", reason=str(exc))
+
+
+def reset_errors(state, obs, shift):
+    """Comparable errors in metres. Negative spans decrease as the towel opens."""
+    points = obs.get("points", {})
+    if state == "folded":
+        errors = {}
+        for side in SIDES:
+            near, far = "near_" + side, "far_" + side
+            if near in points and far in points:
+                errors[side] = -np.linalg.norm(np.subtract(points[near][:2], points[far][:2]))
+        return errors
+    if state == "crumpled":
+        errors = {k: abs(points[k][2] - points["table"][2]) for k in (*CORNERS, "wrinkle")
+                  if k in points and "table" in points}
+        if all(k in points for k in CORNERS):
+            area, _ = _shape([points[k][:2] for k in CORNERS])
+            errors["footprint"] = -np.sqrt(area)
+        return errors
+    return {"translation": np.linalg.norm(shift)}
 
 
 def _reset(ctx, observe_fn, fk, jaws, reach_bounds, target_xy, max_attempts, guarded, reason,
@@ -953,17 +987,24 @@ def _reset(ctx, observe_fn, fk, jaws, reach_bounds, target_xy, max_attempts, gua
                 continue
             # A smaller residual is progress along a staged translation. Repeating
             # an ineffective intervention spends the single reset retry.
-            distance = float(np.linalg.norm(delta))
-            if previous and previous[0] == state and distance >= previous[1] - .003:
-                evidence["contradiction"] = dict(effect="reset_no_progress", before=previous[2],
-                                                 after=obs["id"], phase="reset")
-                if not limits.take("retry"):
-                    evidence.update(reason="reset effect failed after retry", reset_verdict="failed")
+            errors = reset_errors(state, obs, delta)
+            if previous and previous[0] == state:
+                common = errors.keys() & previous[1].keys()
+                if not common:
+                    if limits.take("ambiguity"):
+                        continue
+                    evidence["reason"] = "no common material landmarks to verify reset progress"
                     break
+                if not any(errors[k] < previous[1][k] - .003 for k in common):
+                    evidence["contradiction"] = dict(effect="reset_no_progress", before=previous[2],
+                                                     after=obs["id"], phase="reset")
+                    if not limits.take("retry"):
+                        evidence.update(reason="reset effect failed after retry", reset_verdict="failed")
+                        break
             if evidence["attempts"] >= max_attempts:
                 evidence["reason"] = "reset move budget exhausted"
                 break
-            previous = (state, distance, obs["id"])
+            previous = (state, errors, obs["id"])
             evidence["attempts"] += 1
             intervening = True
             options = dict(jaws=jaws, observe_fn=observe)

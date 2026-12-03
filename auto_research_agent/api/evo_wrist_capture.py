@@ -7,13 +7,21 @@ import struct
 import time
 
 
-def record_wrist_pair(trial, phase, *, left, right, head_observation_id):
+def record_wrist_pair(trial, phase, *, left, right, head_observation_id, head_cameras=None):
     """Read each atomic camera snapshot once. Journal the identity of those exact bytes."""
     if phase not in ("before", "after") or not head_observation_id:
         raise ValueError("Supply a trial phase and the paired head observation ID")
     frames, payloads = {}, {}
     for side, source in (("left", left), ("right", right)):
+        camera = (head_cameras or {}).get(side + "_arm", {})
+        if "evr_snapshot_path" in camera:
+            source = (trial.workspace / camera["evr_snapshot_path"]).resolve()
+            if not source.is_relative_to(trial.workspace) or not camera.get("evr_sha256"):
+                raise ValueError("Invalid registered wrist snapshot")
         raw = Path(source).read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        if camera.get("evr_sha256") and digest != camera["evr_sha256"]:
+            raise ValueError("Stale wrist snapshot for head observation")
         received = time.monotonic_ns()
         receipt_wall_ns = time.time_ns()
         if len(raw) < 16:
@@ -26,7 +34,7 @@ def record_wrist_pair(trial, phase, *, left, right, head_observation_id):
             raise ValueError(f"Unexpected {side} plane dimensions")
         name = f"wrist_{phase}-{side}.evr"
         frame = {k: meta[k] for k in ("serial", "sequence", "capture_ns", "registered", "color_us", "depth_us")}
-        frames[side] = dict(frame, path=name, sha256=hashlib.sha256(raw).hexdigest(),
+        frames[side] = dict(frame, path=name, sha256=digest,
                             receipt_monotonic_ns=received, capture_wall_estimate_ns=receipt_wall_ns-(received-meta["capture_ns"]),
                             age_ns=received - meta["capture_ns"],
                             head_observation_id=head_observation_id)

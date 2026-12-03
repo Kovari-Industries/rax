@@ -26,21 +26,32 @@ def question(fold, reset):
             continue
         phase = mismatch['phase']
         wrist = 'left_arm' if mismatch.get('side') == 'right' else 'right_arm'
-        if phase == 'reset':
+        before = mismatch.get('before')
+        effect = mismatch.get('effect')
+        if effect in ('closure_unconfirmed', 'jaw_opening_unconfirmed'):
+            before = None
+            name, camera = ('Are the jaw pads closed?' if effect == 'closure_unconfirmed'
+                            else 'Are the jaw pads open?'), wrist
+        elif phase == 'withdraw':
+            before = None
+            name, camera = 'Are both pads clear of the towel?', 'base'
+        elif phase == 'reset':
             name, camera = 'Did the towel move toward the requested flat start?', 'base'
-        elif phase in ('inspect', 'carry', 'release', 'withdraw'):
+        elif phase in ('inspect', 'carry', 'release'):
             name, camera = 'Did the moving hem reach the stationary hem?', 'base'
-        elif mismatch.get('before'):
+        elif before:
             name, camera = 'Did the same cloth edge move with the gripping jaw?', wrist
         else:
             name, camera = 'Is the cloth edge between the jaw pads?', wrist
-        ids = list(dict.fromkeys(filter(None, (mismatch.get('before'), mismatch['after']))))
+        ids = list(dict.fromkeys(filter(None, (before, mismatch['after']))))
         return dict(category='contradiction', name=name, camera=camera, observations=ids)
     if fold.get('release_verdict') == 'hem_followed_pad':
         for window in fold.get('release_windows', {}).values():
             if (window.get('peak_rise_m') or 0) > .005 and window.get('first') and window.get('last'):
+                baseline = fold['release_windows'].get('release', window)['first']
+                peak = window.get('peak_observation', window['last'])
                 return dict(category='contradiction', name='Did the moving hem rise with a withdrawing pad?',
-                            camera='base', observations=list(dict.fromkeys([window['first'], window['last']])))
+                            camera='base', observations=list(dict.fromkeys((baseline, peak))))
     if fold.get('observation_id') and fold.get('outcome') == 'folded':
         return dict(category='audit', name='Do the towel halves overlap with both hands clear?',
                     camera='base', observations=[fold['observation_id']])
