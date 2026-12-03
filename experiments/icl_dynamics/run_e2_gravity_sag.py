@@ -19,7 +19,7 @@ from experiments.icl_dynamics import phase2 as p
 from experiments.icl_dynamics.models import regression_metrics
 
 
-RESIDUAL_MODELS = ("kumo_s_fast", "lgbm", "mlp_direct")
+RESIDUAL_MODELS = ("kumo_s_fast", "lgbm", "mlp_direct", "seldon_mini")
 TRAIN_HOLDS = ("train_a_holds", "train_c_holds_retry", "train_c_zero")
 TEST_HOLDS = ("test_b_minus", "test_b_plus", "test_b_zero")
 
@@ -178,8 +178,9 @@ def adaptation_curves(report, path):
                 [split["k_target"], row["metrics"]["overall_rmse"]])
     report["few_shot_rmse_rad"] = curves
     models = sorted({model for panel in curves.values() for model in panel})
-    colors = dict(zip(models, ["#2354a3", "#b54a00", "#1b7853", "#8d4096", "#87600a", "#007281"]))
-    svg = Element("svg", xmlns="http://www.w3.org/2000/svg", width="800", height=str(80 + 195*len(curves)))
+    colors = dict(zip(models, ["#2354a3", "#b54a00", "#1b7853", "#8d4096", "#87600a", "#007281", "#6f4953"]))
+    svg = Element("svg", xmlns="http://www.w3.org/2000/svg", width=str(max(800, 132*len(models))),
+                  height=str(80 + 195*len(curves)))
     def label(x, y, label_text, **attrs):
         SubElement(svg, "text", x=str(x), y=str(y), **attrs).text = label_text
     title = "Few-shot transfer | seven-joint RMSE (rad)"

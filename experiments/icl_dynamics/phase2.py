@@ -8,7 +8,7 @@ os.environ["TRANSFORMERS_OFFLINE"] = "1"
 
 import argparse
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 import hashlib
 import json
@@ -20,15 +20,16 @@ import pyarrow.parquet as pq
 
 from .extract_proprio_tables import DEFAULT_LOADED_URDF, DEFAULT_PROD_URDF, REPO_ROOT
 from .models import (CalibratedPhysicsAdapter, KumoTabularAdapter, LightGBMAdapter, MLPAdapter,
-                     PredictionResult, TabICLv2Adapter, select_context_indices)
+                     PredictionResult, SeldonMiniAdapter, TabICLv2Adapter, select_context_indices)
 from .urdf_dynamics import URDFArmDynamics
 
 
 PHASE1 = REPO_ROOT / ".local-data/phase1"
+DEFAULT_URDF = Path("/home/benson/evo_ws/src/evo/packages/evo_description/urdf/evo_v3/production.urdf")
 DIRECT = ("analytical_raw", "calibrated_physics", "ridge_full", "lgbm", "mlp_direct",
-          "kumo_s_fast", "kumo_m_fast", "tabicl_v2")
-ABLATION = ("calibrated_physics", "lgbm", "kumo_s_fast", "tabicl_v2")
-TRANSFER = ("calibrated_physics", "lgbm", "mlp_direct", "kumo_s_fast", "kumo_m_fast", "tabicl_v2")
+          "kumo_s_fast", "kumo_m_fast", "tabicl_v2", "seldon_mini")
+ABLATION = ("calibrated_physics", "lgbm", "kumo_s_fast", "tabicl_v2", "seldon_mini")
+TRANSFER = ("calibrated_physics", "lgbm", "mlp_direct", "kumo_s_fast", "kumo_m_fast", "tabicl_v2", "seldon_mini")
 PALM = ("palm_x", "palm_y", "palm_z")
 HISTORY = ("approach_sign", "dq_hist_20ms", "dq_hist_100ms", "dq_hist_300ms", "vel_rms_100ms")
 
@@ -156,7 +157,15 @@ def parser_for(name):
     p.add_argument("--seed", default=42, type=int)
     p.add_argument("--query-rows", type=int, help="Systematic query sample per split (default 256, quick 24)")
     p.add_argument("--quick", action="store_true", help="Exercise all suites with raw physics and Ridge")
+    p.add_argument("--models", type=model_names, help="Comma-separated model names to run on eligible splits")
     return p
+
+
+def model_names(value):
+    names = tuple(dict.fromkeys(name.strip() for name in value.split(",")))
+    if "" in names:
+        raise argparse.ArgumentTypeError("Expected comma-separated model names")
+    return names
 
 
 def _adapters(seed, device):
@@ -169,6 +178,7 @@ def _adapters(seed, device):
         "kumo_s_default": KumoTabularAdapter(recipe_mode="default", seed=seed, device=device),
         "kumo_m_fast": KumoTabularAdapter(size="medium", seed=seed, device=device),
         "tabicl_v2": TabICLv2Adapter(seed=seed, device=device),
+        "seldon_mini": SeldonMiniAdapter(device=device, seed=seed),
     }
 
 
@@ -186,6 +196,13 @@ def evaluate(args, trials, target, scoring_columns, raw_predict, score):
 
     device = ("cuda" if torch.cuda.is_available() else "cpu") if args.device == "auto" else args.device
     adapters = _adapters(args.seed, device)
+    selected = getattr(args, "models", None)
+    if selected:
+        unknown = set(selected).difference(name for t in trials for name in t.models)
+        if unknown:
+            raise ValueError(f"Unavailable model(s) for this experiment: {', '.join(sorted(unknown))}")
+        trials = [replace(t, models=tuple(name for name in t.models if name in selected))
+                  for t in trials if any(name in selected for name in t.models)]
     ids = np.unique(np.concatenate([ids for t in trials for ids in (t.context, t.query)]))
     labels = joints(target)
     columns = set(labels + ["side", "era", "episode_id", "stamp_s", "jaw_q", "carriage_m"])
@@ -209,7 +226,7 @@ def evaluate(args, trials, target, scoring_columns, raw_predict, score):
                                      features=feature_id, context=_population(data.loc[t.context]),
                                      query=_population(data.loc[t.query]), **t.details))
         models = t.models
-        if args.quick:
+        if args.quick and not selected:
             # The smoke run uses Ridge for residual and context-selection paths as well.
             models = tuple(m for m in models if m in ("analytical_raw", "calibrated_physics")) or ("ridge_full",)
         for name in models:

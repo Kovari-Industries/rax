@@ -10,6 +10,7 @@ and `auto_research_agent/api/dynamics_impedance.py`:
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Dict, Mapping, Optional, Sequence
 import xml.etree.ElementTree as ET
@@ -18,6 +19,12 @@ import numpy as np
 
 
 GRAVITY_WORLD = np.array([0.0, 0.0, -9.81], dtype=np.float64)
+
+
+@lru_cache(maxsize=1)
+def _urdf_root(xml: bytes) -> ET.Element:
+    """Share one read-only XML tree across both arms. File edits change the key."""
+    return ET.fromstring(xml)
 
 
 def _parse_vec3(text: Optional[str], default: Sequence[float] = (0.0, 0.0, 0.0)) -> np.ndarray:
@@ -140,8 +147,7 @@ class URDFArmDynamics:
         self.gravity = np.asarray(gravity, dtype=np.float64)
         self.arm_joint_names = tuple(f"{side}_joint{i}" for i in range(1, 8))
 
-        tree = ET.parse(self.urdf_path)
-        root = tree.getroot()
+        root = _urdf_root(self.urdf_path.read_bytes())
 
         self._links: Dict[str, _URDFLink] = {}
         for link_el in root.findall("link"):

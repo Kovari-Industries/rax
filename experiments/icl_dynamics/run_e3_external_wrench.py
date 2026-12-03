@@ -146,7 +146,7 @@ def plan_trials(frame, args):
             q = p.query_sample(held, args.query_rows)
             split = f"sysid_unloaded/{side}/{ep}"
             trial("3.1", split, pool, q, p.DIRECT)
-            trial("3.1", split, pool, q, ("kumo_s_fast",), "pose_knn")
+            trial("3.1", split, pool, q, ("kumo_s_fast", "seldon_mini"), "pose_knn")
             if ep in (episodes[0], episodes[-1]):
                 trial("3.4", split, pool, q, p.DIRECT, trajectory="confirmed_unloaded")
         motion = oct_arm[~oct_arm.is_low_speed]
@@ -164,8 +164,8 @@ def plan_trials(frame, args):
         q = p.query_sample(held, args.query_rows)
         # Equal allocation by era and J4 bins gives rare intermediate poses room in 512 rows.
         strata = pool.era.astype(str) + "/" + np.floor(pool.q_3 * 10).astype(int).astype(str)
-        models = ("analytical_raw", "calibrated_physics", "lgbm", "kumo_s_fast", "kumo_m_fast", "tabicl_v2")
-        for method, family in (("uniform", models), ("pose_knn", ("kumo_s_fast",))):
+        models = ("analytical_raw", "calibrated_physics", "lgbm", "kumo_s_fast", "kumo_m_fast", "tabicl_v2", "seldon_mini")
+        for method, family in (("uniform", models), ("pose_knn", ("kumo_s_fast", "seldon_mini"))):
             trial("3.2", f"sysid_305g/left/{name}", pool, q, family, method, strata,
                   context_pool=name, eligible_query_rows=len(held))
             poses = pool.loc[trials[-1].context, "q_3"]

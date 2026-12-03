@@ -1,7 +1,7 @@
 """E1: Strictly offline Jetson Orin latency, KV-cache, and memory benchmark for ICL & student models.
 
 Enforces `HF_HUB_OFFLINE=1` and benchmarks:
-  - Tier 1 ICL Teachers: NVIDIA Kumo Tabular-S (~28M), Kumo Tabular-M (~62M), TabICLv2 (reg + clf)
+  - Tier 1 ICL Teachers: NVIDIA Kumo Tabular-S (~28M), Kumo Tabular-M (~62M), TabICLv2 and Seldon-Mini
     comparing uncached forward() vs. cached fit()/predict() across context budgets, query batches,
     estimator counts, and dtypes.
   - Tier 0 / Tier 2A Controls Baselines: Ridge, LightGBM, Micro-ResMLP (PyTorch CPU/GPU + ONNX CPU),
@@ -83,13 +83,17 @@ def _summarize_ms(times_s: List[float]) -> Dict[str, float]:
 
 
 def _load_real_or_synthetic_data(
-    parquet_path: Optional[Path], max_rows: int = 2048
+    parquet_path: Optional[Path], max_rows: int = 2048, *, joint_targets: bool = False
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, str]:
-    """Return (X [N, 48], y_reg [N], y_clf [N], source_label)."""
+    """Return features, joint error(s), proxy classes and the data source."""
     if parquet_path is not None and parquet_path.exists():
-        df = pd.read_parquet(parquet_path)
-        present = [c for c in PROPRIO_FEATURE_COLS if c in df.columns]
-        if len(present) == len(PROPRIO_FEATURE_COLS) and "q_err_3" in df.columns:
+        import pyarrow.parquet as pq
+        columns = pq.read_schema(parquet_path).names
+        joints = [f"q_err_{j}" for j in range(7)]
+        present = [c for c in PROPRIO_FEATURE_COLS if c in columns]
+        if len(present) == len(PROPRIO_FEATURE_COLS) and "q_err_3" in columns:
+            multi = joint_targets and all(c in columns for c in joints)
+            df = pd.read_parquet(parquet_path, columns=present + (joints if multi else ["q_err_3"]))
             sub = df.dropna(subset=present + ["q_err_3"]).iloc[:: max(1, len(df) // max_rows)][:max_rows]
             if len(sub) >= 1200:
                 X = sub[present].to_numpy(dtype=np.float32)
@@ -97,12 +101,18 @@ def _load_real_or_synthetic_data(
                 # 4-class proxy target (binned normal force / low-speed regime) for clf latency
                 qs = np.quantile(y_reg, [0.25, 0.5, 0.75])
                 y_clf = np.digitize(y_reg, qs).astype(np.int64)
+                if multi and np.isfinite(sub[joints]).all().all():
+                    y_reg = sub[joints].to_numpy(dtype=np.float32)
                 return X, y_reg, y_clf, f"real_parquet:{parquet_path.name} ({len(X)} rows)"
 
     rng = np.random.default_rng(0)
     X = rng.normal(0.0, 1.0, size=(max_rows, len(PROPRIO_FEATURE_COLS))).astype(np.float32)
     y_reg = (0.4 * X[:, 3] - 0.2 * X[:, 10] + 0.1 * X[:, 24] + rng.normal(0, 0.05, max_rows)).astype(np.float32)
     y_clf = np.digitize(y_reg, np.quantile(y_reg, [0.25, 0.5, 0.75])).astype(np.int64)
+    if joint_targets:
+        targets = .4 * X[:, :7] - .2 * X[:, 7:14] + .1 * X[:, 21:28]
+        targets[:, 3] = y_reg
+        y_reg = targets
     return X, y_reg, y_clf, f"synthetic_fallback ({max_rows} rows)"
 
 
@@ -321,6 +331,86 @@ def benchmark_kumo(
 
         del model
         _reset_gpu_stats(device)
+    return results
+
+
+def benchmark_seldon_mini(X, y_reg, y_clf, device):
+    """Time context encoding and complete cached query batches separately."""
+    from experiments.icl_dynamics.models import _seldon_preprocess
+    from neuralk_oss.model.seldon import Seldon
+
+    device = torch.device(device)
+    # (context rows, query rows, target count, targets per encode/predict)
+    configs = {
+        "seldon-mini-regressor": [(n, 1, 1, 1) for n in (64, 128, 256, 512)]
+                                 + [(256, 8, 1, 1), (256, 1, 7, 3), (256, 1, 4, 4)],
+        "seldon-mini-classifier": [(128, 1, 1, 1), (256, 1, 1, 1)],
+    }
+    results = []
+    print(f"{'Checkpoint':<23} {'Context':>7} {'Queries':>7} {'Targets':>7} {'Per batch':>9} "
+          f"{'Fit ms':>10} {'P50 ms':>10} {'P95 ms':>10} {'P99 ms':>10} {'Peak MiB':>9}", flush=True)
+    for checkpoint, cases in configs.items():
+        regression = checkpoint.endswith("regressor")
+        model = Seldon.from_pretrained(checkpoint, device="cpu")
+        try:
+            model.to(device).eval()
+            for n, batch_q, count, batch_targets in cases:
+                _reset_gpu_stats(device)
+                xc, xq = _seldon_preprocess(X[:n], X[n:n + batch_q])
+                x = torch.as_tensor(xc, device=device)
+                q = torch.as_tensor(xq, device=device)
+                if regression:
+                    # Single-target corpora can still measure a replicated-target workload.
+                    if y_reg.ndim == 1:
+                        labels = np.tile(y_reg[:n, None], (1, count))
+                    else:
+                        labels = y_reg[:n, 3:4] if count == 1 else y_reg[:n, :count]
+                    labels = labels.astype(np.float64)
+                    scale = labels.std(axis=0)
+                    labels = ((labels - labels.mean(axis=0)) / np.where(scale > 0, scale, 1.)).astype(np.float32)
+                else:
+                    _, labels = np.unique(y_clf[:n], return_inverse=True)
+                    labels = labels[:, None]
+                targets = torch.as_tensor(labels.T, device=device)
+                groups = [(x.expand(len(t), -1, -1), t, q.expand(len(t), -1, -1))
+                          for t in targets.split(batch_targets)]
+                with torch.inference_mode(), _autocast_ctx(device, "fp16"):
+                    # Warm both stages without retaining a second copy of any context.
+                    for c, t, query in groups:
+                        ctx = model.encode_context(c, t)
+                        model.predict_query(query, ctx, chunk_size=256)
+                        del ctx
+                    _gpu_sync(device)
+                    start = time.perf_counter()
+                    contexts = [model.encode_context(c, t) for c, t, _ in groups]
+                    _gpu_sync(device)
+                    fit_ms = (time.perf_counter() - start) * 1000
+                    times = []
+                    for _ in range(20):
+                        start = time.perf_counter()
+                        for (_, _, query), ctx in zip(groups, contexts):
+                            model.predict_query(query, ctx, chunk_size=256)
+                        _gpu_sync(device)
+                        times.append(time.perf_counter() - start)
+                    del contexts, ctx
+                stats = _summarize_ms(times)
+                peak = _peak_vram_mb(device)
+                if peak is not None and peak > 600:
+                    raise RuntimeError(f"Seldon exceeded the CUDA memory budget: {peak:.1f} MiB")
+                recipe = "1-target" if count == 1 else f"{count}-dof-batched"
+                results.append(dict(family=checkpoint, task="regression" if regression else "classification",
+                                    recipe=recipe, device=str(device), n_ctx=n, n_features=x.shape[1],
+                                    batch_q=batch_q, n_targets=count, batch_targets=batch_targets,
+                                    replicated_targets=count > 1 and y_reg.ndim == 1,
+                                    fit_ms=fit_ms, fit_cache_ms=fit_ms, cached_predict=stats,
+                                    predict_p50_ms=stats["p50_ms"], predict_p95_ms=stats["p95_ms"],
+                                    predict_p99_ms=stats["p99_ms"], peak_vram_mb=peak, status="ok"))
+                memory = f"{peak:.1f}" if peak is not None else "n/a"
+                print(f"{checkpoint:<23} {n:7} {batch_q:7} {count:7} {batch_targets:9} "
+                      f"{fit_ms:10.2f} {stats['p50_ms']:10.2f} {stats['p95_ms']:10.2f} "
+                      f"{stats['p99_ms']:10.2f} {memory:>9}", flush=True)
+        finally:
+            model.cpu()
     return results
 
 
@@ -624,14 +714,17 @@ def main() -> None:
         default=REPO_ROOT / ".local-data/phase1/arm_samples.parquet",
     )
     parser.add_argument(
-        "--output-json",
+        "--output-json", "--output",
         type=Path,
-        default=REPO_ROOT / ".local-data/phase1/e1_benchmark.json",
     )
+    parser.add_argument("--only-seldon", action="store_true", help="Run only the Seldon-Mini benchmarks")
     args = parser.parse_args()
+    if args.output_json is None:
+        filename = "e1_seldon_mini.json" if args.only_seldon else "e1_benchmark.json"
+        args.output_json = REPO_ROOT / ".local-data/phase1" / filename
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    X, y_reg, y_clf, data_src = _load_real_or_synthetic_data(args.arm_parquet)
+    X, y_reg, y_clf, data_src = _load_real_or_synthetic_data(args.arm_parquet, joint_targets=True)
     print(f"=== E1 Jetson Orin Offline Benchmark (HF_HUB_OFFLINE={os.environ['HF_HUB_OFFLINE']}) ===")
     print(f"Device: {device} ({torch.cuda.get_device_name(0) if device.type == 'cuda' else 'cpu'}) | Data: {data_src}")
 
@@ -643,10 +736,13 @@ def main() -> None:
         "torch_version": torch.__version__,
         "data_source": data_src,
         "n_features": int(X.shape[1]),
-        "kumo": benchmark_kumo(X, y_reg, y_clf, device),
-        "tabicl": benchmark_tabicl(X, y_reg, y_clf, device),
-        "baselines_and_students": benchmark_tier0_and_students(X, y_reg, device),
     }
+    if not args.only_seldon:
+        single = y_reg[:, 3] if y_reg.ndim == 2 else y_reg
+        report["kumo"] = benchmark_kumo(X, single, y_clf, device)
+        report["tabicl"] = benchmark_tabicl(X, single, y_clf, device)
+        report["baselines_and_students"] = benchmark_tier0_and_students(X, single, device)
+    report["seldon_mini"] = benchmark_seldon_mini(X, y_reg, y_clf, device)
     args.output_json.parent.mkdir(parents=True, exist_ok=True)
     args.output_json.write_text(json.dumps(report, indent=2))
     print(f"\nSaved E1 benchmark report to {args.output_json}")
