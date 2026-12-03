@@ -311,6 +311,10 @@
                     "quaternion_xyzw"
                   ],
                   "additionalProperties": false
+                },
+                "sag_compensation": {
+                  "type": "boolean",
+                  "default": false
                 }
               },
               "required": [
@@ -530,6 +534,52 @@
                 },
                 "kind": {
                   "const": "follow_path"
+                },
+                "sag_compensation": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "contact_stop": {
+                  "type": "object",
+                  "properties": {
+                    "side": {
+                      "enum": [
+                        "left",
+                        "right"
+                      ]
+                    },
+                    "normal_base": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 3,
+                      "maxItems": 3
+                    },
+                    "max_normal_n": {
+                      "type": "number",
+                      "minimum": 0.5,
+                      "maximum": 25
+                    },
+                    "min_z_score": {
+                      "type": "number",
+                      "minimum": 1,
+                      "maximum": 20
+                    },
+                    "debounce_ticks": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 10
+                    }
+                  },
+                  "required": [
+                    "side",
+                    "normal_base",
+                    "max_normal_n",
+                    "min_z_score",
+                    "debounce_ticks"
+                  ],
+                  "additionalProperties": false
                 }
               },
               "required": [
@@ -616,6 +666,10 @@
                 },
                 "kind": {
                   "const": "move_pair"
+                },
+                "sag_compensation": {
+                  "type": "boolean",
+                  "default": false
                 }
               },
               "required": [
@@ -688,6 +742,56 @@
                 },
                 "kind": {
                   "const": "normal_slide"
+                },
+                "force_source": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "const": "linear_calibration"
+                        }
+                      },
+                      "required": [
+                        "kind"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "const": "micro_dynamics"
+                        },
+                        "range_n": {
+                          "type": "array",
+                          "items": {
+                            "type": "number"
+                          },
+                          "minItems": 2,
+                          "maxItems": 2
+                        },
+                        "max_uncertainty_n": {
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        },
+                        "on_n": {
+                          "type": "number"
+                        },
+                        "off_n": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "range_n",
+                        "max_uncertainty_n",
+                        "on_n",
+                        "off_n"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
                 }
               },
               "required": [
@@ -794,6 +898,10 @@
             "quaternion_xyzw"
           ],
           "additionalProperties": false
+        },
+        "sag_compensation": {
+          "type": "boolean",
+          "default": false
         }
       },
       "required": [
@@ -1055,6 +1163,52 @@
           },
           "minItems": 1,
           "maxItems": 32
+        },
+        "sag_compensation": {
+          "type": "boolean",
+          "default": false
+        },
+        "contact_stop": {
+          "type": "object",
+          "properties": {
+            "side": {
+              "enum": [
+                "left",
+                "right"
+              ]
+            },
+            "normal_base": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 3,
+              "maxItems": 3
+            },
+            "max_normal_n": {
+              "type": "number",
+              "minimum": 0.5,
+              "maximum": 25
+            },
+            "min_z_score": {
+              "type": "number",
+              "minimum": 1,
+              "maximum": 20
+            },
+            "debounce_ticks": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10
+            }
+          },
+          "required": [
+            "side",
+            "normal_base",
+            "max_normal_n",
+            "min_z_score",
+            "debounce_ticks"
+          ],
+          "additionalProperties": false
         }
       },
       "required": [
@@ -1141,6 +1295,10 @@
           },
           "minItems": 1,
           "maxItems": 32
+        },
+        "sag_compensation": {
+          "type": "boolean",
+          "default": false
         }
       },
       "required": [
@@ -1384,7 +1542,7 @@
   },
   {
     "name": "evo_normal_slide",
-    "description": "Slide along the table with a bounded normal correction from a local, independently checked scale calibration. Requires the configured arm and fixture.",
+    "description": "Slide along a configured surface with a bounded normal correction. Select the fixture's linear calibration or a configured micro-dynamics force estimate.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1418,6 +1576,56 @@
         "target_n": {
           "type": "number",
           "minimum": 0
+        },
+        "force_source": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "linear_calibration"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "micro_dynamics"
+                },
+                "range_n": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "minItems": 2,
+                  "maxItems": 2
+                },
+                "max_uncertainty_n": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                "on_n": {
+                  "type": "number"
+                },
+                "off_n": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "range_n",
+                "max_uncertainty_n",
+                "on_n",
+                "off_n"
+              ],
+              "additionalProperties": false
+            }
+          ]
         }
       },
       "required": [

@@ -94,14 +94,34 @@ reasoner = KumoProprioReasoner(device="cuda")  # lazy: 0.0 MiB VRAM until first 
 grasp = reasoner.verify_jaw_grasp(jaw_samples, session_empty_samples=empty_closes)
 # -> {"label": "thin_compliant", "p_grasp": 0.91, "recommended_action": "proceed_lift", "latency_ms": ~83.1}
 
-regime = reasoner.classify_contact_regime(window_samples, normal_axis=(0.0, 0.0, 1.0))
+# Use a prior free-space sample from this arm when the window starts in contact.
+regime = reasoner.classify_contact_regime(
+    window_samples, normal_axis=(0.0, 0.0, 1.0), free_space_reference=free_sample,
+)
 # -> {"label": "compliant_surface", "p_compliant": 0.94, "latency_ms": ~87.6}
 reasoner.unload()  # frees Kumo-S weights & KV cache cleanly
 ```
 
 ---
 
+For raw contact data, the reference supplies `wrench_base` and `tau_res_nm` in
+the same frame as the query. If you omit it, the first sample must be in free
+space. The bank builder uses the same subtraction. Precomputed feature rows
+must already use this reference.
+
+Check `grasp["supported_classes"]` before interpreting a class probability.
+The audited default jaw bank has no verified `firm_grasp` example. Its zero
+for that class means the bank cannot identify it. A bank with a verified
+example can return that class. Session empty closes also count toward support.
+
 ## 3. Verification Summary
+
+The measurements below and in the architecture table describe the original
+model and corpus. The revised extractor uses source timestamps for joint
+history, records actuator gains and modes at each sample, and assigns stable
+row IDs. POS_FORCE joints have zero MIT gain inputs, as in the Evo runtime. Rebuild the Phase 1 tables and dependent data, then retrain and
+evaluate before applying those measurements to a new model. Do not reuse
+saved row IDs from an older corpus. See the [offline test instructions](../local_tests/README.md#offline-proprioception-research-tests).
 
 - **`rax` (`local_tests/unit/test_icl_*.py`, live Orin CUDA, strictly offline):** **96 passed, 0 failed, 0 skipped**.
 - **`rax` (existing Evo & dynamics regression suites):** **96 passed, 0 failed, 0 skipped**.

@@ -121,9 +121,11 @@ def extract_jaw_features(jaw_samples, *, window_s=.25):
     return dict(**features, cmd_start=c[0])
 
 
-def extract_contact_features(window_samples, *, normal_axis=(0., 0., 1.)):
+def extract_contact_features(window_samples, *, normal_axis=(0., 0., 1.), free_space_reference=None):
     """Summarize the last tick in the supplied contact window, in its normal frame.
 
+    Start the window in free space, or pass a prior free-space sample with
+    wrench_base and tau_res_nm from the same arm and sensor frame.
     E4 names containing z denote signed components along normal_axis. xy denotes
     the tangent plane. vel_rms is the RMS palm speed over the last 100 ms.
     q_err_m can be a base-frame 3-vector or a signed normal displacement.
@@ -144,6 +146,12 @@ def extract_contact_features(window_samples, *, normal_axis=(0., 0., 1.)):
     v = _channel(rows, "vel_m_s", 3)
     force = _channel(rows, "wrench_base", 6)[:, :3]
     tau = _channel(rows, "tau_res_nm", 7)
+    if free_space_reference is None:
+        force = force - force[0]
+        tau = tau - tau[0]
+    else:
+        force = force - _channel([free_space_reference], "wrench_base", 6)[0, :3]
+        tau = tau - _channel([free_space_reference], "tau_res_nm", 7)[0]
     normal = force @ axis
     tangent = np.linalg.norm(force - normal[:, None] * axis, axis=1)
 
@@ -297,7 +305,8 @@ class KumoProprioReasoner:
                 raise ValueError("Invalid Kumo classifier probabilities or class columns")
             probs = dict.fromkeys(classes, 0.)
             probs.update((classes[i], float(v)) for i, v in zip(slots, p / p.sum()))
-        return dict(label=max(probs, key=probs.get), probs=probs, context_size=len(y), cache_hit=hit,
+        return dict(label=max(probs, key=probs.get), probs=probs,
+                    supported_classes=[classes[i] for i in sorted(slots)], context_size=len(y), cache_hit=hit,
                     latency_ms=(perf_counter() - start) * 1000., device=str(device))
 
     def verify_jaw_grasp(self, jaw_samples, *, window_s=.25, session_empty_samples=None,
@@ -328,11 +337,19 @@ class KumoProprioReasoner:
         return dict(**result, p_grasp=grasp, empty_vs_grasp_score=grasp - (p["empty"] + p["seated_empty"]),
                     recommended_action="proceed_lift" if grasp >= grasp_threshold else "repinch")
 
-    def classify_contact_regime(self, window_samples_or_features, *, normal_axis=(0., 0., 1.), context_bank=None):
+    def classify_contact_regime(self, window_samples_or_features, *, normal_axis=(0., 0., 1.),
+                                context_bank=None, free_space_reference=None):
+        """Raw windows start in free space unless a separate reference is supplied.
+
+        Precomputed features must already use the same free-space reference.
+        """
         start = perf_counter()
         features = window_samples_or_features
         if not isinstance(features, Mapping):
-            features = extract_contact_features(features, normal_axis=normal_axis)
+            features = extract_contact_features(features, normal_axis=normal_axis,
+                                                free_space_reference=free_space_reference)
+        elif free_space_reference is not None:
+            raise ValueError("A free_space_reference can only be applied to raw contact samples")
         result = self._predict(context_bank, "contact", _feature_row(features, CONTACT_FEATURES), [], start)
         p = result["probs"]
         return dict(**result, p_compliant=p["compliant_surface"], p_rigid=p["rigid_surface"], p_slip=p["slip"])
@@ -408,13 +425,13 @@ def _contact_bank_rows(phase1_dir, phase3_dir, rng, limit):
         if not all(np.isfinite(a).all() for a in (p, v, f, tau, err, block[joints("q")].to_numpy())):
             continue
         jac = kinematics(block, urdf)["jacobian_6x7"] if use_jacobian else None
-        # The free-space first tick supplies the local force and torque offsets.
+        # The common extractor uses the free-space first tick as the reference.
         for kind in REGIMES:
             amplitudes = [amp for name, amp in PROFILES if name == kind]
             load, indent, _ = contact_profile(t - t[0], kind, rng.choice(amplitudes) if amplitudes else 0.)
             force = load.copy()
-            force[:, :3] += f - f[0]
-            torques = tau - tau[0]
+            force[:, :3] += f
+            torques = tau
             if use_jacobian:
                 torques = torques + np.einsum("nji,nj->ni", jac, load)
             pos, vel = p.copy(), v.copy()
@@ -456,7 +473,8 @@ def build_default_context_banks(phase1_dir, phase3_dir, output_dir, *, seed=42, 
                 indices = [i for i, (y, _) in enumerate(rows) if y == label]
                 selected.extend(rng.permutation(indices)[:max_per_class])
             y, x = zip(*(rows[i] for i in selected))
-            bank = dict(feature_names=names, classes=classes, X=x, y=y, source=origin)
+            bank = dict(feature_names=names, classes=classes,
+                        supported_classes=[label for label in classes if label in y], X=x, y=y, source=origin)
             path = output_dir / f"{task}_context_bank_v1.json"
             (Path(tmp) / path.name).write_text(json.dumps(bank, allow_nan=False, separators=(",", ":")) + "\n")
             paths[task] = path

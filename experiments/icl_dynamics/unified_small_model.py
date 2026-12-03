@@ -447,7 +447,7 @@ def run(args):
     ids.extend(rows.index for pair in [payload, *thermal] for rows in pair)
     ids = np.unique(np.concatenate(ids))
     columns = (set(UNIFIED_FEATURES) - {"side_sign", *p.joints("temp_max")}
-               | set(p.joints("q_err", "tau", "t_rotor", "t_mos")) | {"carriage_m"})
+               | set(p.joints("q_err", "tau", "t_rotor", "t_mos", "mit")) | {"carriage_m"})
     data = p.read_selected(path, ids, columns).join(index.loc[ids, [
         "side", "era", "episode_id", "group", "stamp_s", "jaw_q", "sag", "free"]])
     del index

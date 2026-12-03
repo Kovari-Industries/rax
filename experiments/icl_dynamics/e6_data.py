@@ -153,7 +153,7 @@ def arm_folds(args):
 
     ids = np.unique(np.concatenate([g.index for fold in plans for g in (fold.train, fold.query, fold.cal)
                                     if g is not None]))
-    columns = set(meta + p.joints("tau", "q_err", "sag_ana") + wrench.WRENCH)
+    columns = set(meta + p.joints("tau", "q_err", "sag_ana", "mit") + wrench.WRENCH)
     for fold in plans:
         columns.update(fold.features)
     data = p.read_selected(path, ids, columns).rename(columns={"trial_session": "session_id"})
@@ -224,8 +224,10 @@ def manifold(training, features, rng, urdf, repeats=2):
     if "sag_ana_0" in features:
         config = jetson105_default(x.side.iloc[0])
         kp, ff = x[p.joints("kp")].to_numpy(), x[p.joints("ff")].to_numpy()
-        mit = np.array(config.mit, bool)
-        kq = np.where(mit & np.isfinite(kp) & (kp > 0), kp, config.kq)
+        # Legacy Phase 1 tables have no per-row control modes.
+        mit = x[p.joints("mit")].to_numpy(bool) if "mit_0" in x else config.mit
+        kq = np.where(mit, np.where(np.isfinite(kp) & (kp > 0), kp, config.kq),
+                      config.pos_force_equiv_kp)
         feed = np.where(mit & np.isfinite(ff), ff, config.tau_ff_scale)
         x[p.joints("sag_ana")] = np.where(mit, (1 - feed) * tg / kq, 0.)
         x["cond_J"] = np.linalg.cond(j)

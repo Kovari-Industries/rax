@@ -103,16 +103,22 @@ def _compute_causal_features(
     q: np.ndarray,
     dq: np.ndarray,
     tau: np.ndarray,
-    target_hz: float,
 ) -> Dict[str, np.ndarray]:
     """Strictly causal acceleration and multi-horizon hysteresis descriptors (no future leakage)."""
     n = len(t)
+    # Evo identifies source samples in integer microseconds. Compare on the
+    # same clock, including samples exactly on a window boundary.
+    if not np.isfinite(t).all():
+        raise ValueError("Expected finite source timestamps")
+    us = np.rint(t * 1_000_000).astype(np.int64)
+    if np.any(np.diff(us) <= 0):
+        raise ValueError("Expected strictly increasing source timestamps")
     ddq = np.zeros_like(dq)
     alpha_ema = 0.35
     for i in range(1, n):
-        dt = t[i] - t[i - 1]
-        if 1e-4 < dt <= 0.15:
-            raw_acc = (dq[i] - dq[i - 1]) / dt
+        dt_us = us[i] - us[i - 1]
+        if 100 < dt_us <= 150_000:
+            raw_acc = (dq[i] - dq[i - 1]) / (dt_us / 1_000_000)
             ddq[i] = alpha_ema * raw_acc + (1.0 - alpha_ema) * ddq[i - 1]
         else:
             ddq[i] = 0.0
@@ -121,7 +127,7 @@ def _compute_causal_features(
     approach_sign = np.zeros_like(dq)
     last_dir = np.zeros(7, dtype=np.float64)
     for i in range(n):
-        if i > 0 and (t[i] - t[i - 1]) > 0.5:
+        if i > 0 and us[i] - us[i - 1] > 500_000:
             last_dir[:] = 0.0
         moving = np.abs(dq[i]) > 0.015
         last_dir = np.where(moving, np.sign(dq[i]), last_dir)
@@ -132,27 +138,22 @@ def _compute_causal_features(
         "approach_sign": approach_sign,
     }
     for lag_ms in (20, 100, 300):
-        k = max(1, int(round((lag_ms / 1000.0) * target_hz)))
-        max_dt = (lag_ms / 1000.0) * 2.5 + 0.05
-        dq_h = np.zeros_like(q)
-        dtau_h = np.zeros_like(tau)
-        if n > k:
-            valid = (t[k:] - t[:-k]) <= max_dt
-            dq_h[k:] = np.where(valid[:, None], q[k:] - q[:-k], 0.0)
-            dtau_h[k:] = np.where(valid[:, None], tau[k:] - tau[:-k], 0.0)
-        out[f"dq_hist_{lag_ms}ms"] = dq_h
-        out[f"dtau_hist_{lag_ms}ms"] = dtau_h
+        lag_us = lag_ms * 1000
+        prior = us.searchsorted(us - lag_us, side="right") - 1
+        # The runtime keeps 400 ms of samples and also limits the age of
+        # the sample used for each lag.
+        max_age = min(400_000, lag_us * 5 // 2 + 50_000)
+        valid = (prior >= 0) & (us - us[prior] <= max_age)
+        for name, values in (("dq", q), ("dtau", tau)):
+            delta = np.zeros_like(values)
+            delta[valid] = values[valid] - values[prior[valid]]
+            out[f"{name}_hist_{lag_ms}ms"] = delta
 
-    # Causal rolling velocity RMS over 100ms window
-    w = max(1, int(round(0.100 * target_hz)))
-    vel_rms = np.zeros_like(dq)
-    dq2 = dq * dq
-    csum = np.vstack([np.zeros((1, 7)), np.cumsum(dq2, axis=0)])
-    idx = np.arange(n)
-    lo = np.maximum(0, idx - w + 1)
-    counts = (idx - lo + 1)[:, None]
-    vel_rms = np.sqrt((csum[idx + 1] - csum[lo]) / counts)
-    out["vel_rms_100ms"] = vel_rms
+    # Include both endpoints. A gap cannot carry velocity into a new window.
+    csum = np.vstack([np.zeros((1, 7)), np.cumsum(dq * dq, axis=0)])
+    end = np.arange(1, n + 1)
+    lo = us.searchsorted(us - 100_000, side="left")
+    out["vel_rms_100ms"] = np.sqrt((csum[end] - csum[lo]) / (end - lo)[:, None])
     return out
 
 
@@ -185,8 +186,13 @@ def compute_episode_arm_dataframe(
     target_hz: float = 50.0,
     trials: Sequence[Dict[str, Any]] = (),
     damping_wrench: float = 1e-2,
+    mit_modes: Optional[np.ndarray] = None,
 ) -> pd.DataFrame:
-    """Build canonical feature DataFrame for one time-ordered arm episode."""
+    """Build a table for one time-ordered arm episode.
+
+    History uses stamps_s. target_hz is accepted for compatibility with callers
+    that also pass the rate at which they sampled the episode.
+    """
     n = len(stamps_s)
     if n == 0:
         return pd.DataFrame()
@@ -201,8 +207,10 @@ def compute_episode_arm_dataframe(
     palm_vel = np.einsum("nij,nj->ni", J[:, :3, :], dq)  # (N, 3)
 
     # Analytical gravity sag: (1 - ff) * tau_g / kq on MIT joints, 0 on POS_FORCE
-    mit_mask = np.asarray(config.mit, dtype=bool)[None, :]  # (1, 7)
-    kq_eff = np.where(mit_mask & np.isfinite(kp) & (kp > 0), kp, np.asarray(config.kq)[None, :])
+    mit_mask = np.broadcast_to(config.mit if mit_modes is None else mit_modes, (n, 7))
+    # POS_FORCE stiffness is a calibrated equivalent, independent of the MIT gain.
+    kq_eff = np.where(mit_mask, np.where(np.isfinite(kp) & (kp > 0), kp, config.kq),
+                      config.pos_force_equiv_kp)
     ff_eff = np.where(mit_mask & np.isfinite(ff), ff, np.asarray(config.tau_ff_scale)[None, :])
     sag_ana = np.where(mit_mask, (1.0 - ff_eff) * tau_g / kq_eff, 0.0)
     sag_ana_mm = 1000.0 * np.einsum("nij,nj->ni", J[:, :3, :], sag_ana)
@@ -232,7 +240,7 @@ def compute_episode_arm_dataframe(
     k_trans_diag = np.diagonal(k_trans_inv, axis1=1, axis2=2)
     cond_j = np.linalg.cond(J)
 
-    causal = _compute_causal_features(stamps_s, q, dq, tau, target_hz=target_hz)
+    causal = _compute_causal_features(stamps_s, q, dq, tau)
     has_temp = np.any(np.isfinite(t_rotor) | np.isfinite(t_mos), axis=1)
     is_low_speed = np.max(np.abs(dq), axis=1) <= 0.025
 
@@ -306,9 +314,11 @@ def compute_episode_arm_dataframe(
         cols[f"tau_g_{j}"] = tau_g[:, j].astype(np.float32)
         cols[f"tau_ext_{j}"] = tau_ext[:, j].astype(np.float32)
         cols[f"sag_ana_{j}"] = sag_ana[:, j].astype(np.float32)
-        cols[f"kp_{j}"] = kp[:, j].astype(np.float32)
-        cols[f"kd_{j}"] = kd[:, j].astype(np.float32)
-        cols[f"ff_{j}"] = ff[:, j].astype(np.float32)
+        cols[f"mit_{j}"] = mit_mask[:, j]
+        # Match Evo's Gains input. Equivalent POS_FORCE stiffness is used
+        # only in the analytical compliance calculation above.
+        for name, values in (("kp", kp), ("kd", kd), ("ff", ff)):
+            cols[f"{name}_{j}"] = np.where(mit_mask[:, j], values[:, j], 0.).astype(np.float32)
         cols[f"t_rotor_{j}"] = t_rotor[:, j].astype(np.float32)
         cols[f"t_mos_{j}"] = t_mos[:, j].astype(np.float32)
         cols[f"approach_sign_{j}"] = causal["approach_sign"][:, j].astype(np.float32)
@@ -475,7 +485,9 @@ def extract_mcap_episode(
     episode_id = f"{mcap_path.parent.name}__{mcap_path.stem}"
     min_dt = 1.0 / target_hz
 
-    configs: Dict[str, ActuatorImpedanceConfig] = {s: jetson105_default(s) for s in SIDES}
+    # Each change takes effect on the next emitted arm sample. A single
+    # interval is sufficient for a recording with constant gains.
+    config_changes = {s: [(0, jetson105_default(s))] for s in SIDES}
     has_config_msg = {s: False for s in SIDES}
 
     # Latest state caches per side
@@ -638,7 +650,7 @@ def extract_mcap_episode(
                             )
                         )
                         nom = jetson105_default(side)
-                        configs[side] = ActuatorImpedanceConfig(
+                        active = ActuatorImpedanceConfig(
                             cfg.joint_names,
                             cfg.control_mode,
                             cfg.mit_kp,
@@ -647,6 +659,7 @@ def extract_mcap_episode(
                             nom.coulomb_friction_nm,
                             source="damiao_config",
                         )
+                        config_changes[side].append((len(buf[side]["stamp_s"]), active))
                         has_config_msg[side] = True
                     except Exception:
                         pass
@@ -700,10 +713,13 @@ def extract_mcap_episode(
         n = len(b["stamp_s"])
         df_side = None
         if n >= 5:
-            cfg = configs[side]
-            kp_arr = np.broadcast_to(np.asarray(cfg.kq, dtype=np.float64), (n, 7)).copy()
-            kd_arr = np.broadcast_to(np.asarray(cfg.dq, dtype=np.float64), (n, 7)).copy()
-            ff_arr = np.broadcast_to(np.asarray(cfg.tau_ff_scale, dtype=np.float64), (n, 7)).copy()
+            changes = config_changes[side]
+            kp_arr, kd_arr, ff_arr = (np.empty((n, 7)) for _ in range(3))
+            modes = np.empty((n, 7), dtype=bool)
+            for i, (start, cfg) in enumerate(changes):
+                stop = changes[i + 1][0] if i + 1 < len(changes) else n
+                kp_arr[start:stop], kd_arr[start:stop] = cfg.mit_kp, cfg.mit_kd
+                ff_arr[start:stop], modes[start:stop] = cfg.tau_ff_scale, cfg.mit
             df_side = compute_episode_arm_dataframe(
                 episode_id=episode_id,
                 era=era,
@@ -725,7 +741,8 @@ def extract_mcap_episode(
                 jaw_tau=np.asarray(b["jaw_tau"], dtype=np.float64),
                 jaw_cmd=np.asarray(b["jaw_cmd"], dtype=np.float64),
                 has_damiao_telemetry=np.asarray(b["has_damiao"], dtype=bool),
-                config=cfg,
+                config=changes[0][1],
+                mit_modes=modes,
                 urdf_dyn=urdf_by_side[side],
                 payload_mass_kg=0.0,
                 is_known_freespace=is_known_freespace,
@@ -922,6 +939,16 @@ def _worker_extract_sysid(args_tuple):
     return df, meta
 
 
+def _corpus_tables(arm_frames, jaw_rows):
+    # Each worker returns one time-ordered frame per arm and recording.
+    # Order these small blocks before concatenation to avoid copying the wide table.
+    frames = sorted(arm_frames, key=lambda f: (f.era.iat[0], f.episode_id.iat[0], f.side.iat[0]))
+    arms = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+    jaws = pd.DataFrame(sorted(jaw_rows, key=lambda r: (
+        r["era"], r["episode_id"], r["side"], r["start_s"], r["stroke_idx"])))
+    return arms, jaws
+
+
 def build_phase1_corpus(
     output_dir: Path,
     *,
@@ -1012,8 +1039,8 @@ def build_phase1_corpus(
                 flush=True,
             )
 
-    arm_all = pd.concat(arm_frames, ignore_index=True) if arm_frames else pd.DataFrame()
-    jaw_all = pd.DataFrame(jaw_rows_all)
+    arm_all, jaw_all = _corpus_tables(arm_frames, jaw_rows_all)
+    episode_logs.sort(key=lambda e: (e.get("era", ""), e["episode_id"], e.get("side", "")))
 
     arm_out = output_dir / "arm_samples.parquet"
     jaw_out = output_dir / "jaw_strokes.parquet"
