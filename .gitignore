@@ -55,3 +55,5 @@ __pycache__/
 .venv/
 .venv-icl/
 .local-data/
+
+/Log/OrbbecSDK.log.txt

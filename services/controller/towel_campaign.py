@@ -400,13 +400,14 @@ class Campaign:
         except (OSError, ValueError, KeyError, TypeError):
             return None
         limits = self.settings['limits_c']
-        hottest = max(readings, key=lambda k: readings[k] - limits[k][0])
+        hottest = max(readings, key=readings.get)
+        limiting = min(readings, key=lambda k: limits[k][0] - readings[k])
         return dict(
             hottest_joint=hottest,
             max_c=readings[hottest],
             trip_c=limits[hottest][0],
             resume_c=limits[hottest][1],
-            headroom_c=round(limits[hottest][0] - readings[hottest], 2),
+            headroom_joint=limiting, headroom_c=round(limits[limiting][0] - readings[limiting], 2),
             readings_c=readings,
         )
 

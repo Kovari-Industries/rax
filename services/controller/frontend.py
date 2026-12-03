@@ -252,7 +252,7 @@ class Frontend:
                     timeout = float(arguments.get('timeout_s', 900))
                     if not 30 <= timeout <= 3600:
                         raise ValueError('timeout_s must be 30..3600')
-                    if self.towel and self.towel.campaign.trial:
+                    if self.towel:
                         self.towel.campaign.mark_intervention()
                     request = operator.open_request(self.s.config.root, arguments.get('kind'), arguments.get('message'))
                     print(f"OPERATOR REQUEST [{request['kind']}] {request['message']}", file=sys.stderr, flush=True)

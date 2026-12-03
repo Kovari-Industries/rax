@@ -673,7 +673,7 @@ def test_capture_retries_prestart_head_and_skewed_wrists_in_one_frame_folder(tmp
     def publish(age):
         for side, device in devices.items():
             meta = json.dumps(dict(serial=side, registered=True, width=2, height=2, depth_scale_m=.001,
-                                   capture_ns=round((clock.now - age)*1e9))).encode()
+                                   capture_ns=round((clock.now - age)*1e9), sequence=1, color_us=1, depth_us=1)).encode()
             raw = struct.pack('<4I', 0x31525645, len(meta), 8, 8) + meta + b'\x80'*16
             Path(device['file']).write_bytes(raw)
 
@@ -709,6 +709,21 @@ def test_capture_retries_prestart_head_and_skewed_wrists_in_one_frame_folder(tmp
     assert list(saved['cameras']) == ['right_arm', 'base']
     assert base64.b64decode(views[1]['data']) == jpeg
     assert base64.b64decode(views[0]['data']) == (folder/'right_arm.jpg').read_bytes()
+
+    # The live stream can advance while the head response travels to the controller.
+    from auto_research_agent.api.evo_wrist_capture import record_wrist_pair
+    publish(.01)
+    journal = SimpleNamespace(directory=tmp_path, workspace=workspace, annotate=Mock())
+    options = dict(head_observation_id='new', head_cameras=observation['cameras'],
+                   left=devices['left']['file'], right=devices['right']['file'])
+    refs = record_wrist_pair(journal, 'before', **options)
+    for side, ref in refs.items():
+        assert ref['sha256'] == observation['cameras'][side+'_arm']['evr_sha256']
+        assert (tmp_path/ref['path']).read_bytes() != Path(devices[side]['file']).read_bytes()
+    (workspace/observation['cameras']['left_arm']['evr_snapshot_path']).write_bytes(b'replaced')
+    with pytest.raises(ValueError, match='Stale wrist snapshot'):
+        record_wrist_pair(journal, 'after', **options)
+
 
 
 def test_reset_survives_restart_without_charging_placement(ledger):
@@ -1134,6 +1149,13 @@ def test_campaign_status_exposes_live_thermal_snapshot(ledger):
     assert thermal["resume_c"] == 55.0
     assert thermal["headroom_c"] == 2.0
     assert thermal["readings_c"]["left_joint1"] == 58.0
+
+    campaign.settings["limits_c"]["left_joint1"] = [80., 65.]
+    sample["right_joint3"]["rotor_c"] = 44.
+    temps.write_text(json.dumps(sample))
+    thermal = campaign.status()["thermal"]
+    assert (thermal["hottest_joint"], thermal["max_c"]) == ("left_joint1", 58.)
+    assert (thermal["headroom_joint"], thermal["headroom_c"]) == ("right_joint3", 16.)
 
     # Missing or stale temperature file degrades cleanly to None in status().
     temps.unlink()
@@ -1577,3 +1599,39 @@ def test_ironing_checks_clearance_before_releasing_or_moving():
         reset.anchor_and_iron(robot, obs, lambda _: robot.fk(robot.q), jaws=jaws,
                               table_bounds=[[.3,.7],[-.2,.2]], edge_clearance_m=.04)
     assert not robot.moves
+
+def test_thermal_rest_checks_both_tip_landmarks_before_first_move():
+    from auto_research_agent.api.towel_reset import ensure_thermal_headroom
+    robot = ThermalArmFixture()
+    obs = dict(points={"right_tip":[.35,0,0], "table":[0,0,-.2]}, table_bounds=[[-1,1],[-1,1]])
+    with pytest.raises((ValueError, KeyError), match="left_tip"):
+        ensure_thermal_headroom(robot, rest_targets=robot.rest, obs=obs)
+    assert robot.moves == []
+
+
+def test_operator_request_during_reset_marks_cycle_assisted(station, monkeypatch):
+    from services.controller import operator
+    campaign = station.towel.campaign
+    cycle = campaign.cycle_start("reset-help", "practice")
+    trial = campaign.start("practice")
+    campaign.finish(trial["id"], "indeterminate", dict(reason="cloth occluded"))
+    campaign.reset_start(f"after_trial_{trial['id']}")
+    monkeypatch.setattr(operator, "wait", lambda *a: {"done": True})
+    response = station.call("request_operator", {"kind": "help", "message": "Move the towel onto the table."})
+    assert not response.get("isError") and campaign.cycle["id"] == cycle["id"]
+    assert campaign.cycle["assisted"] is True
+
+
+def test_flattening_progress_preserves_reset_retry(monkeypatch):
+    from auto_research_agent.api import towel_reset as reset
+    views, strokes = [], []
+    def observe():
+        frame = reset_frame("crumpled" if len(strokes) < 3 else "flat_reachable")
+        frame["points"]["near_right"][2] = .7 + max(0, .036 - .012 * len(strokes))
+        views.append(len(views) + 1)
+        return dict(frame, id=str(views[-1]), capture_us=views[-1])
+    monkeypatch.setattr(reset, "flatten_crumpled", lambda *args, **kwargs: strokes.append(True))
+    ctx = SimpleNamespace(value=lambda *a, **kw: dict(towel_campaign=dict(cooldown=None, remaining_active_s=120)))
+    result = reset.autonomous_reset(ctx, observe, None, jaws={}, guarded=False)
+    assert len(strokes) == 3 and result["reset_verdict"] == "confirmed"
+    assert result["phase_budget"]["reset"]["retry"] == 0

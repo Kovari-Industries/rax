@@ -853,4 +853,3 @@ def test_heartbeat_recovers_from_single_timeout_when_evo_confirms_lease(monkeypa
     backend._heartbeat()
     assert calls == [1, 2]
     assert backend._failure is None
-

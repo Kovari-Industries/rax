@@ -51,6 +51,8 @@ class ReleaseEvidence:
             else:
                 rise = float(points[name][2]) - self.baseline[name]
                 window['site_peak_m'][site] = max(0., window['site_peak_m'][site] or 0., rise)
+                if rise > (window['peak_rise_m'] or 0.):
+                    window['peak_observation'] = obs['id']
                 window['peak_rise_m'] = max(0., window['peak_rise_m'] or 0., rise)
 
     def verdict(self):

@@ -495,6 +495,39 @@ def shadow_recording(bundle, directory, output):
     )
 
 
+def replay_adjusted_action(proposal, positions, log, cmd):
+    """Recompute the smaller step using only preview replies recorded before dispatch."""
+    prefix = log[:next(i for i, e in enumerate(log) if e.get("tool") and e["id"] == cmd["id"])]
+    start = max((i for i, e in enumerate(prefix) if e.get("outcome") == "dispatch_observation"), default=-1)
+    prefix = prefix[start+1:]
+    replies = {e["id"]: e for e in prefix if e.get("kind") in ("result", "error")}
+    calls = iter(e for e in prefix if e.get("tool") in ("evo_preview", "evo_capabilities"))
+
+    def reply(tool, arguments):
+        call = next(calls)
+        if call["tool"] != tool or call["arguments"] != arguments:
+            raise ValueError("recorded preview differs")
+        result = replies[call["id"]]
+        if result["kind"] == "error":
+            raise MotionRefusal(result["error"])
+        return result["value"]
+
+    def preview(attempt):
+        request = policy.arguments(attempt, positions)
+        value = reply("evo_preview", dict(action={"kind": attempt["tool"][4:], **request}))
+        if value.get("valid") is not True:
+            raise MotionRefusal(json.dumps(value))
+        if request != cmd["arguments"]:
+            raise ValueError("accepted preview differs from issued command")
+
+    try:
+        _, action = choose_preview(proposal["action"], positions, True, preview,
+            lambda: reply("evo_capabilities", {}).get("model", {}).get("limits", {}), lambda reason: None)
+    except (KeyError, StopIteration, MotionRefusal, ValueError):
+        return None
+    return action if next(calls, None) is None else None
+
+
 def replay(bundle, directory, output, *, freeze_first_vision=False):
     """Rerun the candidate on archived inputs. A different proposal ends the trace."""
     data, candidate = load(bundle)
@@ -533,6 +566,10 @@ def replay(bundle, directory, output, *, freeze_first_vision=False):
 
         decisions = [json.loads(e["note"]) for e in log if e.get("outcome") == "pixel_policy"]
         if not decisions:
+            if any(e.get("outcome") in ("startup_robot_ready", "startup_thermal_rest") for e in log):
+                # The policy starts its first decision on the next measured frame.
+                records.append(dict(step=step.name, outcome="recorded_startup_adjustment"))
+                continue
             records.append(dict(step=step.name, outcome="decision_unavailable"))
             break
         decision, = decisions
@@ -609,10 +646,17 @@ def replay(bundle, directory, output, *, freeze_first_vision=False):
             break
         cmd, terminal, start = recorded_action(step, request_id=dispatched[0]["id"])
         action = proposal["action"]
-        if cmd["arguments"] != policy.arguments(action, start or before["positions"]):
-            row["outcome"] = "different_issued_action"
-            break
-        candidate.on_action_issued(proposal, before, terminal["action_id"])
+        positions = start or before["positions"]
+        issued = proposal
+        if cmd["arguments"] != policy.arguments(action, positions):
+            adjusted = (replay_adjusted_action(proposal, positions, log, cmd)
+                        if metric and candidate.allow_recovery else None)
+            if adjusted is None:
+                row["outcome"] = "different_issued_action"
+                break
+            row["issued_action"] = adjusted
+            issued = dict(proposal, action=adjusted)
+        candidate.on_action_issued(issued, before, terminal["action_id"])
         after = frame("after")
         row["outcome"] = candidate.on_result(after, terminal)
         if row["outcome"] not in ("achieved", "waypoint_skipped_no_progress", "tracking_timeout_progress"):
@@ -686,6 +730,7 @@ def sample_frame(trial, args, station, fk, when):
         trial,
         when,
         head_observation_id=head["observation_id"],
+        head_cameras=head.get("cameras"),
         left=args.left,
         right=args.right,
     )
@@ -811,27 +856,34 @@ def issue_proposal(trial, before, wrists, action, campaign):
         trial.annotate("dispatch_refused", json.dumps({**detail, "reason": reason}))
         raise DispatchRefusal(reason)
     trial.annotate("dispatch_observation", json.dumps(detail))
-    tool = action["tool"]
+    def dispatch(attempt):
+        return checked_request(trial, before, wrists, action["tool"], policy.arguments(attempt, positions), positions)
+
+    accepted, attempted = choose_preview(action, positions, campaign, dispatch,
+        lambda: trial.value("evo_capabilities").get("model", {}).get("limits", {}),
+        lambda reason: trial.annotate("motion_refused", reason))
+    if attempted != action:
+        trial.annotate("revised_preview", json.dumps(attempted))
+    return accepted, attempted
+
+
+def choose_preview(action, positions, campaign, dispatch, get_limits, refused):
     deltas = action.get("deltas_rad")
     scales = (1.0, 0.5, 0.25) if campaign and deltas else (1.0,)
     refusal = ""
     for scale in scales:
         attempt = dict(action, deltas_rad={k: v * scale for k, v in deltas.items()}) if deltas else action
-        request = policy.arguments(attempt, positions)
         try:
-            accepted = checked_request(trial, before, wrists, tool, request, positions)
-            if scale != 1:
-                trial.annotate("revised_preview", json.dumps(attempt))
-            return accepted, attempt
+            return dispatch(attempt), attempt
         except DispatchRefusal:
             raise
         except RuntimeError as exc:
             refusal = str(exc)
-            trial.annotate("motion_refused", refusal)
+            refused(refusal)
             if not campaign or not isinstance(exc, MotionRefusal):
                 raise
     if "joint" in refusal.lower() and "limit" in refusal.lower() and deltas:
-        limits = trial.value("evo_capabilities").get("model", {}).get("limits", {})
+        limits = get_limits()
         if not deltas.keys() <= limits.keys():
             raise MotionRefusal(refusal)
         projected = {}
@@ -843,8 +895,7 @@ def issue_proposal(trial, before, wrists, action, campaign):
                 projected[k] = float(target - q)
         if projected and projected != attempt["deltas_rad"]:
             attempt = dict(action, deltas_rad=projected)
-            request = policy.arguments(attempt, positions)
-            return checked_request(trial, before, wrists, tool, request, positions), attempt
+            return dispatch(attempt), attempt
     raise MotionRefusal(refusal)
 
 
@@ -971,6 +1022,7 @@ def live(args, context=None, campaign_trial=None):
                         if rest["cooled"]:
                             if startup_ready or candidate.initial:
                                 return end("thermal_rest_interrupted_fold", phase=limits.phase)
+                            trial.annotate("startup_thermal_rest", json.dumps(rest))
                             continue
                 if args.execute and not startup_ready:
                     robot_adj = towel_reset.ensure_robot_ready(trial, obs=before)
@@ -1044,7 +1096,8 @@ def live(args, context=None, campaign_trial=None):
                         return end(outcome, phase=phase, observation_id=before["id"])
                     if outcome in ("retention_lost", "insertion_unconfirmed", "material_travel_unconfirmed",
                                    "cloth_supported_before_alignment", "alignment_unconfirmed"):
-                        contradiction = dict(effect=outcome, after=before["id"], phase=phase, side=proposal.get("side"))
+                        contradiction = dict(effect=outcome, after=before["id"], phase=phase,
+                                             side=proposal.get("arm", proposal.get("side")))
                         if recover(outcome):
                             continue
                         return end(outcome, "failed", phase=phase, observation_id=before["id"])

@@ -82,3 +82,10 @@ def test_unused_audit_slot_does_not_block_later_contradictions():
     assert review.select(rows[:20], 'seed') is None
     slot, row = review.select(rows, 'seed')
     assert slot == 3 and row is not rows[0]
+
+
+def test_review_uses_the_sample_that_recorded_peak_rise():
+    fold = dict(release_verdict='hem_followed_pad', release_windows={
+        'release': dict(first='closed', last='open', peak_rise_m=0),
+        'withdraw': dict(first='begin-lift', last='settled', peak_rise_m=.007, peak_observation='hem-raised')})
+    assert review.question(fold, {})['observations'] == ['closed', 'hem-raised']
