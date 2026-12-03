@@ -13,6 +13,54 @@ def _validate_timeout(timeout_s):
         raise ValueError("timeout_s must be finite and positive")
 
 
+def _finite(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def _vector(value, length):
+    return isinstance(value, (list, tuple)) and len(value) == length and all(map(_finite, value))
+
+
+def _validate_contact_stop(stop):
+    fields = {"side", "normal_base", "max_normal_n", "min_z_score", "debounce_ticks"}
+    if not isinstance(stop, dict) or stop.keys() != fields:
+        raise ValueError(f"contact_stop requires {', '.join(sorted(fields))}")
+    if stop["side"] not in ("left", "right"):
+        raise ValueError("contact_stop side must be left or right")
+    if not _vector(stop["normal_base"], 3) or not any(stop["normal_base"]):
+        raise ValueError("contact_stop normal_base must be a finite nonzero 3-vector")
+    for field, lo, hi in (("max_normal_n", 0.5, 25), ("min_z_score", 1, 20)):
+        if not _finite(stop[field]) or not lo <= stop[field] <= hi:
+            raise ValueError(f"contact_stop {field} must be in [{lo}, {hi}]")
+    ticks = stop["debounce_ticks"]
+    if type(ticks) is not int or not 1 <= ticks <= 10:
+        raise ValueError("contact_stop debounce_ticks must be an integer from 1 to 10")
+
+
+def _validate_force_source(source):
+    if not isinstance(source, dict) or source.get("kind") not in ("linear_calibration", "micro_dynamics"):
+        raise ValueError("force_source requires kind linear_calibration or micro_dynamics")
+    if source["kind"] == "linear_calibration":
+        if len(source) != 1:
+            raise ValueError("linear_calibration force_source accepts only kind")
+        return
+    fields = {"kind", "range_n", "max_uncertainty_n", "on_n", "off_n"}
+    if source.keys() != fields or not _vector(source["range_n"], 2):
+        raise ValueError("micro_dynamics force_source requires range_n [lo, hi], max_uncertainty_n, on_n and off_n")
+    if not all(_finite(source[k]) for k in ("max_uncertainty_n", "on_n", "off_n")):
+        raise ValueError("force_source thresholds and uncertainty must be finite")
+    lo, hi = source["range_n"]
+    if source["max_uncertainty_n"] <= 0 or not lo <= source["off_n"] < source["on_n"] <= hi:
+        raise ValueError("force_source requires positive uncertainty and lo <= off_n < on_n <= hi")
+
+
+def _add_sag(params, enabled):
+    if enabled is not None and type(enabled) is not bool:
+        raise ValueError("sag_compensation must be a boolean or None")
+    if enabled:
+        params["sag_compensation"] = True
+
+
 class Evo:
     def __init__(self, context=None):
         self.context = context or Context()
@@ -115,6 +163,33 @@ class Evo:
         ):
             raise EvoActionFailed(result)
         return result
+
+    def follow_path(self, frame, waypoints, *, sag_compensation=False, contact_stop=None, **kw):
+        _add_sag(kw, sag_compensation)
+        if contact_stop is not None:
+            _validate_contact_stop(contact_stop)
+            kw["contact_stop"] = contact_stop
+        return self.execute("evo_follow_path", frame=frame, waypoints=waypoints, **kw)
+
+    def move_eef(self, frame, left=None, right=None, *, sag_compensation=False, **kw):
+        _add_sag(kw, sag_compensation)
+        if left is not None:
+            kw["left"] = left
+        if right is not None:
+            kw["right"] = right
+        return self.execute("evo_move_eef", frame=frame, **kw)
+
+    def move_pair(self, frame, waypoints, *, sag_compensation=False, **kw):
+        _add_sag(kw, sag_compensation)
+        return self.execute("evo_move_pair", frame=frame, waypoints=waypoints, **kw)
+
+    def normal_slide(self, side, setup, inward_base, travel_m, duration_s, target_n, *,
+                     force_source=None, **kw):
+        if force_source is not None:
+            _validate_force_source(force_source)
+            kw["force_source"] = force_source
+        return self.execute("evo_normal_slide", side=side, setup=setup, inward_base=inward_base,
+                            travel_m=travel_m, duration_s=duration_s, target_n=target_n, **kw)
 
     def close(self):
         if self._owns_context:
