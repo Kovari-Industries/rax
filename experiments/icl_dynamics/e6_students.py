@@ -214,7 +214,26 @@ class FiLMContext(nn.Module):
 
 
 @torch.inference_mode()
-def export_student_json(model, path, sample_input=None, *, feature_names=None, classes=None):
+def export_student_json(model, path, sample_input=None, *, feature_names=None, classes=None,
+                        conformal_radius=None, gravity_scale=None):
+    scale = np.empty(0)
+    if gravity_scale is not None:
+        scale = np.asarray(gravity_scale)
+        if (scale.shape != (7,) or scale.dtype.kind not in "fiu"
+                or not np.isfinite(scale).all() or (scale <= 0).any()):
+            raise ValueError("gravity_scale must contain seven finite positive floats")
+        scale = scale.astype(float)
+    if model.task == "regression":
+        if np.iscomplexobj(conformal_radius):
+            raise ValueError("conformal_radius must be real")
+        radius = (np.zeros(model.d_out) if conformal_radius is None
+                  else np.asarray(conformal_radius, dtype=float))
+        if radius.shape != (model.d_out,) or not np.isfinite(radius).all() or (radius < 0).any():
+            raise ValueError("conformal_radius must contain one finite non-negative radius per output")
+    else:
+        if conformal_radius is not None and np.size(conformal_radius):
+            raise ValueError("Classification requires an empty conformal_radius")
+        radius = np.empty(0)
     model = copy.deepcopy(model).cpu().eval()
     rng = torch.Generator().manual_seed(406)
     x = torch.randn(64, model.d_in, generator=rng) * model.x_std + model.x_mean
@@ -228,6 +247,7 @@ def export_student_json(model, path, sample_input=None, *, feature_names=None, c
                   latent_dim=getattr(model, "latent_dim", 0), layer_norm_eps=1e-5,
                   quantiles=[.1, .5, .9] if model.task == "regression" else [], x_clip=[-10., 10.],
                   layout="row-major; linear.weight[out,in]; nonfinite x replaced by x_mean",
+                  conformal_radius=radius.tolist(), gravity_scale=scale.tolist(),
                   feature_names=feature_names, classes=classes, layers=[], golden_inputs=x.tolist())
     for name in ("x_mean", "x_std", "y_mean", "y_std"):
         schema[name] = getattr(model, name, torch.empty(0)).tolist()
