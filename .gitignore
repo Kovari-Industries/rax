@@ -53,3 +53,5 @@ __pycache__/
 .vscode/
 
 .venv/
+.venv-icl/
+.local-data/
