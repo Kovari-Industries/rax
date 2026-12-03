@@ -480,9 +480,18 @@ class EvoV3Backend(EvoReader):
                 self._failure = str(error)
                 self._stop.set()  # No retry of an action with an unknown result.
             raise
-        if name == "evo_status" and value.get("motion_run") and not (self.config.root / "operator/evo-run.json").exists():
-            from services.arming import bind_evo_run
-            bind_evo_run(self.config.root, self.options["control_socket"], value["motion_run"])
+        if name == "evo_status" and value.get("motion_run"):
+            from services.arming import arm_file, bind_evo_run
+
+            binding = self.config.root / "operator/evo-run.json"
+            needs_binding = not binding.exists()
+            if not needs_binding:
+                try:
+                    arm_file(self.config.root)
+                except FileNotFoundError:
+                    needs_binding = True
+            if needs_binding:
+                bind_evo_run(self.config.root, self.options["control_socket"], value["motion_run"])
         if name == "evo_capabilities":
             # Evo publishes contract/tools.json on discovery. Accept only the two
             # known extensions and continue to validate against their input schemas.

@@ -75,6 +75,8 @@ SLIDE = dict(side="left", setup="pad", inward_base=[0, 0, -1], travel_m=.01, dur
 
 
 @pytest.mark.parametrize("name, args, enabled, disabled", [
+    ("move_body", dict(targets={"left_joint3": .15}, duration_s=2.),
+     dict(contact_stop=STOP, sag_compensation=True), dict(contact_stop=None, sag_compensation=False)),
     ("follow_path", dict(frame="base_link", waypoints=[{"duration_s": 1}]),
      dict(contact_stop=STOP, sag_compensation=True), dict(contact_stop=None, sag_compensation=False)),
     ("move_eef", dict(frame="base_link", left={"position": [0, 0, 1], "quaternion_xyzw": [0, 0, 0, 1]}),
@@ -107,6 +109,7 @@ def test_rpc_payload_and_verified_stop(name, args, enabled, disabled):
 
 
 @pytest.mark.parametrize("option, value", [
+    ("sag_compensation", 1),
     ("contact_stop", True), ("contact_stop", STOP | {"side": "both"}),
     ("contact_stop", STOP | {"normal_base": [0, 0, 0]}), ("contact_stop", STOP | {"max_normal_n": float("nan")}),
     ("contact_stop", STOP | {"debounce_ticks": False}), ("contact_stop", STOP | {"normal_base": [1, 0]}),
@@ -116,9 +119,12 @@ def test_rpc_payload_and_verified_stop(name, args, enabled, disabled):
 def test_invalid_options_fail_before_rpc(option, value):
     ctx = Mock()
     evo = Evo(ctx)
-    with pytest.raises(ValueError, match=option):
-        if option == "contact_stop":
-            evo.follow_path("base_link", [], contact_stop=value)
-        else:
-            evo.normal_slide(**SLIDE, force_source=value)
+    if option == "force_source":
+        motions = [(evo.normal_slide, SLIDE)]
+    else:
+        motions = [(evo.follow_path, dict(frame="base_link", waypoints=[])),
+                   (evo.move_body, dict(targets={"left_joint3": .15}, duration_s=2.))]
+    for method, args in motions:
+        with pytest.raises(ValueError, match=option):
+            method(**args, **{option: value})
     ctx.value.assert_not_called()

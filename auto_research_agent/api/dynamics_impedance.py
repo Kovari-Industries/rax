@@ -53,13 +53,22 @@ class ActuatorImpedanceConfig:
 
     @classmethod
     def jetson105_default(cls, side):
-        """Evo v3 shared gains and the Jetson-105 unloaded Coulomb calibration."""
+        """Jetson-105 live per-arm gains (edge-restart/gains.yaml, #1437) and unloaded Coulomb calibration."""
+        if side not in ("left", "right"):
+            raise ValueError(f"Unknown arm side: {side!r}")
         names = arm_joints(side)
-        friction = ((.6923, 1.4133, .1927, .3415, .2035) if side == "left" else
-                    (.6142, 1.3525, .1933, .2539, .2152))
-        return cls(names, ("pos_force",)*2 + ("mit",)*5, (0,0,25,40,10,15,15),
-                   (0,0,4,5,.9,1,.8), (0,0,.43,.43,.52,.56,.60),
-                   (0,0,*friction), source="jetson105_nominal")
+        if side == "left":
+            kp = (0., 0., 37.5, 60.0, 12.5, 200.0, 15.0)
+            kd = (0., 0., 4.0, 5.0, 1.0, 2.5, 0.8)
+            ff = (0., 0., 0.43, 0.43, 0.52, 0.0, 0.632421)
+            friction = (.6923, 1.4133, .1927, .3415, .2035)
+        else:
+            kp = (0., 0., 25.0, 100.0, 10.0, 200.0, 18.75)
+            kd = (0., 0., 4.0, 5.0, 0.9, 2.5, 0.9)
+            ff = (0., 0., 0.43, 0.50, 0.52, 0.0, 0.68)
+            friction = (.6142, 1.3525, .1933, .2539, .2152)
+        return cls(names, ("pos_force",)*2 + ("mit",)*5, kp, kd, ff,
+                   (0., 0., *friction), source="jetson105_live_gains")
 
     @classmethod
     def from_damiao_config(cls, msg_dict):
@@ -168,6 +177,29 @@ def predict_gravity_sag(jacobian_6x7, tau_gravity, config):
                 j1_torque_nm=float(tau[0]), j4_torque_nm=float(tau[3]),
                 # Family continuous torque ratings for DM8009 and DM4340.
                 high_thermal_load=bool(abs(tau[0]) >= 20. or abs(tau[3]) >= 9.))
+
+
+def compensate_gravity_sag(q_des, tau_gravity, config, *, max_delta_rad=0.035, lower=None, upper=None, scale=1.0):
+    """Bounded MIT gravity-sag pre-compensation matching predict_gravity_sag().
+
+    predict_gravity_sag() models static deflection as q_actual = q_cmd + q_sag
+    with q_sag = (1 - alpha) * tau_g / kq on MIT joints. Subtracting the clamped
+    prediction gives q_cmd = q_des - clamp(scale * q_sag, +/-max_delta_rad) so
+    q_actual tracks q_des. POS_FORCE joints (j1, j2) receive zero delta.
+    """
+    q = _array(q_des, (7,))
+    tau = _array(tau_gravity, (7,))
+    if not np.isfinite(max_delta_rad) or max_delta_rad < 0 or not np.isfinite(scale) or not 0. <= scale <= 1.5:
+        raise ValueError("Expected finite nonnegative clamp and bounded compensation scale")
+    raw = np.where(config.mit, -scale * (1. - np.asarray(config.tau_ff_scale)) * tau / config.kq, 0.)
+    delta = np.clip(raw, -max_delta_rad, max_delta_rad)
+    q_cmd = q + delta
+    if lower is not None:
+        q_cmd = np.maximum(q_cmd, _array(lower, (7,)))
+    if upper is not None:
+        q_cmd = np.minimum(q_cmd, _array(upper, (7,)))
+    return dict(q_cmd=q_cmd, delta_rad=q_cmd - q, raw_delta_rad=raw,
+                clamped=bool(np.any(np.abs(raw) > max_delta_rad + 1e-12)))
 
 
 def estimate_external_wrench(jacobian_6x7, tau_meas, tau_gravity, velocities=None, config=None, damping=1e-2):

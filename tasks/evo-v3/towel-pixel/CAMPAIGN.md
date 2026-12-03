@@ -14,7 +14,6 @@ Appendix C.1 charges every practice start and rehearsal to one ledger. A coding 
 | Active time per placement | 30 min |
 | Active time per autonomous reset | 10 min |
 | Default active time per work block | 4 h |
-| Wait after a verified stop for a robot fault or heat trip | 30 min minimum |
 | Sol image inspections across the campaign | 64 maximum |
 | Weighted token allowance | 1,650,000 |
 | Reserved for evaluation | 10 inspections and 250,000 weighted tokens |
@@ -39,8 +38,9 @@ flowchart LR
   E --> F[Guarded reset and frozen rehearsal]
   F -->|Pass| G[Operator stages each held-out placement]
   F -->|Revise| D
-  B -->|Hardware fault or heat| H[Verify stop and wait 30 min]
-  H -->|Cool, healthy and armed| B
+  B -->|Hardware fault or heat| H[Verify stop and check conditions for resuming]
+  H -->|All resume checks pass| B
+  H -->|A resume check fails| H
 ```
 
 ## Physical setup
@@ -108,7 +108,7 @@ The host monitor runs during motion, image inspection and agent deliberation. A 
 
 For a tracking timeout with a verified stop on healthy hardware, the host measures joint travel. Travel of at least 0.005 rad clears the stall count and permits recovery from the measured pose. Evo clears retained grips on timeout. Check each held edge in fresh views and re-assert each confirmed grip before continuing. Support and reacquire slipped fabric. Four consecutive timeouts below the travel threshold start a pause.
 
-The host requests a hold if the failed action did not already produce a verified stop. The 30-minute timer starts on verified physical stop. A missing stop receipt requires inspection of the backend. After the wait, the host checks every motor, fresh robot feedback, the recorder, the idle state and arming. A joint still at or above its resume temperature starts another 30-minute interval. A new three-camera observation is required before further motion. The launcher credits the pause against the placement and work-block clocks.
+The host requests a hold if it cannot verify that the robot is stopped. The host clears the pause as soon as all checks pass. It requires a fresh temperature below the resume limit on every motor, fresh robot feedback, an active recorder, an idle robot, operator arming, and no faults. Get a new three-camera observation before further motion. The launcher credits the pause against the placement and work-block clocks.
 
 ## Rehearsal, evaluation and scoring
 

@@ -1,16 +1,19 @@
 """Persistent trial, evidence, temperature, and vision accounting. No hardware calls."""
+import base64
 import json
 from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
 from services.controller.frontend import Frontend
-from services.controller.towel_campaign import ATTEMPT_SECONDS, COOLDOWN, JOINTS, RESET_SECONDS, Campaign, station_settings
+from services.controller.towel_campaign import ATTEMPT_SECONDS, JOINTS, RESET_SECONDS, Campaign, station_settings
+from services.controller.towel_campaign import QUERY_ALLOWANCE, QUERY_LIMIT, QUERY_RESERVE, TOKEN_LIMIT, TOKEN_RESERVE
 from services.controller.towel_guard import TowelGuard, physical_profile
 from services.evo_v3.backend import EvoRefused, EvoV3Backend
 
@@ -110,7 +113,8 @@ def success():
                 max_corner_gap_m=.021, operator_intervention=False, hands_clear=True, settled=True)
 
 
-def test_cooldown_survives_restart_and_waits_for_fresh_rearm(ledger):
+@pytest.mark.parametrize('legacy_timer', [False, True])
+def test_pause_survives_restart_and_resumes_when_ready(ledger, legacy_timer):
     c, now, config = ledger
     row = c.start('practice')
     now[0] += 20
@@ -118,20 +122,29 @@ def test_cooldown_survives_restart_and_waits_for_fresh_rearm(ledger):
     hot = {**cold,'left_joint4': 61}
     ready = dict(feedback_fresh=True, recording=True, armed=True)
     c.refresh(ready, hot)
-    assert c.pause['resume_after'] is None
+    assert c.pause['stopped_at'] is None
     now[0] += 100
-    c.incident('stopped', stopped=True)
+    if legacy_timer:
+        del c.pause['stopped_at']
+        c.pause['resume_after'] = now[0] + 60
+        c.save()
+    else:
+        c.incident('stopped', stopped=True)
     c.owner.close()
     new = Campaign(config, lambda: now[0])
     try:
-        now[0] += COOLDOWN - 1
-        new.refresh(ready, cold)
-        assert new.pause
-        now[0] += 1
-        new.refresh(ready, hot)
-        now[0] += COOLDOWN
-        new.refresh(dict(ready, armed=False), cold)
-        assert new.pause
+        if legacy_timer:
+            new.refresh(ready, cold)
+            assert new.pause['stopped_at'] is None
+            new.incident('stopped', stopped=True)
+        assert new.pause['stopped_at'] == now[0]
+        for status, readings in (
+            (ready, {**cold, 'left_joint4': 55}),
+            (ready, None),
+            (dict(ready, armed=False), cold),
+        ):
+            new.refresh(status, readings)
+            assert new.pause['stopped_at'] == now[0]
         new.refresh(ready, cold)
         assert new.pause is None and new.remaining() == ATTEMPT_SECONDS - 20
         assert new.trial['id'] == row['id']
@@ -232,6 +245,7 @@ def test_snapshot_preserves_executable_and_detects_change(tmp_path, monkeypatch)
 
 @pytest.fixture
 def station(ledger, monkeypatch):
+    monkeypatch.delenv('RAX_TOWEL_KIND', raising=False)
     campaign, now, config = ledger
     campaign.owner.close()
     config.towel_profile = config.root.parent/'profile.yaml'
@@ -269,34 +283,93 @@ def refusal(frontend, name, arguments):
     return json.loads(response['content'][0]['text'])['error']
 
 
+def capture_views(station, ident, index):
+    stamp = time.time_ns() // 1000
+    cameras = {name: dict(width=80 + index, height=60 + index, capture_us=stamp)
+               for name in ('base', 'left_arm', 'right_arm')}
+    images = [dict(type='image', mimeType='image/jpeg',
+                   data=base64.b64encode(b'\xff\xd8' + f'{ident}-{name}'.encode() + b'\xff\xd9').decode())
+              for name in cameras]
+    station.backend.call.return_value = dict(observation_id=ident, cameras=cameras), images
+    call(station, 'evo_observe')
+
+
 @pytest.fixture
 def saved_captures(station):
-    from services.controller.towel_views import view_folder
-
-    for i, ident in enumerate(('first', 'later')):
-        folder = view_folder(station.s.config.root, ident)
-        folder.mkdir(parents=True)
-        cameras = {}
-        for camera in ('base', 'left_arm', 'right_arm'):
-            cameras[camera] = dict(width=80 + i, height=60 + i, capture_us=i + 1)
-            (folder/(camera+'.jpg')).write_bytes(b'\xff\xd8' + f'{ident}-{camera}'.encode() + b'\xff\xd9')
-        (folder/'capture.json').write_text(json.dumps(dict(observation_id=ident, cameras=cameras)))
+    capture_views(station, 'first', 0)
+    capture_views(station, 'later', 1)
 
 
-@pytest.mark.parametrize('arguments,labels', [
-    ({}, ['base', 'left_arm', 'right_arm']),
-    ({'compare_observation_id': 'later'}, ['before:right_arm', 'after:right_arm']),
-    ({'compare_observation_id': 'later', 'cameras': ['base']}, ['before:base', 'after:base']),
-])
-def test_offline_sol_inspects_saved_images_in_order(station, saved_captures, monkeypatch, arguments, labels):
+@pytest.fixture
+def no_sol(monkeypatch):
     from services.controller import sol
 
+    inspect = Mock(side_effect=AssertionError('Unexpected Sol inspection'))
+    monkeypatch.setattr(sol, 'inspect', inspect)
+    yield
+    inspect.assert_not_called()
+
+
+@pytest.mark.parametrize('kind', [None, 'practice', 'rehearsal', 'evaluation'])
+def test_live_sol_available_only_in_practice(station, monkeypatch, no_sol, kind):
+    if kind:
+        monkeypatch.setenv('RAX_TOWEL_KIND', kind)
+    names = {tool['name'] for tool in station.tools()}
+    assert 'gemini_generate' not in names
+    if kind in ('rehearsal', 'evaluation'):
+        assert 'sol_inspect' not in names
+        error = refusal(station, 'sol_inspect', dict(observation_id='first', checks=['edge']))
+        assert error['reason'] == 'Unknown tool'
+    else:
+        assert 'sol_inspect' in names
+
+
+@pytest.mark.parametrize('arguments', [
+    [], {}, {'checks': ['edge']}, {'observation_id': 'first'},
+    *[dict(observation_id='first', checks=checks) for checks in
+      ([], [''], ['edge', 'edge'], ['x' * 401], [str(i) for i in range(13)])],
+    *[dict(observation_id='first', checks=['edge'], cameras=cameras) for cameras in
+      ([], ['base', 'base'], ['base'] * 4)],
+    dict(observation_id='', checks=['edge']), dict(observation_id='first', compare_observation_id='', checks=['edge']),
+    dict(observation_id='first', checks=['edge'], path='image.jpg'),
+])
+def test_live_sol_validates_arguments(station, no_sol, arguments):
+    station.towel.campaign.start('practice')
+    error = refusal(station, 'sol_inspect', arguments)
+    assert error['stage'] == 'validation' and error['type'] == 'ValueError'
+    station.backend.status.assert_not_called()
+    assert station.towel.campaign.status()['queries_used'] == 0
+
+
+@pytest.mark.parametrize('arguments,labels,close_cycle', [
+    ({'observation_id': 'first'}, ['base', 'left_arm', 'right_arm'], False),
+    ({'observation_id': 'later', 'cameras': ['right_arm', 'base']}, ['right_arm', 'base'], False),
+    ({'observation_id': 'first', 'compare_observation_id': 'later'}, ['before:right_arm', 'after:right_arm'], False),
+    ({'observation_id': 'later', 'compare_observation_id': 'first', 'cameras': ['base']},
+     ['before:base', 'after:base'], True),
+])
+def test_live_sol_inspects_saved_images_in_order(station, monkeypatch, arguments, labels, close_cycle):
+    from services.controller import sol
+
+    capture_views(station, 'first', 0)
+    cycle = call(station, 'towel_cycle_start', kind='practice', key='capture')
+    capture_views(station, 'later', 1)
+    if close_cycle:
+        call(station, 'towel_cycle_finish', ident=cycle['id'])
+        call(station, 'towel_cycle_start', kind='practice', key='next')
+    call(station, 'towel_start', kind='practice')
+    station.backend.status.reset_mock()
+    campaign = station.towel.campaign
     paired = 'compare_observation_id' in arguments
-    ident = 'first/later' if paired else 'first'
+    ident = arguments['observation_id']
+    if paired:
+        ident += '/' + arguments['compare_observation_id']
     check = 'Does the edge follow the gripper?'
     usage = dict(input_tokens=71, output_tokens=5)
 
     def run(command, *, cwd, input, **kwargs):
+        reserved = json.loads(campaign.path.read_text())
+        assert (reserved['queries'], reserved['tokens']) == (1, QUERY_ALLOWANCE)
         assert command[command.index('-m')+1] == 'gpt-6.2-sol'
         assert 'model_reasoning_effort="low"' in command and 'service_tier="ultrafast"' in command
         assert 0 < kwargs['timeout'] <= 20
@@ -306,7 +379,7 @@ def test_offline_sol_inspects_saved_images_in_order(station, saved_captures, mon
         images = [Path(command[i+1]).read_bytes() for i, arg in enumerate(command) if arg == '--image']
         assert len(images) == len(labels)
         for label, detail, image in zip(labels, question['cameras'], images):
-            capture = 'later' if label.startswith('after:') else 'first'
+            capture = arguments['compare_observation_id'] if label.startswith('after:') else arguments['observation_id']
             camera = label.split(':')[-1]
             assert detail['width'] == (81 if capture == 'later' else 80)
             assert image == b'\xff\xd8' + f'{capture}-{camera}'.encode() + b'\xff\xd9'
@@ -321,31 +394,29 @@ def test_offline_sol_inspects_saved_images_in_order(station, saved_captures, mon
 
     monkeypatch.setattr(sol.shutil, 'which', lambda name: '/test/codex')
     monkeypatch.setattr(sol.subprocess, 'run', run)
-    from services.controller.towel_views import saved_views
-    obs, views = saved_views(station.s.config.root, 'first', arguments.get('cameras'), arguments.get('compare_observation_id'))
-    result = sol.inspect(station.towel.campaign, obs, views, [check])
+    response = station.call('sol_inspect', dict(arguments, checks=[check]))
+    content, = response['content']
+    assert content['type'] == 'text' and not response.get('isError'), content
+    result = json.loads(content['text'])
+    station.backend.status.assert_called_once_with()
     assert result['requested_service_tier'] == 'ultrafast'
     assert result['provider_service_tier'] == ('priority' if paired else None)
     assert result['data']['observation_id'] == ident and result['usage'] == usage
     assert result['budget']['queries_used'] == 1 and result['budget']['weighted_tokens'] == 96
+    settled = json.loads(campaign.path.read_text())
+    assert (settled['queries'], settled['tokens'], settled['reported_input'], settled['reported_output']) == (1, 96, 71, 5)
 
 
 @pytest.mark.parametrize('second,cameras,reason', [
     ('first', ['right_arm'], 'distinct observations'),
     ('later', ['right_arm', 'left_arm'], 'one camera'),
     ('missing', ['right_arm'], 'Unknown saved observation'),
-    ('later', ['other'], 'mismatched capture or cameras'),
+    ('later', ['other'], 'allowed choice'),
 ])
-def test_frontend_rejects_invalid_comparison_before_inspection(station, saved_captures, monkeypatch,
-                                                              second, cameras, reason):
-    from services.controller import sol
-
-    inspect = Mock()
-    monkeypatch.setattr(sol, 'inspect', inspect)
-    from services.controller.towel_views import saved_views
-    with pytest.raises(ValueError, match=reason):
-        saved_views(station.s.config.root, 'first', cameras, second)
-    inspect.assert_not_called()
+def test_frontend_rejects_invalid_comparison_before_inspection(station, saved_captures, no_sol, second, cameras, reason):
+    error = refusal(station, 'sol_inspect', dict(observation_id='first', compare_observation_id=second,
+                                                 cameras=cameras, checks=['edge']))
+    assert error['stage'] == 'validation' and reason in error['reason']
     assert station.towel.campaign.status()['queries_used'] == 0
 
 
@@ -362,9 +433,63 @@ def test_comparison_requires_selected_camera_in_later_capture(station, saved_cap
     assert station.towel.campaign.status()['queries_used'] == 0
 
 
+def test_live_sol_excludes_other_sessions_completed_cycles(station, monkeypatch, no_sol):
+    campaign = station.towel.campaign
+    with monkeypatch.context() as other:
+        other.setattr(campaign, 'session', 'previous')
+        cycle = call(station, 'towel_cycle_start', kind='practice', key='previous')
+        capture_views(station, 'previous-capture', 0)
+        call(station, 'towel_cycle_finish', ident=cycle['id'])
+    capture_views(station, 'first', 1)
+    error = refusal(station, 'sol_inspect', dict(observation_id='first', compare_observation_id='previous-capture',
+                                                 checks=['edge']))
+    assert 'Unknown saved observation: previous-capture' in error['reason']
+    assert campaign.status()['queries_used'] == 0
+
+
+@pytest.mark.parametrize('active', [False, True])
+def test_live_sol_refuses_cooldown(station, saved_captures, no_sol, active):
+    campaign = station.towel.campaign
+    if active:
+        campaign.start('practice')
+        station.backend.status.return_value['recording'] = False
+    else:
+        campaign.incident('stopped', stopped=True)
+    error = refusal(station, 'sol_inspect', dict(observation_id='first', checks=['edge']))
+    assert 'paused' in error['reason'] and campaign.pause
+    assert campaign.status()['queries_used'] == 0
+
+
+def test_live_sol_preserves_reserve_with_unfinished_evaluation_trial(station, saved_captures, no_sol):
+    campaign = station.towel.campaign
+    revision = 'a' * 64
+    rehearsal = campaign.start('rehearsal', revision)
+    campaign.finish(rehearsal['id'], 'success', success())
+    campaign.start('evaluation', revision)
+    assert 'practice trial' in refusal(station, 'sol_inspect', dict(observation_id='first', checks=['edge']))['reason']
+    assert campaign.status()['queries_used'] == 0
+
+
+@pytest.mark.parametrize('queries,tokens', [
+    (QUERY_LIMIT - QUERY_RESERVE, 0), (0, TOKEN_LIMIT - TOKEN_RESERVE - QUERY_ALLOWANCE + 1),
+])
+def test_live_sol_preserves_evaluation_reserve(station, saved_captures, monkeypatch, queries, tokens):
+    from services.controller import sol
+
+    campaign = station.towel.campaign
+    campaign.data.update(queries=queries, tokens=tokens)
+    campaign.save()
+    monkeypatch.setattr(sol.shutil, 'which', lambda name: '/test/codex')
+    run = Mock()
+    monkeypatch.setattr(sol.subprocess, 'run', run)
+    error = refusal(station, 'sol_inspect', dict(observation_id='first', checks=['edge']))
+    assert error['stage'] == 'sol_inspect' and 'allowance exhausted' in error['reason']
+    assert (campaign.data['queries'], campaign.data['tokens']) == (queries, tokens)
+    run.assert_not_called()
+
+
 def test_sol_cli_failure_reports_stderr_and_retains_reservation(station, saved_captures, monkeypatch):
     from services.controller import sol
-    from services.controller.towel_campaign import QUERY_ALLOWANCE
 
     monkeypatch.setattr(sol.shutil, 'which', lambda name: '/test/codex')
     result = SimpleNamespace(returncode=3, stdout='warning: retrying\n\n', stderr='login expired')
@@ -438,7 +563,7 @@ def test_timeout_progress_streak_and_duplicate_results(station):
         if ident != '4':
             assert guard.campaign.pause is None
     assert guard.campaign.pause['reason'] == 'repeated zero-progress target tracking timeouts'
-    assert guard.campaign.pause['resume_after'] == guard.campaign.clock() + COOLDOWN
+    assert guard.campaign.pause['stopped_at'] == guard.campaign.clock()
 
 
 @pytest.mark.parametrize('fault', ['hot', 'missing_can', 'stale_can', 'drive_fault', 'fault', 'final_fault', 'blocked',
@@ -478,8 +603,8 @@ def test_faults_override_partial_progress(station, fault):
         value['reason'] = 'drive stopped'
     guard.result(value)
     assert guard.campaign.pause
-    expected = None if fault == 'unverified' else guard.campaign.clock() + COOLDOWN
-    assert guard.campaign.pause['resume_after'] == expected
+    expected = None if fault == 'unverified' else guard.campaign.clock()
+    assert guard.campaign.pause['stopped_at'] == expected
 
 
 def test_clean_refusal_preserves_grips_and_transport_failure_pauses(station):
@@ -496,17 +621,35 @@ def test_clean_refusal_preserves_grips_and_transport_failure_pauses(station):
     assert 'lost connection' in guard.campaign.pause['reason']
 
 
-@pytest.mark.parametrize('status,action', [
-    ({'armed': True}, None),
-    ({'armed': True, 'last_action': dict(action_id='old', physical_stop_verified=True)}, None),
-    ({'armed': False, 'motion_blocked': True}, 'unverified'),
+@pytest.mark.parametrize('status', [
+    {'armed': True},
+    {'armed': True, 'last_action': dict(action_id='old', physical_stop_verified=True)},
+    {'armed': False},
 ])
-def test_idle_or_disarmed_stop_starts_timer_without_hold(station, status, action):
+def test_idle_status_can_confirm_stop_without_hold(station, status):
     guard = station.towel
-    guard.incident('trip', action)
+    guard.incident('trip')
     guard.verify_stop(dict(status, active_action=None))
     station.backend.call.assert_not_called()
-    assert guard.campaign.pause['resume_after'] == guard.campaign.clock() + COOLDOWN
+    assert guard.campaign.pause['stopped_at'] == guard.campaign.clock()
+
+
+def test_disarm_and_restart_require_new_stop_proof(station):
+    guard = station.towel
+    guard.incident('heat trip')
+    guard.incident('physical stop unverified', 'unverified')
+    guard.verify_stop(dict(armed=False, motion_blocked=True, active_action=None,
+                           last_action=dict(action_id='unverified', physical_stop_verified=False)))
+    assert guard.campaign.pause['stopped_at'] is None
+    station.backend.call.assert_not_called()
+
+    station.backend.call.return_value = (dict(state='stopping', action_id='hold'), [])
+    status = dict(armed=True, active_action=None, motion_run='restarted')
+    guard.verify_stop(status)
+    assert guard.campaign.pause['stopped_at'] is None
+    station.backend.call.assert_called_once_with('evo_hold', {})
+    guard.verify_stop(dict(status, last_action=dict(action_id='hold', physical_stop_verified=True)))
+    assert guard.campaign.pause['stopped_at'] == guard.campaign.clock()
 
 
 def test_verify_stop_retries_refusal_and_latches_only_for_accepted_run(station):
@@ -516,14 +659,14 @@ def test_verify_stop_retries_refusal_and_latches_only_for_accepted_run(station):
     station.backend.call.side_effect = [EvoRefused('no lease'), (dict(action_id='hold1', state='stopping'), []),
                                       (dict(action_id='hold2', state='stopping'), [])]
     guard.verify_stop(status)
-    assert not guard.stop_requested and guard.campaign.pause['resume_after'] is None
+    assert not guard.stop_requested and guard.campaign.pause['stopped_at'] is None
     guard.verify_stop(status)
     guard.verify_stop(status)
     assert station.backend.call.call_count == 2
     guard.verify_stop(dict(status, motion_run='second'))
     assert station.backend.call.call_count == 3
     guard.verify_stop(dict(status, active_action=None, last_action=dict(action_id='hold2', physical_stop_verified=True)))
-    assert guard.campaign.pause['resume_after'] == guard.campaign.clock() + COOLDOWN
+    assert guard.campaign.pause['stopped_at'] == guard.campaign.clock()
 
 
 @pytest.mark.parametrize('kind', ['practice', 'rehearsal'])
@@ -620,8 +763,7 @@ def test_reset_pause_and_fresh_observation_after_resume(station, ledger):
     status = station.backend.status.return_value
     status['feedback_fresh'] = False
     guard.poll()
-    assert campaign.pause['resume_after'] == now[0] + COOLDOWN
-    now[0] += COOLDOWN
+    assert campaign.pause['stopped_at'] == now[0]
     status['feedback_fresh'] = True
     guard.poll()
     assert campaign.pause is None and campaign.reset_remaining() == RESET_SECONDS - 12
@@ -757,11 +899,11 @@ def test_motion_during_cooldown_requires_a_new_stop_receipt(station):
     guard.incident('heat', stopped=True)
     station.backend.call.return_value = (dict(state='stopping', action_id='hold'), [])
     guard.verify_stop(dict(armed=True, active_action={'action_id': 'unexpected'}, motion_run='new'))
-    assert guard.campaign.pause['resume_after'] is None
+    assert guard.campaign.pause['stopped_at'] is None
     station.backend.call.assert_called_once_with('evo_hold', {})
     guard.verify_stop(dict(armed=True, active_action=None,
                            last_action=dict(action_id='hold', physical_stop_verified=True)))
-    assert guard.campaign.pause['resume_after'] == guard.campaign.clock() + COOLDOWN
+    assert guard.campaign.pause['stopped_at'] == guard.campaign.clock()
 
 
 def reset_frame(state="flat_reachable"):
@@ -874,10 +1016,9 @@ def test_guarded_reset_budgets_and_distinct_exposures(ledger, monkeypatch, failu
 
 def test_reset_waits_for_host_cooldown_before_opening(ledger, monkeypatch):
     from auto_research_agent.api import towel_reset as reset
-    c, now, _ = ledger
+    c, _, _ = ledger
     c.incident("hot", stopped=True)
     def rearm(_):
-        now[0] += COOLDOWN
         c.refresh(dict(armed=True, recording=True, feedback_fresh=True), dict.fromkeys(JOINTS, 24))
     monkeypatch.setattr(reset.time, "sleep", rearm)
     count = iter(range(2))

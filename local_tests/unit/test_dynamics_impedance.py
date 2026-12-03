@@ -1,11 +1,14 @@
 import json
 from types import SimpleNamespace
+from unittest.mock import Mock, call
 
 import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
 from auto_research_agent.api import dynamics_impedance as dyn
+from auto_research_agent.api.evo import Evo, EvoActionFailed
+from services.evo_v3.backend import EvoV3Backend
 from services.evo_v3.dynamics import finite_difference_jacobian, query_dynamics
 
 
@@ -170,8 +173,55 @@ def test_finite_difference_base_axes_and_runtime_fallback():
     assert calls == ["evo_capabilities","evo_dynamics"]
 
 
+CONTACT_STOP = dict(side="left", normal_base=[0, 0, -1], max_normal_n=3., min_z_score=2., debounce_ticks=3)
+
+
+@pytest.mark.parametrize("options, forwarded", [
+    ({}, {}),
+    (dict(sag_compensation=False, contact_stop=None), {}),
+    (dict(sag_compensation=True), dict(sag_compensation=True)),
+    (dict(contact_stop=CONTACT_STOP), dict(contact_stop=CONTACT_STOP)),
+    (dict(sag_compensation=True, contact_stop=CONTACT_STOP), dict(sag_compensation=True, contact_stop=CONTACT_STOP)),
+])
+def test_move_body_preview_and_dispatch(tmp_path, monkeypatch, options, forwarded):
+    backend = EvoV3Backend(SimpleNamespace(root=tmp_path, backend_options={}))
+    monkeypatch.setattr(backend, "_ensure_session", Mock())
+    status = dict(state="succeeded", physical_stop_verified=True)
+    if "contact_stop" in forwarded:
+        status["reason"] = "contact_detected"
+    responses = {"preview": {"valid": True}, "move_body": {"state": "accepted", "action_id": "offline"},
+                 "action_status": status}
+    rpc = Mock(side_effect=lambda method, args, **kw: responses[method])
+    monkeypatch.setattr(backend, "_rpc", rpc)
+    evo = Evo(SimpleNamespace(value=lambda tool, **args: backend.call(tool, args)[0]))
+    targets = {"left_joint3": .15}
+    payload = dict(targets=targets, duration_s=2., **forwarded)
+    assert evo.move_body(targets, 2., preview=True, **options) == status
+    assert rpc.call_args_list == [
+        call("preview", {"action": dict(kind="move_body", **payload)}, timeout=15.),
+        call("move_body", payload),
+        call("action_status", {"action_id": "offline"}),
+    ]
+    if "contact_stop" in forwarded:
+        status["physical_stop_verified"] = False
+        with pytest.raises(EvoActionFailed, match="contact_detected"):
+            evo.move_body(targets, 2., **options)
+
+
+@pytest.mark.parametrize("option, value", [
+    ("sag_compensation", 1),
+    ("contact_stop", {}),
+    ("contact_stop", CONTACT_STOP | {"normal_base": [0, 0, 0]}),
+    ("contact_stop", CONTACT_STOP | {"debounce_ticks": 0}),
+])
+def test_move_body_rejects_invalid_options_before_preview(option, value):
+    ctx = Mock()
+    with pytest.raises(ValueError, match=option):
+        Evo(ctx).move_body({"left_joint3": .15}, 2., preview=True, **{option: value})
+    ctx.value.assert_not_called()
+
+
 def test_backend_discovers_optional_contract_validates_and_uses_lease(tmp_path, monkeypatch):
-    from services.evo_v3.backend import EvoV3Backend
     backend = EvoV3Backend(SimpleNamespace(root=tmp_path, backend_options={}))
     names = ("evo_dynamics","evo_set_impedance")
     optional = [dict(name=n, inputSchema=dict(type="object", properties=dict(side={"enum":["left","right"]}),
@@ -220,11 +270,44 @@ def test_mcap_audit_config_and_thermal_ramps(tmp_path):
     assert result["active_config"]["right"] is None
     assert result["motors"]["left_joint4"]["thermal_ramps"]["windows"][0] == pytest.approx([5.,6.,3.])
     assert result["tracking"]["left_joint4"]["static_error_rad"]["mean"] == pytest.approx(.01)
-    assert result["gravity_sag"]["static_load_model_rad"]["left_joint4"]["mean"] == pytest.approx(-5*.57/40)
+    assert result["gravity_sag"]["static_load_model_rad"]["left_joint4"]["mean"] == pytest.approx(-5*.57/60)
     assert result["topic_counts"]["/joint_states"] == 0
 
 
-def test_native_mapped_gravity_and_jacobian_use_encoder_coordinates():
+def test_jetson105_live_gains_and_bounded_sag_compensation():
+    left = dyn.jetson105_default("left")
+    right = dyn.jetson105_default("right")
+    assert left.mit_kp == (0., 0., 37.5, 60.0, 12.5, 200.0, 15.0)
+    assert right.mit_kp == (0., 0., 25.0, 100.0, 10.0, 200.0, 18.75)
+    assert left.tau_ff_scale[5] == 0.0 and right.tau_ff_scale[5] == 0.0
+    # Right J7 at REST: predict_gravity_sag predicts q_sag = (1-0.68)*(-0.74)/18.75 = -0.0126 rad;
+    # compensate_gravity_sag cancels it with +0.0126 rad so q_cmd + q_sag == q_des!
+    q_des = np.array([0.5, -0.16, 0.0, -0.96, 0.03, 0.04, -0.60])
+    tau_g = np.array([3.2, -1.9, -0.8, -3.8, -0.1, -0.08, -0.74])
+    comp = dyn.compensate_gravity_sag(q_des, tau_g, right, max_delta_rad=0.035)
+    sag = dyn.predict_gravity_sag(np.eye(6, 7), tau_g, right)
+    assert comp["delta_rad"][0] == 0.0 and comp["delta_rad"][1] == 0.0
+    assert comp["delta_rad"][6] == pytest.approx(-(1 - 0.68) * (-0.74) / 18.75)
+    assert comp["delta_rad"][5] == pytest.approx(-(-0.08) / 200.0)
+    np.testing.assert_allclose(comp["q_cmd"][2:] + sag["joint_sag_rad"][2:], q_des[2:])
+    assert not comp["clamped"]
+    # Extreme torque gets safely clamped and respects joint bounds
+    huge = dyn.compensate_gravity_sag(
+        q_des, np.array([0., 0., -20., -20., -20., -20., -20.]), left,
+        max_delta_rad=0.035, upper=q_des + 0.020,
+    )
+    assert huge["clamped"] is True
+    assert np.all(huge["delta_rad"][2:] <= 0.020 + 1e-12)
+    assert huge["delta_rad"][0] == 0.0 and huge["delta_rad"][1] == 0.0
+
+
+@pytest.mark.parametrize("gravity", [
+    {"tau_gravity": [2.] * 7},
+    {"gravity_nm": None, "tau_gravity": [2.] * 7},
+    {"gravity_nm": [2.] * 7},
+    {"gravity_nm": [2.] * 7, "tau_gravity": [0.] * 7},
+])
+def test_native_mapped_gravity_and_jacobian_use_encoder_coordinates(gravity):
     cfg = dyn.jetson105_default("left")
     q = dict.fromkeys(cfg.joint_names, .1)
     def value(tool, **kw):
@@ -233,10 +316,12 @@ def test_native_mapped_gravity_and_jacobian_use_encoder_coordinates():
         if tool == "evo_status":
             return dict(state=dict(positions=q))
         assert tool == "evo_dynamics" and kw["joints"]["left_joint5"] == pytest.approx(-.08)
-        return dict(jacobian_6x7=np.eye(6,7).tolist(), tau_gravity=[2.]*7)
+        return dict(jacobian_6x7=np.eye(6,7).tolist(), **gravity)
     result = query_dynamics(SimpleNamespace(value=value),"left",
                             wrist_model_map={"left_joint5":{"scale":-1.,"offset":.02}})
     assert result["tau_gravity"][4] == -2. and result["jacobian_6x7"][4,4] == -1.
+    expected = dyn.predict_gravity_sag(result["jacobian_6x7"], [2., 2., 2., 2., -2., 2., 2.], cfg)
+    np.testing.assert_allclose(result["sag"]["joint_sag_rad"], expected["joint_sag_rad"])
 
 
 def test_digest_estimates_from_torques_without_inventing_sag_measurements():

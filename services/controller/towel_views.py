@@ -109,12 +109,26 @@ def view_folder(root, ident):
     return root/'towel-observations'/hashlib.sha256(ident.encode()).hexdigest()
 
 
-def read_saved_views(root, ident, selected):
-    folder = view_folder(root, ident)
-    try:
-        observation = json.loads((folder/'capture.json').read_text())
-    except FileNotFoundError as exc:
-        raise ValueError(f'Unknown saved observation: {ident}') from exc
+def inspection_roots(campaign, session_root):
+    cycle = campaign.cycle
+    if cycle and cycle['kind'] == 'practice':
+        yield campaign.review_directory(cycle)
+    yield session_root
+    for row in reversed(campaign.data['cycles']):
+        if row is not cycle and row['session'] == campaign.session and row['kind'] == 'practice':
+            yield campaign.review_directory(row)
+
+
+def _read_saved_views(roots, ident, selected):
+    for root in roots:
+        folder = view_folder(root, ident)
+        try:
+            observation = json.loads((folder/'capture.json').read_text())
+        except FileNotFoundError:
+            continue
+        break
+    else:
+        raise ValueError(f'Unknown saved observation: {ident}')
     cameras = observation['cameras']
     selected = list(cameras) if selected is None else selected
     if (observation['observation_id'] != ident or not isinstance(selected, list) or not 1 <= len(selected) <= 3
@@ -127,8 +141,10 @@ def read_saved_views(root, ident, selected):
 
 
 def saved_views(root, ident, selected, compare_ident=None):
+    """Resolve each capture from one host root or an ordered iterable of roots."""
+    roots = (root,) if isinstance(root, Path) else tuple(root)
     if compare_ident is None:
-        return read_saved_views(root, ident, selected)
+        return _read_saved_views(roots, ident, selected)
     if ident == compare_ident:
         raise ValueError('Select two distinct observations for comparison')
     selected = ['right_arm'] if selected is None else selected
@@ -137,7 +153,7 @@ def saved_views(root, ident, selected, compare_ident=None):
     camera, = selected
     cameras, views = {}, []
     for phase, capture_id in [('before', ident), ('after', compare_ident)]:
-        observation, images = read_saved_views(root, capture_id, selected)
+        observation, images = _read_saved_views(roots, capture_id, selected)
         cameras[f'{phase}:{camera}'] = observation['cameras'][camera]
         views.extend(images)
     return dict(observation_id=f'{ident}/{compare_ident}', cameras=cameras), views

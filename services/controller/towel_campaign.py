@@ -12,7 +12,6 @@ from pathlib import Path
 from services.json_io import write_private_json
 from services.storage_root import artifact_root
 
-COOLDOWN = 30 * 60
 ATTEMPT_SECONDS = 30 * 60
 RESET_SECONDS = 10 * 60
 QUERY_LIMIT = 64
@@ -123,6 +122,10 @@ class Campaign:
         self.data.setdefault('reset', None)
         self.data.setdefault('cycles', [])
         self.data.setdefault('review_seed', secrets.token_hex(16))
+        if self.pause and 'stopped_at' not in self.pause:
+            # Verify the stop again when resuming a ledger that used a timer.
+            self.pause.pop('resume_after', None)
+            self.pause['stopped_at'] = None
         self.save()
         self._resume_reviews()
 
@@ -471,14 +474,23 @@ class Campaign:
 
     def incident(self, reason, action_id=None, stopped=False, temperatures=None):
         with self.lock:
-            if not self.pause:
-                self.data['pauses'].append(dict(start=self.clock(), reason=reason,
+            pause = self.pause
+            if pause is None:
+                now = self.clock()
+                self.data['pauses'].append(dict(start=now, reason=reason,
                     trial=self.trial['id'] if self.trial else None, action_id=action_id,
                     phase=self.trial['phase'] if self.trial else None, temperatures=temperatures,
-                    resume_after=None))
+                    stopped_at=now if stopped else None))
                 self.save()
-            if stopped and self.pause['resume_after'] is None:
-                self.pause['resume_after'] = self.clock() + COOLDOWN
+                return
+            changed = False
+            if action_id is not None and pause['action_id'] is None:
+                pause['action_id'] = action_id
+                changed = True
+            if stopped and pause['stopped_at'] is None:
+                pause['stopped_at'] = self.clock()
+                changed = True
+            if changed:
                 self.save()
 
     def refresh(self, status, readings):
@@ -486,18 +498,17 @@ class Campaign:
         now = self.clock()
         with self.lock:
             fault = (status.get('state') or {}).get('fault') or status.get('motion_blocked')
-            hot = [k for k, v in readings.items() if v >= self.settings['limits_c'][k][0]]
+            hot = [k for k, v in (readings or {}).items() if v >= self.settings['limits_c'][k][0]]
             if fault or hot:
                 self.incident(str(fault or ('hot joints: ' + ', '.join(hot))),
                               temperatures=readings)
             pause = self.pause
-            if not pause or pause['resume_after'] is None or now < pause['resume_after']:
+            if not pause or pause['stopped_at'] is None:
                 return
-            if any(v >= self.settings['limits_c'][k][1] for k, v in readings.items()):
-                pause['resume_after'] = now + COOLDOWN
-                self.save()
-                return
-            if (fault or not status.get('armed') or status.get('active_action') is not None
+            temperature_ready = readings is not None and all(
+                readings[joint] < limits[1] for joint, limits in self.settings['limits_c'].items())
+            if (not temperature_ready or fault or not status.get('armed')
+                    or status.get('active_action') is not None
                     or status.get('feedback_fresh') is not True or not status.get('recording')):
                 return
             pause.update(end=now, resume_temperatures=readings)

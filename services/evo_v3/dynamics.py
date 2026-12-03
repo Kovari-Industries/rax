@@ -40,8 +40,9 @@ def query_dynamics(ctx, side, *, joints=None, config=None, wrist_model_map=None)
                 return result
             jac = np.asarray(result["jacobian_6x7"], float) * scales
             result.update(source="evo_dynamics", jacobian_6x7=jac, impedance=compute_task_impedance(jac, config))
-            if result.get("tau_gravity") is not None:
-                tau = np.asarray(result["tau_gravity"], float) * scales
+            raw_tau = result.get("gravity_nm") if result.get("gravity_nm") is not None else result.get("tau_gravity")
+            if raw_tau is not None:
+                tau = np.asarray(raw_tau, float) * scales
                 result.update(tau_gravity=tau, sag=predict_gravity_sag(jac, tau, config))
             return result
 

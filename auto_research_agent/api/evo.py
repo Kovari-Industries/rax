@@ -164,6 +164,13 @@ class Evo:
             raise EvoActionFailed(result)
         return result
 
+    def move_body(self, targets, duration_s, *, sag_compensation=False, contact_stop=None, **kw):
+        _add_sag(kw, sag_compensation)
+        if contact_stop is not None:
+            _validate_contact_stop(contact_stop)
+            kw["contact_stop"] = contact_stop
+        return self.execute("evo_move_body", targets=targets, duration_s=duration_s, **kw)
+
     def follow_path(self, frame, waypoints, *, sag_compensation=False, contact_stop=None, **kw):
         _add_sag(kw, sag_compensation)
         if contact_stop is not None:

@@ -298,6 +298,8 @@ def test_shared_contract_fixture():
         "evo_history",
         "evo_fk",
         "evo_ik",
+        "evo_dynamics",
+        "evo_set_impedance",
         "evo_preview",
         "evo_camera_ray",
         "evo_pixel_to_position",
@@ -819,6 +821,31 @@ def test_status_discovers_run_without_claiming_or_enabling_motion(tmp_path):
         assert [call["method"] for call in calls] == ["status"]
         assert arming.arm_file(tmp_path) == tmp_path / "motion-run-test01/armed.json"
         assert not arming.read(tmp_path)["armed"]
+
+
+@pytest.mark.parametrize("old_run_state", ["missing", "unlocked"])
+def test_status_rebinds_ended_run_without_claiming_or_enabling_motion(tmp_path, old_run_state):
+    import fcntl
+    from services import arming
+
+    old_run = tmp_path / "motion-run-test00"
+    old_run.mkdir(mode=0o700)
+    with (old_run / "owner").open("w") as owner:
+        fcntl.flock(owner, fcntl.LOCK_EX)
+        arming.bind_evo_run(tmp_path, tmp_path / "evo.sock", old_run.name)
+    if old_run_state == "missing":
+        (old_run / "owner").unlink()
+        old_run.rmdir()
+    with pytest.raises(FileNotFoundError):
+        arming.arm_file(tmp_path)
+
+    new_run = tmp_path / "motion-run-test01"
+    with service(tmp_path, lambda _: {"motion_run": new_run.name}) as (client, calls):
+        client.call("evo_status", {})
+        assert [(call["method"], call["session_id"]) for call in calls] == [("status", None)]
+        assert arming.arm_file(tmp_path) == new_run / "armed.json"
+        assert not (new_run / "armed.json").exists()
+        assert arming.read(tmp_path)["armed"] is False
 
 
 def test_delayed_heartbeat_ack_uses_send_cadence(monkeypatch, tmp_path):

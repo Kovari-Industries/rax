@@ -73,6 +73,119 @@
     }
   },
   {
+    "name": "evo_dynamics",
+    "description": "Read arm dynamics in base_link. Supply joints to preview a pose or action_id to summarize recent measured samples.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "side": {
+          "type": "string",
+          "enum": [
+            "left",
+            "right"
+          ]
+        },
+        "joints": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 64,
+          "additionalProperties": {
+            "type": "number"
+          }
+        },
+        "link": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action_id": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "side"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "evo_set_impedance",
+    "description": "Set a time-limited MIT gain target on a stationary, armed and leased robot during recording. Explicit joint overrides take precedence over the projection and preset.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "side": {
+          "type": "string",
+          "enum": [
+            "left",
+            "right"
+          ]
+        },
+        "preset": {
+          "type": "string",
+          "enum": [
+            "nominal",
+            "compliant_surface",
+            "stiff_carry"
+          ]
+        },
+        "kp_scale": {
+          "type": "object",
+          "maxProperties": 5,
+          "propertyNames": {
+            "pattern": "^(left|right)_joint[3-7]$"
+          },
+          "additionalProperties": {
+            "type": "number",
+            "minimum": 0.25,
+            "maximum": 1.25
+          }
+        },
+        "kd_scale": {
+          "type": "object",
+          "maxProperties": 5,
+          "propertyNames": {
+            "pattern": "^(left|right)_joint[3-7]$"
+          },
+          "additionalProperties": {
+            "type": "number",
+            "minimum": 0.25,
+            "maximum": 1.5
+          }
+        },
+        "gripper_kp_scale": {
+          "type": "number",
+          "minimum": 0.25,
+          "maximum": 1.5
+        },
+        "gripper_kd_scale": {
+          "type": "number",
+          "minimum": 0.25,
+          "maximum": 2
+        },
+        "target_stiffness_xyz_n_m": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          }
+        },
+        "valid_for_s": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 60,
+          "default": 15
+        }
+      },
+      "required": [
+        "side"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "evo_ik",
     "description": "Solve arm poses without motion. Coordinates use the selected frame.",
     "inputSchema": {
@@ -432,6 +545,52 @@
                 },
                 "kind": {
                   "const": "move_body"
+                },
+                "sag_compensation": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "contact_stop": {
+                  "type": "object",
+                  "properties": {
+                    "side": {
+                      "enum": [
+                        "left",
+                        "right"
+                      ]
+                    },
+                    "normal_base": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 3,
+                      "maxItems": 3
+                    },
+                    "max_normal_n": {
+                      "type": "number",
+                      "minimum": 0.5,
+                      "maximum": 25
+                    },
+                    "min_z_score": {
+                      "type": "number",
+                      "minimum": 1,
+                      "maximum": 20
+                    },
+                    "debounce_ticks": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 10
+                    }
+                  },
+                  "required": [
+                    "side",
+                    "normal_base",
+                    "max_normal_n",
+                    "min_z_score",
+                    "debounce_ticks"
+                  ],
+                  "additionalProperties": false
                 }
               },
               "required": [
@@ -1061,6 +1220,52 @@
           "type": "number",
           "minimum": 0.1,
           "maximum": 29.9
+        },
+        "sag_compensation": {
+          "type": "boolean",
+          "default": false
+        },
+        "contact_stop": {
+          "type": "object",
+          "properties": {
+            "side": {
+              "enum": [
+                "left",
+                "right"
+              ]
+            },
+            "normal_base": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 3,
+              "maxItems": 3
+            },
+            "max_normal_n": {
+              "type": "number",
+              "minimum": 0.5,
+              "maximum": 25
+            },
+            "min_z_score": {
+              "type": "number",
+              "minimum": 1,
+              "maximum": 20
+            },
+            "debounce_ticks": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10
+            }
+          },
+          "required": [
+            "side",
+            "normal_base",
+            "max_normal_n",
+            "min_z_score",
+            "debounce_ticks"
+          ],
+          "additionalProperties": false
         }
       },
       "required": [

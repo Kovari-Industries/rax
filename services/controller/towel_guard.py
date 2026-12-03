@@ -85,7 +85,7 @@ class TowelGuard:
             readings = campaign.temperatures()
         except (OSError, ValueError, KeyError, TypeError) as exc:
             self.incident(f'CAN temperature unavailable: {exc}')
-            return
+            readings = None
         with campaign.lock:
             previous = campaign.pause
             campaign.refresh(status, readings)
@@ -168,23 +168,27 @@ class TowelGuard:
         with self.lock, self.campaign.lock:
             pause = self.campaign.pause
             active = status.get('active_action')
-            if not pause or (pause['resume_after'] is not None and active is None):
+            if not pause or (pause['stopped_at'] is not None and active is None):
                 self.stop_requested = None
                 return
-            if pause['resume_after'] is not None:
+            if pause['stopped_at'] is not None:
                 # Motion after the stop receipt needs a new measured stop.
-                pause['resume_after'] = None
+                pause['stopped_at'] = None
                 self.campaign.save()
             last = status.get('last_action') or {}
             verified = last.get('physical_stop_verified') is True
-            idle = (pause.get('action_id') is None and not status.get('motion_blocked')
-                    and (not last or verified))
+            data = self.campaign.data
+            idle = (pause.get('action_id') is None and pause.get('stop_id') is None
+                    and data.get('dispatched') == data.get('last_finished')
+                    and not status.get('motion_blocked') and (not last or verified))
             last_id = last.get('action_id')
             matched = verified and last_id and last_id in (pause.get('action_id'), pause.get('stop_id'))
-            if active is None and (not status.get('armed') or idle or matched):
+            if active is None and (idle or matched):
                 self.campaign.incident(pause['reason'], stopped=True)
                 self.stop_requested = None
                 return
+            if active is None and status.get('motion_blocked'):
+                return  # Wait for backend recovery before requesting another hold.
             run = status.get('motion_run') or True
             if self.stop_requested == run:
                 return

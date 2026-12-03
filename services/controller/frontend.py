@@ -80,6 +80,16 @@ TOWEL_TOOLS = [
           'evidence': {'type': 'object', 'minProperties': 1}}, ['outcome', 'evidence']),
 ]
 TOWEL_SCHEMAS = {t['name']: t['inputSchema'] for t in TOWEL_TOOLS}
+SOL_INSPECT = tool('sol_inspect',
+    'Inspect saved towel camera images with metered Sol. Supply a second observation ID to compare '
+    'the same camera before and after (default right_arm).',
+    {'observation_id': {'type': 'string', 'minLength': 1},
+     'compare_observation_id': {'type': 'string', 'minLength': 1},
+     'cameras': {'type': 'array', 'minItems': 1, 'maxItems': 3, 'uniqueItems': True,
+                 'items': {'type': 'string', 'enum': ['base', 'left_arm', 'right_arm']}},
+     'checks': {'type': 'array', 'minItems': 1, 'maxItems': 12, 'uniqueItems': True,
+                'items': {'type': 'string', 'minLength': 1, 'maxLength': 400}}},
+    ['observation_id', 'checks'])
 GEMINI = {
     'name': 'gemini_generate',
     'description': ('OpenRouter-style chat completion via Gemini 4 Neon: text/images, JSON schema output and '
@@ -133,8 +143,13 @@ class Frontend:
             self.towel = TowelGuard(session.config, backend)
             self.gemini = None
 
+    @property
+    def live_sol_enabled(self):
+        return self.towel is not None and os.environ.get('RAX_TOWEL_KIND') not in ('rehearsal', 'evaluation')
+
     def tools(self):
-        return [STATUS, OPERATOR, *(TOWEL_TOOLS if self.towel else ()), *self._backend_tools.values(), *([GEMINI] if self.gemini else []),
+        return [STATUS, OPERATOR, *(TOWEL_TOOLS if self.towel else ()), *([SOL_INSPECT] if self.live_sol_enabled else []),
+                *self._backend_tools.values(), *([GEMINI] if self.gemini else []),
                 *([SKILL_MERGE] if self.library else [])]
 
     def status(self):
@@ -164,6 +179,28 @@ class Frontend:
         self.s.refund(reservation - used, value['usage'], cost_reservation)
         value['budget'] = self.s.budget()
         return value, []
+
+    def sol_call(self, arguments, failure):
+        from . import sol, towel_views
+
+        validate_value(arguments, SOL_INSPECT['inputSchema'])
+        for field in ('checks', 'cameras'):
+            items = arguments.get(field, [])
+            if len(set(items)) != len(items):
+                raise ValueError(f'Supply distinct {field}')
+        campaign = self.towel.campaign
+        if campaign.active:
+            self.towel.check()
+        if campaign.pause:
+            raise ValueError('Sol vision paused')
+        # A restarted frontend can inherit an unfinished frozen trial.
+        if campaign.trial and campaign.trial['kind'] != 'practice':
+            raise ValueError('Live Sol inspection requires a practice trial')
+        roots = towel_views.inspection_roots(campaign, self.s.config.root)
+        observation, views = towel_views.saved_views(roots, arguments['observation_id'], arguments.get('cameras'),
+                                                    arguments.get('compare_observation_id'))
+        failure['stage'] = 'sol_inspect'
+        return sol.inspect(campaign, observation, views, arguments['checks']), []
 
     def towel_call(self, name, arguments):
         guard = self.towel
@@ -225,12 +262,13 @@ class Frontend:
         failure = {'stage': 'request'}
         priority = isinstance(name, str) and name in self._priority_tools
         interrupt_request = isinstance(name, str) and name in self._interrupt_tools
+        sol_request = name == 'sol_inspect' and self.live_sol_enabled
         dispatch = nullcontext() if interrupt_request else (self._priority_dispatch if priority else self._dispatch)
         with dispatch, self.timings.measure(name if isinstance(name, str) else 'invalid'):
             try:
                 if self._closing.is_set():
                     raise RuntimeError('Frontend is closing')
-                if self.towel and isinstance(name, str) and name in TOWEL_SCHEMAS:
+                if sol_request or (self.towel and isinstance(name, str) and name in TOWEL_SCHEMAS):
                     failure['stage'] = 'validation'
                 if not isinstance(arguments, dict):
                     raise ValueError('Arguments must be an object')
@@ -245,6 +283,8 @@ class Frontend:
                     validate_value(arguments, TOWEL_SCHEMAS[name])
                     failure['stage'] = 'towel_execution'
                     value, images = self.towel_call(name, arguments), []
+                elif sol_request:
+                    value, images = self.sol_call(arguments, failure)
                 elif name == 'request_operator':
                     failure['stage'] = 'validation'
                     if set(arguments) - {'kind', 'message', 'timeout_s'}:
