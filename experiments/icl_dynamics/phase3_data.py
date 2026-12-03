@@ -24,6 +24,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from auto_research_agent.api.dynamics_impedance import identify_jaw_impedance
+from auto_research_agent.api.icl_proprio import JAW_FEATURES, jaw_statistics
 from .extract_proprio_tables import DEFAULT_DEC_BAGS_DIR, REPO_ROOT, extract_mcap_episode
 from .phase2 import DEFAULT_URDF
 from .urdf_dynamics import URDFArmDynamics
@@ -37,10 +38,7 @@ TRIAL5 = "20261202T233423Z_fold_towel_884fdf"
 PREFIXES = ("p25", "p50", "p75", "p100", "t100ms", "t250ms", "t500ms", "t1000ms")
 ARM_CONTEXT_COLS = ("palm_z_mean", "palm_vz_mean", "arm_j1_tau_mean",
                     "arm_j1_tau_vs_session_med", "arm_fz_delta", "arm_fnorm_peak")
-JAW_COLS = ("dur_s", "q_start", "q_end", "cmd_end", "delta_q", "delta_cmd", "cmd_minus_q_end",
-            "cmd_minus_q_max", "gap_to_empty_end", "peak_tau", "mean_tau", "end_tau", "std_tau",
-            "tau_p90", "max_dq", "min_dq", "mean_dq", "end_dq", "tau_slope_q", "tau_slope_t",
-            "tau_energy", "max_drop_ratio", "settled_flag")
+JAW_COLS = JAW_FEATURES[:-1]  # cmd_start is stored once per stroke.
 RAW = ["stamp_s", "jaw_q", "jaw_dq", "jaw_cmd", "jaw_tau"]
 ARM = ["palm_z", "palm_vz", "tau_0", "tau_3", "wrench_ana_fz", "wrench_ana_f_norm"]
 META = ["episode_id", "era", "side", "trial_session"]
@@ -160,23 +158,9 @@ def jaw_analytical(raw, baseline=-.043):
 
 
 def prefix_stats(raw):
-    t, q, v, c, tau = np.asarray(raw, float).T
-    f = abs(tau)
-    t = t - t[0]
     ana = jaw_analytical(raw)
-    def slope(x):
-        return float(np.polyfit(x, f, 1)[0]) if np.ptp(x) > 1e-6 else np.nan
-    tail = np.searchsorted(t, t[-1] - .3)
-    drop = -np.diff(f) / np.maximum(f[:-1], .15)
-    return dict(dur_s=t[-1], q_start=q[0], q_end=q[-1], cmd_end=c[-1], delta_q=q[-1] - q[0],
-                delta_cmd=c[-1] - c[0], cmd_minus_q_end=c[-1] - q[-1], cmd_minus_q_max=max(c - q),
-                gap_to_empty_end=-.043 - q[-1], peak_tau=max(f), mean_tau=f.mean(), end_tau=f[-1],
-                std_tau=f.std(), tau_p90=np.quantile(f, .9), max_dq=max(v), min_dq=min(v),
-                mean_dq=v.mean(), end_dq=v[-1], tau_slope_q=slope(q), tau_slope_t=slope(t),
-                tau_energy=np.sum(.5*(f[:-1] + f[1:]) * np.diff(q)),
-                max_drop_ratio=np.max(drop, initial=0.), settled_flag=float(t[-1] >= .3 and max(abs(v[tail:])) < .01),
-                ana_prefix_label=ana["classification"], ana_prefix_stiffness=ana["jaw_stiffness_nm_rad"],
-                ana_prefix_gap=ana["gap_at_peak_rad"])
+    return dict(**jaw_statistics(raw), ana_prefix_label=ana["classification"],
+                ana_prefix_stiffness=ana["jaw_stiffness_nm_rad"], ana_prefix_gap=ana["gap_at_peak_rad"])
 
 
 def stroke_features(raw, arm=None, prior_j1=np.nan):

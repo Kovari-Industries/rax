@@ -480,13 +480,13 @@ def _running_extreme(v):
     return v[idx]
 
 
-def recording_blocks_dec_paths(phase1, phase3, items):
+def recording_blocks_dec_paths(phase1, phase3, items, *, columns=COLS):
     for ep, group in items.groupby("episode_id"):
         path = (phase3 / "trial5_arm_samples.parquet" if ep.endswith(("_103", "_104", "_105"))
                 else phase1 / "arm_samples.parquet")
         filters = [[("episode_id", "=", ep), ("side", "=", "left"), ("stamp_s", ">=", r.t_start),
                     ("stamp_s", "<=", r.t_end)] for r in group.itertuples()]
-        data = pd.read_parquet(path, columns=COLS, filters=filters)
+        data = pd.read_parquet(path, columns=columns, filters=filters)
         for r in group.itertuples():
             yield r, data[data.stamp_s.between(r.t_start, r.t_end)].sort_values("stamp_s")
 

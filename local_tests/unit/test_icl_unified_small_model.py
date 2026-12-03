@@ -157,6 +157,7 @@ def test_export_radius_and_gravity_scale_contract(tmp_path):
     scale = np.linspace(.44, .55, 7)
     export_student_json(net, path, conformal_radius=radius, gravity_scale=scale)
     schema = json.loads(path.read_text())
+    assert schema["classes"] == []
     assert schema["schema_version"] == 1 and schema["conformal_radius"] == radius.tolist()
     assert schema["gravity_scale"] == scale.tolist()
     for invalid in (1., [], scale[:6], scale[:, None], [0., *scale[1:]], -scale,

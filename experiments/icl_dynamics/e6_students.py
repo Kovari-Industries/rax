@@ -248,7 +248,8 @@ def export_student_json(model, path, sample_input=None, *, feature_names=None, c
                   quantiles=[.1, .5, .9] if model.task == "regression" else [], x_clip=[-10., 10.],
                   layout="row-major; linear.weight[out,in]; nonfinite x replaced by x_mean",
                   conformal_radius=radius.tolist(), gravity_scale=scale.tolist(),
-                  feature_names=feature_names, classes=classes, layers=[], golden_inputs=x.tolist())
+                  feature_names=list(feature_names) if feature_names is not None else [],
+                  classes=list(classes) if classes is not None else [], layers=[], golden_inputs=x.tolist())
     for name in ("x_mean", "x_std", "y_mean", "y_std"):
         schema[name] = getattr(model, name, torch.empty(0)).tolist()
     for name, param in model.named_parameters():
