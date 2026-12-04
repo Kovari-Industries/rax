@@ -5,7 +5,7 @@ with the test dependencies installed.
 
 ```bash
 python -m pip install -r .github/requirements-tests.txt
-PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 PYTHONPATH= python -m pytest local_tests/unit -q -ra
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 PYTHONPATH= python -m pytest tests/unit -q -ra
 ```
 
 The suite uses temporary session directories, fake model responses, and local
@@ -26,8 +26,8 @@ RAX tool schemas. It does not require PyTorch, training data, or model weights.
 The separate research suite checks the extractor, training code, and cached models.
 
 ```text
-Standard Python environment  → local_tests/unit
-Orin research environment    → local_tests/research + the standard ICL tests
+Standard Python environment  → tests/unit
+Orin research environment    → tests/research + the standard ICL tests
 ```
 
 [The pinned research packages](../experiments/icl_dynamics/requirements-orin.txt)
@@ -55,7 +55,7 @@ Hugging Face cache before running the research tests.
 ```bash
 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 \
   PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv-icl/bin/python -m pytest -q -ra \
-  local_tests/research local_tests/unit/test_icl_*.py
+  tests/research tests/unit/test_icl_*.py
 ```
 
 The recorded-bank test uses the local Phase 1 and Phase 3 tables. Pytest
@@ -71,7 +71,7 @@ Run it with the isolated socket and session root:
 ```bash
 EVO_AGENT_TEST_SOCKET=/tmp/evo-agent-simulation/agent/agent.sock \
 EVO_AGENT_TEST_SESSION_ROOT=/tmp/evo-agent-simulation-rax/sessions \
-python -m pytest local_tests/integration/test_evo_agent_runtime.py -q
+python -m pytest tests/integration/test_evo_agent_runtime.py -q
 ```
 
 The complete-path check also sends cancel and hold through the RAX frontend
@@ -106,4 +106,4 @@ check. Each case writes its measured result to the test session directory.
 The SAM integration test uses the same isolated Evo runtime plus Evo's
 `test/rpc_fixture.py` protocol peer. Set `EVO_SAM_TEST_STATE` to the peer's state
 file and set the same socket and session-root variables. Run
-`python -m pytest local_tests/integration/test_evo_sam_runtime.py -q`.
+`python -m pytest tests/integration/test_evo_sam_runtime.py -q`.

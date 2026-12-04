@@ -14,6 +14,7 @@ SOFT_SENSOR_REASONS = (
     'motor effort unavailable',
     'healthy arm feedback unavailable for force control',
     'normal force outside range_n',
+    'normal force outside model or calibration support',
     'normal force uncertainty exceeds max_uncertainty_n',
     'normal force unobservable or unavailable',
     'missing new force sample',

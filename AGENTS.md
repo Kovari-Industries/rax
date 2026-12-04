@@ -41,6 +41,7 @@ Use `scripts/configure_session.py` with one of the four supported harness preset
 
 ## References
 
+- [Architecture & intended repository layout](docs/ARCHITECTURE.md)
 - [RAX overview and session launch](README.md)
 - [Agent harnesses, sandbox confinement, and MCP setup](docs/AGENT_HARNESSES.md)
 - [Evo v3 backend and operator arming](EVO_V3.md)

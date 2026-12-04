@@ -11,7 +11,7 @@ from auto_research_agent.api.cloth_actions import ClothActions
 from auto_research_agent.api.cloth_vision import ClothVision
 from auto_research_agent.api.cloth_trial import TrialContext, ReplayContext
 from auto_research_agent.api.towel_planner import plan_half_fold, area, placement_yaw
-from local_tests.unit.test_cloth import CORNERS, Context, fixture, motions
+from tests.unit.test_cloth import CORNERS, Context, fixture, motions
 
 
 def test_fold_contact_curve_respects_available_material_even_during_test_lift():

@@ -13,7 +13,7 @@ from experiments.icl_dynamics import phase2 as p, unified_small_model as u
 from experiments.icl_dynamics.e6_students import MicroResMLPQuantile, OnlineRidgeStudent, export_student_json
 from experiments.icl_dynamics.extract_proprio_tables import compute_episode_arm_dataframe
 from experiments.icl_dynamics.urdf_dynamics import URDFArmDynamics
-from local_tests.unit.test_icl_urdf_dynamics import _write_synthetic_urdf
+from tests.unit.test_icl_urdf_dynamics import _write_synthetic_urdf
 
 
 @pytest.fixture(autouse=True)

@@ -12,7 +12,7 @@ import torch
 from experiments.icl_dynamics import models as m, phase3_data as d
 from experiments.icl_dynamics import run_e4_contact_onset as e4, run_e5_jaw_impedance as e5
 from experiments.icl_dynamics.phase3_eval import folds
-from local_tests.unit.test_icl_urdf_dynamics import _write_synthetic_urdf
+from tests.unit.test_icl_urdf_dynamics import _write_synthetic_urdf
 
 
 def test_seldon_preprocess_uses_context_statistics_and_caps_columns():

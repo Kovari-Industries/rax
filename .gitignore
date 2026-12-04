@@ -1,14 +1,14 @@
 # Machine-local storage (a symlink to the data disk).
 /runtime
 /external
-/local_tests/*
-!/local_tests/unit/
-!/local_tests/research/
-!/local_tests/integration/
-/local_tests/integration/*
-!/local_tests/integration/test_evo_agent_runtime.py
-!/local_tests/README.md
-!/local_tests/goldens/
+/tests/*
+!/tests/unit/
+!/tests/research/
+!/tests/integration/
+/tests/integration/*
+!/tests/integration/test_evo_agent_runtime.py
+!/tests/README.md
+!/tests/goldens/
 
 # Local orchestration state and caches.
 /.agents

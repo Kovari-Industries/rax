@@ -103,7 +103,7 @@ def test_worker_loss_holds_and_withdraws_lease_if_stop_is_unverified(stopped):
 
 
 def test_wrapper_uses_existing_evo_socket_and_forwards_command_deadline(tmp_path):
-    from local_tests.unit.test_evo_v3_backend import service
+    from tests.unit.test_evo_v3_backend import service
     steps = []
     pulse = {'velocity': [.01, 0., 0.], 'duration_s': .06, 'valid_until_us': 456}
 
@@ -137,7 +137,7 @@ def test_wrapper_uses_existing_evo_socket_and_forwards_command_deadline(tmp_path
 
 
 def test_slow_evo_detector_does_not_block_hold(tmp_path):
-    from local_tests.unit.test_evo_v3_backend import service
+    from tests.unit.test_evo_v3_backend import service
     from services.evo_v3.backend import EvoRefused
     entered, release, held = threading.Event(), threading.Event(), threading.Event()
     errors = []

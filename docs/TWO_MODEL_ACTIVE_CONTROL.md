@@ -121,9 +121,9 @@ model and corpus. The revised extractor uses source timestamps for joint
 history, records actuator gains and modes at each sample, and assigns stable
 row IDs. POS_FORCE joints have zero MIT gain inputs, as in the Evo runtime. Rebuild the Phase 1 tables and dependent data, then retrain and
 evaluate before applying those measurements to a new model. Do not reuse
-saved row IDs from an older corpus. See the [offline test instructions](../local_tests/README.md#offline-proprioception-research-tests).
+saved row IDs from an older corpus. See the [offline test instructions](../tests/README.md#offline-proprioception-research-tests).
 
-- **`rax` (`local_tests/unit/test_icl_*.py`, live Orin CUDA, strictly offline):** **96 passed, 0 failed, 0 skipped**.
+- **`rax` (`tests/unit/test_icl_*.py`, live Orin CUDA, strictly offline):** **96 passed, 0 failed, 0 skipped**.
 - **`rax` (existing Evo & dynamics regression suites):** **96 passed, 0 failed, 0 skipped**.
 - **`evo` (`kb generate --check packages/evo_agent_backend packages/evo_orchestrator`):** **PASS**.
 - **`evo` (`kb test //packages/evo_agent_backend:evo_agent_backend_test //packages/evo_orchestrator:evo_orchestrator_test`):** **PASS** (8.5 s / 1.7 s).

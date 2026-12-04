@@ -217,13 +217,22 @@ def test_sigterm_reaps_cli_and_frontend_and_records_exit(tmp_path):
                    "Path('code/cli.pid').write_text(str(os.getpid()))\ntime.sleep(60)\n")
     cli.chmod(0o700)
     program = """
+from pathlib import Path
+from shlex import quote
 import subprocess
 import sys
-from harness import session_launcher
+from harness import agent_environment, session_launcher
+def sync(project, venv, python=None):
+    interpreter = venv/'bin/python'
+    interpreter.parent.mkdir(parents=True, exist_ok=True)
+    interpreter.write_text(f'#!/bin/sh\\nexec {quote(sys.executable)} "$@"\\n')
+    interpreter.chmod(0o755)
+    return interpreter
 def start(config, deployed, log, **options):
     server = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
     (config.root/'frontend.pid').write_text(str(server.pid))
     return server
+agent_environment.sync = sync
 session_launcher.launcher.start_robot_service = start
 session_launcher.main()
 """

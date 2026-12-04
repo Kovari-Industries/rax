@@ -141,13 +141,13 @@ and camera fixtures. Run the complete-path test after starting that isolated pro
 ```sh
 EVO_AGENT_TEST_SOCKET=/absolute/simulation/agent/agent.sock \
 EVO_AGENT_TEST_SESSION_ROOT=/absolute/simulation-rax/sessions \
-python -m pytest -q local_tests/integration/test_evo_agent_runtime.py
+python -m pytest -q tests/integration/test_evo_agent_runtime.py
 ```
 
 The test refuses to arm a runtime unless Evo reports simulated actuator modes.
 The complete-path checks passed on ARM64 Linux with all actuator groups, a Python
 program, cancellation, disarm, lease loss, recorder loss, restart, and shutdown.
-See `local_tests/README.md` for the optional failure and restart checks.
+See `tests/README.md` for the optional failure and restart checks.
 Simulation establishes software behavior. Physical stopping and task qualification
 remain separate work.
 
@@ -213,7 +213,7 @@ socket, with the native model, bridge, and measured mock controllers.
 Reusable skills live in `agent_skills/control/evo-v3/`,
 `agent_skills/perception/common/`, `agent_skills/perception/depth-evo-v3/`, and
 `agent_skills/perception/rgb-only-evo-v3/`. They render into each new RAX
-workspace. See the [test guide](local_tests/README.md) for the current offline
+workspace. See the [test guide](tests/README.md) for the current offline
 unit suite and isolated Evo simulation checks.
 
 ## Google Gemini

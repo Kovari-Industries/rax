@@ -35,7 +35,7 @@ flowchart LR
    Keep the operator directory, native socket, and Evo workspace outside the
    agent sandbox. Use the host and session commands in the [README](../README.md).
 
-Run the [offline tests and Evo simulation checks](../local_tests/README.md)
+Run the [offline tests and Evo simulation checks](../tests/README.md)
 before physical motion. The isolated Evo test checks the native simulation
 flag before it enables the mock actuators.
 

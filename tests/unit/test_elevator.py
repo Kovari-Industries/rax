@@ -381,7 +381,7 @@ def test_press_entry_and_exit_through_real_rax_frontend_and_adapter(tmp_path, mo
 
     monkeypatch.setattr(socket.socket, "connect", local_only)
     from auto_research_agent.api.runtime import Context
-    from local_tests.unit.test_evo_v3_backend import service, frontend_socket
+    from tests.unit.test_evo_v3_backend import service, frontend_socket
 
     robot = RobotContext()
     goal = {}

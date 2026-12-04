@@ -255,7 +255,7 @@ entry or exit.
 Use the [robot test plan](ELEVATOR_ROBOT_TEST_PLAN.md) for task-scale trial commands,
 qualification stages, fault tests, and required evidence.
 
-`local_tests/unit/test_elevator.py` supplies a deterministic fake robot. It checks
+`tests/unit/test_elevator.py` supplies a deterministic fake robot. It checks
 the complete press sequence and entry/exit, including the real RAX frontend,
 schema validation, Unix transport, and observation storage. It also checks stale
 captures, missing calibration/depth, arm reach rejection, target loss, interrupted
@@ -268,7 +268,7 @@ stop. The complete Python composition test refuses network socket connections;
 it uses local Unix sockets and fake robot responses.
 
 ```bash
-python3 -m pytest -q local_tests/unit/test_elevator.py local_tests/unit/test_elevator_runtime.py
+python3 -m pytest -q tests/unit/test_elevator.py tests/unit/test_elevator_runtime.py
 ```
 
 The Rust library, deadline, and component wiring checks run in Evo's Nix environment:

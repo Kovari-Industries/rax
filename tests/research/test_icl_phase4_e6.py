@@ -26,7 +26,7 @@ from experiments.icl_dynamics.e6_students import (FiLMContext, FiLMFast, FiLMMic
                                                   export_student_onnx, kl_distill_loss, ort_session,
                                                   pack_film, quantile_pinball_loss)
 from experiments.icl_dynamics.e6_training import ENSEMBLE, KUMO, SELDON, Teachers, fit_scalers, training_targets
-from local_tests.unit.test_icl_urdf_dynamics import _write_synthetic_urdf
+from tests.unit.test_icl_urdf_dynamics import _write_synthetic_urdf
 
 
 @pytest.fixture

@@ -145,12 +145,12 @@ def test_zero_duration_drive_sends_no_socket_request(tmp_path):
     [
         (
             "evo_preview",
-            {"action": {"kind": "move_body", "targets": {"left_joint1": 0}, "duration_s": 10}},
+            {"action": {"kind": "move_body", "waypoints": [{"targets": {"left_joint1": 0}, "duration_s": 10}]}},
             {"timeout": 20.0},
         ),
         (
             "evo_move_body",
-            {"targets": {"left_joint1": 0}, "duration_s": 10, "sag_compensation": True},
+            {"waypoints": [{"targets": {"left_joint1": 0}, "duration_s": 10}]},
             {"timeout": 20.0},
         ),
         ("evo_move_neck", {"yaw_rad": 0.1, "pitch_rad": 0}, {"timeout": 20.0}),
@@ -176,7 +176,7 @@ def test_tool_rpc_timeout(tmp_path, monkeypatch, name, args, rpc_kwargs):
 def test_motion_timeout_verified_idle(tmp_path, last):
     client = EvoV3Backend(SimpleNamespace(root=tmp_path, backend_options={}))
     client.session_id = "test-session"
-    args = {"targets": {"right_joint1": 0.1}, "duration_s": 1}
+    args = {"waypoints": [{"targets": {"left_joint1": 0}, "duration_s": 10}]}
     client._rpc = Mock(return_value={"state": "accepted", "action_id": "prior"})
     if last and last["action_id"] == "prior":
         client.call("evo_move_body", args)
@@ -210,7 +210,7 @@ def test_motion_timeout_unknown_or_fault_latches(tmp_path, prior_id, change):
     probe = status | change if isinstance(change, dict) else change
     client._rpc = Mock(side_effect=[TimeoutError("motion timed out"), probe])
     with pytest.raises(TimeoutError, match="motion timed out"):
-        client.call("evo_move_body", {"targets": {"right_joint1": 0.1}, "duration_s": 1})
+        client.call("evo_move_body", {"waypoints": [{"targets": {"left_joint1": 0}, "duration_s": 10}]})
     assert client._rpc.call_count == 2
     assert client._failure and client._stop.is_set()
 
@@ -218,7 +218,8 @@ def test_motion_timeout_unknown_or_fault_latches(tmp_path, prior_id, change):
 @pytest.mark.parametrize(("name", "params", "latches"), [
     ("evo_hold", {}, True),
     ("evo_cancel", {"action_id": "a"}, True),
-    ("evo_preview", {"action": {"kind": "move_body", "targets": {"right_joint1": .1}, "duration_s": 1}}, False),
+    ("evo_preview",
+     {"action": {"kind": "move_body", "waypoints": [{"targets": {"left_joint1": 0}, "duration_s": 10}]}}, False),
 ])
 def test_timeout_probe_is_only_for_motion(tmp_path, name, params, latches):
     client = EvoV3Backend(SimpleNamespace(root=tmp_path, backend_options={}))

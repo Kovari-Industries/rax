@@ -1,6 +1,6 @@
 import json
 from types import SimpleNamespace
-from unittest.mock import Mock, call
+from unittest.mock import ANY, Mock, call
 
 import numpy as np
 import pytest
@@ -199,8 +199,8 @@ def test_move_body_preview_and_dispatch(tmp_path, monkeypatch, options, forwarde
     payload = dict(waypoints=points, **forwarded)
     assert evo.move_body(waypoints=points, preview=True, **options) == status
     assert rpc.call_args_list == [
-        call("preview", {"action": dict(kind="move_body", **payload)}, timeout=15.),
-        call("move_body", payload),
+        call("preview", {"action": dict(kind="move_body", **payload)}, timeout=20.0),
+        call("move_body", payload, request_id=ANY, timeout=20.0),
         call("action_status", {"action_id": "offline"}),
     ]
     if "contact_stop" in forwarded:

@@ -150,6 +150,7 @@ Use `scripts/rax-operator ship --dry-run` to preview a manual shipping run.
 
 | Topic | Guide |
 |---|---|
+| Intended repository layout, dependency DAG, and Evo decoupling | [Architecture](docs/ARCHITECTURE.md) |
 | Bring-up, calibration, and physical qualification | [Adapt RAX to Evo v3](docs/REAL_ROBOT_ADAPTATION.md) |
 | CLI sign-in, sandbox settings, and managed MCP setup | [Agent harnesses](docs/AGENT_HARNESSES.md) |
 | Evo tools, simulation, and stops | [Evo v3 backend](EVO_V3.md) |
@@ -158,7 +159,7 @@ Use `scripts/rax-operator ship --dry-run` to preview a manual shipping run.
 | Code-first towel half-fold policy | [Towel pixel policy](tasks/evo-v3/towel-pixel/README.md) |
 | Elevator perception and measured base control | [Elevator primitives](docs/evo/ELEVATOR_PRIMITIVES.md) |
 | Agent workspace and skills | [Agent skills](agent_skills/README.md) |
-| Offline unit tests and Evo simulation integration | [Test guide](local_tests/README.md) |
+| Offline unit tests and Evo simulation integration | [Test guide](tests/README.md) |
 
 ## License and citation
 

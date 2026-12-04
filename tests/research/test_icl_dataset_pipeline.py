@@ -9,7 +9,7 @@ from experiments.icl_dynamics.extract_proprio_tables import (
     extract_mcap_episode,
 )
 from experiments.icl_dynamics.urdf_dynamics import URDFArmDynamics
-from local_tests.unit.test_icl_urdf_dynamics import _write_synthetic_urdf
+from tests.unit.test_icl_urdf_dynamics import _write_synthetic_urdf
 
 
 def test_vectorized_physics_parity_and_strict_causality(tmp_path):
@@ -141,7 +141,7 @@ def test_joint_history_matches_evo_irregular_clock():
 
 def test_mcap_uses_config_in_effect_at_each_tick(tmp_path):
     from mcap_ros2.writer import Writer
-    from local_tests.unit.test_dynamics_impedance import config_message
+    from tests.unit.test_dynamics_impedance import config_message
 
     path = tmp_path / "config-change.mcap"
     urdf = URDFArmDynamics(_write_synthetic_urdf(tmp_path / "arm.urdf"), "left", include_subtree_masses=False)
