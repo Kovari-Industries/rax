@@ -57,13 +57,12 @@ If camera calibration is unavailable, incomplete, or disagrees with what you see
 2. Make a small, known relative step (e.g. 2–5 cm in `base_link`) and observe how the hand/target shifts in the wrist and head images.
 3. Converge onto the target in small visually checked steps, using **two views** (wrist + head, or two arm poses) to eliminate depth parallax before closing or making contact.
 
-## Method 3 — Optional wrist RGB-D
+## Method 3 — Optional wrist RGB-D and `api.perception`
 
-Some Evo v3 setups carry Orbbec Gemini 305g RGB-D wrist cameras (`left_arm`, `right_arm`). If `evo_capabilities.depth_cameras` lists a camera (typically configured via `rgbd_snapshot`), `evo_observe` also saves `<camera>_depth.png` (16-bit millimetre optical Z-depth, `0` = invalid) and `evo_pixel_to_position` back-projects full-resolution captured pixels directly into `base_link`. If instead the operator mounts atomic EVR1 wrist snapshots out-of-band (e.g. paired with `api.evo_wrist_capture.record_wrist_pair`), unproject directly from the EVR1 capture:
+Some Evo v3 setups carry Orbbec Gemini RGB-D wrist cameras (`left_arm`, `right_arm`). If `evo_capabilities.depth_cameras` lists a camera or the host attaches registered EVR1 wrist snapshots, `evo_observe` saves `<camera>_depth.png` (16-bit millimetre optical Z-depth, `0` = invalid) plus `k`, `distortion`, and `depth_scale_m` in `meta.json`.
 
-- EVR1 stores registered uint16 depth (`0` = invalid) scaled by `meta["depth_scale_m"]` to metres, with intrinsics (`k`, `distortion`). Sample an interior 3×3 window away from edges/shiny/dark surfaces, take the median valid depth, undistort `(u, v)`, transform by the calibrated `camera_in_palm` mount, and transform by capture-time `evo_fk` palm pose.
-- `api.towel_fold_geometry.localize(gray, depth_m, meta, template, palm, mount)` implements this pipeline for **grayscale patch template matching** (`cv2.matchTemplate`, expecting `depth_m` already converted to float metres).
-- `api.towel_pad_projection.fit_at_opening` / `project` optionally fits fingertip offsets in palm coordinates from raised RGB-D observations.
+- Use `python -m api.perception observe|plane-fit|project|diff|sam|dynamics` (or Python helpers `api.perception.fit_dominant_plane`, `backproject_depth`, and `measure_background_compensated_change`) to fit support planes and measure background-compensated RGB + depth change.
+- For manual EVR1 unprojection, sample an interior 3×3 window away from edges/shiny/dark surfaces, take the median valid depth scaled by `meta["depth_scale_m"]`, undistort `(u, v)`, and close final clearances visually ([visual-servoing](../visual-servoing/SKILL.md)).
 
 ## Panel point-cloud depth and freshness
 

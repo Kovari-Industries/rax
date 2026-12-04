@@ -35,6 +35,6 @@ Evo v3 has a three-wheel holonomic swerve base. In `base_link`, **+X is forward,
 
 ## After motion
 
-Wait for `evo_action_status` to reach a terminal state with `physical_stop_verified: true`. Because `base_link` moves with the robot, **discard prior `base_link` target coordinates and rays** after any base move and re-observe (create a new `Cloth` instance if using `api.cloth.Cloth`).
+Wait for `evo_action_status` to reach a terminal state with `physical_stop_verified: true`. Because `base_link` moves with the robot, **discard prior `base_link` target coordinates and rays** after any base move and re-observe.
 
 See [whole-body-control](../whole-body-control/SKILL.md), [object-localization](../object-localization/SKILL.md), and [doorway-traversal](../doorway-traversal/SKILL.md).

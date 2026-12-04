@@ -41,9 +41,20 @@ Use RGB-D points carefully:
 - Cross-check critical grasp or contact targets from a second wrist view, a second arm pose, or a head-camera `evo_camera_ray` check; disagreement means a bad pixel or noisy depth — re-select rather than averaging.
 - A back-projected pixel is a visible **surface point**, not an object centre or palm target. Offset for object thickness and the palm-to-pad offset ([grasping](../grasping/SKILL.md)).
 
-## Method 2 — Direct Python depth geometry on `<camera>_depth.png`
+## Method 2 — Workspace perception CLI (`python -m api.perception`) and `<camera>_depth.png`
 
-For dense masks, contours, or plane fits in Python, load the saved depth PNG directly (`uint16`, `0` = invalid, scaled by `cam["depth_scale_m"]`, `0.001` m/mm):
+Host-attached EVR1 wrist captures (`left_arm`, `right_arm`) write registered 16-bit millimetre `<camera>_depth.png` plus `k`, `distortion`, and `depth_scale_m` directly into `meta.json` during `evo_observe` even when Evo's native `evo_capabilities.depth_cameras` is empty. Prefer the built-in workspace perception CLI for compact, deterministic geometry and change verification over `RAX_MCP_SOCKET` (and local `runtime/frames/`):
+
+```bash
+python -m api.perception observe --cameras base left_arm right_arm
+python -m api.perception plane-fit --obs <obs_id> --camera left_arm
+python -m api.perception project --obs <obs_id> --camera left_arm --pixels u1,v1 u2,v2
+python -m api.perception diff --before <obs1> --after <obs2> --camera left_arm --target-uv u,v
+python -m api.perception sam --obs <obs_id> --camera base --prompt "towel"
+python -m api.perception dynamics --side right
+```
+
+For dense masks, contours, or custom plane fits in Python, load the saved depth PNG directly (`uint16`, `0` = invalid, scaled by `cam["depth_scale_m"]`, `0.001` m/mm) or import `api.perception` (`fit_dominant_plane`, `backproject_depth`, `measure_background_compensated_change`):
 
 ```python
 import cv2, json, numpy as np
@@ -55,7 +66,7 @@ depth_mm = cv2.imread(cam["depth_path"], cv2.IMREAD_UNCHANGED)
 depth_m = depth_mm.astype(np.float64) * cam["depth_scale_m"]  # 0.0 == invalid
 ```
 
-Use `cam["intrinsics"]` (`k`, `distortion`, `model`) and `cam["camera_to_base"]` (`position`, `quaternion_xyzw`) for custom masks or plane fits (applying optical Z-depth `p_cam = [x*z, y*z, z]`). For grayscale patch template matching on wrist depth, `api.towel_fold_geometry.localize(gray, depth_m, meta, template, palm, mount)` implements the template-to-base pipeline; `api.towel_pad_projection.fit_at_opening` / `project` optionally fits fingertip offsets in palm coordinates from raised wrist RGB-D views.
+Use `cam["k"]` / `cam["distortion"]` (or `cam["intrinsics"]`) and `cam["camera_to_base"]` when available; if the fixed head camera lacks calibrated rays or hand-eye mount error is large, work directly in the observer wrist's optical plane and close the final centimetres via [visual-servoing](../visual-servoing/SKILL.md).
 
 ## Method 3 — Cameras without depth (`evo_camera_ray`) and fallbacks
 

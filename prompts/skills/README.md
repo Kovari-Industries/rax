@@ -12,11 +12,11 @@ skill, and an absent layer is skipped:
 
 | Layer | Contents |
 | --- | --- |
-| `task/` | `manual-robot-control`, `autonomous-control`, `experience-memory`, `continual-learning` |
-| `perception/common/` | Evo `live-stream` |
+| `task/` | `manual-robot-control`, `autonomous-control`, `experience-memory`, `continual-learning`, `in-context-action-learning` |
+| `perception/common/` | Evo `live-stream`, `camera-inspection` |
 | `perception/depth-evo-v3/` | Evo RGB-D `object-localization` (default `rgbd` observation profile) |
 | `perception/rgb-only-evo-v3/` | Evo RGB-only `object-localization` (fallback `rgb-only` observation profile) |
-| `control/evo-v3/` | `robot-interface`, `whole-body-control`, `grasping`, `base-navigation`, `elevator-button-pressing`, `doorway-traversal`, `cloth-handling` |
+| `control/evo-v3/` | `robot-interface`, `whole-body-control`, `grasping`, `visual-servoing`, `base-navigation`, `elevator-button-pressing`, `doorway-traversal`, `cloth-handling`, `fold-towel-in-half` |
 | `auto-research/` | `gemini` when enabled |
 
 Evo sessions default to the `rgbd` observation profile (`evo_observe` delivers RGB JPEGs plus registered 16-bit millimetre depth PNGs for configured RGB-D cameras, and `evo_pixel_to_position` back-projects pixels into `base_link`; `--observation-profile rgb-only` remains available for sessions or cameras without depth). The workspace builder selects its
