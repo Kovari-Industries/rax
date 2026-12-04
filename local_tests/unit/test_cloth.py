@@ -405,7 +405,7 @@ def test_invalid_preview_cannot_start_a_cloth_action():
     context = InvalidPreview()
     with pytest.raises(ValueError, match="preview"):
         Evo(context).execute(
-            "evo_move_body", targets={"left_joint1": 0.1}, duration_s=3, preview=True
+            "evo_move_body", waypoints=[{"targets": {"left_joint1": 0.1}, "duration_s": 3}], preview=True
         )
     assert not motions(context)
 

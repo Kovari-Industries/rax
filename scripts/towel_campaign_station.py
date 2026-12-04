@@ -66,6 +66,8 @@ def prepare(args):
                     **placements)
     if args.sensors_file is not None:
         settings['sensors_file'] = str(args.sensors_file)
+    if args.rest_targets is not None:
+        settings['rest_targets'] = json.loads(args.rest_targets.read_text())
     if args.wrist_map:
         devices = json.loads(args.wrist_map.read_text())
         settings['wrists'] = {side: dict(serial=d['serial'], file=d['target']) for side,d in devices.items()}
@@ -101,6 +103,7 @@ if __name__ == '__main__':
     make.add_argument('campaign')
     make.add_argument('temperatures', type=Path)
     make.add_argument('--wrist-map', type=Path, help='Station SDK camera map with serial and target per side')
+    make.add_argument('--rest-targets', type=Path, help='JSON file with the seven measured REST joint angles per arm')
     make.add_argument('--trip', type=float, required=True)
     make.add_argument('--resume', type=float, required=True)
     make.add_argument('--seed', type=int, default=261022496)

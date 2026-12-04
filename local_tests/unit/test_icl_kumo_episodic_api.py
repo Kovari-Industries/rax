@@ -72,10 +72,12 @@ def test_phase3_class_mapping():
 STOP = dict(side="left", normal_base=[0, 0, -1], max_normal_n=3., min_z_score=2., debounce_ticks=3)
 SOURCE = dict(kind="micro_dynamics", range_n=[0, 10], max_uncertainty_n=2., on_n=2., off_n=1.)
 SLIDE = dict(side="left", setup="pad", inward_base=[0, 0, -1], travel_m=.01, duration_s=1., target_n=3.)
+BODY = dict(waypoints=(dict(targets={"left_joint3": .15}, duration_s=2.),
+                       dict(targets={"left_joint3": .25, "right_joint3": .1}, duration_s=.5)))
 
 
 @pytest.mark.parametrize("name, args, enabled, disabled", [
-    ("move_body", dict(targets={"left_joint3": .15}, duration_s=2.),
+    ("move_body", BODY,
      dict(contact_stop=STOP, sag_compensation=True), dict(contact_stop=None, sag_compensation=False)),
     ("follow_path", dict(frame="base_link", waypoints=[{"duration_s": 1}]),
      dict(contact_stop=STOP, sag_compensation=True), dict(contact_stop=None, sag_compensation=False)),
@@ -123,8 +125,27 @@ def test_invalid_options_fail_before_rpc(option, value):
         motions = [(evo.normal_slide, SLIDE)]
     else:
         motions = [(evo.follow_path, dict(frame="base_link", waypoints=[])),
-                   (evo.move_body, dict(targets={"left_joint3": .15}, duration_s=2.))]
+                   (evo.move_body, BODY)]
     for method, args in motions:
         with pytest.raises(ValueError, match=option):
             method(**args, **{option: value})
+    ctx.value.assert_not_called()
+
+
+@pytest.mark.parametrize("duration", [False, .099, 29.901, float("nan"), float("inf"), "1"])
+def test_invalid_later_segment_blocks_preview_and_motion(duration):
+    ctx = Mock()
+    points = [BODY["waypoints"][0], dict(targets={"right_joint4": .1}, duration_s=duration)]
+    with pytest.raises(ValueError, match=r"waypoints\[1\].duration_s"):
+        Evo(ctx).move_body(waypoints=points, preview=True)
+    ctx.value.assert_not_called()
+
+
+def test_move_body_rejects_legacy_arguments():
+    ctx = Mock()
+    evo = Evo(ctx)
+    with pytest.raises(TypeError):
+        evo.move_body({"left_joint3": .15}, 2.)
+    with pytest.raises(ValueError, match="waypoints"):
+        evo.move_body(**BODY, duration_s=2.)
     ctx.value.assert_not_called()

@@ -27,11 +27,15 @@
   "cloth_actions": [
     {
       "kind": "move_body",
-      "targets": {
-        "left_joint1": 0.1,
-        "carriage_joint": 0.2
-      },
-      "duration_s": 3.0
+      "waypoints": [
+        {
+          "targets": {
+            "left_joint1": 0.1,
+            "carriage_joint": 0.2
+          },
+          "duration_s": 3.0
+        }
+      ]
     },
     {
       "kind": "follow_path",
@@ -147,5 +151,31 @@
         }
       ]
     }
-  ]
+  ],
+  "dynamics_request": {
+    "version": 1,
+    "id": "arm-model",
+    "method": "dynamics",
+    "session_id": null,
+    "params": {
+      "side": "left",
+      "joints": {
+        "left_joint4": 0.2
+      }
+    }
+  },
+  "impedance_request": {
+    "version": 1,
+    "id": "arm-gain",
+    "method": "set_impedance",
+    "session_id": "session-a",
+    "params": {
+      "side": "left",
+      "preset": "compliant_surface",
+      "kp_scale": {
+        "left_joint4": 0.7
+      },
+      "valid_for_s": 5
+    }
+  }
 }

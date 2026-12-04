@@ -194,9 +194,10 @@ def test_move_body_preview_and_dispatch(tmp_path, monkeypatch, options, forwarde
     rpc = Mock(side_effect=lambda method, args, **kw: responses[method])
     monkeypatch.setattr(backend, "_rpc", rpc)
     evo = Evo(SimpleNamespace(value=lambda tool, **args: backend.call(tool, args)[0]))
-    targets = {"left_joint3": .15}
-    payload = dict(targets=targets, duration_s=2., **forwarded)
-    assert evo.move_body(targets, 2., preview=True, **options) == status
+    points = [dict(targets={"left_joint3": .15}, duration_s=.1),
+              dict(targets={"right_joint2": -.2}, duration_s=29.9)]
+    payload = dict(waypoints=points, **forwarded)
+    assert evo.move_body(waypoints=points, preview=True, **options) == status
     assert rpc.call_args_list == [
         call("preview", {"action": dict(kind="move_body", **payload)}, timeout=15.),
         call("move_body", payload),
@@ -205,7 +206,7 @@ def test_move_body_preview_and_dispatch(tmp_path, monkeypatch, options, forwarde
     if "contact_stop" in forwarded:
         status["physical_stop_verified"] = False
         with pytest.raises(EvoActionFailed, match="contact_detected"):
-            evo.move_body(targets, 2., **options)
+            evo.move_body(waypoints=points, **options)
 
 
 @pytest.mark.parametrize("option, value", [
@@ -217,7 +218,22 @@ def test_move_body_preview_and_dispatch(tmp_path, monkeypatch, options, forwarde
 def test_move_body_rejects_invalid_options_before_preview(option, value):
     ctx = Mock()
     with pytest.raises(ValueError, match=option):
-        Evo(ctx).move_body({"left_joint3": .15}, 2., preview=True, **{option: value})
+        Evo(ctx).move_body([dict(targets={"left_joint3": .15}, duration_s=2.)], preview=True, **{option: value})
+    ctx.value.assert_not_called()
+
+
+@pytest.mark.parametrize("waypoints", [
+    None, {}, [], [{}], [None], [dict(targets={"left_joint1": 0})],
+    [dict(targets={}, duration_s=1)], [dict(targets={"left_joint1": True}, duration_s=1)],
+    [dict(targets={1: 0}, duration_s=1)], [dict(targets={"left_joint1": float("inf")}, duration_s=1)],
+    [dict(targets={"left_joint1": 10**400}, duration_s=1)],
+    [dict(targets={"left_joint1": 0}, duration_s=1, extra=True)],
+    [dict(targets={"left_joint1": 0}, duration_s=1)] * 33,
+])
+def test_move_body_rejects_invalid_waypoints_before_rpc(waypoints):
+    ctx = Mock()
+    with pytest.raises(ValueError, match="waypoints"):
+        Evo(ctx).move_body(waypoints, preview=True)
     ctx.value.assert_not_called()
 
 

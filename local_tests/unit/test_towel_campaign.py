@@ -13,6 +13,7 @@ import pytest
 
 from services.controller.frontend import Frontend
 from services.controller.towel_campaign import ATTEMPT_SECONDS, JOINTS, RESET_SECONDS, Campaign, station_settings
+from services.controller.towel_campaign import validate_station_settings
 from services.controller.towel_campaign import QUERY_ALLOWANCE, QUERY_LIMIT, QUERY_RESERVE, TOKEN_LIMIT, TOKEN_RESERVE
 from services.controller.towel_guard import TowelGuard, physical_profile
 from services.evo_v3.backend import EvoRefused, EvoV3Backend
@@ -22,6 +23,9 @@ def prepare_station(station, *options, check=True):
     script = Path(__file__).resolve().parents[2]/'scripts/towel_campaign_station.py'
     return subprocess.run([sys.executable, script, 'prepare', station, 'test', station.parent/'temps',
                            '--trip', '60', '--resume', '55', *options], capture_output=True, text=True, check=check)
+
+
+REST = {side: {f'{side}_joint{i}': i / 10 for i in range(1, 8)} for side in ('left', 'right')}
 
 
 @pytest.mark.parametrize('limits,options', [
@@ -71,10 +75,13 @@ def test_prepare_custom_order_and_sensor_access(tmp_path):
     placements.write_text(json.dumps(custom))
     station = tmp_path/'station.json'
     sensors = tmp_path/'joints'/'synchronized.jsonl'
-    prepare_station(station, '--placements-file', placements, '--sensors-file', sensors)
+    poses = tmp_path/'poses.json'
+    poses.write_text(json.dumps(REST))
+    prepare_station(station, '--placements-file', placements, '--sensors-file', sensors, '--rest-targets', poses)
     settings = station_settings(station)
     assert settings['practice'] == custom['practice'] and settings['evaluation'] == custom['evaluation']
     assert settings['sensors_file'] == str(sensors)
+    assert settings['rest_targets'] == REST
     permissions = codex_settings(tmp_path/'socket', station)['permissions.rax.filesystem']
     assert permissions[json.dumps(str(sensors.parent))] == '"read"'
 
@@ -111,6 +118,40 @@ def ledger(tmp_path, monkeypatch):
 def success():
     return dict(outcome='folded', recording='run.mcap', observation_id='after', footprint_iou=.85,
                 max_corner_gap_m=.021, operator_intervention=False, hands_clear=True, settled=True)
+
+
+@pytest.mark.parametrize('poses', [
+    None, [], {'left': REST['left']}, {**REST, 'other': {}}, {**REST, 'left': list(REST['left'].values())},
+    {**REST, 'right': REST['left']}, {**REST, 'right': dict(REST['right'], right_joint8=.3)},
+    *({**REST, 'left': dict(REST['left'], left_joint2=v)} for v in (True, '0', float('inf'), float('nan'), 10**400)),
+])
+def test_invalid_rest_targets(ledger, poses):
+    with pytest.raises(ValueError, match='rest_targets'):
+        validate_station_settings(dict(ledger[0].settings, rest_targets=poses))
+
+
+def test_add_rest_targets_after_start_preserves_ledger(ledger):
+    c, now, config = ledger
+    trial = c.start('practice')
+    c.incident('legacy incident', stopped=True)
+    del c.pause['safe_park_blocked']
+    c.save()
+    c.owner.close()
+    settings = dict(c.settings, rest_targets=REST)
+    config.towel_station.write_text(json.dumps(dict(settings, practice=settings['practice'][::-1])))
+    with pytest.raises(ValueError, match='Station settings'):
+        Campaign(config)
+    config.towel_station.write_text(json.dumps(settings))
+    reopened = Campaign(config, lambda: now[0])
+    try:
+        assert reopened.trial == trial and reopened.pause['safe_park_blocked'] is True
+        assert json.loads(reopened.path.read_text())['station'] == settings
+    finally:
+        reopened.owner.close()
+    settings['rest_targets'] = {**REST, 'left': dict(REST['left'], left_joint1=.7)}
+    config.towel_station.write_text(json.dumps(settings))
+    with pytest.raises(ValueError, match='Station settings'):
+        Campaign(config)
 
 
 @pytest.mark.parametrize('legacy_timer', [False, True])
@@ -501,7 +542,7 @@ def test_sol_cli_failure_reports_stderr_and_retains_reservation(station, saved_c
     assert station.towel.campaign.status()['weighted_tokens'] == QUERY_ALLOWANCE
 
 
-MOVE = dict(targets={'left_joint1': .1}, duration_s=1)
+MOVE = dict(waypoints=[dict(targets={'left_joint1': .1}, duration_s=1)])
 
 
 def dispatch(guard, ident):
@@ -521,8 +562,7 @@ def timeout(ident, **fields):
 
 @pytest.mark.parametrize(('name', 'arguments'), [
     ('evo_move_neck', dict(yaw_rad=0., pitch_rad=0.)),
-    ('evo_move_body', dict(targets={'neck_yaw_joint': 0.}, duration_s=1)),
-    ('evo_move_body', dict(targets={'neck_pitch_joint': 0.}, duration_s=1)),
+    ('evo_move_joints', dict(targets={'neck_yaw_joint': 0.})),
     ('evo_follow_path', dict(frame='base_link', waypoints=[{'duration_s': 1},
                               {'duration_s': 1, 'neck_yaw_pitch_rad': [0., 0.]}])),
 ])
@@ -532,6 +572,33 @@ def test_simulated_neck_refuses_dispatch_and_preview(station, name, arguments):
         assert 'Neck is simulated/inactive' in refusal(station, tool, args)['reason']
     station.backend.call.assert_not_called()
     assert station.towel.campaign.pause is None
+
+
+@pytest.mark.parametrize('joint,subsystem', [('neck_yaw_joint', 'Neck'), ('neck_pitch_joint', 'Neck'),
+                                              ('carriage_joint', 'Carriage')])
+@pytest.mark.parametrize('index', [0, 1, 2])
+def test_inactive_joint_in_any_body_waypoint(station, joint, subsystem, index):
+    guard = station.towel
+    path = Path(guard.profile)
+    path.write_text(json.dumps({**json.loads(path.read_text()), 'carriage': {'mode': 'sim'}}))
+    guard._refresh_profile()
+    start_observed(guard)
+    points = MOVE['waypoints'] * 3
+    points[index] = dict(targets={joint: .1}, duration_s=1)
+    for name, args in [('evo_preview', dict(action=dict(kind='move_body', waypoints=points))),
+                       ('evo_move_body', dict(waypoints=points))]:
+        assert subsystem + ' is simulated/inactive' in refusal(station, name, args)['reason']
+    station.backend.call.assert_not_called()
+
+
+def test_body_records_before_positions_from_all_segments(station):
+    guard = station.towel
+    start_observed(guard)
+    station.backend.status.return_value['state']['positions'].update(right_joint2=.4, right_joint3=.5)
+    station.backend.call.return_value = (dict(action_id='move', state='accepted'), [])
+    guard.dispatch('evo_move_body', dict(waypoints=[*MOVE['waypoints'],
+                        dict(targets={'right_joint2': .3, 'carriage_joint': .2}, duration_s=1)]))
+    assert guard.campaign.data['before_positions'] == {'left_joint1': 0., 'right_joint2': .4}
 
 
 def test_timeout_progress_streak_and_duplicate_results(station):
@@ -563,6 +630,7 @@ def test_timeout_progress_streak_and_duplicate_results(station):
         if ident != '4':
             assert guard.campaign.pause is None
     assert guard.campaign.pause['reason'] == 'repeated zero-progress target tracking timeouts'
+    assert guard.campaign.pause['safe_park_blocked'] is False
     assert guard.campaign.pause['stopped_at'] == guard.campaign.clock()
 
 
@@ -605,6 +673,7 @@ def test_faults_override_partial_progress(station, fault):
     assert guard.campaign.pause
     expected = None if fault == 'unverified' else guard.campaign.clock()
     assert guard.campaign.pause['stopped_at'] == expected
+    assert guard.campaign.pause['safe_park_blocked'] is (fault not in ('hot', 'cancelled', 'other_failure'))
 
 
 def test_clean_refusal_preserves_grips_and_transport_failure_pauses(station):
@@ -619,6 +688,210 @@ def test_clean_refusal_preserves_grips_and_transport_failure_pauses(station):
     with pytest.raises(ConnectionError):
         guard.dispatch('evo_move_body', MOVE)
     assert 'lost connection' in guard.campaign.pause['reason']
+    assert guard.campaign.pause['safe_park_blocked'] is True
+
+
+def test_verified_sensor_stops_reset_on_success_and_pause_on_fourth(station):
+    guard = station.towel
+    start_observed(guard)
+    events = [('Stale or unsynchronized motor effort', 1), ('motor effort unavailable for left', 2),
+              ('healthy arm feedback unavailable for force control', 3), ('success', 0),
+              ('normal force outside range_n', 1), ('slide: normal force uncertainty exceeds max_uncertainty_n', 2),
+              ('normal force unobservable or unavailable', 3), ('missing new force sample', 4)]
+    for i, (reason, streak) in enumerate(events):
+        ident = f'move-{i}'
+        dispatch(guard, ident)
+        state = 'succeeded' if reason == 'success' else 'failed'
+        result = dict(action_id=ident, reason=reason, state=state, physical_stop_verified=True)
+        guard.result(result)
+        guard.result(result)
+        assert guard.campaign.data['consecutive_soft_sensor_stops'] == streak
+        if state == 'failed':
+            assert guard.campaign.trial['soft_action_stop'] == dict(action_id=ident, reason=reason,
+                    consecutive_soft_sensor_stops=streak, retained_grips_cleared=True)
+        if streak < 4:
+            assert guard.campaign.pause is None
+    assert guard.campaign.pause['reason'] == 'repeated force/sensor stops: missing new force sample'
+    assert guard.campaign.pause['stopped_at'] == guard.campaign.clock()
+    assert guard.campaign.pause['safe_park_blocked'] is False
+
+
+@pytest.mark.parametrize('change', ['cancelled', 'unverified', 'receipt_fault', 'feedback', 'hot', 'transport'])
+def test_sensor_stop_with_fault_or_unverified_health(station, change):
+    guard = station.towel
+    start_observed(guard)
+    dispatch(guard, 'move')
+    result = dict(action_id='move', reason='missing new force sample',
+                  state='cancelled' if change == 'cancelled' else 'failed',
+                  physical_stop_verified=change != 'unverified')
+    if change == 'receipt_fault':
+        result['final_state'] = {'fault': 'drive fault'}
+    elif change == 'feedback':
+        station.backend.status.return_value['feedback_fresh'] = False
+    elif change == 'hot':
+        guard.campaign.temperatures = Mock(return_value=dict.fromkeys(JOINTS, 60))
+    if change == 'transport':
+        station.backend.status.side_effect = ConnectionError('status unavailable')
+        with pytest.raises(ConnectionError):
+            guard.result(result)
+    else:
+        guard.result(result)
+    assert guard.campaign.pause['safe_park_blocked'] is (change not in ('cancelled', 'hot'))
+    assert 'soft_action_stop' not in guard.campaign.active
+
+
+@pytest.fixture
+def cooling(station):
+    guard = station.towel
+    c = guard.campaign
+    start_observed(guard)
+    c.settings['rest_targets'] = REST
+    c.temperatures = Mock(return_value=dict.fromkeys(JOINTS, 61))
+    guard.poll()
+    assert c.pause['stopped_at'] == c.clock() and c.pause['safe_park_blocked'] is False
+    assert guard.observed_at == 0
+    return guard
+
+
+PARK = dict(waypoints=[dict(targets={'left_joint1': -.2, 'left_joint2': REST['left']['left_joint2']}, duration_s=1),
+                       dict(targets={k: v for k, v in REST['left'].items() if k != 'left_joint2'}, duration_s=2)],
+            sag_compensation=True)
+
+
+@pytest.mark.parametrize('tool,args', [
+    ('evo_move_body', PARK), ('evo_move_joints', dict(targets={**REST['left'], **REST['right']})),
+    ('evo_set_grip', dict(side='left', position_rad=-.8, retain=False)),
+    ('evo_gripper', dict(side='right', position_rad=-.75)),
+])
+def test_monitor_allows_only_authorized_park_and_verifies_completion(cooling, ledger, tool, args):
+    guard = cooling
+    c = guard.campaign
+    status = guard.backend.status.return_value
+    guard.backend.call.return_value = (dict(action_id='park', state='accepted'), [])
+    guard.dispatch(tool, args)
+    assert json.loads(c.path.read_text())['pauses'][-1]['safe_park_action_id'] == 'park'
+    for active in ('park', {'action_id': 'park'}):
+        status['active_action'] = active
+        guard.poll()
+        with pytest.raises(ValueError, match='cooldown active'):
+            guard.dispatch(tool, args)
+    guard.backend.call.assert_called_once_with(tool, args)
+    ledger[1][0] += 2
+    status.update(active_action=None, last_action=dict(action_id='park', state='succeeded', physical_stop_verified=True))
+    guard.poll()
+    assert c.pause['stopped_at'] == c.clock() and c.pause['safe_park_action_id'] is None
+    assert c.data['last_finished'] == 'park'
+    c.temperatures.return_value = dict.fromkeys(JOINTS, 55)
+    guard.poll()
+    assert c.pause
+    c.temperatures.return_value = dict.fromkeys(JOINTS, 54)
+    guard.poll()
+    assert c.pause is None
+    with pytest.raises(ValueError, match='fresh head'):
+        guard.admit(tool, args)
+
+
+@pytest.mark.parametrize('tool,args', [
+    ('evo_move_body', MOVE), ('evo_move_joints', dict(targets=dict(REST['right'], right_joint5=.502))),
+    ('evo_move_body', dict(waypoints=[dict(targets={'right_joint1': .1}, duration_s=1), *PARK['waypoints']])),
+    ('evo_move_body', dict(waypoints=[dict(targets={'left_finger_joint1': 0}, duration_s=1), *PARK['waypoints']])),
+    ('evo_move_body', dict(waypoints=[dict(targets={'carriage_joint': .2}, duration_s=1), *PARK['waypoints']])),
+    ('evo_move_body', dict(PARK, contact_stop=dict(side='left', normal_base=[0, 0, -1], min_z_score=2,
+                                                   max_normal_n=3, debounce_ticks=2))),
+    ('evo_set_grip', dict(side='left', position_rad=0, retain=True)), ('evo_drive', dict(velocity=[0, .1, 0])),
+])
+def test_cooldown_refuses_other_motion(cooling, tool, args):
+    with pytest.raises(ValueError, match='cooldown active'):
+        cooling.dispatch(tool, args)
+    cooling.backend.call.assert_not_called()
+
+
+def test_verified_nonfault_reset_can_park_without_post_pause_observation(station):
+    guard = station.towel
+    c = guard.campaign
+    c.settings['rest_targets'] = REST
+    c.reset_start()
+    guard.observed_at = c.clock()
+    dispatch(guard, 'original')
+    c.temperatures = Mock(return_value=dict.fromkeys(JOINTS, 56))  # Between resume and trip.
+    guard.result(dict(action_id='original', state='failed', reason='drive stopped', physical_stop_verified=True))
+    assert c.pause['safe_park_blocked'] is False and guard.observed_at == 0
+    station.backend.call.return_value = (dict(action_id='park'), [])
+    receipt = call(station, 'evo_move_body', **PARK)
+    assert receipt['action_id'] == c.pause['safe_park_action_id'] == 'park'
+
+
+def test_failed_park_transport_requires_a_new_verified_stop(cooling):
+    cooling.backend.call.side_effect = ConnectionError('lost dispatch receipt')
+    with pytest.raises(ConnectionError):
+        cooling.dispatch('evo_move_body', PARK)
+    assert cooling.campaign.pause['safe_park_blocked'] is True
+    assert cooling.campaign.pause['stopped_at'] is None
+
+
+@pytest.mark.parametrize('condition', ['no_rest', 'no_proof', 'drive_fault', 'missing_can', 'unverified',
+                                       'feedback_fresh', 'recording', 'disarmed', 'wrong_runner'])
+def test_cooldown_keeps_station_and_health_requirements(cooling, condition):
+    c = cooling.campaign
+    status = cooling.backend.status.return_value
+    if condition == 'no_rest':
+        del c.settings['rest_targets']
+    elif condition == 'no_proof':
+        c.pause['stopped_at'] = None
+    elif condition == 'drive_fault':
+        status['state']['fault'] = 'drive fault'
+    elif condition == 'missing_can':
+        c.temperatures.side_effect = OSError('CAN offline')
+    elif condition == 'unverified':
+        cooling.incident('physical stop unverified')
+    elif condition == 'wrong_runner':
+        c.trial.update(kind='rehearsal', bundle='a' * 64)
+    else:
+        status['armed' if condition == 'disarmed' else condition] = False
+    with pytest.raises(ValueError, match='frozen runner' if condition == 'wrong_runner' else 'cooldown active'):
+        cooling.dispatch('evo_move_body', PARK)
+    if condition in ('drive_fault', 'missing_can', 'unverified', 'feedback_fresh', 'recording'):
+        assert c.pause['safe_park_blocked'] is True
+        status.update(feedback_fresh=True, recording=True, state={})
+        c.temperatures.side_effect = None
+        with pytest.raises(ValueError, match='cooldown active'):
+            cooling.dispatch('evo_move_body', PARK)
+    cooling.backend.call.assert_not_called()
+
+
+@pytest.mark.parametrize('loss', ['fault', 'blocked', 'CAN', 'feedback', 'recorder'])
+def test_fault_during_park_revokes_permission_and_sends_hold(cooling, loss):
+    c = cooling.campaign
+    status = cooling.backend.status.return_value
+    cooling.backend.call.side_effect = [(dict(action_id='park'), []), (dict(action_id='hold', state='stopping'), [])]
+    cooling.dispatch('evo_move_body', PARK)
+    status['active_action'] = dict(action_id='park')
+    if loss == 'fault':
+        status['state']['fault'] = 'drive fault'
+    elif loss == 'blocked':
+        status['motion_blocked'] = True
+    elif loss == 'CAN':
+        c.temperatures.side_effect = ValueError('stale CAN')
+    else:
+        status['recording' if loss == 'recorder' else 'feedback_fresh'] = False
+    cooling.poll()
+    cooling.backend.call.assert_called_with('evo_hold', {})
+    assert c.pause['safe_park_blocked'] is True and c.pause['safe_park_action_id'] is None
+    assert c.pause['stopped_at'] is None
+
+
+@pytest.mark.parametrize('stopped', [True, False])
+def test_failed_park_receipt_cannot_be_lost_when_temperatures_fall(cooling, stopped):
+    c = cooling.campaign
+    cooling.backend.call.return_value = dict(action_id='park'), []
+    cooling.dispatch('evo_move_body', PARK)
+    c.temperatures.return_value = dict.fromkeys(JOINTS, 54)
+    cooling.backend.status.return_value['last_action'] = dict(action_id='park', state='failed',
+        reason='missing new force sample', physical_stop_verified=stopped)
+    cooling.check()
+    assert c.pause['safe_park_action_id'] is None and c.pause['safe_park_blocked'] is True
+    assert (c.pause['stopped_at'] is not None) is stopped
+    assert c.data['last_finished'] == 'park'
 
 
 @pytest.mark.parametrize('status', [
@@ -650,6 +923,22 @@ def test_disarm_and_restart_require_new_stop_proof(station):
     station.backend.call.assert_called_once_with('evo_hold', {})
     guard.verify_stop(dict(status, last_action=dict(action_id='hold', physical_stop_verified=True)))
     assert guard.campaign.pause['stopped_at'] == guard.campaign.clock()
+
+
+def test_unverified_hold_receipt_latches_thermal_lockout(station):
+    guard = station.towel
+    start_observed(guard)
+    guard.campaign.settings['rest_targets'] = REST
+    guard.campaign.temperatures = Mock(return_value=dict.fromkeys(JOINTS, 61))
+    status = station.backend.status.return_value
+    status['active_action'] = 'move'
+    station.backend.call.return_value = (dict(action_id='hold', state='stopping'), [])
+    guard.poll()
+    assert guard.campaign.pause['stop_id'] == 'hold'
+    status.update(active_action=None, last_action=dict(action_id='hold', state='failed', physical_stop_verified=False))
+    guard.poll()
+    assert guard.campaign.pause['safe_park_blocked'] is True
+    assert guard.campaign.pause['stopped_at'] is None
 
 
 def test_verify_stop_retries_refusal_and_latches_only_for_accepted_run(station):
@@ -1262,7 +1551,7 @@ def test_towel_guard_allows_sim_carriage_and_drivetrain_and_blocks_their_motion(
 
     for tool, args in [
         ("evo_move_carriage", {"position_m": 0.25}),
-        ("evo_move_body", {"targets": {"carriage_joint": 0.25}}),
+        ("evo_move_body", {"waypoints": [{"targets": {"carriage_joint": 0.25}, "duration_s": 1}]}),
         ("evo_move_joints", {"targets": {"carriage_joint": 0.25}}),
         ("evo_follow_path", {"waypoints": [{"carriage_position_m": 0.25, "duration_s": 2.0}]}),
         ("evo_drive", {"velocity": [0.01, 0.0, 0.0], "duration_s": 1.0}),

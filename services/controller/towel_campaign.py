@@ -5,6 +5,7 @@ import json
 import math
 import re
 import secrets
+import sys
 import threading
 import time
 from pathlib import Path
@@ -20,7 +21,8 @@ QUERY_RESERVE = 10
 TOKEN_RESERVE = 250_000
 # A timed-out login query retains this allowance. Completed calls use CLI usage.
 QUERY_ALLOWANCE = 25_000
-JOINTS = {f'{side}_joint{i}' for side in ('left', 'right') for i in range(1, 8)} | {'left_finger_joint1', 'right_finger_joint1'}
+ARM_JOINTS = {side: {f'{side}_joint{i}' for i in range(1, 8)} for side in ('left', 'right')}
+JOINTS = ARM_JOINTS['left'] | ARM_JOINTS['right'] | {'left_finger_joint1', 'right_finger_joint1'}
 
 
 def station_settings(path):
@@ -42,6 +44,15 @@ def validate_station_settings(data):
                 any(not d.get('serial') or not Path(d['file']).is_absolute() for d in devices.values()) or
                 len({d['serial'] for d in devices.values()}) != 2):
             raise ValueError('Provide two distinct station wrist cameras with absolute EVR paths')
+    if 'rest_targets' in data:
+        rest = data['rest_targets']
+        if not isinstance(rest, dict) or rest.keys() != ARM_JOINTS.keys():
+            raise ValueError('rest_targets requires left and right arm poses')
+        for side, joints in ARM_JOINTS.items():
+            pose = rest[side]
+            if (not isinstance(pose, dict) or pose.keys() != joints
+                    or not all(type(v) in (int, float) and abs(v) <= sys.float_info.max for v in pose.values())):
+                raise ValueError(f'rest_targets.{side} requires all seven named arm joints in finite radians')
     limits = data['limits_c']
     if not JOINTS <= limits.keys():
         raise ValueError('Supply heat limits for both arms and both grippers')
@@ -110,15 +121,15 @@ class Campaign:
         self.data = (json.loads(self.path.read_text()) if self.path.exists() else
                      dict(station=self.settings, trials=[], pauses=[], queries=0, tokens=0,
                           reported_input=0, reported_output=0, frozen=None))
-        # A recorded-image check can precede installation of the wrist streams.
-        # Bind their serials before the first physical placement is exposed.
-        if not self.data['trials'] and 'wrists' not in self.data['station'] and 'wrists' in self.settings:
-            original = {k: v for k, v in self.settings.items() if k != 'wrists'}
-            if self.data['station'] == original:
-                self.data['station'] = self.settings
-        if self.data['station'] != self.settings:
+        # REST can be measured during a campaign. Bind wrist serials before the first trial.
+        station = self.data['station'].copy()
+        for key in ('rest_targets', 'wrists'):
+            if key in self.settings and (key != 'wrists' or not self.data['trials']):
+                station.setdefault(key, self.settings[key])
+        if station != self.settings:
             self.owner.close()
             raise ValueError('Station settings or placement order changed within the campaign')
+        self.data['station'] = station
         self.data.setdefault('reset', None)
         self.data.setdefault('cycles', [])
         self.data.setdefault('review_seed', secrets.token_hex(16))
@@ -126,6 +137,8 @@ class Campaign:
             # Verify the stop again when resuming a ledger that used a timer.
             self.pause.pop('resume_after', None)
             self.pause['stopped_at'] = None
+        if self.pause:
+            self.pause.setdefault('safe_park_blocked', True)
         self.save()
         self._resume_reviews()
 
@@ -472,7 +485,7 @@ class Campaign:
             readings[joint] = max(values)
         return readings
 
-    def incident(self, reason, action_id=None, stopped=False, temperatures=None):
+    def incident(self, reason, action_id=None, stopped=False, temperatures=None, safe_park_blocked=True):
         with self.lock:
             pause = self.pause
             if pause is None:
@@ -480,10 +493,15 @@ class Campaign:
                 self.data['pauses'].append(dict(start=now, reason=reason,
                     trial=self.trial['id'] if self.trial else None, action_id=action_id,
                     phase=self.trial['phase'] if self.trial else None, temperatures=temperatures,
-                    stopped_at=now if stopped else None))
+                    stopped_at=now if stopped else None, safe_park_blocked=bool(safe_park_blocked)))
                 self.save()
                 return
             changed = False
+            if safe_park_blocked and not pause.get('safe_park_blocked'):
+                if pause.get('safe_park_action_id'):
+                    pause['stopped_at'] = None
+                pause.update(safe_park_blocked=True, safe_park_action_id=None)
+                changed = True
             if action_id is not None and pause['action_id'] is None:
                 pause['action_id'] = action_id
                 changed = True
@@ -499,11 +517,12 @@ class Campaign:
         with self.lock:
             fault = (status.get('state') or {}).get('fault') or status.get('motion_blocked')
             hot = [k for k, v in (readings or {}).items() if v >= self.settings['limits_c'][k][0]]
-            if fault or hot:
-                self.incident(str(fault or ('hot joints: ' + ', '.join(hot))),
-                              temperatures=readings)
+            if fault:
+                self.incident(str(fault), temperatures=readings, safe_park_blocked=True)
+            elif hot:
+                self.incident('hot joints: ' + ', '.join(hot), temperatures=readings, safe_park_blocked=False)
             pause = self.pause
-            if not pause or pause['stopped_at'] is None:
+            if not pause or pause['stopped_at'] is None or pause.get('safe_park_action_id'):
                 return
             temperature_ready = readings is not None and all(
                 readings[joint] < limits[1] for joint, limits in self.settings['limits_c'].items())
