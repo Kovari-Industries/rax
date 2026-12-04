@@ -1,4 +1,6 @@
+from contextlib import contextmanager
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -11,6 +13,19 @@ def artifact_root(tmp_path, monkeypatch):
     """Every test session lives under its own temporary artifact root."""
     monkeypatch.setenv('RAX_ARTIFACT_ROOT', str(tmp_path))
     return tmp_path
+
+
+@contextmanager
+def running_http_server(server):
+    """Serve local requests until the test ends."""
+    with server:
+        thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True)
+        thread.start()
+        try:
+            yield server
+        finally:
+            server.shutdown()
+            thread.join()
 
 
 def configuration(base, *, provider='anthropic', **overrides):

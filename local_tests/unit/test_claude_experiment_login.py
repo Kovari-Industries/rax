@@ -73,7 +73,7 @@ def test_check_rejects_revoked_and_personal_tokens(isolated, monkeypatch):
     assert login.check()['token_account'] == 'ROBOT@lab.example'
 
 
-def test_deploy_defaults_to_the_experiment_token_and_records_the_account(isolated, monkeypatch):
+def test_deploy_defaults_to_the_experiment_token_and_records_the_account(isolated, mock_uv_sync):
     from harness.claude_cli import launcher
     from conftest import configuration
     login.install('sk-ant-oat01-x', {'email': 'robot@lab.example', 'organization': 'Lab'})
@@ -81,7 +81,8 @@ def test_deploy_defaults_to_the_experiment_token_and_records_the_account(isolate
     binary = isolated/'claude'
     binary.write_text('')
     deployed = launcher.deploy(config, claude=binary)
-    relay = json.loads(deployed['relay_configuration'].read_text())
+    relay_text = deployed['relay_configuration'].read_text()
+    relay = json.loads(relay_text)
     assert relay['key_file'] == str(login.token_file()) and 'credentials_file' not in relay
     assert relay['account'] == {'email': 'robot@lab.example', 'organization': 'Lab'}
-    assert 'sk-ant' not in deployed['relay_configuration'].read_text()
+    assert 'sk-ant' not in relay_text

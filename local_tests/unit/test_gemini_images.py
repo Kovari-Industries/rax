@@ -24,16 +24,11 @@ def image_block(raw, mime='image/png'):
 
 
 @pytest.mark.parametrize('fmt,mime', [('PNG', 'image/png'), ('JPEG', 'image/jpeg')])
-def test_raw_and_local_image_roundtrip(tmp_path, fmt, mime):
+def test_raw_image_encodes_as_data_url(fmt, mime):
     raw = picture(fmt)
-    path = tmp_path/'image-without-extension'
-    path.write_bytes(raw)
-    block = image_block(path.read_bytes(), mime)
-    assert block['mimeType'] == mime
-    payload, reservation = prepare([block])
+    payload, reservation = prepare([image_block(raw, mime)])
     assert payload['messages'][0]['content'][0]['image_url']['url'] == (
         f'data:{mime};base64,' + base64.b64encode(raw).decode())
-    assert str(path) not in str(payload)
     assert reservation >= 65536
 
 

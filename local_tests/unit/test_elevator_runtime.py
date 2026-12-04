@@ -2,6 +2,8 @@
 import threading
 from types import SimpleNamespace
 
+import pytest
+
 from services.evo_v3.elevator import ElevatorRuntime
 
 
@@ -85,30 +87,19 @@ def test_cancel_during_dispatch_reconciles_late_acceptance():
     assert sum(method == 'hold' for method, _ in calls) >= 2
 
 
-def test_worker_loss_requires_measured_stop():
+@pytest.mark.parametrize('stopped', [True, False], ids=['stop-verified', 'stop-unverified'])
+def test_worker_loss_holds_and_withdraws_lease_if_stop_is_unverified(stopped):
     def unavailable(_):
         raise ConnectionError('worker stopped')
 
-    worker, calls = runtime(unavailable)
+    worker, calls = runtime(unavailable, stopped=stopped)
     ident = worker.start({})['action_id']
     result = finish(worker, ident)
-    assert result['state'] == 'failed'
-    assert result['physical_stop_verified'] is True
     assert calls[0][0] == 'hold'
-    assert not worker.backend._stop.is_set()
-
-
-def test_unverified_stop_withdraws_lease():
-    def unavailable(_):
-        raise ConnectionError('worker stopped')
-
-    worker, _ = runtime(unavailable, stopped=False)
-    ident = worker.start({})['action_id']
-    result = finish(worker, ident)
     assert result['state'] == 'failed'
-    assert result['physical_stop_verified'] is False
-    assert worker.backend._stop.is_set()
-    assert worker.backend._failure
+    assert result['physical_stop_verified'] is stopped
+    assert worker.backend._stop.is_set() == (not stopped)
+    assert bool(worker.backend._failure) == (not stopped)
 
 
 def test_wrapper_uses_existing_evo_socket_and_forwards_command_deadline(tmp_path):

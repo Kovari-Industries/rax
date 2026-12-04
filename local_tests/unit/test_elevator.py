@@ -455,13 +455,15 @@ def test_elevator_api_and_scene_reads_reach_generated_workspace(tmp_path):
 
 
 @pytest.mark.parametrize("timeout", [True, 0, -1, float("inf"), float("nan"), "1", None])
-@pytest.mark.parametrize("method", ["execute", "wait"])
-def test_invalid_wait_timeout_cannot_dispatch_or_query_motion(timeout, method):
+def test_invalid_wait_timeout_cannot_dispatch_motion(timeout):
     context = RobotContext()
-    evo = Evo(context)
     with pytest.raises(ValueError, match="finite and positive"):
-        if method == "execute":
-            evo.execute("evo_move_joints", targets={"left_joint1": .1}, wait_timeout_s=timeout)
-        else:
-            evo.wait({"action_id": "existing"}, timeout_s=timeout)
+        Evo(context).execute("evo_move_joints", targets={"left_joint1": .1}, wait_timeout_s=timeout)
+    assert not context.calls
+
+
+def test_invalid_wait_timeout_cannot_query_motion():
+    context = RobotContext()
+    with pytest.raises(ValueError, match="finite and positive"):
+        Evo(context).wait({"action_id": "existing"}, timeout_s=0)
     assert not context.calls

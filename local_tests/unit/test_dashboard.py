@@ -7,12 +7,12 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import threading
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import pytest
 
+from conftest import running_http_server
 from services.dashboard import sessions as sessions_module
 from services.dashboard.server import COOKIE, make_server
 from services.dashboard.sessions import Sessions
@@ -45,12 +45,8 @@ def dashboard(artifact_root):
     sleeper = [sys.executable, '-c', 'import sys, time; time.sleep(60)']
     sessions = Sessions(project=PROJECT, launcher=sleeper)
     server, token = make_server('127.0.0.1', 0, sessions=sessions, token='test-token')
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    base = f'http://127.0.0.1:{server.server_address[1]}'
-    yield base, token, sessions
-    server.shutdown()
-    server.server_close()
+    with running_http_server(server):
+        yield f'http://127.0.0.1:{server.server_address[1]}', token, sessions
     for root in sessions.roots():
         record = sessions_module.read_json(root/'dashboard-launch.json')
         if record:
