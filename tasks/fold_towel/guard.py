@@ -380,9 +380,12 @@ class TowelGuard:
             return False
         if name in ('evo_set_grip', 'evo_gripper'):
             return not arguments.get('retain', False)
-        if name == 'evo_move_body' and (not isinstance(arguments['waypoints'], list) or 'contact_stop' in arguments):
-            return False
-        targets = _joint_targets(name, arguments)
+        if name == 'evo_move_body':
+            if len(arguments['waypoints']) != 1 or 'contact_stop' in arguments:
+                return False
+            targets = arguments['waypoints'][0]['targets']
+        else:
+            targets = arguments['targets']
         if targets.keys() - ARM_JOINTS['left'] - ARM_JOINTS['right']:
             return False
         for side, joints in ARM_JOINTS.items():

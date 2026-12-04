@@ -31,7 +31,7 @@ The coding interface must interact with the robot **only through the RAX tool in
 ## Set up the host
 
 1. Install your chosen CLI, Git, and Python with Jinja2, NumPy, and Pillow. Install
-   Bubblewrap for the managed Claude Code launcher. Install `uv` on the host. Set
+   Bubblewrap for compiled policies and the managed Claude Code launcher. Install `uv` on the host. Set
    `RAX_PYTHON` to the service interpreter if it differs from `python3`.
    RAX creates a locked workspace `.venv` for each new agent session.
 2. Start the exclusive Evo agent profile. Set its trusted `session_root` to
@@ -71,6 +71,29 @@ Inside a launched session workspace, the sandboxed agent accesses perception and
 dynamics strictly over `RAX_MCP_SOCKET` via `python -m api.perception`
 (`observe`, `project`, `plane-fit`, `diff`, `sam`, `dynamics`). See
 [Architecture](docs/ARCHITECTURE.md#strict-two-cli-separation-agent-vs-host-operator).
+
+### Compiled policies and repeated trials
+
+Place the policy manifest, code, and data in a dedicated bundle directory.
+Bubblewrap gives the policy read access to that directory and the session workspace.
+It gives write access to the run output directory and private temporary storage.
+The policy connects to the session MCP socket. The host must permit user namespaces.
+Prepare a new session if an older workspace manifest lacks `python_base`.
+
+The frontend permits observation and preview by default for compiled policies.
+Use `--policy-execute` to permit motion under the usual operator and campaign checks.
+For `learn --mode revise-between`, RAX copies the bundle to `agent-workspace/learn-policy`.
+Each revision edits this copy. The series summary records its path.
+
+```text
+Prepare workspace → Run policy → Save receipt and evidence
+                          ↑                │
+                          └── Revise after failure, if another trial remains
+```
+
+The optional `--thermal-trip-c` limit requires a monitored towel station.
+It can lower each joint's trip and restart thresholds. During a cooldown,
+send one waypoint for a return to the configured rest pose.
 
 For another Evo socket, add `--control-socket /absolute/path/to/agent.sock`.
 Use `--observation-profile rgb-only` for an RGB-only session.

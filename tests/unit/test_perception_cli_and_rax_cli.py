@@ -261,11 +261,13 @@ def test_rax_cli_learn_revise_between_full_loop(tmp_path, capsys):
         if any("configure_session.py" in str(c) for c in cmd):
             return SimpleNamespace(returncode=0, stdout=str(cfg_file) + "\n", stderr="")
         if "--run-policy" in cmd:
+            park_calls.append(cmd[cmd.index("--park-after-policy") + 1])
             # First trial fails (rc=1), second trial succeeds (rc=0)
             policy_runs = sum(1 for c in commands_seen if "--run-policy" in c)
             run_dir = session_root / "policy-runs" / f"run-{policy_runs}"
             run_dir.mkdir(parents=True, exist_ok=True)
-            (run_dir / "result.json").write_text(json.dumps({"ok": policy_runs >= 2}))
+            run_dir.with_suffix(".park.json").write_text(json.dumps({"parked": True}))
+            (run_dir / "result.json").write_text(json.dumps({"ok": policy_runs >= 2, "episodes_completed": 1}))
             return SimpleNamespace(returncode=0 if policy_runs >= 2 else 1, stdout="", stderr="")
         if "--resume" in cmd:
             return SimpleNamespace(returncode=0, stdout="", stderr="")
@@ -281,17 +283,18 @@ def test_rax_cli_learn_revise_between_full_loop(tmp_path, capsys):
         "--max-trial-min", "12",
         "--thermal-trip-c", "58",
         "--policy", str(policy_dir),
-        "--rest-targets", str(rest_file),
+        "--policy-execute", "--rest-targets", str(rest_file),
     ])
     summary = operator_cli.cmd_learn(
         args,
         runner=fake_runner,
-        park_fn=lambda targets: (park_calls.append(targets), {"ok": True, "parked": True})[1],
     )
     assert summary["ok"] is True
     assert summary["trials_completed"] == 2 and summary["trials_passed"] == 1
     assert summary["agent_limits"]["attempt_seconds"] == 720
     assert summary["agent_limits"]["thermal_trip_c"] == 58.0
+    trials = [cmd for cmd in commands_seen if "--run-policy" in cmd]
+    assert ["--resume" in cmd for cmd in trials] == [False, True]
     assert len(park_calls) == 2
     # Trial 1 triggered a between-trial revision; Trial 2 passed so no revision after it.
     assert summary["trials"][0]["revision"] is not None

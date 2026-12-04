@@ -74,6 +74,9 @@ class Configuration:
             raise ValueError('allow_network must be a boolean')
         if not isinstance(self.agent_limits, dict):
             raise ValueError('agent_limits must be an object')
+        if self.agent_limits.get('thermal_trip_c') is not None and (
+                not self.towel_station or self.task_plugin not in (None, 'tasks.fold_towel.plugin:TowelTaskPlugin')):
+            raise ValueError('thermal_trip_c requires a monitored towel station')
         if self.task_plugin is not None and not (isinstance(self.task_plugin, str) and ':' in self.task_plugin):
             raise ValueError('task_plugin must be "module:Class"')
         object.__setattr__(self, 'root', Path(self.root).resolve())

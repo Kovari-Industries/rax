@@ -278,3 +278,19 @@ def test_socket_keeps_ordinary_backend_calls_serial(tmp_path):
             stop.set()
             server.join(2)
             f.close()
+
+
+def test_preview_filters_discovery_and_rejects_direct_calls(tmp_path):
+    f = frontend(tmp_path)
+    try:
+        f.read_only = True
+        assert {t['name'] for t in f.tools()} == {'status', 'mock_observe'}
+        assert f.call('mock_move', {'position': [1, 0, 0]})['isError']
+        assert text(f.call('mock_observe', {}))['position'] == [0, 0, 0]
+    finally:
+        f.close()
+
+
+def test_thermal_cap_requires_monitor(tmp_path):
+    with pytest.raises(ValueError, match='monitored towel station'):
+        configuration(tmp_path, agent_limits={'thermal_trip_c': 55})

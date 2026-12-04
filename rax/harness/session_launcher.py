@@ -12,7 +12,7 @@ import tempfile
 import time
 
 from rax.harness import environment as agent_env
-from rax.harness import launcher
+from rax.harness import launcher, policy_sandbox
 from rax.service.config import (
     AGENT_HARNESS_PRESETS, CLIS, CODEX_SERVICE_TIERS, DEFAULT_AGENT_EFFORTS, DEFAULT_AGENT_MODELS, Configuration,
 )
@@ -190,17 +190,15 @@ def launch(config, runtime, command, seconds):
         raise FileNotFoundError(f'Install {command[0]} on the host before launch')
     workspace = config.root/launcher.WORKSPACE_NAME
     sock = launcher.socket_path(config.root)
-    deployed = {'socket': sock, 'configuration': config.root/'configuration.json'}
+    deployed = {'socket': sock, 'configuration': config.root/'configuration.json',
+                'read_only': runtime.get('revision', False)}
     deadline = time.monotonic() + seconds
-    if runtime.get('frozen_revision') or runtime.get('policy_bundle'):
-        # The operator-approved program runs from its own environment.
-        # Keep session-written executables and model credentials out of its search paths.
+    if runtime.get('policy_bundle'):
+        env = {'PATH': '/usr/bin:/bin'}
+    elif runtime.get('frozen_revision'):
         env = dict(RAX_MCP_SOCKET=str(sock), PYTHONDONTWRITEBYTECODE='1',
                    PATH=f'{Path(binary).parent}:/usr/local/bin:/usr/bin:/bin')
-        if runtime.get('frozen_revision'):
-            env['RAX_TOWEL_CAMPAIGN'] = '1'
-        if runtime.get('policy_bundle'):
-            env['PYTHONPATH'] = str(launcher.PROJECT)
+        env['RAX_TOWEL_CAMPAIGN'] = '1'
     else:
         env = agent_environment(config, binary, workspace, sock)
     with (config.root/'frontend.log').open('ab') as log:
@@ -208,7 +206,8 @@ def launch(config, runtime, command, seconds):
         try:
             server = launcher.start_robot_service(config, deployed, log, started_at=time.time(),
                                                   timeout=min(120, seconds), runtime=runtime)
-            agent = subprocess.Popen([binary, *command[1:]], env=env, cwd=workspace)
+            options = {'stdin': subprocess.DEVNULL} if runtime.get('policy_bundle') else {}
+            agent = subprocess.Popen([binary, *command[1:]], env=env, cwd=workspace, **options)
             if config.towel_station:
                 tc = _towel_campaign_mod()
                 ledger = tc.ledger_path(tc.station_settings(config.towel_station))
@@ -221,8 +220,16 @@ def launch(config, runtime, command, seconds):
                         agent.wait(timeout=min(2, remaining))
                     except subprocess.TimeoutExpired:
                         pass
-                return agent.returncode
-            return agent.wait(timeout=max(0, deadline - time.monotonic()))
+            else:
+                agent.wait(timeout=max(0, deadline - time.monotonic()))
+            if 'park_targets' in runtime and (runtime['policy_output']/'result.json').is_file():
+                # Keep the same session owner, campaign monitor and motion admission checks.
+                from sdk.evo import Evo
+                from sdk.runtime import Context
+                with Context(str(sock)) as context:
+                    receipt = Evo(context).safe_park(runtime['park_targets'], release_grippers=True)
+                write_private_json(runtime['park_receipt'], receipt)
+            return agent.returncode
         finally:
             try:
                 launcher.stop(agent)
@@ -240,7 +247,10 @@ def main(argv=None):
                         help='Allow --run-policy to dispatch live robot motions')
     parser.add_argument('--policy-episodes', type=int, default=1,
                         help='Number of sequential episodes for --run-policy (default 1)')
+    parser.add_argument('--park-after-policy', type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.park_after_policy and not args.policy_execute:
+        parser.error('--park-after-policy requires --policy-execute')
     config = Configuration.load(args.config)
     # Older lifecycle files belong to the original Claude launcher. A CLI override
     # used for preparation also selects the correct implementation on reattachment.
@@ -259,29 +269,36 @@ def main(argv=None):
     if args.key_file:
         parser.error('--key-file selects a Claude model credential; use --gemini-key-file for gemini_generate')
     with launcher.launch_attempt(config, args) as (record, lifecycle, seconds, prepared):
-        runtime = prepare(config, args, reattach=prepared or args.resume)
+        if cli == 'claude' and (config.root/'model-relay.json').is_file():
+            runtime = {}
+        else:
+            runtime = prepare(config, args, reattach=prepared or args.resume)
+        runtime['revision'] = args.revision
         if args.prepare_only:
             lifecycle['status'] = 'prepared-only'
             print(config.root/launcher.WORKSPACE_NAME)
             return
         workspace = config.root/launcher.WORKSPACE_NAME
         prompt = args.exec_prompt
-        if args.resume:
+        resume_chat = args.resume and not args.revision
+        if resume_chat:
             prompt = launcher.RESUME_PROMPT + ('\n' + prompt if prompt else '')
         elif prompt is None:
             prompt = (workspace/'START_PROMPT.md').read_text().strip()
         interactive = not args.non_interactive and args.exec_prompt is None
         if args.run_policy:
             bundle_path = args.run_policy.resolve(strict=True)
-            runtime.update(policy_bundle=str(bundle_path))
+            runtime.update(policy_bundle=str(bundle_path), policy_execute=args.policy_execute)
             out_dir = config.root/'policy-runs'/f'run-{time.time_ns()}'
-            command = [sys.executable, '-m', 'rax.service.policy_runner',
-                       '--bundle', str(bundle_path), '--workspace', str(workspace),
-                       '--output', str(out_dir), '--episodes', str(args.policy_episodes)]
-            if args.policy_execute:
-                command.append('--execute')
+            if args.park_after_policy:
+                from rax.service.safe_park import normalize_rest_targets
+                runtime['park_targets'] = normalize_rest_targets(json.loads(args.park_after_policy.read_text()))
+                runtime['policy_output'] = out_dir
+                runtime['park_receipt'] = out_dir.with_suffix('.park.json')
+            command = policy_sandbox.command(config.root, launcher.socket_path(config.root), bundle_path,
+                                             out_dir, args.policy_episodes, args.policy_execute)
         else:
-            command = cli_command(config, runtime, prompt, interactive=interactive, resume=args.resume)
+            command = cli_command(config, runtime, prompt, interactive=interactive, resume=resume_chat)
         lifecycle['status'] = 'running'
         write_private_json(record, lifecycle)
         remaining = seconds - (time.time() - lifecycle['started_at'])

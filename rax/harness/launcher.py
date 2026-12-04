@@ -210,6 +210,8 @@ def populate_workspace(config, workspace, *, gemini=True):
         (workspace/'.claude/skills').symlink_to('../.agents/skills', target_is_directory=True)
     from rax.workspace import skill_library  # the persistent, agent-written task skills (separate from .agents/skills)
     built['python_environment'] = 'uv'
+    # Record the interpreter before the workspace becomes agent writable.
+    built['python_base'] = str((workspace/'.venv/bin/python').resolve().parents[1])
     built['skill_library'] = skill_library.checkout(config, workspace)
     return built
 
@@ -416,6 +418,8 @@ def start_robot_service(config, deployed, log, *, started_at, timeout=120, runti
     socket.unlink(missing_ok=True)
     args = [sys.executable, '-m', 'rax.service.frontend', '--config', str(deployed['configuration']),
             '--socket', str(socket), '--started-at', str(started_at)]
+    if deployed.get('read_only') or (relay.get('policy_bundle') and not relay.get('policy_execute')):
+        args.append('--read-only')
     if relay.get('gemini_key_file'):
         args += ['--key-file', relay['gemini_key_file'], '--gemini-provider', relay.get('gemini_provider', 'openrouter')]
     environment = {**os.environ, 'PYTHONPATH': str(PROJECT)}
@@ -545,6 +549,8 @@ def argument_parser():
     parser.add_argument('--resume', action='store_true', help="Continue a stopped session's own conversation")
     parser.add_argument('--model', help='CLI model override')
     parser.add_argument('--effort', help='CLI reasoning effort override')
+    parser.add_argument('--defer-shipping', action='store_true', help=argparse.SUPPRESS)
+    parser.add_argument('--revision', action='store_true', help='Start a fresh read-only revision in this session')
     return parser
 
 
@@ -612,7 +618,7 @@ def launch_attempt(config, args):
         finally:
             lifecycle['finished_at'] = time.time()
             write_private_json(record, lifecycle)
-            if lifecycle['status'] != 'prepared-only':
+            if lifecycle['status'] != 'prepared-only' and not getattr(args, 'defer_shipping', False):
                 start_shipper(config.root)
 
 
@@ -639,7 +645,7 @@ def main(argv=None, *, config=None, args=None):
             if args.effort:
                 relay['effort'] = args.effort
             write_private_json(relay_path, relay)
-            deployed = redeploy(config, resume=args.resume)
+            deployed = redeploy(config, resume=args.resume and not getattr(args, 'revision', False))
         else:
             deployed = deploy(replace(config, agent_model=args.model or config.agent_model),
                               key_file=args.key_file, effort=args.effort, **gemini)
@@ -650,6 +656,7 @@ def main(argv=None, *, config=None, args=None):
         interactive = not (args.non_interactive or args.exec_prompt)
         prompt = args.exec_prompt or (RESUME_PROMPT if args.resume else
                                       (deployed['workspace']/'START_PROMPT.md').read_text().strip())
+        deployed['read_only'] = getattr(args, 'revision', False)
         base_wait = lifecycle.get('usage_wait_seconds', 0.0)
 
         def usage_wait(until, waited):
