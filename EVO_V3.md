@@ -153,12 +153,34 @@ remain separate work.
 
 ## Cloth routines
 
-The public interface now includes `evo_move_body`, `evo_follow_path`, `evo_move_pair`,
-and `evo_set_grip`. Path waypoints share timing across selected hands and body
-joints. Preview and execution check all generated samples. Segments use smooth
-progress and stop at each waypoint. Grip targets persist during normal actions
+Use `Evo.move_body(waypoints=[...])` for a continuous joint-space trajectory.
+Supply 1 to 32 waypoints. Each has a nonempty `targets` map and a segment
+duration `duration_s` from 0.1 to 29.9 s. Omitted joints hold their previous
+target. C² blending keeps position, velocity, and acceleration continuous.
+A joint that continues in the same direction passes through an interior
+waypoint without a stop. Preview and dispatch check the generated samples.
+
+Chain approach, pull, carry, or park segments when the path has clearance and
+the next segment needs no new grasp or observation. For small moves, start
+with segments of 0.5 s or more. Increase the duration to meet joint rate limits.
+Run the full fold cycle in one Python process. Keep the same context for
+motion, stop receipts, and observations at grasp and release.
+
+With a qualified ridge-calibrated force estimate, use one `contact_stop`
+approach for touchdown. Check for `reason="contact_detected"` and
+`physical_stop_verified=true`. Then use one `evo_normal_slide` action along
+the calibrated surface. Set the fixture, travel, and force limits for that
+setup. [Force estimation and contact controls](docs/TWO_MODEL_ACTIVE_CONTROL.md)
+
+Grip targets persist during normal actions
 while operator arming, measured feedback, recording, and the client lease remain
 valid. A retained command is not evidence that cloth is held.
+
+In a towel campaign, the fourth consecutive verified, non-fault force/sensor
+stop starts a pause. A successful action clears the count. A verified thermal
+or non-fault pause can admit a return to the configured `rest_targets` or a
+non-retained jaw release. Hardware faults, unverified stops, and loss of CAN,
+feedback, or recording block both commands. [Campaign stop and resume](tasks/evo-v3/towel-pixel/CAMPAIGN.md#stop-and-resume)
 
 The [composable primitive guide](CLOTH_PRIMITIVES.md) describes model-assisted
 inspection, small interactions, and trial record/replay. These live entirely in

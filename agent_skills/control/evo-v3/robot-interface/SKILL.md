@@ -41,7 +41,7 @@ Harness tools (`status`, `request_operator`, `skill_library_merge`, and optional
 | Straight approach or withdrawal | `evo_follow_path` | Linear palm translation + shortest quaternion rotation; each waypoint stops at rest. |
 | Reach an endpoint in open space | `evo_move_eef` | Endpoint IK + joint-space Ruckig path; palm path can curve. |
 | Move two hands around a common midpoint | `evo_move_pair` | `separation` is left minus right (nonzero). Opposite directions need an intermediate waypoint. |
-| Coordinate arms, carriage, and neck | `evo_move_body` | Quintic blend over `duration_s` (0.1–29.9 s). Arm, carriage, and neck joints only (no fingers). |
+| Coordinate arms, carriage, and neck | `evo_move_body` | Supply `waypoints: [{targets, duration_s}, ...]` with 1–32 segments of 0.1–29.9 s each. C² blending lets a joint continue through an interior waypoint. Omitted joints hold their previous target. |
 | Move arm joints | `evo_move_joints` | Arm joints only (`left_joint1..7`, `right_joint1..7`), Ruckig trajectory. |
 | Change work height | `evo_move_carriage` | Moves both shoulders and the head camera together. |
 | Look around | `evo_move_neck` | `+yaw` left, `+pitch` down (`0` = level). |
@@ -57,7 +57,7 @@ Read live `evo_capabilities` for the active profile:
 - `evo_capabilities.joint_limits`: backend motion limits (`velocity`, `acceleration`, `tolerance`).
 - `evo_capabilities.workspace` and `base_velocity_limits`: palm workspace box and base velocity bounds.
 
-Every motion tool validates joint bounds, velocity/acceleration limits, self-collision, and the palm workspace box from fresh state before moving. `evo_preview` runs the same checks without moving — use it when planning before arming, comparing candidate arms/poses, or checking long multi-waypoint paths, rather than before every small move. Evo does not check arm-to-scene collisions or provide force control; check scene clearance visually yourself.
+Every motion tool validates joint bounds, velocity/acceleration limits, self-collision, and the palm workspace box from fresh state before moving. Use `evo_preview` for a dry run. Check scene clearance visually. On a qualified setup, use one approach with ridge-calibrated `contact_stop` for touchdown. Verify the contact receipt before one bounded `evo_normal_slide` along the surface.
 
 | Runtime contract | Backend behavior |
 |---|---|

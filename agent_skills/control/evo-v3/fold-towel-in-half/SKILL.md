@@ -27,6 +27,15 @@ python .agents/skills/fold-towel-in-half/scripts/evo_pixel_fold.py run \
 
 Each autonomous cycle records the fold before reset. The next attempt starts from the confirmed placement. The execution loop makes zero model calls. Rehearsal and evaluation use the geometric verifier.
 
+Run observation, pickup, transfer, release, scoring and reset in one Python
+process. Reuse the session context. Chain cleared approach, pull, carry or
+park segments in `evo_move_body` with `waypoints: [{targets, duration_s}, ...]`.
+Use 1–32 segments. C² blending carries motion through interior waypoints in
+the same direction. Use at least 0.5 s for small segments and increase the
+time if rate checks require it. Stop at decisions that need a new view.
+On a ridge-calibrated setup, use one approach with `contact_stop`. Check the
+contact and measured stop before one bounded `evo_normal_slide`.
+
 ## Review a practice block
 
 Read the head and wrist recordings in time order with the measured state and issued actions. Find the first decision where the observed cloth motion differs from the intended effect. Cite the capture IDs, view, and timestamps. Compare with a successful example at a different placement. Keep missing observations marked unknown.
@@ -35,6 +44,17 @@ Check the signed gap across the hem at laydown and the sampled rise during jaw o
 
 If a preview fails, check a smaller step against the measured pose. Hand control back to reset when the target stays outside fixed-base reach.
 
-After a tracking timeout, check the stop receipt, joint travel and fresh wrist images. Evo clears retained grips on timeout. For a verified stop with partial progress on healthy hardware, check each held edge and re-assert each confirmed grip with `evo_set_grip` and `retain=True`. Resume from the measured pose. If fabric slipped, support it and measure it again before pickup. The host pauses for a thermal or hardware fault, an unverified stop, or four consecutive zero-progress stalls. Leave the robot stopped during cooldown. Acquire fresh head and wrist views after the host releases the pause.
+After a tracking timeout or a known force/sensor stop, check the stop receipt,
+joint travel and fresh wrist images. Evo clears retained grips. Support slipped
+fabric. Check each held edge before you re-assert a grip. The fourth consecutive
+verified force/sensor stop starts a pause. Four zero-progress timeouts also
+start a pause. A successful action clears both counts.
+
+During a thermal or verified non-fault pause, the active trial or reset can
+release the jaw at its measured open angle or park each touched arm at its
+configured seven-joint `rest_targets`. Wait for stop verification first.
+Omit `contact_stop` for the return to REST. A hardware fault, unverified stop,
+or loss of CAN, feedback or recording blocks parking. After the pause ends,
+acquire fresh head and wrist views before resuming the fold.
 
 Finish with the measured outcome, recording and the first divergence. Preserve the revision and trial notes in the skill library. Use the host frozen runner for rehearsal and held-out placements. Independent success requires a released fold and clear hands. Read the campaign ledger for the pass result.

@@ -3,14 +3,40 @@ import os
 import threading
 from pathlib import Path
 
-from services.evo_v3.backend import EvoRefused
+from services.evo_v3.backend import BY_NAME, EvoRefused, validate_value
 from . import operator
-from .towel_campaign import Campaign, JOINTS
+from .towel_campaign import ARM_JOINTS, Campaign, JOINTS
 
 MAX_ZERO_PROGRESS_TIMEOUTS = 4
+MAX_SOFT_SENSOR_STOPS = 4
+SOFT_SENSOR_REASONS = (
+    'stale or unsynchronized motor effort',
+    'motor effort unavailable',
+    'healthy arm feedback unavailable for force control',
+    'normal force outside range_n',
+    'normal force uncertainty exceeds max_uncertainty_n',
+    'normal force unobservable or unavailable',
+    'missing new force sample',
+)
 MIN_PROGRESS_RAD = .005
 NECK_JOINTS = {'neck_yaw_joint', 'neck_pitch_joint'}
 CARRIAGE_JOINTS = {'carriage_joint'}
+
+
+def _is_soft_sensor_reason(reason):
+    text = reason.lower() if isinstance(reason, str) else ''
+    return any(s in text for s in SOFT_SENSOR_REASONS)
+
+
+def _joint_targets(name, arguments):
+    """Cumulative targets. An omitted joint keeps its last waypoint target."""
+    if name == 'evo_move_joints':
+        return arguments.get('targets', {})
+    targets = {}
+    if name == 'evo_move_body':
+        for point in arguments.get('waypoints', ()):
+            targets.update(point['targets'])
+    return targets
 
 
 def physical_profile(path):
@@ -55,22 +81,25 @@ class TowelGuard:
 
     def physical(self):
         self._refresh_profile()
-        caps = self.backend.read('capabilities')
+        try:
+            caps = self.backend.read('capabilities')
+        except Exception as exc:
+            self.incident(str(exc))
+            raise
         if (caps.get('robot') != 'evo-v3' or caps.get('simulated') is not False or
                 caps.get('control') != 'exclusive_agent'):
             raise ValueError('Physical exclusive Evo v3 required')
 
     def check_neck(self, name, arguments):
         """Block motion commands targeting any simulated/inactive body subsystem (neck, carriage, base)."""
+        targets = _joint_targets(name, arguments)
         if self.neck_simulated and (
-                name == 'evo_move_neck' or
-                (name in ('evo_move_body', 'evo_move_joints') and NECK_JOINTS.intersection(arguments.get('targets', {}))) or
+                name == 'evo_move_neck' or NECK_JOINTS.intersection(targets) or
                 (name == 'evo_follow_path' and any(p.get('neck_yaw_pitch_rad') is not None
                                                    for p in arguments.get('waypoints', ())))):
             raise ValueError('Neck is simulated/inactive on this station; do not command neck motion')
         if self.carriage_simulated and (
-                name == 'evo_move_carriage' or
-                (name in ('evo_move_body', 'evo_move_joints') and CARRIAGE_JOINTS.intersection(arguments.get('targets', {}))) or
+                name == 'evo_move_carriage' or CARRIAGE_JOINTS.intersection(targets) or
                 (name == 'evo_follow_path' and any(p.get('carriage_position_m') is not None
                                                    for p in arguments.get('waypoints', ())))):
             raise ValueError('Carriage is simulated/inactive on this station; do not command carriage motion')
@@ -101,20 +130,33 @@ class TowelGuard:
                     campaign.data['last_finished'] = pending
                     campaign.save()
 
+    def _read_status(self):
+        try:
+            return self.backend.status()
+        except Exception as exc:
+            self.incident(str(exc))
+            raise
+
     def check(self, status=None):
         with self.lock:
             if status is None:
-                status = self.backend.status()
+                status = self._read_status()
             self._check_health(status)
             data = self.campaign.data
             pending = data.get('dispatched')
             if pending and pending != data.get('last_finished'):
                 last = status.get('last_action') or {}
+                pause = self.campaign.pause
                 if last.get('action_id') == pending:
                     self.result(last, status)
-                elif not self.campaign.pause and status.get('armed') and status.get('active_action') is None:
+                elif (status.get('armed') and status.get('active_action') is None
+                      and (not pause or (not pause.get('safe_park_blocked') and pause['stopped_at'] is not None))):
                     # A hold can replace last_action before the next monitor poll.
-                    result, _ = self.backend.call('evo_action_status', {'action_id': pending})
+                    try:
+                        result, _ = self.backend.call('evo_action_status', {'action_id': pending})
+                    except Exception as exc:
+                        self.incident(str(exc), pending)
+                        raise
                     self.result(result, status)
             return status
 
@@ -156,10 +198,10 @@ class TowelGuard:
             row['expired_action'] = ident
             self.campaign.save()
 
-    def incident(self, reason, ident=None, stopped=False):
+    def incident(self, reason, ident=None, stopped=False, safe_park_blocked=True):
         with self.lock, self.campaign.lock:
             new = not self.campaign.pause
-            self.campaign.incident(reason, ident, stopped)
+            self.campaign.incident(reason, ident, stopped, safe_park_blocked=safe_park_blocked)
             if new:
                 self.observed_at = 0
                 operator.open_request(self.root, 'help', f'Towel campaign paused: {reason}. Check Evo if intervention is needed.')
@@ -171,20 +213,31 @@ class TowelGuard:
             if not pause or (pause['stopped_at'] is not None and active is None):
                 self.stop_requested = None
                 return
+            active_id = active.get('action_id') if isinstance(active, dict) else active
+            if active is not None and pause.get('safe_park_action_id'):
+                fault = (status.get('state') or {}).get('fault') or status.get('motion_blocked')
+                if active_id == pause['safe_park_action_id'] and not fault and not pause.get('safe_park_blocked'):
+                    return
+                self.campaign.incident(str(fault or 'Unexpected active action during safe park'))
             if pause['stopped_at'] is not None:
                 # Motion after the stop receipt needs a new measured stop.
                 pause['stopped_at'] = None
                 self.campaign.save()
             last = status.get('last_action') or {}
             verified = last.get('physical_stop_verified') is True
+            last_id = last.get('action_id')
+            if (last_id and last_id == pause.get('stop_id')
+                    and last.get('state') in ('failed', 'cancelled', 'succeeded')):
+                fault = (last.get('final_state') or {}).get('fault') or last.get('motion_blocked')
+                if fault or not verified:
+                    self.campaign.incident(str(fault or 'physical stop unverified'))
             data = self.campaign.data
             idle = (pause.get('action_id') is None and pause.get('stop_id') is None
                     and data.get('dispatched') == data.get('last_finished')
                     and not status.get('motion_blocked') and (not last or verified))
-            last_id = last.get('action_id')
             matched = verified and last_id and last_id in (pause.get('action_id'), pause.get('stop_id'))
             if active is None and (idle or matched):
-                self.campaign.incident(pause['reason'], stopped=True)
+                self.campaign.incident(pause['reason'], stopped=True, safe_park_blocked=False)
                 self.stop_requested = None
                 return
             if active is None and status.get('motion_blocked'):
@@ -196,14 +249,17 @@ class TowelGuard:
             try:
                 result, _ = self.backend.call('evo_hold', {})
             except Exception as exc:
+                self.campaign.incident(str(exc))
                 operator.open_request(self.root, 'help', f'Evo stop proof unavailable: {exc}. Inspect and restore the backend.')
                 return
             stopped = result.get('physical_stop_verified') is True
             if not stopped and result.get('state') not in ('accepted', 'running', 'stopping'):
+                self.campaign.incident('physical stop unverified')
                 return
             self.stop_requested = run
             pause['stop_id'] = result.get('action_id')
-            self.campaign.incident(pause['reason'], stopped=stopped)
+            fault = (result.get('final_state') or {}).get('fault') or result.get('motion_blocked')
+            self.campaign.incident(pause['reason'], stopped=stopped, safe_park_blocked=bool(fault))
             self.campaign.save()
 
     def result(self, value, status=None):
@@ -218,25 +274,52 @@ class TowelGuard:
             reason = value.get('reason')
             stopped = value.get('physical_stop_verified') is True
             fault = (value.get('final_state') or {}).get('fault') or value.get('motion_blocked')
+            if status is not None:
+                fault = fault or (status.get('state') or {}).get('fault') or status.get('motion_blocked')
             expired = state == 'cancelled' and ident == (self.campaign.active or {}).get('expired_action')
-            if state == 'succeeded':
+            soft_stop = state == 'failed' and not fault and stopped and _is_soft_sensor_reason(reason)
+            if not soft_stop:
+                data['consecutive_soft_sensor_stops'] = 0
+            if state == 'succeeded' or soft_stop:
                 data['consecutive_zero_progress_timeouts'] = 0
-            if fault:
-                self.incident(str(fault), ident, stopped=stopped)
+            pause = self.campaign.pause
+            if pause and not stopped:
+                pause['stopped_at'] = None
+            if pause and ident == pause.get('safe_park_action_id'):
+                pause['safe_park_action_id'] = None
+                if state == 'succeeded' and stopped and not fault:
+                    pause['stopped_at'] = self.campaign.clock()
+                else:
+                    pause['safe_park_blocked'] = True
+            elif fault:
+                self.incident(str(fault), ident, stopped=stopped, safe_park_blocked=True)
             elif not stopped:
                 self.incident(reason or 'physical stop unverified', ident)
-            elif state in ('failed', 'cancelled') and reason == 'target tracking timeout':
+            elif soft_stop or (state == 'failed' and reason == 'target tracking timeout'):
                 if status is None:
-                    status = self.backend.status()
+                    status = self._read_status()
                     self._check_health(status)
                 if self.campaign.pause:
-                    self.campaign.incident(reason, ident, stopped=True)
+                    self.campaign.incident(reason, ident, stopped=True, safe_park_blocked=False)
+                elif soft_stop:
+                    self.soft_sensor_stop(value)
                 else:
                     self.tracking_timeout(value, status)
             elif state != 'succeeded' and not expired:
-                self.incident(reason or 'action stopped without success', ident, stopped=True)
+                self.incident(reason or 'action stopped without success', ident, stopped=True, safe_park_blocked=False)
             data['last_finished'] = ident
             self.campaign.save()
+
+    def soft_sensor_stop(self, value):
+        data = self.campaign.data
+        streak = data.get('consecutive_soft_sensor_stops', 0) + 1
+        data['consecutive_soft_sensor_stops'] = streak
+        ident, reason = value['action_id'], value['reason']
+        if self.campaign.active:
+            self.campaign.active['soft_action_stop'] = dict(action_id=ident, reason=reason,
+                consecutive_soft_sensor_stops=streak, retained_grips_cleared=True)
+        if streak >= MAX_SOFT_SENSOR_STOPS:
+            self.incident(f'repeated force/sensor stops: {reason}', ident, stopped=True, safe_park_blocked=False)
 
     def tracking_timeout(self, value, status):
         data = self.campaign.data
@@ -251,7 +334,8 @@ class TowelGuard:
             self.campaign.active['tracking_timeout'] = dict(action_id=value['action_id'], progress_rad=progress,
                 consecutive_zero_progress_timeouts=streak, retained_grips_cleared=True)
         if streak >= MAX_ZERO_PROGRESS_TIMEOUTS:
-            self.incident('repeated zero-progress target tracking timeouts', value['action_id'], stopped=True)
+            self.incident('repeated zero-progress target tracking timeouts', value['action_id'], stopped=True,
+                          safe_park_blocked=False)
 
     def observation_floor(self):
         with self.campaign.lock:
@@ -285,6 +369,45 @@ class TowelGuard:
         if status.get('active_action') is not None or data.get('dispatched') != data.get('last_finished'):
             raise ValueError('Wait for the physical action to stop')
 
+    def _is_safe_park_command(self, name, arguments) -> bool:
+        rest = self.campaign.settings.get('rest_targets')
+        if not rest or name not in ('evo_set_grip', 'evo_gripper', 'evo_move_body', 'evo_move_joints'):
+            return False
+        try:
+            validate_value(arguments, BY_NAME[name]['inputSchema'])
+        except (ValueError, OverflowError):
+            return False
+        if name in ('evo_set_grip', 'evo_gripper'):
+            return not arguments.get('retain', False)
+        if name == 'evo_move_body' and (not isinstance(arguments['waypoints'], list) or 'contact_stop' in arguments):
+            return False
+        targets = _joint_targets(name, arguments)
+        if targets.keys() - ARM_JOINTS['left'] - ARM_JOINTS['right']:
+            return False
+        for side, joints in ARM_JOINTS.items():
+            if joints.intersection(targets):
+                if not joints <= targets.keys() or any(abs(targets[j] - rest[side][j]) > 1e-3 for j in joints):
+                    return False
+        return True
+
+    def _can_safe_park(self, name, arguments, status) -> bool:
+        pause = self.campaign.pause
+        if (not pause or pause.get('stopped_at') is None or pause.get('safe_park_blocked', True)
+                or not self._is_safe_park_command(name, arguments)
+                or (status.get('state') or {}).get('fault') or status.get('motion_blocked')
+                or not status.get('armed') or not status.get('recording') or status.get('feedback_fresh') is not True):
+            return False
+        try:
+            self.require_stopped(status)
+        except ValueError:
+            return False
+        try:
+            self.campaign.temperatures()
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self.incident(f'CAN temperature unavailable: {exc}')
+            return False
+        return True
+
     def admit(self, name=None, arguments=None):
         self.physical()
         if name:
@@ -298,6 +421,8 @@ class TowelGuard:
         elif row['kind'] != 'practice' and (row['bundle'] != os.environ.get('RAX_TOWEL_REVISION') or
                                             row['kind'] != os.environ.get('RAX_TOWEL_KIND')):
             raise ValueError('Only the frozen runner can move during an independent trial')
+        if name and self._can_safe_park(name, arguments, status):
+            return status
         self.idle(status)
         if self.observed_at < self.observation_floor():
             raise ValueError('Capture fresh head and wrist views after start or cooldown')
@@ -306,9 +431,10 @@ class TowelGuard:
     def dispatch(self, name, arguments):
         with self.lock:
             status = self.admit(name, arguments)
+            pause = self.campaign.pause
             joints = JOINTS
-            if 'targets' in arguments:
-                joints = arguments['targets'].keys() - {'carriage_joint'}
+            if name in ('evo_move_body', 'evo_move_joints'):
+                joints = _joint_targets(name, arguments).keys() - CARRIAGE_JOINTS
             elif name in ('evo_gripper', 'evo_set_grip'):
                 joints = {arguments['side'] + '_finger_joint1'}
             elif name == 'evo_move_neck':
@@ -319,16 +445,25 @@ class TowelGuard:
             before = {k: positions[k] for k in joints & positions.keys()}
             try:
                 value, images = self.backend.call(name, arguments)
+                # A synchronous gain update has no physical action receipt to poll.
+                if name == 'evo_set_impedance' and 'action_id' not in value and value.get('state') != 'accepted':
+                    return value, images
+                ident = value.get('action_id')
+                if not isinstance(ident, str) or not ident:
+                    raise RuntimeError('Missing Evo action ID after dispatch')
             except EvoRefused:
                 raise
             except Exception as exc:
+                # The RPC may have started motion before the connection failed.
+                if pause:
+                    pause['stopped_at'] = None
                 self.incident(str(exc))
                 raise
-            # A synchronous gain update has no physical action receipt to poll.
-            if name == 'evo_set_impedance' and 'action_id' not in value and value.get('state') != 'accepted':
-                return value, images
             with self.campaign.lock:
-                self.campaign.data.update(dispatched=value['action_id'], before_positions=before)
+                self.campaign.data.update(dispatched=ident, before_positions=before)
+                if pause:
+                    pause.update(safe_park_action_id=ident, stop_id=None)
+                    self.stop_requested = None
                 self.campaign.active['dispatched'] = True
                 self.campaign.save()
             return value, images

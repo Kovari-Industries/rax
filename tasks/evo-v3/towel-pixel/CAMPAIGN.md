@@ -38,7 +38,9 @@ flowchart LR
   E --> F[Guarded reset and frozen rehearsal]
   F -->|Pass| G[Operator stages each held-out placement]
   F -->|Revise| D
-  B -->|Hardware fault or heat| H[Verify stop and check conditions for resuming]
+  B -->|Fault, heat or repeated sensor stops| H[Verify stop and check conditions for resuming]
+  H -->|Thermal or non-fault pause with live telemetry| P[Release jaw or return arm to configured REST]
+  P -->|Check action receipt| H
   H -->|All resume checks pass| B
   H -->|A resume check fails| H
 ```
@@ -78,6 +80,15 @@ A task tolerance can guide another action. After a refused geometric preview, th
 
 ### Cycle execution and review
 
+Run a full fold and reset in one Python process with one session context.
+Group cleared approach, pull, carry, or park segments between observation and
+grip checks. Send `evo_move_body` with `waypoints: [{targets, duration_s}, ...]`.
+Use 1–32 waypoints. C² blending keeps joints moving through interior waypoints
+when they continue in the same direction. For small segments, use 0.5 s or
+more where joint rate limits permit. On a qualified ridge-calibrated setup,
+use one `contact_stop` touchdown. Verify contact and the measured stop before
+one bounded `evo_normal_slide` along the support.
+
 ```text
 observe → grasp → fold and place → release and withdraw → score → reset → verify next start
                                                                   ↓
@@ -104,11 +115,33 @@ Use `python scripts/towel_campaign_station.py report STATION.json` for fold and 
 
 ## Stop and resume
 
-The host monitor runs during motion, image inspection and agent deliberation. A missing or stale temperature, a drive fault, a heat trip, or loss of feedback or recording starts a pause during a trial or reset. An unverified stop or an unexpected action failure also starts a pause.
+The host monitor runs during motion, image inspection and agent deliberation. A missing or stale temperature, a drive fault, a heat trip, or loss of feedback or recording starts a pause during a trial or reset. An unverified stop or an unknown action failure also starts a pause.
 
 For a tracking timeout with a verified stop on healthy hardware, the host measures joint travel. Travel of at least 0.005 rad clears the stall count and permits recovery from the measured pose. Evo clears retained grips on timeout. Check each held edge in fresh views and re-assert each confirmed grip before continuing. Support and reacquire slipped fabric. Four consecutive timeouts below the travel threshold start a pause.
 
-The host requests a hold if it cannot verify that the robot is stopped. The host clears the pause as soon as all checks pass. It requires a fresh temperature below the resume limit on every motor, fresh robot feedback, an active recorder, an idle robot, operator arming, and no faults. Get a new three-camera observation before further motion. The launcher credits the pause against the placement and work-block clocks.
+On healthy hardware, a failed force action with a verified stop can leave the
+campaign open. Known reasons include stale or missing motor effort, unavailable
+arm feedback for force control, and a missing, uncertain, or out-of-range force
+sample. The host records the reason and cleared grips in `soft_action_stop`.
+The fourth consecutive stop starts a pause. A successful action clears both
+the sensor-stop and tracking-timeout counts.
+
+The host requests a hold if it cannot verify the stop. During a thermal or
+non-fault pause, the active trial or reset can release a jaw or return an arm
+to REST once the host verifies the stop. Both commands require configured
+`rest_targets`, fresh CAN and robot feedback, recording, and arming. For jaw
+release, send the measured open angle with `evo_gripper` or with
+`evo_set_grip(retain=False)`. The angle controls jaw motion. For REST, send
+`evo_move_joints` or a continuous `evo_move_body` path with arm joints only.
+The last target for each of the seven joints on every selected arm must match
+REST within 0.001 rad. Omit `contact_stop`. The monitor lets the authorized
+action finish while the motors cool. A fault, an unverified stop, or loss
+of CAN, feedback, recording, or the backend connection revokes this permission.
+
+The host clears the pause when every motor is below its resume limit and the
+armed, idle robot has fresh feedback, recording, and no fault. Get a new
+three-camera observation before resuming normal motion. The launcher credits
+the pause against the placement and work-block clocks.
 
 ## Rehearsal, evaluation and scoring
 
@@ -213,5 +246,8 @@ The default method is `spread`. During reset, the controller measures corner sep
 
 With a calibrated tabletop, a thermal rest requires a visible support plane and both pad tips before the first lift. The temperature report identifies the hottest motor and the motor with the least headroom. A thermal rest uses one arm at a time. The controller lifts the extended arm,
 parks it, and checks its encoders before it moves the other arm.
-To supply measured station park poses, set `rest_targets.left` and
-`rest_targets.right` to maps of the seven named arm joints in encoder radians.
+To configure REST, pass `--rest-targets "$poses"` to the station `prepare`
+command. The JSON file has two objects, `left` and `right`. Each maps all seven
+joint names on that side to measured encoder radians. The generator copies
+them into `rest_targets`. An existing campaign can add this field at restart
+if the other station settings match. The ledger then fixes both poses.

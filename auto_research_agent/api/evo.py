@@ -1,5 +1,6 @@
 """Evo action helpers. All calls use the same MCP tools as interactive control."""
 import math
+import sys
 import time
 from .runtime import Context
 
@@ -14,7 +15,7 @@ def _validate_timeout(timeout_s):
 
 
 def _finite(value):
-    return type(value) in (int, float) and math.isfinite(value)
+    return type(value) in (int, float) and abs(value) <= sys.float_info.max
 
 
 def _vector(value, length):
@@ -164,12 +165,26 @@ class Evo:
             raise EvoActionFailed(result)
         return result
 
-    def move_body(self, targets, duration_s, *, sag_compensation=False, contact_stop=None, **kw):
+    def move_body(self, waypoints, *, sag_compensation=False, contact_stop=None, **kw):
+        if "targets" in kw or "duration_s" in kw:
+            raise ValueError("Put targets and duration_s inside waypoints")
+        if not isinstance(waypoints, (list, tuple)) or not 1 <= len(waypoints) <= 32:
+            raise ValueError("waypoints must contain 1 to 32 joint targets with durations")
+        for i, point in enumerate(waypoints):
+            if not isinstance(point, dict) or point.keys() != {"targets", "duration_s"}:
+                raise ValueError(f"waypoints[{i}] requires exactly targets and duration_s")
+            targets = point["targets"]
+            if (not isinstance(targets, dict) or not 1 <= len(targets) <= 64
+                    or any(not isinstance(k, str) or not _finite(v) for k, v in targets.items())):
+                raise ValueError(f"waypoints[{i}].targets requires 1 to 64 named finite joint values")
+            duration = point["duration_s"]
+            if not _finite(duration) or not 0.1 <= duration <= 29.9:
+                raise ValueError(f"waypoints[{i}].duration_s must be between 0.1 and 29.9 seconds")
         _add_sag(kw, sag_compensation)
         if contact_stop is not None:
             _validate_contact_stop(contact_stop)
             kw["contact_stop"] = contact_stop
-        return self.execute("evo_move_body", targets=targets, duration_s=duration_s, **kw)
+        return self.execute("evo_move_body", waypoints=waypoints, **kw)
 
     def follow_path(self, frame, waypoints, *, sag_compensation=False, contact_stop=None, **kw):
         _add_sag(kw, sag_compensation)
