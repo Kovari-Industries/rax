@@ -25,9 +25,14 @@ def test_intended_top_level_layout_and_no_legacy_trees():
         'rax/harness',
         'rax/service',
         'rax/robots',
+        'rax/robots/evo_v3/wrist_captures.py',
+        'rax/service/policy_runner.py',
+        'rax/service/safe_park.py',
         'rax/workspace',
         'rax/dashboard',
         'sdk',
+        'sdk/perception.py',
+        'sdk/policy_contract.py',
         'prompts/AGENTS.md',
         'prompts/blocks/blocks.toml',
         'prompts/skills',
@@ -63,7 +68,7 @@ def test_core_rax_never_statically_imports_tasks_or_experiments():
 def test_sdk_never_statically_imports_host_rax_or_tasks():
     violations = []
     for py_file in sorted((ROOT / 'sdk').rglob('*.py')):
-        bad = _imported_top_modules(py_file) & {'rax', 'tasks', 'experiments', 'services', 'harness'}
+        bad = _imported_top_modules(py_file) & {'rax', 'tasks', 'experiments', 'services', 'harness', 'api'}
         if bad:
             violations.append(f'{py_file.relative_to(ROOT)} imports {sorted(bad)}')
     assert not violations, 'Workspace sdk/ violated dependency DAG:\n' + '\n'.join(violations)

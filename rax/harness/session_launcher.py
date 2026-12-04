@@ -62,12 +62,10 @@ def codex_settings(sock, campaign=None, *, allow_network=False):
             'permissions.rax.network': network, 'mcp_servers.robot': server}
     if campaign:
         station = _towel_campaign_mod().station_settings(campaign)
-        # Scripted geometry can read the live SDK files. Keep private station state host-side.
-        files = [device['file'] for device in station.get('wrists', {}).values()]
+        # Host attaches registered wrist RGB-D and EVR1 snapshots inside the workspace;
+        # never expose host /dev/shm wrist directories to the agent sandbox.
         if station.get('sensors_file'):
-            files.append(station['sensors_file'])
-        for path in files:
-            settings['permissions.rax.filesystem'][json.dumps(str(Path(path).parent))] = '"read"'
+            settings['permissions.rax.filesystem'][json.dumps(str(Path(station['sensors_file']).parent))] = '"read"'
         settings['permissions.rax.filesystem'][json.dumps(str(Path(sock).parent))] = '"write"'
         settings['permissions.rax.network'] = (
             {'enabled': 'true', 'allow_unix_sockets': json.dumps([str(sock)])}
@@ -198,11 +196,15 @@ def launch(config, runtime, command, seconds):
     sock = launcher.socket_path(config.root)
     deployed = {'socket': sock, 'configuration': config.root/'configuration.json'}
     deadline = time.monotonic() + seconds
-    if runtime.get('frozen_revision'):
+    if runtime.get('frozen_revision') or runtime.get('policy_bundle'):
         # The operator-approved program runs from its own environment.
         # Keep session-written executables and model credentials out of its search paths.
-        env = dict(RAX_MCP_SOCKET=str(sock), RAX_TOWEL_CAMPAIGN='1', PYTHONDONTWRITEBYTECODE='1',
+        env = dict(RAX_MCP_SOCKET=str(sock), PYTHONDONTWRITEBYTECODE='1',
                    PATH=f'{Path(binary).parent}:/usr/local/bin:/usr/bin:/bin')
+        if runtime.get('frozen_revision'):
+            env['RAX_TOWEL_CAMPAIGN'] = '1'
+        if runtime.get('policy_bundle'):
+            env['PYTHONPATH'] = str(launcher.PROJECT)
     else:
         env = agent_environment(config, binary, workspace, sock)
     with (config.root/'frontend.log').open('ab') as log:
@@ -242,6 +244,12 @@ def main(argv=None):
     parser.add_argument('--cycles', type=int, help='Number of autonomous practice cycles')
     parser.add_argument('--sol-review', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--reset-mode', choices=('auto', 'operator'), help='How to stage the fold trial')
+    parser.add_argument('--run-policy', type=Path,
+                        help='Run a compiled PolicyBundle (policy.json or directory) directly over RAX MCP')
+    parser.add_argument('--policy-execute', action='store_true',
+                        help='Allow --run-policy to dispatch live robot motions')
+    parser.add_argument('--policy-episodes', type=int, default=1,
+                        help='Number of sequential episodes for --run-policy (default 1)')
     args = parser.parse_args(argv)
     config = Configuration.load(args.config)
     # Older lifecycle files belong to the original Claude launcher. A CLI override
@@ -252,6 +260,12 @@ def main(argv=None):
         config = replace(config, agent_cli=cli, agent_effort=DEFAULT_AGENT_EFFORTS[cli])
     else:
         config = replace(config, agent_cli=cli)
+    if args.run_policy and args.fold_trial:
+        parser.error('--run-policy and --fold-trial cannot be combined')
+    if (args.policy_execute or args.policy_episodes != 1) and not args.run_policy:
+        parser.error('--policy-execute and --policy-episodes require --run-policy')
+    if args.policy_episodes < 1:
+        parser.error('--policy-episodes must be >= 1')
     if bool(args.fold_trial) != bool(args.fold_inputs) or (args.fold_trial and not config.towel_station):
         parser.error('--fold-trial and --fold-inputs require a towel station and must be supplied together')
     if args.reset_mode and not args.fold_trial:
@@ -264,7 +278,7 @@ def main(argv=None):
         parser.error('--cycles requires autonomous practice')
     if args.sol_review and args.fold_trial != 'practice':
         parser.error('--sol-review requires practice')
-    if cli == 'claude' and not args.fold_trial:
+    if cli == 'claude' and not args.fold_trial and not args.run_policy:
         return launcher.main(config=config, args=args)
     if args.key_file:
         parser.error('--key-file selects a Claude model credential; use --gemini-key-file for gemini_generate')
@@ -298,6 +312,15 @@ def main(argv=None):
                        '--revision', revision_id, '--cycles', str(args.cycles)]
             if args.reset_mode:
                 command.extend(['--reset-mode', args.reset_mode])
+        elif args.run_policy:
+            bundle_path = args.run_policy.resolve(strict=True)
+            runtime.update(policy_bundle=str(bundle_path))
+            out_dir = config.root/'policy-runs'/f'run-{time.time_ns()}'
+            command = [sys.executable, '-m', 'rax.service.policy_runner',
+                       '--bundle', str(bundle_path), '--workspace', str(workspace),
+                       '--output', str(out_dir), '--episodes', str(args.policy_episodes)]
+            if args.policy_execute:
+                command.append('--execute')
         else:
             command = cli_command(config, runtime, prompt, interactive=interactive, resume=args.resume)
         lifecycle['status'] = 'running'

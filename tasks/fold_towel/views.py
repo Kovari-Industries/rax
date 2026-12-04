@@ -3,66 +3,32 @@ import base64
 import hashlib
 import json
 from pathlib import Path
-import struct
-import tempfile
 import time
 
 from rax.json_io import write_private_json
+from rax.robots.evo_v3.wrist_captures import attach_wrist_frames, read_paired_wrists
 
 
 def paired_wrists(devices, head_us):
-    deadline = time.monotonic() + .35
-    while True:
-        frames = {}
-        stamps = [head_us]
-        for side, device in devices.items():
-            raw = Path(device['file']).read_bytes()
-            _, size, _, _ = struct.unpack_from('<4I', raw)
-            meta = json.loads(raw[16:16+size])
-            if meta['serial'] != device['serial'] or meta['registered'] is not True:
-                raise ValueError(f'Need the registered {side} wrist camera')
-            age = time.monotonic_ns() - meta['capture_ns']
-            stamp = (time.time_ns() - age) // 1000
-            if not 0 <= age <= 300_000_000:
-                break
-            stamps.append(stamp)
-            frames[side+'_arm'] = (meta, stamp, raw)
-        if len(frames) == len(devices) and max(stamps) - min(stamps) <= 100_000:
-            return frames
-        if time.monotonic() >= deadline:
-            raise ValueError('Need fresh wrist exposures synchronized with the head')
-        time.sleep(.03)
+    return read_paired_wrists(devices, head_us, clock=time)
 
 
-def attach_wrists(root, observation, images, wrists):
-    import cv2
-    from scripts.evo_trial_views import decode_wrist
-
+def attach_wrists(root, observation, images, wrists, *, include_depth_png=False):
     workspace = root/'agent-workspace'
     folder = workspace/'runtime'/'frames'/observation['frame_id']
     # The policy journals each pair. Keep just the latest pair in the handoff.
     handoff = workspace/'runtime'/'towel-wrists'
-    handoff.mkdir(mode=0o700, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=folder) as staging:
-        for name, (meta, stamp, raw) in wrists.items():
-            color, _ = decode_wrist(raw)
-            ok, jpeg = cv2.imencode('.jpg', color)
-            if not ok:
-                raise ValueError(f'Cannot encode {name} wrist RGB')
-            target = folder/(name+'.jpg')
-            (Path(staging)/target.name).write_bytes(jpeg)
-            raw_path = handoff/(name+'.evr')
-            temporary = Path(staging)/raw_path.name
-            temporary.write_bytes(raw)
-            temporary.replace(raw_path)
-            observation['cameras'][name] = dict(width=meta['width'], height=meta['height'], capture_us=stamp,
-                serial=meta['serial'], evr_snapshot_path=str(raw_path.relative_to(workspace)),
-                evr_sha256=hashlib.sha256(raw).hexdigest(), path=str(target.relative_to(workspace)))
-            images.append(dict(type='image', mimeType='image/jpeg', data=base64.b64encode(jpeg).decode('ascii')))
-        for name in wrists:
-            jpeg = Path(staging)/(name+'.jpg')
-            jpeg.replace(folder/jpeg.name)
-    write_private_json(folder/'meta.json', observation)
+    attach_wrist_frames(
+        workspace,
+        folder,
+        observation,
+        images,
+        wrists,
+        handoff_dir=handoff,
+        include_depth_png=include_depth_png,
+        include_evr_snapshot=True,
+        write_meta=True,
+    )
 
 
 def capture(backend, campaign, observation, images, floor=None):

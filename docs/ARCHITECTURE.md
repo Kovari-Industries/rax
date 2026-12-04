@@ -40,32 +40,33 @@ rax/
 ├── pytest.ini                      # Unit test configuration (tests/unit)
 │
 ├── rax/                            # Core task-agnostic host platform
-│   ├── protocol/                   # MCP tool schemas, JSON-RPC validation
-│   ├── harness/                    # Unified launcher (launcher, mcp_bridge, environment, codex, agy, claude_relay)
-│   ├── service/                    # Trusted MCP frontend, arming, billing, operator queue, TaskPlugin & PolicyRunner
-│   ├── robots/                     # Robot backend adapters (evo_v3/ with unified host wrist RGB-D, mock/)
-│   ├── workspace/                  # Workspace builder, Jinja prompt renderer, skill-library manager
+│   ├── harness/                    # Unified launcher (launcher, session_launcher, mcp_bridge, environment, claude_relay, claude_login)
+│   ├── service/                    # Trusted MCP frontend, config, arming, billing, operator, plugins, policy_runner, safe_park
+│   ├── robots/                     # Robot backend adapters (registry, mock, evo_v3/ with host-side wrist_captures RGB-D)
+│   ├── workspace/                  # Workspace builder, Jinja prompt renderer, recipes, skill_library
 │   └── dashboard/                  # Operator web UI and telemetry
 │
 ├── sdk/                            # Thin, task-agnostic agent workspace SDK (deployed as workspace/api/)
 │   ├── runtime.py                  # Context / RAX_MCP_SOCKET client
-│   ├── evo.py                      # Motion, preview, FK/IK, dynamics, impedance client
+│   ├── evo.py                      # Motion, preview, safe_park, FK/IK, dynamics, impedance client
 │   ├── geometry.py                 # Frames and SE(3) transforms
-│   ├── kinematics.py               # Client-side FK/IK helpers (including tool orientation constraints)
+│   ├── evo_kinematics.py           # Client-side FK/IK helpers (including tool orientation constraints)
+│   ├── evo_wrist_capture.py        # EVR1 wrist snapshot decoding and trial journaling
 │   ├── dynamics_impedance.py       # Gravity, stiffness, and offline dynamics audit helpers
-│   ├── perception.py               # General RGB-D plane fit, pixel-to-base, ECC visual change verification
-│   └── policy_contract.py          # Pixel-Code-Policy bundle contract (perceive/plan/move/fit/replay)
+│   ├── perception.py               # General RGB-D back-projection, RANSAC plane fit, ECC visual change verification
+│   ├── policy_contract.py          # Pixel-Code-Policy bundle contract (PolicyBundle, load_policy, fit_bundle, replay_policy, failure bundles)
+│   └── trial.py / base.py / sam.py / evo_table.py
 │
 ├── prompts/                        # Single source of truth for agent prompts, blocks, and skills
-│   ├── AGENTS.md.j2                # Workspace agent instructions template
+│   ├── AGENTS.md                   # Workspace agent instructions Jinja template
 │   ├── START_PROMPT.md
 │   ├── blocks/                     # Reusable Jinja blocks (blocks.toml + partials)
-│   └── skills/                     # Layered by axis: task/, perception/, control/, auto-research/
+│   ├── skills/                     # Layered by axis: task/, perception/, control/, auto-research/
+│   └── reference_skills/           # Reference skills kept outside default workspace layering
 │
-├── tasks/                          # Self-contained task packs (specs, campaign plugins, compiled policies)
-│   ├── fold_towel/                 # Towel folding task spec, campaign/guard plugin, helpers, policy bundles
-│   ├── elevator/                   # Elevator button pressing task spec and perception/control helpers
-│   └── stack_cups/                 # Reference mock task
+├── tasks/                          # Self-contained task packs (specs, references, campaign plugins, helpers, policies)
+│   ├── fold_towel/                 # TASK.md, references/goal_ideal.jpg, plugin.py, campaign/guard/views, helpers/, towel-pixel/
+│   └── elevator/                   # Elevator button pressing helpers
 │
 ├── scripts/                        # Thin operator CLI entrypoints
 ├── docs/                           # Architecture, hardware adaptation, harness, and primitive guides

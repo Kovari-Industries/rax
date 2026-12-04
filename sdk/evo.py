@@ -213,6 +213,33 @@ class Evo:
         return self.execute("evo_normal_slide", side=side, setup=setup, inward_base=inward_base,
                             travel_m=travel_m, duration_s=duration_s, target_n=target_n, **kw)
 
+    def safe_park(self, rest_targets, *, release_grippers=False, gripper_sides=("left", "right"),
+                  open_position_rad=-0.52, duration_s=4.0, preview=True, wait_timeout_s=30):
+        """Verify preconditions, optionally release grippers, and park arms to rest_targets."""
+        if not isinstance(rest_targets, dict) or not rest_targets:
+            raise ValueError("rest_targets must be a nonempty mapping")
+        if set(rest_targets) <= {"left", "right"} and all(isinstance(v, dict) for v in rest_targets.values()):
+            flat = {joint: val for pose in rest_targets.values() for joint, val in pose.items()}
+        else:
+            flat = dict(rest_targets)
+        if not flat or any(not isinstance(k, str) or not _finite(v) for k, v in flat.items()):
+            raise ValueError("rest_targets requires finite named joint values")
+        status = self.context.value("evo_status")
+        if (status.get("feedback_fresh") is not True or status.get("armed") is not True
+                or status.get("motion_blocked") is not False
+                or (status.get("state") or {}).get("fault") is not None
+                or status.get("active_action") is not None):
+            raise RuntimeError("Robot is not idle, armed, and fault-free for safe_park")
+        released = []
+        if release_grippers:
+            for side in gripper_sides:
+                self.execute("evo_set_grip", side=side, position_rad=float(open_position_rad),
+                             retain=False, wait_timeout_s=min(10, wait_timeout_s))
+                released.append(side)
+        action = self.move_body([{"targets": flat, "duration_s": float(duration_s)}],
+                                preview=preview, wait_timeout_s=max(wait_timeout_s, duration_s + 5))
+        return {"ok": True, "parked": True, "released_grippers": released, "action": action, "targets": flat}
+
     def close(self):
         if self._owns_context:
             self.context.close()

@@ -104,9 +104,27 @@ def cycle_metrics(rows, now):
                 elapsed_s=span, confirmed_autonomous_cycles_per_hour=3600*confirmed/span if span > 0 else 0.)
 
 
+def _limit_number(limits, key, default, *, positive=True):
+    if key not in limits or limits[key] is None:
+        return default
+    value = limits[key]
+    if type(value) not in (int, float) or not math.isfinite(value):
+        raise ValueError(f'agent_limits.{key} must be a finite number')
+    if positive and value <= 0 or (not positive and value < 0):
+        raise ValueError(f'agent_limits.{key} is out of range')
+    return value
+
+
 class Campaign:
     def __init__(self, config, clock=time.time):
         self.settings = station_settings(config.towel_station)
+        limits = getattr(config, 'agent_limits', None) or {}
+        self.attempt_seconds = float(_limit_number(limits, 'attempt_seconds', ATTEMPT_SECONDS, positive=True))
+        self.reset_seconds = float(_limit_number(limits, 'reset_seconds', RESET_SECONDS, positive=True))
+        self.query_limit = int(_limit_number(limits, 'query_limit', QUERY_LIMIT, positive=False))
+        self.token_limit = int(_limit_number(limits, 'token_limit', TOKEN_LIMIT, positive=False))
+        self.query_reserve = int(_limit_number(limits, 'query_reserve', QUERY_RESERVE, positive=False))
+        self.token_reserve = int(_limit_number(limits, 'token_reserve', TOKEN_RESERVE, positive=False))
         self.path = ledger_path(self.settings)
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.owner = self.path.with_suffix('.lock').open('a')
@@ -213,8 +231,8 @@ class Campaign:
         selection = towel_review.select(self.data['cycles'], self.data['review_seed'])
         if selection is None:
             return
-        if (self.data['queries'] >= QUERY_LIMIT - QUERY_RESERVE
-                or self.data['tokens'] + QUERY_ALLOWANCE > TOKEN_LIMIT - TOKEN_RESERVE):
+        if (self.data['queries'] >= self.query_limit - self.query_reserve
+                or self.data['tokens'] + QUERY_ALLOWANCE > self.token_limit - self.token_reserve):
             return
         # Allocate a slot and its worst-case budget in the same durable transaction.
         slot, selected = selection
@@ -331,7 +349,7 @@ class Campaign:
             if not isinstance(evidence, dict) or not evidence:
                 raise ValueError('Provide physical reset evidence')
             row.update(end=self.clock(), outcome=outcome, evidence=evidence,
-                       active_seconds=RESET_SECONDS - self.reset_remaining())
+                       active_seconds=self.reset_seconds - self.reset_remaining())
             if self.cycle and (row['reason'] == f"after_trial_{self.cycle.get('trial')}" or
                                not self.cycle.get('trial') and row['reason'] == 'start_state_recovery'):
                 confirmed = (outcome == 'ready' and evidence.get('hands_clear') is True
@@ -389,7 +407,7 @@ class Campaign:
                 if row['kind'] != 'practice' and (row.get('operator_intervention') or evidence.get('operator_intervention') is not False):
                     raise ValueError('Independent runs require intervention evidence')
             row.update(end=self.clock(), outcome=outcome, evidence=evidence,
-                       active_seconds=ATTEMPT_SECONDS - self.remaining())
+                       active_seconds=self.attempt_seconds - self.remaining())
             if self.cycle and self.cycle.get('trial') == ident:
                 verdict = {'success': 'confirmed', 'failure': 'failed'}.get(outcome, 'unknown')
                 self.cycle.update(fold=verdict, fold_evidence=evidence, assisted=bool(row.get('operator_intervention') or self.cycle.get('assisted')))
@@ -399,10 +417,10 @@ class Campaign:
             return dict(row)
 
     def remaining(self):
-        return self._remaining(self.trial, ATTEMPT_SECONDS)
+        return self._remaining(self.trial, self.attempt_seconds)
 
     def reset_remaining(self):
-        return self._remaining(self.reset, RESET_SECONDS)
+        return self._remaining(self.reset, self.reset_seconds)
 
     def _remaining(self, row, budget):
         if not row:
@@ -440,14 +458,17 @@ class Campaign:
                         reset=copy.deepcopy(self.reset), reset_remaining_s=self.reset_remaining(),
                         remaining_active_s=self.remaining(), frozen=self.data['frozen'],
                         queries_used=self.data['queries'], weighted_tokens=self.data['tokens'],
-                        queries_available=max(0, QUERY_LIMIT - self.data['queries'] -
-                                              (0 if evaluation else QUERY_RESERVE)),
-                        tokens_available=max(0, TOKEN_LIMIT - self.data['tokens'] -
-                                             (0 if evaluation else TOKEN_RESERVE)),
+                        queries_available=max(0, self.query_limit - self.data['queries'] -
+                                              (0 if evaluation else self.query_reserve)),
+                        tokens_available=max(0, self.token_limit - self.data['tokens'] -
+                                             (0 if evaluation else self.token_reserve)),
                         pauses_completed=sum('end' in p for p in self.data['pauses']),
                         practice_remaining=len(self.settings['practice']) - sum(r['kind'] != 'evaluation' for r in self.data['trials']),
                         practice_starts=sum(r['kind'] != 'evaluation' for r in self.data['trials']),
                         starts=len(self.data['trials']),
+                        limits=dict(attempt_seconds=self.attempt_seconds, reset_seconds=self.reset_seconds,
+                                    query_limit=self.query_limit, token_limit=self.token_limit,
+                                    query_reserve=self.query_reserve, token_reserve=self.token_reserve),
                         thermal=self._thermal_snapshot())
 
     def reserve_query(self):

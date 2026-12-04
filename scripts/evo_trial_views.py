@@ -3,10 +3,16 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-import struct
+import sys
 
 import cv2
 import numpy as np
+
+_ROOT = Path(__file__).resolve().parents[1]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from sdk.evo_wrist_capture import decode_evr1
 
 
 def artifact(directory, name):
@@ -24,19 +30,8 @@ def wrist(directory, entry):
 
 
 def decode_wrist(raw, entry=None):
-    magic, meta_size, rgb_size, depth_size = struct.unpack_from("<4I", raw)
-    offset = 16 + meta_size
-    if magic != 0x31525645 or len(raw) != offset + rgb_size + depth_size:
-        raise ValueError("Incomplete EVR1 wrist frame")
-    meta = json.loads(raw[16:offset])
-    height, width = meta["height"], meta["width"]
-    if rgb_size != 2 * height * width or depth_size != rgb_size:
-        raise ValueError("Unexpected EVR1 plane dimensions")
-    if entry and (meta["sequence"] != entry["sequence"] or meta["capture_ns"] != entry["capture_ns"]):
-        raise ValueError("Wrist frame identity mismatch")
-    rgb = np.frombuffer(raw, np.uint8, rgb_size, offset).reshape(height, width, 2)
-    depth = np.frombuffer(raw, "<u2", height * width, offset + rgb_size).reshape(height, width)
-    return cv2.cvtColor(rgb, cv2.COLOR_YUV2BGR_YUY2), depth * meta["depth_scale_m"]
+    meta, bgr, depth_u16 = decode_evr1(raw, entry=entry)
+    return bgr, depth_u16 * meta["depth_scale_m"]
 
 
 def panel(image, title, width):

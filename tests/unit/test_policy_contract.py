@@ -1,0 +1,341 @@
+"""Unit tests for Pixel-Code-Policy contract, generic --run-policy, safe_park, and agent_limits."""
+import json
+from pathlib import Path
+import socket
+from types import SimpleNamespace
+import threading
+import time
+
+import pytest
+
+from rax.robots.mock import MockBackend
+from rax.service.config import Configuration
+from rax.service.frontend import Frontend
+from rax.service.policy_runner import run_policy_bundle
+from rax.service.safe_park import safe_park
+from rax.service.session import Session
+from sdk.evo import Evo
+from sdk.policy_contract import (
+    BUNDLE_SCHEMA,
+    PolicyBundle,
+    PolicyStepResult,
+    fit_bundle,
+    load_policy,
+    replay_policy,
+    write_failure_bundle,
+)
+
+
+def _write_sample_policy(bundle_dir: Path, body: str) -> Path:
+    bundle_dir.mkdir(parents=True, exist_ok=True)
+    entry = bundle_dir / "policy.py"
+    entry.write_text(body)
+    return entry
+
+
+def test_fit_load_verify_and_replay_policy(tmp_path):
+    bdir = tmp_path / "demo_policy"
+    _write_sample_policy(
+        bdir,
+        """
+from sdk.policy_contract import PolicyStepResult
+
+def run(ctx, params):
+    val = ctx.value("observe")
+    ok = val["x"] >= params["min_x"]
+    return PolicyStepResult(
+        step="check",
+        ok=ok,
+        measured={"x": val["x"], "min_x": params["min_x"]},
+        why="" if ok else "below threshold",
+        observation_ids=(val["obs_id"],),
+    )
+""",
+    )
+
+    def fit_fn(samples):
+        return (
+            {"min_x": min(samples)},
+            {"source_trials": ["t1", "t2"], "count": len(samples)},
+        )
+
+    bundle = fit_bundle(
+        bdir,
+        task="demo_task",
+        entrypoint="policy.py:run",
+        fit_fn=fit_fn,
+        fit_inputs=[0.25, 0.30, 0.40],
+        structure={"steps": ["observe", "check"]},
+    )
+    assert bundle.schema == BUNDLE_SCHEMA
+    assert (bdir / "policy.json").is_file()
+    assert (bdir / "structure.json").is_file()
+    assert bundle.parameters == {"min_x": 0.25}
+    assert "policy.py" in bundle.source_hashes
+
+    loaded, fn = load_policy(bdir)
+    assert loaded.content_hash() == bundle.content_hash()
+
+    class ReplayCtx:
+        def __init__(self, x, obs_id):
+            self._x = x
+            self._obs = obs_id
+
+        def value(self, tool):
+            assert tool == "observe"
+            return {"x": self._x, "obs_id": self._obs}
+
+    report = replay_policy(
+        bdir,
+        [("ep_pass", ReplayCtx(0.30, "o1")), ("ep_fail", ReplayCtx(0.10, "o2"))],
+    )
+    assert report["episodes"] == 2
+    assert report["passed"] == 1
+    assert report["failed"] == 1
+    assert report["pass_rate"] == pytest.approx(0.5)
+    assert report["results"][0]["ok"] is True
+    assert report["results"][1]["ok"] is False
+
+    # Tampering with source code must fail hash verification.
+    (bdir / "policy.py").write_text("def run(ctx, params):\n    return {'ok': True}\n")
+    with pytest.raises(ValueError, match="hash mismatch"):
+        load_policy(bdir, verify_hashes=True)
+
+
+def test_write_failure_bundle_copies_workspace_frames(tmp_path):
+    ws = tmp_path / "agent-workspace"
+    frame = ws / "runtime" / "frames" / "f1" / "base.jpg"
+    frame.parent.mkdir(parents=True)
+    frame.write_bytes(b"\xff\xd8demo\xff\xd9")
+
+    out = tmp_path / "fail"
+    target = write_failure_bundle(
+        out,
+        bundle_hash="a" * 64,
+        step="grasp",
+        error="zero_gather",
+        observation_ids=["obs-1"],
+        measured={"delta_p99_mm": 0.4},
+        frames=["runtime/frames/f1/base.jpg"],
+        workspace=ws,
+    )
+    data = json.loads(target.read_text())
+    assert data["schema"] == "rax.failure-bundle/1"
+    assert data["step"] == "grasp"
+    assert data["frames"] == ["frames/base.jpg"]
+    assert (out / "frames" / "base.jpg").read_bytes() == b"\xff\xd8demo\xff\xd9"
+
+
+def test_policy_runner_over_real_rax_mcp_socket(tmp_path, monkeypatch):
+    monkeypatch.setenv("RAX_ARTIFACT_ROOT", str(tmp_path / "artifacts"))
+    session_root = tmp_path / "artifacts" / "sessions" / "policy-test"
+    ws = session_root / "agent-workspace"
+    ws.mkdir(parents=True)
+    cfg = Configuration(root=session_root, task="demo_policy", robot="mock")
+    session = Session(cfg)
+    frontend = Frontend(session, MockBackend(cfg))
+
+    sock_path = tmp_path / "rax.sock"
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    listener.bind(str(sock_path))
+    listener.listen(8)
+    stop = threading.Event()
+    server = threading.Thread(target=frontend.serve_socket, args=(listener, stop), daemon=True)
+    server.start()
+    monkeypatch.setenv("RAX_MCP_SOCKET", str(sock_path))
+
+    try:
+        # 1. Passing policy talking through RAX MCP socket
+        ok_dir = tmp_path / "ok_bundle"
+        _write_sample_policy(
+            ok_dir,
+            """
+def run(ctx, params, execute=False):
+    st = ctx.value("status")
+    return {"ok": st["task"] == params["expected_task"], "step": "status", "measured": {"execute": execute}}
+""",
+        )
+        fit_bundle(
+            ok_dir,
+            task="demo_policy",
+            entrypoint="policy.py:run",
+            fit_fn=lambda _: ({"expected_task": "demo_policy"}, {"method": "test"}),
+            fit_inputs=None,
+        )
+        summary = run_policy_bundle(ok_dir, ws, tmp_path / "run_ok", execute=True, episodes=2)
+        assert summary["ok"] is True
+        assert summary["episodes_completed"] == 2
+        assert (tmp_path / "run_ok" / "result.json").is_file()
+
+        # 2. Failing policy automatically emits a structured failure bundle
+        fail_dir = tmp_path / "fail_bundle"
+        _write_sample_policy(
+            fail_dir,
+            """
+def run(ctx, params):
+    ctx.value("status")
+    return {"ok": False, "step": "verify", "why": "target_missing", "measured": {"area": 0}}
+""",
+        )
+        fit_bundle(
+            fail_dir,
+            task="demo_policy",
+            entrypoint="policy.py:run",
+            fit_fn=lambda _: ({}, {"method": "test"}),
+            fit_inputs=None,
+        )
+        fail_summary = run_policy_bundle(fail_dir, ws, tmp_path / "run_fail", episodes=1)
+        assert fail_summary["ok"] is False
+        fb = Path(fail_summary["outcomes"][0]["failure_bundle"])
+        assert fb.is_file()
+        fb_data = json.loads(fb.read_text())
+        assert fb_data["step"] == "verify" and fb_data["error"] == "target_missing"
+    finally:
+        stop.set()
+        server.join(timeout=3.0)
+        listener.close()
+        frontend.close()
+
+
+def test_session_launcher_run_policy_cli_and_env(tmp_path, monkeypatch):
+    from rax.harness import session_launcher
+
+    monkeypatch.setenv("RAX_ARTIFACT_ROOT", str(tmp_path / "artifacts"))
+    root = tmp_path / "artifacts" / "sessions" / "s1"
+    root.mkdir(parents=True)
+    cfg = Configuration(root=root, task="demo", robot="mock")
+    cfg_path = root / "configuration.json"
+    cfg_path.write_text(json.dumps(cfg.to_dict()))
+
+    bundle_dir = tmp_path / "bundle"
+    _write_sample_policy(bundle_dir, "def run(ctx, params):\n    return {'ok': True}\n")
+    fit_bundle(
+        bundle_dir,
+        task="demo",
+        entrypoint="policy.py:run",
+        fit_fn=lambda _: ({}, {"method": "test"}),
+        fit_inputs=None,
+    )
+
+    captured = {}
+
+    def fake_launch(config, runtime, command, remaining):
+        captured["runtime"] = dict(runtime)
+        captured["command"] = list(command)
+        return 0
+
+    monkeypatch.setenv("RAX_SHIP", "0")
+    monkeypatch.setattr(session_launcher, "launch", fake_launch)
+    with pytest.raises(SystemExit) as exc_info:
+        session_launcher.main([
+            "--config", str(cfg_path),
+            "--no-gemini",
+            "--run-policy", str(bundle_dir),
+            "--policy-execute",
+            "--policy-episodes", "3",
+        ])
+    assert exc_info.value.code == 0
+    assert captured["runtime"]["policy_bundle"] == str(bundle_dir.resolve())
+    assert "rax.service.policy_runner" in captured["command"]
+    assert "--execute" in captured["command"]
+    assert captured["command"][captured["command"].index("--episodes") + 1] == "3"
+
+
+def test_safe_park_host_and_sdk():
+    class FakeEvoBackend:
+        def __init__(self, *, armed=True, fault=None, active=None, preview_valid=True):
+            self.armed = armed
+            self.fault = fault
+            self.active = active
+            self.preview_valid = preview_valid
+            self.calls = []
+            self._counter = 0
+
+        def call(self, name, args):
+            self.calls.append((name, args))
+            if name == "evo_status":
+                return {
+                    "feedback_fresh": True,
+                    "armed": self.armed,
+                    "motion_blocked": False,
+                    "active_action": self.active,
+                    "state": {"fault": self.fault},
+                }, []
+            if name == "evo_preview":
+                return {"valid": self.preview_valid}, []
+            if name in ("evo_hold", "evo_set_grip", "evo_move_body"):
+                self._counter += 1
+                if name == "evo_hold":
+                    self.active = None
+                return {"state": "accepted", "action_id": f"act-{self._counter}"}, []
+            if name == "evo_action_status":
+                return {"action_id": args["action_id"], "state": "succeeded", "physical_stop_verified": True}, []
+            raise AssertionError(f"Unexpected call: {name}")
+
+    rest = {"left": {"left_joint1": 0.0, "left_joint2": 0.1}, "right": {"right_joint1": 0.0}}
+    backend = FakeEvoBackend(active="old-act")
+    with pytest.raises(RuntimeError, match="active"):
+        safe_park(backend, rest)
+
+    receipt = safe_park(backend, rest, release_grippers=True, cancel_active=True, duration_s=2.0)
+    assert receipt["ok"] is True and receipt["parked"] is True
+    assert receipt["released_grippers"] == ["left", "right"]
+    names = [n for n, _ in backend.calls]
+    assert "evo_hold" in names and "evo_set_grip" in names and "evo_preview" in names and "evo_move_body" in names
+
+    # Refuses when unarmed or faulted
+    with pytest.raises(RuntimeError, match="not armed"):
+        safe_park(FakeEvoBackend(armed=False), rest)
+    with pytest.raises(RuntimeError, match="active fault"):
+        safe_park(FakeEvoBackend(fault="overcurrent"), rest)
+
+    # SDK Evo.safe_park over a Context-like wrapper
+    class FakeCtx:
+        def __init__(self, b):
+            self.b = b
+
+        def value(self, tool, **kwargs):
+            return self.b.call(tool, kwargs)[0]
+
+    sdk_backend = FakeEvoBackend()
+    sdk_receipt = Evo(FakeCtx(sdk_backend)).safe_park(rest, release_grippers=True, duration_s=2.5)
+    assert sdk_receipt["ok"] is True and sdk_receipt["released_grippers"] == ["left", "right"]
+
+
+def test_towel_campaign_configurable_agent_limits(tmp_path, monkeypatch):
+    from tasks.fold_towel.campaign import Campaign, JOINTS
+
+    monkeypatch.setenv("RAX_ARTIFACT_ROOT", str(tmp_path / "artifacts"))
+    station = tmp_path / "station.json"
+    station.write_text(json.dumps({
+        "campaign_id": "limits_test",
+        "temperature_file": str(tmp_path / "temps.json"),
+        "limits_c": {j: [60, 55] for j in JOINTS},
+        "practice": [f"p{i}" for i in range(20)],
+        "evaluation": [f"e{i}" for i in range(5)],
+    }))
+    now = [1000.0]
+    cfg = SimpleNamespace(
+        root=tmp_path / "artifacts" / "sessions" / "s1",
+        towel_station=str(station),
+        agent_limits={
+            "attempt_seconds": 600,
+            "reset_seconds": 180,
+            "query_limit": 120,
+            "token_limit": 5_000_000,
+            "query_reserve": 5,
+            "token_reserve": 100_000,
+        },
+    )
+    camp = Campaign(cfg, clock=lambda: now[0])
+    try:
+        st = camp.status()
+        assert st["limits"]["attempt_seconds"] == 600.0
+        assert st["limits"]["reset_seconds"] == 180.0
+        assert st["queries_available"] == 115
+        assert st["tokens_available"] == 4_900_000
+        camp.start("practice", reset_mode="auto")
+        now[0] += 50.0
+        assert camp.remaining() == pytest.approx(550.0)
+    finally:
+        camp.owner.close()

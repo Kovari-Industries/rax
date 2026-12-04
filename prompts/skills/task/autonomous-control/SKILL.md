@@ -247,6 +247,28 @@ that fails, returning a report. `code/<project>/README.md` says how to run the w
 controller and each step from ordinary Python, with their preconditions; record
 reusable tips as [experience-memory](../experience-memory/SKILL.md) describes.
 
+## Compiled policy bundles and zero magic numbers
+
+When promoting a working script into a reusable policy (for unattended execution or
+`scripts/start_session.sh --run-policy <bundle>`), separate **structure**, **fitted
+parameters**, and **perception** using `api.policy_contract` and `api.perception`:
+
+- **No scattered magic numbers.** Fit thresholds, offsets, and gains from recorded
+  trial evidence in a `fit.py` script using `api.policy_contract.fit_bundle(...)`.
+  Save them as explicit data in `policy.json` alongside `provenance` (which trials
+  produced them), `structure` (step graph and milestones), and SHA-256 `source_hashes`.
+- **Verify offline before touching hardware.** Test policy edits against saved
+  observations or recorded episodes with `api.policy_contract.replay_policy(...)`
+  before running live on the robot.
+- **Reuse general perception primitives.** Use `api.perception.fit_dominant_plane`,
+  `api.perception.backproject_depth`, and
+  `api.perception.measure_background_compensated_change` for metric surface geometry
+  and background-compensated grasp/motion checks instead of re-inventing ad-hoc
+  thresholds.
+- **Structured failure bundles.** If an unattended policy run hits an unhandled
+  failure, inspect the saved `failure.json` and `frames/` offline, update code or
+  refit parameters, replay, and only then re-test live.
+
 ## Ordinary Python
 
 Python runs in this workspace with normal files, stdout and stderr. Write reusable

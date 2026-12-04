@@ -53,6 +53,7 @@ MOTION = frozenset(
 DEFAULTS = {
     "control_socket": str(Path.home() / ".local/evo/agent/agent.sock"),
     "socket_timeout_s": 5.0,
+    "wrist_captures": None,
 }
 MAX_RESPONSE = 40 * 1024 * 1024
 
@@ -147,6 +148,12 @@ class EvoReader:
             or not 0 < timeout <= 30
         ):
             raise ValueError("invalid socket_timeout_s")
+        wrist_cfg = self.options.get("wrist_captures")
+        if wrist_cfg is not None:
+            from .wrist_captures import validate_wrist_captures
+            self._wrist_captures = validate_wrist_captures(wrist_cfg)
+        else:
+            self._wrist_captures = None
         self.session_id = None
 
     def read(self, method, **params):
@@ -294,15 +301,10 @@ class EvoV3Backend(EvoReader):
     def status(self):
         return self._rpc("status", {})
 
-    def _save_observation(self, value):
+    def _save_observation(self, value, *, attach_live_wrists=False):
         value = copy.deepcopy(value)
-        root = (
-            self.config.root
-            / "agent-workspace"
-            / "runtime"
-            / "frames"
-            / uuid.uuid4().hex
-        )
+        workspace = self.config.root / "agent-workspace"
+        root = workspace / "runtime" / "frames" / uuid.uuid4().hex
         root.mkdir(parents=True, exist_ok=False)
         images = []
         try:
@@ -353,6 +355,36 @@ class EvoV3Backend(EvoReader):
                             depth_target.relative_to(self.config.root / "agent-workspace")
                         )
             value["frame_id"] = root.name
+            if attach_live_wrists and self._wrist_captures and "base" in value.get("cameras", {}):
+                missing = {
+                    side: dev
+                    for side, dev in self._wrist_captures["devices"].items()
+                    if f"{side}_arm" not in value["cameras"]
+                }
+                if missing:
+                    from .wrist_captures import attach_wrist_frames, read_paired_wrists
+                    try:
+                        wrists = read_paired_wrists(
+                            missing,
+                            value["cameras"]["base"]["capture_us"],
+                            max_age_ms=self._wrist_captures["max_age_ms"],
+                            max_skew_ms=self._wrist_captures["max_skew_ms"],
+                            timeout_s=self._wrist_captures["timeout_s"],
+                        )
+                        attach_wrist_frames(
+                            workspace,
+                            root,
+                            value,
+                            images,
+                            wrists,
+                            include_depth_png=self._wrist_captures["include_depth_png"],
+                            include_evr_snapshot=self._wrist_captures["include_evr_snapshot"],
+                            write_meta=False,
+                        )
+                    except (OSError, ValueError) as exc:
+                        if self._wrist_captures["required"]:
+                            raise
+                        value.setdefault("errors", {})["wrist_captures"] = str(exc)
             temporary = root / "meta.tmp"
             temporary.write_text(json.dumps(value, allow_nan=False, indent=2))
             os.replace(temporary, root / "meta.json")
@@ -537,7 +569,7 @@ class EvoV3Backend(EvoReader):
                 raise ValueError("SAM job identity mismatch")
             return self._save_sam(value)
         return (
-            self._save_observation(value)
+            self._save_observation(value, attach_live_wrists=(name == "evo_observe"))
             if name == "evo_observe"
             or (name == "evo_history" and "observation_id" in arguments)
             else (value, [])

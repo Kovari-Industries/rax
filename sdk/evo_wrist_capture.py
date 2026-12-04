@@ -7,6 +7,39 @@ import struct
 import time
 
 
+EVR1_MAGIC = 0x31525645
+
+
+def parse_evr1_header(raw):
+    """Validate an atomic EVR1 binary header and return ``(meta, offset, rgb_size, depth_size)``."""
+    if len(raw) < 16:
+        raise ValueError("Incomplete EVR1 wrist frame")
+    magic, meta_size, rgb_size, depth_size = struct.unpack_from("<4I", raw)
+    offset = 16 + meta_size
+    if magic != EVR1_MAGIC or not 0 < meta_size < 65536 or len(raw) != offset + rgb_size + depth_size:
+        raise ValueError("Incomplete EVR1 wrist frame")
+    meta = json.loads(raw[16:offset])
+    height, width = meta["height"], meta["width"]
+    if rgb_size != 2 * height * width or depth_size != rgb_size:
+        raise ValueError("Unexpected EVR1 plane dimensions")
+    return meta, offset, rgb_size, depth_size
+
+
+def decode_evr1(raw, entry=None):
+    """Decode an atomic EVR1 frame into ``(meta, bgr_uint8, depth_uint16)``."""
+    import cv2
+    import numpy as np
+
+    meta, offset, rgb_size, _ = parse_evr1_header(raw)
+    if entry and (meta["sequence"] != entry["sequence"] or meta["capture_ns"] != entry["capture_ns"]):
+        raise ValueError("Wrist frame identity mismatch")
+    height, width = meta["height"], meta["width"]
+    yuy2 = np.frombuffer(raw, np.uint8, rgb_size, offset).reshape(height, width, 2)
+    depth_u16 = np.frombuffer(raw, "<u2", height * width, offset + rgb_size).reshape(height, width)
+    bgr = cv2.cvtColor(yuy2, cv2.COLOR_YUV2BGR_YUY2)
+    return meta, bgr, depth_u16
+
+
 def record_wrist_pair(trial, phase, *, left, right, head_observation_id, head_cameras=None):
     """Read each atomic camera snapshot once. Journal the identity of those exact bytes."""
     if phase not in ("before", "after") or not head_observation_id:

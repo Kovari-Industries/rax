@@ -297,11 +297,12 @@ def test_towel_launcher_astra_and_parent_directory_permissions(towel_inputs, mon
     toml = tomllib.loads((config.root/'agent-workspace/.codex/config.toml').read_text())
     fs = toml['permissions']['rax']['filesystem']
     sock = launcher.socket_path(config.root)
-    expected_fs = {':minimal': 'read', ':workspace_roots': 'write', '/dev/shm/left': 'read',
-                   '/dev/shm/right': 'read', '/dev/shm/joints': 'read', str(sock.parent): 'write'}
+    expected_fs = {':minimal': 'read', ':workspace_roots': 'write',
+                   '/dev/shm/joints': 'read', str(sock.parent): 'write'}
     if session.codex_runtime_dir():
         expected_fs[str(session.codex_runtime_dir())] = 'read'
     assert fs == expected_fs
+    assert '/dev/shm/left' not in fs and '/dev/shm/right' not in fs
     assert toml['permissions']['rax']['network'] == {
         'enabled': True, 'allow_unix_sockets': [str(sock)], 'domains': {}}
     assert toml['mcp_servers']['robot']['default_tools_approval_mode'] == 'approve'
