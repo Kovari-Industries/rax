@@ -31,93 +31,6 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _cloth_program_fixture(program):
-    """Run real motion from deterministic cloth evidence, without cloth physics."""
-    from tasks.fold_towel.helpers.cloth import Cloth, ClothSettings, Grasp, Pile, Scene
-    from tasks.fold_towel.helpers.cloth_actions import ClothActions
-
-    assert program.value("evo_capabilities")["simulated"] is True
-    assert ClothActions(program).lift(["left", "right"], 0.001)["state"] == "succeeded"
-    palms = program.value("evo_fk", links=["left_palm", "right_palm"])["poses"]
-    positions = program.value("evo_status")["state"]["positions"]
-    x = sum(p["position"][0] for p in palms.values()) / 2
-    z = sum(p["position"][2] for p in palms.values()) / 2
-    yl, yr = palms["left_palm"]["position"][1], palms["right_palm"]["position"][1]
-    orientations = {s: palms[s + "_palm"]["quaternion_xyzw"] for s in ("left", "right")}
-    scene_state = "crumpled"
-    folded = False
-
-    def perceive(observation, check):
-        nonlocal scene_state, folded
-        if check.stage == "fold_select":
-            folded = True
-        if check.stage == "laid_down":
-            scene_state = "folded" if folded else "spread"
-        if check.stage in ("fold_supported", "fold_complete"):
-            scene_state = "folded"
-        if check.stage == "stack_complete":
-            scene_state = "stacked"
-        near = x - 0.025 if scene_state in ("folded", "stacked") else x
-        corners = ((near, yl, z), (near, yr, z), (x - 0.05, yr, z), (x - 0.05, yl, z))
-        if check.target is not None:
-            corners = tuple(check.target["corners"])
-        feature = "packet" if scene_state in ("folded", "stacked") else "corner"
-        grasps = tuple(
-            Grasp(str(i), p, orientations["left" if p[1] > 0 else "right"], feature)
-            for i, p in enumerate(corners)
-        )
-        measured = program.value("evo_fk", links=["left_palm", "right_palm"])["poses"]
-        return Scene(
-            observation["observation_id"],
-            scene_state,
-            "simulation",
-            grasps=grasps,
-            corners=corners,
-            held={"left": "verified", "right": "verified"},
-            layers={"left": "packet", "right": "packet"},
-            stable=True,
-            supported=True,
-            surface_z=z - 0.02,
-            packet_bottom_z=min(p["position"][2] for p in measured.values()) - 0.02,
-            pile=Pile(
-                (x - 0.04, (yl + yr) / 2, z - 0.015),
-                (yl - yr + 0.02, 0.05),
-                yaw_rad=-1.5707963267948966,
-            ),
-            alignment_error_m=0.001,
-            note="Deterministic software fixture; no physical cloth evidence",
-        )
-
-    settings = ClothSettings(
-        open_rad={s: positions[s + "_finger_joint1"] for s in ("left", "right")},
-        close_rad={
-            s: positions[s + "_finger_joint1"] + 0.005 for s in ("left", "right")
-        },
-        approach_clearance_m=0.005,
-        test_lift_m=0.003,
-        inspection_lift_m=0.005,
-        transport_clearance_m=0.01,
-        release_gap_m=0.001,
-        alignment_tolerance_m=0.005,
-        segment_s=3.0,
-    )
-    landing = {
-        s: {
-            "position": [x, yl if s == "left" else yr, z],
-            "quaternion_xyzw": orientations[s],
-        }
-        for s in ("left", "right")
-    }
-    cloth = Cloth(program, perceive, settings)
-    # One half-fold keeps this fixture inside the mock robot's initial workspace.
-    result = cloth.crumpled_to_pile(landing, yl - yr, axes=("v",))
-    assert result.state == "stacked"
-    assert all(
-        e["result"]["physical_stop_verified"] for e in cloth.evidence if "result" in e
-    )
-    return cloth.evidence
-
-
 def test_all_actuators_and_stop_paths(monkeypatch):
     parent = Path(os.environ["EVO_AGENT_TEST_SESSION_ROOT"]).resolve()
     parent.mkdir(parents=True, exist_ok=True)
@@ -460,8 +373,6 @@ def test_all_actuators_and_stop_paths(monkeypatch):
                         release.set()
                     assert pending.result(timeout=2)["cameras"]
                 assert program.value("evo_status")["active_action"] is None
-        with Context(str(directory / "mcp.sock")) as program:
-            cloth_evidence = _cloth_program_fixture(program)
         # A lost client stops renewing its lease; no reconnect may replay its action.
         action = call("evo_drive", velocity=[0.03, 0, 0], duration_s=2)
         backend._stop.set()
@@ -485,7 +396,6 @@ def test_all_actuators_and_stop_paths(monkeypatch):
             json.dumps(
                 {
                     "actuators": results,
-                    "cloth_fixture": cloth_evidence,
                     "cancel": cancelled,
                     "frontend_socket_stops": socket_stops,
                     "disarm": disarmed,

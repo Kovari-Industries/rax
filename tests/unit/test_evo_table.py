@@ -1,6 +1,6 @@
 from unittest.mock import Mock
 import pytest
-from tasks.fold_towel.helpers.cloth_trial import artifacts
+from sdk.trial import artifacts
 from sdk.evo_table import execute_step
 
 
@@ -103,7 +103,7 @@ def test_missing_view_prevents_observed_move():
 
 
 def test_full_trial_log_still_stops_the_accepted_action(tmp_path, monkeypatch):
-    from tasks.fold_towel.helpers.cloth_trial import TrialContext
+    from sdk.trial import TrialContext
     from sdk.evo_table import move_until
 
     context = Mock()

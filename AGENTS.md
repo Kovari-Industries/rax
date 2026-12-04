@@ -20,7 +20,7 @@ Human operator            --> starts/arms Evo, runs scripts/rax-operator, launch
    - Do **not** bypass `scripts/start_session.sh` by invoking standalone `codex`, `agy`, or `claude` directly against a live robot session or editing active session workspaces/campaign ledgers from outside a managed session to execute trials.
    - When robot work is needed, hand the operator the `scripts/configure_session.py` / `scripts/start_session.sh` command so the robot-facing agent runs inside its sandboxed session.
 
-2. **Robot-facing agent sessions (launched via `scripts/start_session.sh` or `scripts/start_agent.sh`):**
+2. **Robot-facing agent sessions (launched via `scripts/start_session.sh` or `scripts/rax run|learn`):**
    - Confined to `<session>/agent-workspace` (using the rendered `prompts/AGENTS.md`).
    - Must sense, preview, command, and record campaign state **exclusively** through the RAX tool interface (`robot` MCP server or workspace Python via `api.runtime.Context`).
    - Must never access this RAX checkout, Evo source/runtime directories (`~/.local/evo`, `/run/evo`), systemd units, CAN/ROS interfaces, or operator credentials.

@@ -8,7 +8,7 @@ description: Inspect a small or hidden detail with a camera on an empty arm or b
 A camera the robot carries is a movable viewpoint. Moving it closer or around reveals
 detail an overview image cannot; this is physical repositioning, not digital zoom.
 [Robot interface](../robot-interface/SKILL.md) lists this robot's cameras, what moves
-each one, and the tools to aim them (`<aim_camera>` where the robot has one).
+each one, and the tools to aim them (such as `evo_move_neck` where the robot has one).
 
 ## Close-up with a wrist camera
 

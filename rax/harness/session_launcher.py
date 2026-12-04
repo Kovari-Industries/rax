@@ -28,10 +28,6 @@ def _towel_campaign_mod():
     return import_module('tasks.fold_towel.campaign')
 
 
-def _towel_revision_mod():
-    return import_module('tasks.fold_towel.revision')
-
-
 def bridge_arguments(sock):
     return ['-I', str(launcher.PROJECT/'rax/harness/mcp_bridge.py'), str(sock)]
 
@@ -238,12 +234,6 @@ def main(argv=None):
     parser = launcher.argument_parser()
     parser.description = __doc__
     parser.add_argument('--cli', choices=CLIS, help='Override the configured CLI')
-    parser.add_argument('--fold-trial', choices=('practice','rehearsal','evaluation'),
-                        help='Run the frozen Python controller directly on a physical placement')
-    parser.add_argument('--fold-inputs', type=Path, help='Operator JSON paths: bundle, left, right, sensors')
-    parser.add_argument('--cycles', type=int, help='Number of autonomous practice cycles')
-    parser.add_argument('--sol-review', action='store_true', help=argparse.SUPPRESS)
-    parser.add_argument('--reset-mode', choices=('auto', 'operator'), help='How to stage the fold trial')
     parser.add_argument('--run-policy', type=Path,
                         help='Run a compiled PolicyBundle (policy.json or directory) directly over RAX MCP')
     parser.add_argument('--policy-execute', action='store_true',
@@ -260,25 +250,11 @@ def main(argv=None):
         config = replace(config, agent_cli=cli, agent_effort=DEFAULT_AGENT_EFFORTS[cli])
     else:
         config = replace(config, agent_cli=cli)
-    if args.run_policy and args.fold_trial:
-        parser.error('--run-policy and --fold-trial cannot be combined')
     if (args.policy_execute or args.policy_episodes != 1) and not args.run_policy:
         parser.error('--policy-execute and --policy-episodes require --run-policy')
     if args.policy_episodes < 1:
         parser.error('--policy-episodes must be >= 1')
-    if bool(args.fold_trial) != bool(args.fold_inputs) or (args.fold_trial and not config.towel_station):
-        parser.error('--fold-trial and --fold-inputs require a towel station and must be supplied together')
-    if args.reset_mode and not args.fold_trial:
-        parser.error('--reset-mode requires --fold-trial')
-    if args.fold_trial == 'evaluation' and args.reset_mode == 'auto':
-        parser.error('Evaluation placements must be staged by the operator')
-    if args.cycles is None:
-        args.cycles = 2 if args.fold_trial == 'practice' and args.reset_mode != 'operator' else 1
-    if args.cycles < 1 or args.cycles != 1 and (args.fold_trial != 'practice' or args.reset_mode == 'operator'):
-        parser.error('--cycles requires autonomous practice')
-    if args.sol_review and args.fold_trial != 'practice':
-        parser.error('--sol-review requires practice')
-    if cli == 'claude' and not args.fold_trial and not args.run_policy:
+    if cli == 'claude' and not args.run_policy:
         return launcher.main(config=config, args=args)
     if args.key_file:
         parser.error('--key-file selects a Claude model credential; use --gemini-key-file for gemini_generate')
@@ -295,24 +271,7 @@ def main(argv=None):
         elif prompt is None:
             prompt = (workspace/'START_PROMPT.md').read_text().strip()
         interactive = not args.non_interactive and args.exec_prompt is None
-        if args.fold_trial:
-            freeze = _towel_revision_mod().freeze
-            tc = _towel_campaign_mod()
-            inputs = json.loads(args.fold_inputs.read_text())
-            paths = {k: Path(inputs[k]).resolve(strict=True) for k in ('bundle','left','right','sensors')}
-            ledger = tc.ledger_path(tc.station_settings(config.towel_station))
-            environment = Path(inputs['environment']).resolve(strict=True) if 'environment' in inputs else None
-            revision_id, snapshot = freeze(paths['bundle'], ledger.parent/'bundles', environment)
-            runtime.update(frozen_revision=revision_id, frozen_kind=args.fold_trial)
-            python = agent_env.sync(snapshot, config.root/'frozen-envs'/revision_id)
-            command = [str(python), '-E', '-s', str(snapshot/'scripts/evo_pixel_fold.py'), 'run',
-                       str(snapshot/'policy.json'), str(workspace), str(paths['left']), str(paths['right']),
-                       str(config.root/'trials'/f'fold-{time.time_ns()}'),
-                       '--sensors', str(paths['sensors']), '--execute', '--trial-kind', args.fold_trial,
-                       '--revision', revision_id, '--cycles', str(args.cycles)]
-            if args.reset_mode:
-                command.extend(['--reset-mode', args.reset_mode])
-        elif args.run_policy:
+        if args.run_policy:
             bundle_path = args.run_policy.resolve(strict=True)
             runtime.update(policy_bundle=str(bundle_path))
             out_dir = config.root/'policy-runs'/f'run-{time.time_ns()}'

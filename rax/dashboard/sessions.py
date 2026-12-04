@@ -105,8 +105,7 @@ def is_launcher(pid):
     modules = ('rax.harness.session_launcher', 'rax.harness.launcher')
     if any(arg == '-m' and following in modules for arg, following in zip(argv, argv[1:])):
         return True
-    scripts = {str(PROJECT/'rax/harness/session_launcher.py'), str(PROJECT/'scripts/start_session.sh'),
-               str(PROJECT/'scripts/start_agent.sh')}
+    scripts = {str(PROJECT/'rax/harness/session_launcher.py'), str(PROJECT/'scripts/start_session.sh')}
     return any(arg in scripts for arg in argv[:2])
 
 

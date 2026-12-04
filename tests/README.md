@@ -9,12 +9,12 @@ PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 PYTHONPATH= python -m pytest tests/unit -q -ra
 ```
 
 The suite uses temporary session directories, fake model responses, and local
-TCP and Unix sockets. It exercises the Evo adapter (including RGB-D wrist depth
-PNGs and `evo_pixel_to_position`), the generated workspace, cloth and elevator
-primitives, the towel pixel policy, and stop requests during blocked calls. It
-needs no robot or model credentials. It also checks the limits and stop checks
-in the [historical Evo operator diagnostics](../operator_trials/README.md) with
-synthetic feedback.
+TCP and Unix sockets. It exercises the Evo adapter (including host-side unified
+wrist RGB-D and `evo_pixel_to_position`), the generated workspace and promoted
+skills, the agent perception CLI (`api.perception`), the host operator CLI
+(`scripts/rax`), Pixel-Code-Policy bundles (`sdk.policy_contract`), elevator
+primitives, towel campaign/guard/review plugins, and stop requests during
+blocked calls. It needs no robot or model credentials.
 
 GitHub Actions runs the same suite on pushes to `real/evo-v3` and pull requests
 that target that branch.

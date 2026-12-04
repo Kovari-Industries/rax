@@ -62,11 +62,10 @@ rax/
 │   ├── AGENTS.md                   # Workspace agent instructions Jinja template
 │   ├── START_PROMPT.md
 │   ├── blocks/                     # Reusable Jinja blocks (blocks.toml + partials)
-│   ├── skills/                     # Layered by axis: task/, perception/, control/, auto-research/
-│   └── reference_skills/           # Reference skills kept outside default workspace layering
+│   └── skills/                     # Layered by axis: task/ (incl. in-context-action-learning), perception/ (incl. camera-inspection), control/, auto-research/
 │
-├── tasks/                          # Self-contained task packs (specs, references, campaign plugins, helpers, policies)
-│   ├── fold_towel/                 # TASK.md, references/goal_ideal.jpg, plugin.py, campaign/guard/views, helpers/, towel-pixel/
+├── tasks/                          # Self-contained task packs (specs, references, campaign plugins, policies)
+│   ├── fold_towel/                 # TASK.md, references/goal_ideal.jpg, plugin.py, campaign/guard/review/revision/sol/views
 │   └── elevator/                   # Elevator button pressing helpers
 │
 ├── scripts/                        # Thin operator CLI entrypoints (unified `scripts/rax`, `start_session.sh`, `configure_session.py`, `rax-operator`)

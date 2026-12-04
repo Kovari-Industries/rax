@@ -9,8 +9,7 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-from evo_trial_joints import at_capture
-from evo_trial_views import render
+from evo_trial_views import at_capture, render
 
 
 def test_frame_identity_and_corruption(tmp_path):

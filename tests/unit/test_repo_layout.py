@@ -38,6 +38,8 @@ def test_intended_top_level_layout_and_no_legacy_trees():
         'prompts/AGENTS.md',
         'prompts/blocks/blocks.toml',
         'prompts/skills',
+        'prompts/skills/perception/common/camera-inspection/SKILL.md',
+        'prompts/skills/task/in-context-action-learning/SKILL.md',
         'tasks/fold_towel/TASK.md',
         'tasks/fold_towel/references/goal_ideal.jpg',
         'tests/unit',
@@ -54,8 +56,16 @@ def test_intended_top_level_layout_and_no_legacy_trees():
         'local_tests',
         'experiments/icl_dynamics',
         'tests/research',
+        'operator_trials',
+        'prompts/reference_skills',
+        'tasks/fold_towel/helpers',
+        'tasks/fold_towel/towel-pixel',
+        'scripts/evo_pixel_fold.py',
+        'scripts/start_agent.sh',
         'EVO_V3.md',
         'CLOTH_PRIMITIVES.md',
+        'docs/CLOTH_PRIMITIVES.md',
+        'docs/evo_trials_2026_10_20.md',
     ):
         assert not (ROOT / deprecated).exists(), f'Legacy path must not exist: {deprecated}'
 

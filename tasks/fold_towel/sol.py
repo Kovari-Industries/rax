@@ -1,6 +1,7 @@
 """Run one signed-in, image-only Sol inspection on host-owned image bytes."""
 import base64
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -8,7 +9,125 @@ import subprocess
 import tempfile
 import time
 
-from tasks.fold_towel.helpers.cloth_vision import ClothVision, SCHEMA
+STATES = ['crumpled', 'spread', 'folded', 'stacked', 'unknown']
+VERDICTS = ['verified', 'failed', 'unknown']
+
+
+def _obj(properties):
+    return {
+        'type': 'object',
+        'additionalProperties': False,
+        'properties': properties,
+        'required': list(properties),
+    }
+
+
+_TEXT = {'type': 'string'}
+SCHEMA = _obj(
+    {
+        'observation_id': _TEXT,
+        'state': {'type': 'string', 'enum': STATES},
+        'checks': {
+            'type': 'array',
+            'items': _obj(
+                {
+                    'name': _TEXT,
+                    'verdict': {'type': 'string', 'enum': VERDICTS},
+                    'evidence': _TEXT,
+                }
+            ),
+        },
+        'candidates': {
+            'type': 'array',
+            'items': _obj(
+                {
+                    'id': _TEXT,
+                    'feature': {
+                        'type': 'string',
+                        'enum': ['corner', 'edge', 'surface', 'packet'],
+                    },
+                    'confidence': {'type': 'number', 'minimum': 0, 'maximum': 1},
+                    'note': _TEXT,
+                    'views': {
+                        'type': 'array',
+                        'items': _obj(
+                            {
+                                'camera': _TEXT,
+                                'pixel': {
+                                    'type': 'array',
+                                    'items': {'type': 'number'},
+                                    'minItems': 2,
+                                    'maxItems': 2,
+                                },
+                            }
+                        ),
+                    },
+                }
+            ),
+        },
+    }
+)
+
+
+def _validate_response(data, observation, checks):
+    cameras = observation['cameras']
+    if not 1 <= len(cameras) <= 3:
+        raise ValueError('provide one to three camera views')
+    if (
+        not isinstance(data, dict)
+        or set(data) != set(SCHEMA['properties'])
+        or data['observation_id'] != observation['observation_id']
+        or data['state'] not in STATES
+    ):
+        raise ValueError('vision response has invalid capture identity or fields')
+    if not isinstance(data['checks'], list) or not isinstance(data['candidates'], list):
+        raise ValueError('evidence must be arrays')
+    found = []
+    for check in data['checks']:
+        if (
+            set(check) != {'name', 'verdict', 'evidence'}
+            or check['verdict'] not in VERDICTS
+            or not isinstance(check['evidence'], str)
+            or not check['evidence'].strip()
+        ):
+            raise ValueError('invalid visual evidence')
+        found.append(check['name'])
+    if sorted(found) != sorted(checks):
+        raise ValueError('missing, repeated, or unexpected checks')
+    ids = set()
+    if len(data['candidates']) > 32:
+        raise ValueError('too many candidates')
+    for candidate in data['candidates']:
+        if (
+            set(candidate) != {'id', 'feature', 'confidence', 'note', 'views'}
+            or not isinstance(candidate['id'], str)
+            or not candidate['id']
+            or candidate['id'] in ids
+            or candidate['feature'] not in {'corner', 'edge', 'surface', 'packet'}
+            or type(candidate['confidence']) not in (float, int)
+            or not 0 <= candidate['confidence'] <= 1
+            or not isinstance(candidate['note'], str)
+            or not 1 <= len(candidate['views']) <= 2
+        ):
+            raise ValueError('invalid pixel candidate')
+        ids.add(candidate['id'])
+        seen = set()
+        for view in candidate['views']:
+            if (
+                set(view) != {'camera', 'pixel'}
+                or view['camera'] in seen
+                or view['camera'] not in cameras
+            ):
+                raise ValueError('invalid candidate camera')
+            seen.add(view['camera'])
+            cam = cameras[view['camera']]
+            if len(view['pixel']) != 2 or any(
+                type(x) not in (int, float)
+                or not math.isfinite(x)
+                or not 0 <= x < limit
+                for x, limit in zip(view['pixel'], (cam['width'], cam['height']))
+            ):
+                raise ValueError('candidate pixel is outside the captured image')
 
 MODEL = 'gpt-6.2-sol'
 TIER = 'ultrafast'
@@ -107,6 +226,6 @@ def inspect(campaign, observation, views, checks, *, deadline=None):
         if result.returncode or len(turns) != 1 or usage is None:
             raise RuntimeError('Sol inspection failed or usage unavailable: ' + result.stderr[-600:])
         data = json.loads((root/'answer.json').read_text())
-        ClothVision._validate(data, observation, checks)
+        _validate_response(data, observation, checks)
         return dict(data=data, model=MODEL, requested_service_tier=TIER, provider_service_tier=provider_tier,
                     usage=usage, budget=campaign.status() if campaign is not None else None)

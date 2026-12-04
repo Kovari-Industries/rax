@@ -3,7 +3,7 @@
 RAX runs the Evo robot service (`rax.service.frontend`) on the host and
 exposes the robot tools over MCP. **This boundary is mandatory:** an agent
 harness must run inside a launcher-managed session workspace
-(`scripts/start_session.sh` or `scripts/start_agent.sh`) and interact with Evo
+(`scripts/start_session.sh` or `scripts/rax run|learn`) and interact with Evo
 **only** through the RAX tool interface (`robot` MCP tools or workspace Python
 using `api.runtime.Context` over `RAX_MCP_SOCKET`). Do not bypass the launcher
 by driving the robot or `rax.service.frontend` from an unsandboxed
@@ -13,7 +13,7 @@ host-repo coding session. See [`AGENTS.md`](../AGENTS.md).
 |---|---|---|---|
 | Codex CLI (default) | `codex` | `scripts/start_session.sh` | `codex login` |
 | Antigravity CLI | `agy` | `scripts/start_session.sh` | Google OAuth, ADC or Gemini API key |
-| Claude Code | `claude` | `scripts/start_session.sh` or `scripts/start_agent.sh` | Host Messages relay |
+| Claude Code | `claude` | `scripts/start_session.sh` | Host Messages relay |
 
 Create the session under `~/.local/share/rax/sessions`. To use a different
 artifact root, set `RAX_ARTIFACT_ROOT` outside the RAX checkout and Evo's
@@ -201,9 +201,7 @@ same root-owned path.
 
 ## Claude Code
 
-Select `--cli claude` to use Claude Code. `scripts/start_agent.sh` starts a
-host relay that gives Claude Code a Messages endpoint and keeps model
-credentials on the host.
+Select `--cli claude` (or `--preset opus`) to use Claude Code. `scripts/start_session.sh` delegates Claude sessions to the host Messages relay and keeps model credentials on the host.
 
 | Session provider | Credential |
 |---|---|

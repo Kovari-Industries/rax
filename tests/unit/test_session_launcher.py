@@ -337,40 +337,13 @@ def test_station_requires_absolute_profile(towel_inputs, profile):
 
 
 @pytest.mark.parametrize('args,reason', [
-    (['--reset-mode', 'auto'], '--reset-mode requires --fold-trial'),
-    (['--reset-mode', 'operator'], '--reset-mode requires --fold-trial'),
-    (['--fold-trial', 'evaluation', '--fold-inputs', 'inputs.json', '--reset-mode', 'auto'],
-     'Evaluation placements must be staged by the operator'),
+    (['--policy-execute'], '--policy-execute and --policy-episodes require --run-policy'),
+    (['--policy-episodes', '2'], '--policy-execute and --policy-episodes require --run-policy'),
+    (['--run-policy', 'bundle.json', '--policy-episodes', '0'], '--policy-episodes must be >= 1'),
 ])
-def test_launcher_rejects_invalid_reset_mode(towel_inputs, capsys, args, reason):
+def test_launcher_rejects_invalid_run_policy_args(towel_inputs, capsys, args, reason):
     _, path = towel_inputs
     with pytest.raises(SystemExit) as invalid:
         session.main(['--config', str(path), *args])
     assert invalid.value.code == 2
     assert reason in capsys.readouterr().err
-
-
-@pytest.mark.parametrize('kind,mode', [('rehearsal', 'auto'), ('rehearsal', 'operator'), ('evaluation', 'operator')])
-def test_frozen_runner_reset_mode(towel_inputs, tmp_path, monkeypatch, kind, mode):
-    _, path = towel_inputs
-    inputs = tmp_path/'inputs.json'
-    files = {k: str(tmp_path/k) for k in ('bundle', 'left', 'right', 'sensors')}
-    for file in files.values():
-        Path(file).write_text('{}')
-    inputs.write_text(json.dumps(files))
-    monkeypatch.setenv('RAX_SHIP', '0')
-    commands = []
-    monkeypatch.setattr(session, 'launch', lambda config, runtime, command, seconds: commands.append(command) or 0)
-    args = ['--config', str(path), '--no-gemini']
-    with pytest.raises(SystemExit) as exit:
-        session.main([*args, '--fold-inputs', str(inputs), '--fold-trial', kind, '--reset-mode', mode])
-    assert exit.value.code == 0
-    command, = commands
-    assert command[command.index('--reset-mode')+1] == mode
-    assert command[command.index('--trial-kind')+1] == kind
-    assert Path(command[3]).name == 'evo_pixel_fold.py'
-    assert command[1:3] == ['-E', '-s'] and 'frozen-envs' in Path(command[0]).parts
-    if kind == 'evaluation':
-        # The frozen interpreter and parser are common to all reset modes.
-        help_text = subprocess.check_output([*command[:5], '--help'], text=True)
-        assert '--reset-mode {auto,operator}' in help_text

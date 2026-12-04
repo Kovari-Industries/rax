@@ -31,9 +31,10 @@ Satisfy every condition in `TASK.md` in the current scene.
   robot's arm, pose or trajectory.
 - Do not imitate every demonstrated action; choose simpler actions that reach the same
   required outcome on this robot.
-- Ground all geometry again from current observations with
+- Ground all geometry again from current observations{% if robot.cameras %} with
   [object-localization](../object-localization/SKILL.md), and build actions with the
-  tools [robot-interface](../robot-interface/SKILL.md) describes. Never estimate
+  tools [robot-interface](../robot-interface/SKILL.md) describes{% else %} using the
+  tools in `MCP_CONTRACT.json`{% endif %}. Never estimate
   metric targets or action magnitudes from demonstration pixels.
 - When several interpretations remain plausible, compare them from the same measured
   start state, with the robot's dry-run tools where it has them.

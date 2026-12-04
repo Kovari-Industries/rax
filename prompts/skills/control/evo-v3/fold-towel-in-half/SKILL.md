@@ -17,13 +17,7 @@ Record the cycle before observing the placement. Use measured corners, hands and
 
 Record each phase and the physical effect of each issued action. Allow one ambiguity view and one physical retry per phase per cycle. Preserve the counters on re-entry. Record fold and reset outcomes separately. The host samples saved evidence for asynchronous development review after the attempt.
 
-The generated workspace contains the controller at `.agents/skills/fold-towel-in-half/scripts/evo_pixel_fold.py`. For a controller-led practice placement with a fitted bundle, run this from the workspace.
-
-```sh
-python .agents/skills/fold-towel-in-half/scripts/evo_pixel_fold.py run \
-  "$bundle" "$PWD" "$left_wrist" "$right_wrist" "$new_trial" \
-  --sensors "$joint_log" --execute --trial-kind practice --cycles 2
-```
+Package reusable towel controllers as compiled `api.policy_contract` bundles (`policy.json` + `fit.py` + `policy.py` with explicit parameters and offline `replay_policy`), using `api.perception` (`python -m api.perception observe|project|plane-fit|diff|sam|dynamics`) for metric surface geometry and ECC visual change verification. For unattended zero-LLM-latency runs, launch the compiled bundle through the host runner (`--run-policy <bundle>`).
 
 Each autonomous cycle records the fold before reset. The next attempt starts from the confirmed placement. The execution loop makes zero model calls. Rehearsal and evaluation use the geometric verifier.
 

@@ -60,10 +60,9 @@ controller; do not bypass its freshness, deadline, or stop checks.
 - Record measured camera intrinsics, sensor-to-robot transforms, pressing-tip
   transforms, label-to-press offsets, arm viewing poses, carriage targets, and the
   complete compact robot envelope. Include attachments in that envelope.
-- Review the [earlier physical trial record](../evo_trials_2026_10_20.md). It reports
-  arm-tracking errors and a base-controller activation failure. Obtain fresh
-  evidence on the selected robot before contact or navigation trials. Do not
-  increase torque or relax tolerances to conceal a tracking failure.
+- Obtain fresh arm-tracking and base-controller evidence on the selected robot
+  before contact or navigation trials. Do not increase torque or relax
+  tolerances to conceal a tracking failure.
 - Build Evo and install the RAX environment, robot model, sensor drivers, local
   detector model cache, inference engines, calibration, and task profiles before
   leaving network coverage. Run the stored Python task without a cloud agent.

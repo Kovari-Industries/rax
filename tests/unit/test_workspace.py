@@ -43,7 +43,7 @@ def test_blocks_registry_and_unknown_names_fail():
 
 def test_every_template_variable_is_a_setup_fact():
     """Sources only use names Setup.context() and vocab provide (StrictUndefined renders all)."""
-    paths = [path for path in (ROOT/'prompts').rglob('*.md') if 'reference_skills' not in path.parts]
+    paths = list((ROOT/'prompts').rglob('*.md'))
     setups = [Setup(robot, cli=cli, observation_profile=profile, subagents=subagents)
               for cli, profile, robot, subagents in product(CLIS, PROFILES, ('mock', 'evo-v3'), (0, 2))]
     setups.append(TOWEL_SETUP)
@@ -86,6 +86,8 @@ def test_generated_workspace_links_and_cli_guidance(tmp_path, cli, profile, robo
     populate_workspace(config, ws)
     check_workspace_links(ws)
     assert not list(ws.rglob('robot-model'))
+    assert (ws/'.agents/skills/in-context-action-learning/SKILL.md').is_file()
+    assert (ws/'.agents/skills/camera-inspection/SKILL.md').is_file() == (robot == 'evo-v3')
     assert 'cloth-handling' not in dict(setup.context()['robot']['first_reads'])
     for path in ('AGENTS.md', '.agents/skills/autonomous-control/SKILL.md'):
         instructions = (ws/path).read_text()

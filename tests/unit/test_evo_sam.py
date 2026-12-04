@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 import pytest
 
-from tasks.fold_towel.helpers.cloth_trial import TrialContext, ReplayContext
+from sdk.trial import TrialContext, ReplayContext
 from sdk.runtime import Context
 from sdk.sam import Sam
 from test_evo_v3_backend import frontend_socket, service

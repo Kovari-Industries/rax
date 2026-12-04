@@ -71,13 +71,7 @@ agent sandbox.
 
 For an idle, powered robot, call `Evo(ctx).initialize_hold()` to hold the measured joint positions. Use this at the start of a policy. It returns after Evo verifies the physical stop.
 
-For side-view pickup trials, fit each fingertip at a measured jaw opening with
-`api.towel_pad_projection.fit_at_opening`. Supply the arm encoders, jaw encoder,
-palm transform, and observed 3D pad positions for each raised view. The fit gives
-each distinct arm pose one vote and reports the largest error on each axis when
-each pose is held out. Use `project` with fresh encoders to predict pad positions
-at that opening. Use camera evidence at the hem and during a proof lift to assess
-cloth retention.
+For side-view pickup trials, calibrate fingertip/tool geometry against fresh RGB-D observations and measured arm/jaw encoders (`api.perception` and `api.evo_kinematics`). Use camera evidence at the hem and during a proof lift to assess cloth retention.
 
 An action returns `action_id` and `state: accepted`. Poll `evo_action_status` for a
 terminal result. `evo_cancel` and `evo_hold` request a stop. Inspect
@@ -180,12 +174,7 @@ In a towel campaign, the fourth consecutive verified, non-fault force/sensor
 stop starts a pause. A successful action clears the count. A verified thermal
 or non-fault pause can admit a return to the configured `rest_targets` or a
 non-retained jaw release. Hardware faults, unverified stops, and loss of CAN,
-feedback, or recording block both commands. [Campaign stop and resume](../tasks/fold_towel/towel-pixel/CAMPAIGN.md#stop-and-resume)
-
-The [composable primitive guide](CLOTH_PRIMITIVES.md) describes model-assisted
-inspection, small interactions, and trial record/replay. These live entirely in
-RAX. The geometric planner is optional; learned policies can use the same motion
-interface without it.
+feedback, or recording block both commands.
 
 The [cloth handling instructions](../prompts/skills/control/evo-v3/cloth-handling/SKILL.md)
 describe the Python routines for crumpled towel unfolding, measured half-folds,
@@ -250,7 +239,7 @@ flowchart LR
 ```python
 from api.runtime import Context
 from api.sam import Sam
-from api.cloth_trial import TrialContext
+from api.trial import TrialContext
 
 with Context() as ctx:
     trial = TrialContext(ctx, "trials/towel-001")
@@ -322,10 +311,9 @@ Use the trial directory that contains `events.jsonl` and the two recorded EVR1 w
 ```bash
 python scripts/evo_trial_views.py trials/pickup pickup.jpg --phase after \
   --sensors trials/contact-stream/sensors.jsonl --joint-output pickup-joints.json
-python scripts/evo_trial_joints.py trials/contact-stream/sensors.jsonl
 ```
 
-The image shows head RGB, left and right wrist RGB, and registered depth. The viewer selects the head observation referenced by the wrist annotations and checks the recorded image digests. The optional joint panel shows the arm joint readings and the gripper angle, speed and motor torque at each wrist capture. A dash marks a missing reading. Gripper torque is in N·m at the drive. It reports the time difference for each sample. The second command prints the most recent recorded joint sample. These tools operate offline. A torque change can also result from gravity, acceleration or tracking error. Inspect the fingertip and the table in the paired images when assessing contact.
+The image shows head RGB, left and right wrist RGB, and registered depth. The viewer selects the head observation referenced by the wrist annotations and checks the recorded image digests. The optional joint panel shows the arm joint readings and the gripper angle, speed and motor torque at each wrist capture. A dash marks a missing reading. Gripper torque is in N·m at the drive. It reports the time difference for each sample. These tools operate offline. A torque change can also result from gravity, acceleration or tracking error. Inspect the fingertip and the table in the paired images when assessing contact.
 
 To capture the paired inputs, call the helper after a head observation in the same `TrialContext`. Use `"before"` before dispatch and `"after"` after measured feedback. Each wrist producer must publish complete EVR1 files by atomic replacement. (Import from `api.evo_wrist_capture` inside an agent workspace, or `sdk.evo_wrist_capture` directly from the RAX checkout.)
 
@@ -376,18 +364,6 @@ cloth observation before the gripper can close.
 
 The notes below preserve earlier perception and transport trials. They do not
 qualify the current motion backend.
-
-### Preserved operator trials
-
-[Earlier arm-step and J4 hold trials](evo_trials_2026_10_20.md) retain the
-recordings, measured errors, and first observed failures from the target branch.
-The October 2026 J4 hold-sag measurements predate the shared arm gain and friction
-system identification and calibration updates on Evo `v3` (PRs #1301 and #1437).
-Compare the measured end pose with the target after each move.
-Their diagnostic code is in `operator_trials/`. The exclusive backend replaces
-those agent-facing sockets and tools. It does not expose hardware parameter
-changes or hold-correction pulses to the agent. The recorded physical tracking
-problems remain unqualified by the mock-controller tests.
 
 ### Earlier towel perception trials
 

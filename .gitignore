@@ -9,13 +9,16 @@
 !/tests/README.md
 !/tests/goldens/
 
-# Local orchestration state and caches.
+# Local orchestration state, environments, and caches.
 /.agents
 /.codex
 /.dtach
 /.pytest_cache
 /.ruff_cache
 /.local-runtime
+/.worktrees/
+.venv/
+.local-data/
 **/__pycache__/
 *.py[cod]
 *.log
@@ -24,12 +27,8 @@
 .DS_Store
 .idea/
 .vscode/
-# Isolated local feature checkouts.
-/.worktrees/
 
-# Upstream credential and cache exclusions.
 # Private local state and credentials.
-.git/
 .claude/
 .codex/
 .agents/
@@ -43,16 +42,5 @@ secrets/
 .pypirc
 *.key
 *.pem
-
-# Local caches and editor state.
-__pycache__/
-*.py[cod]
-*.log
-.DS_Store
-.idea/
-.vscode/
-
-.venv/
-.local-data/
 
 /Log/OrbbecSDK.log.txt

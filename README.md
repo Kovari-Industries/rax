@@ -23,7 +23,7 @@ on hardware, follow the [Evo v3 adaptation guide](docs/REAL_ROBOT_ADAPTATION.md)
 
 ## Mandatory RAX paradigm
 
-The coding interface must interact with the robot **only through the RAX tool interface** (`robot` MCP tools and workspace Python calling `api.runtime.Context` over `RAX_MCP_SOCKET`) inside a session launched by `scripts/start_session.sh` (or `scripts/start_agent.sh` for Claude).
+The coding interface must interact with the robot **only through the RAX tool interface** (`robot` MCP tools and workspace Python calling `api.runtime.Context` over `RAX_MCP_SOCKET`) inside a session launched by `scripts/start_session.sh` (or `scripts/rax run|learn`).
 
 - Do **not** command the robot directly from a host-privileged coding session in this checkout, start `rax.service.frontend` manually to bypass the launcher, contact Evo's private socket / ROS / CAN directly, or mix host administration with robot-agent control.
 - Keep host/operator actions (Evo bring-up, `scripts/rax-operator arm|disarm`, launching sessions) strictly separate from the sandboxed robot agent. See [AGENTS.md](AGENTS.md) and [Agent harnesses](docs/AGENT_HARNESSES.md).
@@ -104,8 +104,7 @@ check the connection to `robot`. The launcher writes the session log to
 
 ### Claude Code
 
-Select `--cli claude` to use the host Messages relay.
-`scripts/start_agent.sh` remains the dedicated Claude launcher.
+Select `--cli claude` (or `--preset opus`) with `scripts/start_session.sh` or `scripts/rax` to use the host Messages relay.
 [Claude credentials](docs/AGENT_HARNESSES.md#claude-code)
 
 ### Prepare, launch and resume
@@ -168,9 +167,7 @@ Use `scripts/rax-operator ship --dry-run` to preview a manual shipping run.
 | Bring-up, calibration, and physical qualification | [Adapt RAX to Evo v3](docs/REAL_ROBOT_ADAPTATION.md) |
 | CLI sign-in, sandbox settings, and managed MCP setup | [Agent harnesses](docs/AGENT_HARNESSES.md) |
 | Evo tools, simulation, and stops | [Evo v3 backend](docs/EVO_V3.md) |
-| Cloth perception and actions | [Cloth primitives](docs/CLOTH_PRIMITIVES.md) |
-| On-robot towel exploration, recovery and evaluation | [Physical towel campaign](tasks/fold_towel/towel-pixel/CAMPAIGN.md) |
-| Code-first towel half-fold policy | [Towel pixel policy](tasks/fold_towel/towel-pixel/README.md) |
+| Towel folding declarative task spec | [Fold towel task](tasks/fold_towel/TASK.md) |
 | Elevator perception and measured base control | [Elevator primitives](docs/evo/ELEVATOR_PRIMITIVES.md) |
 | Agent workspace and skills | [Agent skills](prompts/skills/README.md) |
 | Offline unit tests and Evo simulation integration | [Test guide](tests/README.md) |

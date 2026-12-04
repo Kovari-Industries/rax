@@ -5,7 +5,7 @@ import shutil
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPTS = ('evo_pixel_fold.py', 'evo_trial_views.py', 'evo_trial_joints.py')
+SCRIPTS = ('evo_trial_views.py',)
 ENV_FILES = ('pyproject.toml', 'uv.lock', '.python-version')
 SERVICE_FILES = ('rax/__init__.py', 'rax/service/__init__.py', 'rax/service/frontend.py', 'rax/service/plugins.py')
 
@@ -14,8 +14,7 @@ def source_files(root):
     return [*(root/p for p in SERVICE_FILES),
             *(root/'scripts'/name for name in SCRIPTS),
             *sorted((root/'sdk').glob('*.py')),
-            *sorted((root/'tasks/fold_towel').glob('*.py')),
-            *sorted((root/'tasks/fold_towel/helpers').glob('*.py'))]
+            *sorted((root/'tasks/fold_towel').glob('*.py'))]
 
 
 def revision(bundle, root=ROOT, environment=None):
