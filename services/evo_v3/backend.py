@@ -156,8 +156,8 @@ class EvoReader:
         validate_value(params, BY_NAME['evo_' + method]['inputSchema'])
         return self._rpc(method, params)
 
-    def _rpc(self, method, params, *, timeout=None):
-        request_id = uuid.uuid4().hex
+    def _rpc(self, method, params, *, timeout=None, request_id=None):
+        request_id = request_id or uuid.uuid4().hex
         request = {
             "version": 1,
             "id": request_id,
@@ -226,6 +226,7 @@ class EvoV3Backend(EvoReader):
         self._stop = threading.Event()
         self._heartbeat_thread = None
         self._failure = None
+        self._last_action_id = None
         from .elevator import ElevatorRuntime
         self.elevator = ElevatorRuntime(self)
 
@@ -420,6 +421,24 @@ class EvoV3Backend(EvoReader):
             shutil.rmtree(root)
             raise
 
+    def _idle_after_timeout(self, request_id, last_id, before_us):
+        try:
+            status = self._rpc("status", {"discard_preparation": request_id}, timeout=1.0)
+            last = status["last_action"]
+            if (status["active_action"] is not None or status["motion_blocked"] is not False
+                    or status["feedback_fresh"] is not True or status["state"].get("fault") is not None):
+                return False
+            if last is None:
+                return True
+            if last.get("physical_stop_verified") is False:
+                return False
+            if last_id is not None:
+                return last["action_id"] == last_id
+            return 0 < last["start_source_us"] < before_us - 500_000
+        except Exception:
+            # Missing evidence or an accepted request leaves the outcome unknown.
+            return False
+
     def call(self, name, arguments):
         self.validate(name, arguments)
         if name.startswith("rax_"):
@@ -457,27 +476,37 @@ class EvoV3Backend(EvoReader):
         if name in self.mutating or name in ("evo_action_status", "evo_cancel", "evo_hold"):
             if not (name in ("evo_cancel", "evo_hold") and self.session_id):
                 self._ensure_session()
+        rpc_options = {}
+        if name in MOTION:
+            motion_id = uuid.uuid4().hex
+            rpc_options["request_id"] = motion_id
+            last_id = self._last_action_id
+            before_us = time.time_ns() // 1000
         try:
-            timeout = 0.2 if name in self.stop_tools else (15.0 if name == "evo_preview" else None)
-            value = self._rpc(
-                name.removeprefix("evo_"),
-                arguments,
-                **({"timeout": timeout} if timeout else {}),
-            )
+            if name in self.stop_tools:
+                rpc_options["timeout"] = 0.2
+            elif name == "evo_preview" or name in MOTION:
+                rpc_options["timeout"] = 20.0
+            value = self._rpc(name.removeprefix("evo_"), arguments, **rpc_options)
             if name in MOTION and (
                 value.get("state") != "accepted"
                 or not isinstance(value.get("action_id"), str)
                 or not value["action_id"]
             ):
                 raise ValueError("invalid Evo action acceptance")
+            if name in MOTION:
+                self._last_action_id = value["action_id"]
         except EvoRefused as error:
             if name in self.stop_tools:
                 self._failure = str(error)
                 self._stop.set()
             raise
         except Exception as error:
+            if (isinstance(error, TimeoutError) and name in MOTION
+                    and self._idle_after_timeout(motion_id, last_id, before_us) and not self._stop.is_set()):
+                raise EvoRefused(f"{name} timed out before starting motion; robot verified idle") from error
             if name in self.mutating or name in self.stop_tools:
-                self._failure = str(error)
+                self._failure = str(error) or type(error).__name__
                 self._stop.set()  # No retry of an action with an unknown result.
             raise
         if name == "evo_status" and value.get("motion_run"):

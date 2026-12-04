@@ -7,6 +7,7 @@ import socket
 import threading
 import time
 from types import SimpleNamespace
+from unittest.mock import ANY, Mock
 
 import pytest
 from services.evo_v3.backend import EvoV3Backend, EvoRefused, TOOLS
@@ -131,6 +132,97 @@ def test_invalid_request_never_reaches_evo(tmp_path, name, args):
         with pytest.raises(ValueError):
             client.call(name, args)
         assert not received
+
+
+@pytest.mark.parametrize(
+    "name,args,rpc_kwargs",
+    [
+        (
+            "evo_preview",
+            {"action": {"kind": "move_body", "targets": {"left_joint1": 0}, "duration_s": 10}},
+            {"timeout": 20.0},
+        ),
+        (
+            "evo_move_body",
+            {"targets": {"left_joint1": 0}, "duration_s": 10, "sag_compensation": True},
+            {"timeout": 20.0},
+        ),
+        ("evo_move_neck", {"yaw_rad": 0.1, "pitch_rad": 0}, {"timeout": 20.0}),
+        ("evo_hold", {}, {"timeout": 0.2}),
+        ("evo_cancel", {"action_id": "action-a"}, {"timeout": 0.2}),
+        ("evo_status", {}, {}),
+    ],
+)
+def test_tool_rpc_timeout(tmp_path, monkeypatch, name, args, rpc_kwargs):
+    client = EvoV3Backend(SimpleNamespace(root=tmp_path, backend_options={}))
+    client.session_id = "test-session"
+    rpc = Mock(return_value={"state": "accepted", "action_id": "action-a"})
+    monkeypatch.setattr(client, "_rpc", rpc)
+
+    client.call(name, args)
+
+    if name in ("evo_move_body", "evo_move_neck"):
+        rpc_kwargs = dict(rpc_kwargs, request_id=ANY)
+    rpc.assert_called_once_with(name.removeprefix("evo_"), args, **rpc_kwargs)
+
+
+@pytest.mark.parametrize("last", [None, {"action_id": "prior"}, {"action_id": "old", "start_source_us": 1}])
+def test_motion_timeout_verified_idle(tmp_path, last):
+    client = EvoV3Backend(SimpleNamespace(root=tmp_path, backend_options={}))
+    client.session_id = "test-session"
+    args = {"targets": {"right_joint1": 0.1}, "duration_s": 1}
+    client._rpc = Mock(return_value={"state": "accepted", "action_id": "prior"})
+    if last and last["action_id"] == "prior":
+        client.call("evo_move_body", args)
+        assert client._last_action_id == "prior"
+    client._rpc.side_effect = [TimeoutError(), dict(active_action=None, last_action=last,
+                               motion_blocked=False, feedback_fresh=True, state={"fault": None})]
+    with pytest.raises(EvoRefused, match="robot verified idle"):
+        client.call("evo_move_body", args)
+    motion, status = client._rpc.call_args_list[-2:]
+    assert status.args == ("status", {"discard_preparation": motion.kwargs["request_id"]})
+    assert status.kwargs == {"timeout": 1.0}
+    assert client._failure is None and not client._stop.is_set()
+
+
+@pytest.mark.parametrize(("prior_id", "change"), [
+    ("prior", {"active_action": {"action_id": "running"}}),
+    ("prior", {"last_action": {"action_id": "new"}}),
+    ("prior", {"motion_blocked": True}),
+    ("prior", {"state": {"fault": "drive fault"}}),
+    ("prior", {"feedback_fresh": False}),
+    ("prior", {"last_action": {"action_id": "prior", "physical_stop_verified": False}}),
+    (None, {"last_action": {"action_id": "recent", "start_source_us": 10**18}}),
+    (None, TimeoutError("status timed out")),
+    (None, EvoRefused("timed-out motion was accepted")),
+])
+def test_motion_timeout_unknown_or_fault_latches(tmp_path, prior_id, change):
+    client = EvoV3Backend(SimpleNamespace(root=tmp_path, backend_options={}))
+    client.session_id = "test-session"
+    client._last_action_id = prior_id
+    status = dict(active_action=None, last_action=None, motion_blocked=False, feedback_fresh=True, state={})
+    probe = status | change if isinstance(change, dict) else change
+    client._rpc = Mock(side_effect=[TimeoutError("motion timed out"), probe])
+    with pytest.raises(TimeoutError, match="motion timed out"):
+        client.call("evo_move_body", {"targets": {"right_joint1": 0.1}, "duration_s": 1})
+    assert client._rpc.call_count == 2
+    assert client._failure and client._stop.is_set()
+
+
+@pytest.mark.parametrize(("name", "params", "latches"), [
+    ("evo_hold", {}, True),
+    ("evo_cancel", {"action_id": "a"}, True),
+    ("evo_preview", {"action": {"kind": "move_body", "targets": {"right_joint1": .1}, "duration_s": 1}}, False),
+])
+def test_timeout_probe_is_only_for_motion(tmp_path, name, params, latches):
+    client = EvoV3Backend(SimpleNamespace(root=tmp_path, backend_options={}))
+    client.session_id = "test-session"
+    client._rpc = Mock(side_effect=TimeoutError("timeout"))
+    with pytest.raises(TimeoutError):
+        client.call(name, params)
+    client._rpc.assert_called_once()
+    assert client._stop.is_set() is latches
+    assert bool(client._failure) is latches
 
 
 def test_motion_has_identity_and_independent_lease(tmp_path):
