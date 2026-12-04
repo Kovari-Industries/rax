@@ -35,7 +35,7 @@ flowchart LR
    Keep the operator directory, native socket, and Evo workspace outside the
    agent sandbox. Use the host and session commands in the [README](../README.md).
 
-Run the [offline tests and Evo simulation checks](../local_tests/README.md)
+Run the [offline tests and Evo simulation checks](../tests/README.md)
 before physical motion. The isolated Evo test checks the native simulation
 flag before it enables the mock actuators.
 
@@ -124,12 +124,11 @@ task will use. Record the following results with their units.
 
 Use the recording path from `evo_history` to match the trial to the operator
 recording. `TrialContext` saves this reference in `recording.json` alongside
-the call journal. Use offline replay to review the action sequence and the
-original image evidence. Promote a procedure to the Evo skill library only
-for the conditions its physical trials establish. See the [trial record and
-replay guide](../CLOTH_PRIMITIVES.md#trial-records-and-replay) and the
-[Evo trial measurements](evo_trials_2026_10_20.md).
+the call journal. Use offline replay (`api.policy_contract.replay_policy` and
+`scripts/rax digest`) to review the action sequence and the original image
+evidence. Promote a procedure to the Evo skill library only for the conditions
+its physical trials establish.
 
 For local base control and elevator work, check the optional `scene`
 capabilities and complete the [elevator qualification plan](evo/ELEVATOR_ROBOT_TEST_PLAN.md).
-The [Evo backend guide](../EVO_V3.md) lists tools, limits, and simulation results.
+The [Evo backend guide](EVO_V3.md) lists tools, limits, and simulation results.

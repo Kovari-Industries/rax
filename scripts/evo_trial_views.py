@@ -3,10 +3,78 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-import struct
+import sys
 
 import cv2
 import numpy as np
+
+_ROOT = Path(__file__).resolve().parents[1]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from sdk.evo_wrist_capture import decode_evr1
+
+SIDES = ("left", "right")
+
+
+def window(path, start_ns=None, stop_ns=None):
+    """Seek by receipt time so reads stay small even during a long recorded run."""
+    with Path(path).open("rb") as stream:
+        stream.seek(0, 2)
+        end = stream.tell()
+        lo, hi = 0, end
+        if start_ns is None:
+            lo = max(0, end - 256_000)
+        else:
+            while hi - lo > 64_000:
+                mid = (lo + hi) // 2
+                stream.seek(mid)
+                stream.readline()
+                line = stream.readline()
+                if not line.endswith(b"\n") or json.loads(line)["receipt_ns"] >= start_ns:
+                    hi = mid
+                else:
+                    lo = mid
+        stream.seek(lo)
+        if lo:
+            stream.readline()
+        while stream.tell() < end:
+            line = stream.readline()
+            if not line.endswith(b"\n"):
+                break
+            row = json.loads(line)
+            if stop_ns is not None and row["receipt_ns"] > stop_ns:
+                break
+            if row["source"] == "/joint_states":
+                yield row
+
+
+def joint_sample(row, capture_ns=None):
+    mono = row["acquired_ns"] - (row["wall_ns"] - row["receipt_ns"])
+    arms = {}
+    grippers = {}
+    for side in SIDES:
+        indices = [row["names"].index(f"{side}_joint{i}") for i in range(1, 8)]
+        arms[side] = {key: [row[src][i] if i < len(row[src]) else None for i in indices]
+                      for key, src in (("q_rad", "position"), ("dq_rad_s", "velocity"), ("torque_nm", "effort"))}
+        finger_name = f"{side}_finger_joint1"
+        finger = row["names"].index(finger_name) if finger_name in row["names"] else None
+        grippers[side] = {
+            key: row[src][finger] if finger is not None and finger < len(row[src]) else None
+            for key, src in (("q_rad", "position"), ("dq_rad_s", "velocity"), ("drive_torque_nm", "effort"))
+        }
+    return {"joint_acquired_ns": row["acquired_ns"], "joint_monotonic_estimate_ns": mono,
+            "receipt_monotonic_ns": row["receipt_ns"], "capture_minus_joint_ms":
+            None if capture_ns is None else (capture_ns - mono) / 1e6, "arms": arms, "grippers": grippers}
+
+
+def at_capture(path, capture_ns):
+    rows = window(path, capture_ns - 250_000_000, capture_ns + 250_000_000)
+    samples = (joint_sample(r, capture_ns) for r in rows)
+    sample = min(samples, key=lambda r: abs(r["capture_minus_joint_ms"]), default=None)
+    if sample is None or abs(sample["capture_minus_joint_ms"]) > 100:
+        raise ValueError("No measured joint sample within 100 ms of the wrist frame")
+    return sample
 
 
 def artifact(directory, name):
@@ -20,19 +88,12 @@ def wrist(directory, entry):
     raw = artifact(directory, entry["path"]).read_bytes()
     if hashlib.sha256(raw).hexdigest() != entry["sha256"]:
         raise ValueError("Wrist frame hash mismatch")
-    magic, meta_size, rgb_size, depth_size = struct.unpack_from("<4I", raw)
-    offset = 16 + meta_size
-    if magic != 0x31525645 or len(raw) != offset + rgb_size + depth_size:
-        raise ValueError("Incomplete EVR1 wrist frame")
-    meta = json.loads(raw[16:offset])
-    height, width = meta["height"], meta["width"]
-    if rgb_size != 2 * height * width or depth_size != rgb_size:
-        raise ValueError("Unexpected EVR1 plane dimensions")
-    if meta["sequence"] != entry["sequence"] or meta["capture_ns"] != entry["capture_ns"]:
-        raise ValueError("Wrist frame identity mismatch")
-    rgb = np.frombuffer(raw, np.uint8, rgb_size, offset).reshape(height, width, 2)
-    depth = np.frombuffer(raw, "<u2", height * width, offset + rgb_size).reshape(height, width)
-    return cv2.cvtColor(rgb, cv2.COLOR_YUV2BGR_YUY2), depth * meta["depth_scale_m"]
+    return decode_wrist(raw, entry)
+
+
+def decode_wrist(raw, entry=None):
+    meta, bgr, depth_u16 = decode_evr1(raw, entry=entry)
+    return bgr, depth_u16 * meta["depth_scale_m"]
 
 
 def panel(image, title, width):
@@ -105,8 +166,6 @@ def render(directory, phase, width):
 
 
 def attach_joint_panel(board, directory, phase, sensors):
-    from evo_trial_joints import at_capture
-
     events = (directory / "events.jsonl").read_text().splitlines()
     annotations = (json.loads(line) for line in events)
     ref = next(e for e in annotations if e.get("outcome") == "wrist_" + phase)

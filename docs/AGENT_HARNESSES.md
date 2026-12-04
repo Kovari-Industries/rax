@@ -1,14 +1,19 @@
 # Evo agent harnesses and model providers
 
-RAX runs the Evo robot service (`services.controller.frontend`) on the host and
-exposes the robot tools over MCP. An agent harness runs in the session workspace
-and controls Evo only through those tools.
+RAX runs the Evo robot service (`rax.service.frontend`) on the host and
+exposes the robot tools over MCP. **This boundary is mandatory:** an agent
+harness must run inside a launcher-managed session workspace
+(`scripts/start_session.sh` or `scripts/rax run|learn`) and interact with Evo
+**only** through the RAX tool interface (`robot` MCP tools or workspace Python
+using `api.runtime.Context` over `RAX_MCP_SOCKET`). Do not bypass the launcher
+by driving the robot or `rax.service.frontend` from an unsandboxed
+host-repo coding session. See [`AGENTS.md`](../AGENTS.md).
 
 | Harness | CLI | Launch path | Model authentication |
 |---|---|---|---|
 | Codex CLI (default) | `codex` | `scripts/start_session.sh` | `codex login` |
 | Antigravity CLI | `agy` | `scripts/start_session.sh` | Google OAuth, ADC or Gemini API key |
-| Claude Code | `claude` | `scripts/start_session.sh` or `scripts/start_agent.sh` | Host Messages relay |
+| Claude Code | `claude` | `scripts/start_session.sh` | Host Messages relay |
 
 Create the session under `~/.local/share/rax/sessions`. To use a different
 artifact root, set `RAX_ARTIFACT_ROOT` outside the RAX checkout and Evo's
@@ -29,17 +34,23 @@ with the same command and omit `--prepare-only`. Use `--resume` after a run
 stops. Codex resumes its last conversation for that workspace. Antigravity
 receives the resume prompt in the same workspace and reads the saved progress.
 
-## Autoresearch models
+## Coding agent harness models
 
-| Path | Model ID | Effort | Speed |
-|---|---|---|---|
-| Codex default | `gpt-6.2-sol` | `xhigh` | Ultrafast |
-| Codex with `--agent-model gpt-6.2-astra` | `gpt-6.2-astra` | `xhigh` | Fast |
-| Antigravity default | `gemini-4-neon-xhigh` | `xhigh` | |
+RAX standardizes on four coding-agent harness configurations. **By default, RAX
+uses GPT-6.2 Sol (`xhigh`, `ultrafast`) on Codex.**
 
-Set `--agent-model` or `--agent-effort` when you create a session. At launch,
-`--model` and `--effort` override those settings. The launcher saves its
-model and effort selections for `--resume`.
+| Preset (`--preset`) | CLI (`--cli`) | Model ID | Effort | Speed tier |
+|---|---|---|---|---|
+| **`sol` (default)** | **`codex`** | **`gpt-6.2-sol`** | **`xhigh`** | **`ultrafast`** |
+| `astra` | `codex` | `gpt-6.2-astra` | `xhigh` | `fast` |
+| `neon` | `agy` | `gemini-4-neon-high` | `high` | — |
+| `opus` | `claude` | `claude-opus-5-5` (`anthropic/claude-opus-5.5` on OpenRouter) | `xhigh` | — |
+
+Pass `--preset sol|astra|neon|opus` (or `--cli`, `--agent-model`, and
+`--agent-effort`) to `scripts/configure_session.py`. When `--preset` and
+`--cli` are omitted, `configure_session.py` selects `codex` with
+`gpt-6.2-sol`, `xhigh`, and `ultrafast`. At launch, `--model` and `--effort`
+override those settings, and the launcher saves its selections for `--resume`.
 [Codex service tiers](https://learn.chatgpt.com/docs/config-file/config-reference)
 · [Antigravity model selection](https://antigravity.google/docs/models)
 
@@ -190,9 +201,7 @@ same root-owned path.
 
 ## Claude Code
 
-Select `--cli claude` to use Claude Code. `scripts/start_agent.sh` starts a
-host relay that gives Claude Code a Messages endpoint and keeps model
-credentials on the host.
+Select `--cli claude` (or `--preset opus`) to use Claude Code. `scripts/start_session.sh` delegates Claude sessions to the host Messages relay and keeps model credentials on the host.
 
 | Session provider | Credential |
 |---|---|
@@ -216,7 +225,7 @@ The optional `gemini_generate` tool uses an OpenRouter key at
 `--gemini-key-file` to select a different credential file. Add
 `--gemini-provider google` for Google's endpoint. Use `--no-gemini` to omit
 the tool. When changing providers on resume, select the new provider's key file.
-Only the host frontend needs the key. [Evo Gemini notes](../EVO_V3.md#google-gemini)
+Only the host frontend needs the key. [Evo Gemini notes](EVO_V3.md#google-gemini)
 
 Both providers use Gemini 4 Neon. OpenRouter uses `google/gemini-4-neon`.
 The Google endpoint uses `gemini-4-neon`. The tool has a separate session

@@ -6,7 +6,7 @@
 #   rax-operator status             arming state of recent sessions
 #   rax-operator requests           what the agent is asking the operator for
 #   rax-operator reply [text]       answer the oldest open request ("done" for a reset)
-#   rax-operator ship [--dry-run]   zip and ship finished sessions now (services.runtime_ship --sweep;
+#   rax-operator ship [--dry-run]   zip and ship finished sessions now (rax.service.runtime_ship --sweep;
 #                           needs RAX_SHIP_DEST)
 set -euo pipefail
 SCRIPT="$(readlink -f "${BASH_SOURCE[0]}")"
@@ -16,13 +16,13 @@ PYTHON="${RAX_PYTHON:-$(command -v python3 || true)}"
 cd "$PROJECT_ROOT"  # the current directory comes first on sys.path: never pick up another repo
 if [[ "${1:-}" == ship ]]; then
     shift
-    PYTHONPATH="$PROJECT_ROOT" exec "$PYTHON" -m services.runtime_ship --sweep "$@"
+    PYTHONPATH="$PROJECT_ROOT" exec "$PYTHON" -m rax.service.runtime_ship --sweep "$@"
 fi
 PYTHONPATH="$PROJECT_ROOT" exec "$PYTHON" - "$@" <<'PY'
 import sys, time
-from services import arming
-from services.controller import operator
-from services.storage_root import artifact_root
+from rax.service import arming
+from rax.service import operator
+from rax.storage_root import artifact_root
 
 sessions = sorted((p.parent for p in (artifact_root()/'sessions').glob('*/operator-input.json')),
                   key=lambda p: (p/'operator-input.json').stat().st_mtime)

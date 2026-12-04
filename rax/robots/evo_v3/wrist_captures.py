@@ -1,0 +1,213 @@
+"""Host-side EVR1 wrist RGB-D decoding, synchronization, and frame attachment.
+
+Reads atomic EVR1 snapshots published on the host (e.g. from RealSense wrist
+producers) and attaches registered RGB JPEGs, 16-bit depth PNGs, intrinsics,
+and verified EVR1 snapshots directly into the session's ``agent-workspace/``
+observation directory during ``evo_observe`` — with zero Evo changes and no
+agent sandbox access to host ``/dev/shm`` paths.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import math
+from pathlib import Path
+import tempfile
+import time
+from typing import Any
+
+from rax.json_io import write_private_json
+from sdk.evo_wrist_capture import EVR1_MAGIC, decode_evr1, parse_evr1_header
+
+WRIST_SIDES = ("left", "right")
+OPTION_KEYS = frozenset({
+    "left",
+    "right",
+    "max_age_ms",
+    "max_skew_ms",
+    "timeout_s",
+    "required",
+    "include_depth_png",
+    "include_evr_snapshot",
+})
+
+
+def _finite_in_range(value: Any, lo: float, hi: float) -> bool:
+    return (
+        type(value) in (int, float)
+        and math.isfinite(value)
+        and lo <= float(value) <= hi
+    )
+
+
+def validate_wrist_captures(config: Any) -> dict[str, Any]:
+    """Validate and normalize ``backend_options['wrist_captures']``."""
+    if not isinstance(config, dict):
+        raise ValueError("wrist_captures must be an object")
+    unknown = set(config) - OPTION_KEYS
+    if unknown:
+        raise ValueError(f"unknown wrist_captures options: {sorted(unknown)}")
+    devices: dict[str, dict[str, str]] = {}
+    serials: set[str] = set()
+    for side in WRIST_SIDES:
+        if side not in config:
+            continue
+        entry = config[side]
+        if not isinstance(entry, dict):
+            raise ValueError(f"wrist_captures.{side} must be an object")
+        if set(entry) - {"file", "serial"}:
+            raise ValueError(f"wrist_captures.{side} accepts only file and serial")
+        serial = entry.get("serial")
+        path = entry.get("file")
+        if not isinstance(serial, str) or not serial.strip():
+            raise ValueError(f"wrist_captures.{side}.serial must be a nonempty string")
+        if not isinstance(path, str) or not Path(path).is_absolute():
+            raise ValueError(f"wrist_captures.{side}.file must be an absolute path")
+        if serial in serials:
+            raise ValueError("wrist_captures sides must have distinct serial numbers")
+        serials.add(serial)
+        devices[side] = {"file": path, "serial": serial}
+    if not devices:
+        raise ValueError("wrist_captures must configure at least one wrist side (left/right)")
+    max_age_ms = config.get("max_age_ms", 300.0)
+    max_skew_ms = config.get("max_skew_ms", 100.0)
+    timeout_s = config.get("timeout_s", 0.35)
+    required = config.get("required", True)
+    include_depth_png = config.get("include_depth_png", True)
+    include_evr_snapshot = config.get("include_evr_snapshot", True)
+    if not _finite_in_range(max_age_ms, 10.0, 5000.0):
+        raise ValueError("wrist_captures.max_age_ms must be in [10, 5000]")
+    if not _finite_in_range(max_skew_ms, 1.0, 5000.0):
+        raise ValueError("wrist_captures.max_skew_ms must be in [1, 5000]")
+    if not _finite_in_range(timeout_s, 0.01, 5.0):
+        raise ValueError("wrist_captures.timeout_s must be in [0.01, 5.0]")
+    for name, flag in (
+        ("required", required),
+        ("include_depth_png", include_depth_png),
+        ("include_evr_snapshot", include_evr_snapshot),
+    ):
+        if not isinstance(flag, bool):
+            raise ValueError(f"wrist_captures.{name} must be a boolean")
+    return {
+        "devices": devices,
+        "max_age_ms": float(max_age_ms),
+        "max_skew_ms": float(max_skew_ms),
+        "timeout_s": float(timeout_s),
+        "required": required,
+        "include_depth_png": include_depth_png,
+        "include_evr_snapshot": include_evr_snapshot,
+    }
+
+
+def read_paired_wrists(
+    devices: dict[str, dict[str, str]],
+    head_us: int,
+    *,
+    max_age_ms: float = 300.0,
+    max_skew_ms: float = 100.0,
+    timeout_s: float = 0.35,
+    clock: Any = time,
+) -> dict[str, tuple[dict[str, Any], int, bytes]]:
+    """Read synchronized, registered EVR1 wrist frames paired to ``head_us``."""
+    max_age_ns = int(max_age_ms * 1_000_000)
+    max_skew_us = int(max_skew_ms * 1_000)
+    deadline = clock.monotonic() + timeout_s
+    while True:
+        frames: dict[str, tuple[dict[str, Any], int, bytes]] = {}
+        stamps = [head_us]
+        for side, device in devices.items():
+            raw = Path(device["file"]).read_bytes()
+            meta, _, _, _ = parse_evr1_header(raw)
+            if meta.get("serial") != device["serial"] or meta.get("registered") is not True:
+                raise ValueError(f"Need the registered {side} wrist camera")
+            age = clock.monotonic_ns() - meta["capture_ns"]
+            stamp = (clock.time_ns() - age) // 1000
+            if not 0 <= age <= max_age_ns:
+                break
+            stamps.append(stamp)
+            frames[side + "_arm"] = (meta, stamp, raw)
+        if len(frames) == len(devices) and max(stamps) - min(stamps) <= max_skew_us:
+            return frames
+        if clock.monotonic() >= deadline:
+            raise ValueError("Need fresh wrist exposures synchronized with the head")
+        clock.sleep(0.03)
+
+
+def attach_wrist_frames(
+    workspace: Path,
+    frame_dir: Path,
+    observation: dict[str, Any],
+    images: list[dict[str, Any]],
+    wrists: dict[str, tuple[dict[str, Any], int, bytes]],
+    *,
+    handoff_dir: Path | None = None,
+    include_depth_png: bool = True,
+    include_evr_snapshot: bool = True,
+    write_meta: bool = True,
+) -> None:
+    """Decode and atomically write wrist RGB JPEGs, 16-bit depth PNGs, and EVR1 snapshots."""
+    import cv2
+
+    if include_evr_snapshot:
+        handoff = handoff_dir or (workspace / "runtime" / "wrist-snapshots")
+        handoff.mkdir(mode=0o700, parents=True, exist_ok=True)
+    else:
+        handoff = None
+
+    with tempfile.TemporaryDirectory(dir=frame_dir) as staging:
+        staged_files: list[tuple[Path, Path]] = []
+        for name, (meta, stamp, raw) in wrists.items():
+            decoded_meta, bgr, depth_u16 = decode_evr1(raw)
+            ok, jpeg_buf = cv2.imencode(".jpg", bgr)
+            if not ok:
+                raise ValueError(f"Cannot encode {name} wrist RGB")
+            jpeg_bytes = bytes(jpeg_buf)
+            rgb_target = frame_dir / f"{name}.jpg"
+            rgb_stage = Path(staging) / rgb_target.name
+            rgb_stage.write_bytes(jpeg_bytes)
+            staged_files.append((rgb_stage, rgb_target))
+
+            cam_entry: dict[str, Any] = {
+                "width": decoded_meta["width"],
+                "height": decoded_meta["height"],
+                "capture_us": stamp,
+                "serial": decoded_meta["serial"],
+                "registered": bool(decoded_meta.get("registered", False)),
+                "path": str(rgb_target.relative_to(workspace)),
+            }
+            for optional_key in ("depth_scale_m", "k", "distortion", "sequence"):
+                if optional_key in decoded_meta:
+                    cam_entry[optional_key] = decoded_meta[optional_key]
+
+            if include_depth_png:
+                ok_d, depth_buf = cv2.imencode(".png", depth_u16)
+                if not ok_d:
+                    raise ValueError(f"Cannot encode {name} wrist depth PNG")
+                depth_target = frame_dir / f"{name}_depth.png"
+                depth_stage = Path(staging) / depth_target.name
+                depth_stage.write_bytes(bytes(depth_buf))
+                staged_files.append((depth_stage, depth_target))
+                cam_entry["depth_path"] = str(depth_target.relative_to(workspace))
+
+            if handoff is not None:
+                raw_path = handoff / f"{name}.evr"
+                raw_stage = Path(staging) / raw_path.name
+                raw_stage.write_bytes(raw)
+                raw_stage.replace(raw_path)
+                cam_entry["evr_snapshot_path"] = str(raw_path.relative_to(workspace))
+                cam_entry["evr_sha256"] = hashlib.sha256(raw).hexdigest()
+
+            observation.setdefault("cameras", {})[name] = cam_entry
+            images.append(
+                {
+                    "type": "image",
+                    "mimeType": "image/jpeg",
+                    "data": base64.b64encode(jpeg_bytes).decode("ascii"),
+                }
+            )
+
+        for src, dst in staged_files:
+            src.replace(dst)
+
+    if write_meta:
+        write_private_json(frame_dir / "meta.json", observation)

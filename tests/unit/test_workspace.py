@@ -1,0 +1,141 @@
+"""Workspace generation for the real-robot agent: template, skills, blocks and contract."""
+from functools import cache
+from itertools import product
+from pathlib import Path
+import re
+
+import pytest
+
+pytestmark = pytest.mark.usefixtures('mock_uv_sync')
+
+from rax.service.config import CLIS, PROFILES
+from rax.workspace import Setup, build, recipe_for, render
+from rax.workspace.templates import LEFTOVERS, environment, registry
+
+ROOT = Path(__file__).resolve().parents[2]
+TOWEL_SETUP = Setup('evo-v3', cli='codex', observation_profile='rgbd', subagents=0, gemini=False,
+                    towel_campaign=True)
+
+
+@pytest.fixture(scope='module')
+def workspace_for(tmp_path_factory):
+    """Generate each setup once for tests that only read the workspace."""
+    @cache
+    def generate(setup):
+        ws = tmp_path_factory.mktemp('workspace')
+        build(recipe_for(), setup, ws)
+        return ws
+    return generate
+
+
+def test_subagent_text_only_with_subagents(workspace_for):
+    assert 'subagents' not in (workspace_for(Setup(subagents=0))/'AGENTS.md').read_text()
+    assert "CLI's subagents" in (workspace_for(Setup(subagents=2))/'AGENTS.md').read_text()
+
+
+def test_blocks_registry_and_unknown_names_fail():
+    assert set(registry()) == {'session.contract-pointer', 'images.forwarding'}
+    with pytest.raises(ValueError, match='Unknown workspace template name'):
+        render('{{ nonexistent }}', Setup())
+    with pytest.raises(ValueError, match='Unknown workspace block'):
+        render('{{ block("missing") }}', Setup())
+
+
+def test_every_template_variable_is_a_setup_fact():
+    """Sources only use names Setup.context() and vocab provide (StrictUndefined renders all)."""
+    paths = list((ROOT/'prompts').rglob('*.md'))
+    setups = [Setup(robot, cli=cli, observation_profile=profile, subagents=subagents)
+              for cli, profile, robot, subagents in product(CLIS, PROFILES, ('mock', 'evo-v3'), (0, 2))]
+    setups.append(TOWEL_SETUP)
+    for path in paths:
+        source = path.read_text()
+        has_template = any(token != 'data' for _, token, _ in environment().lex(source))
+        cases = setups if has_template else setups[:1]
+        for setup in cases:
+            render(source, setup)
+
+
+def check_workspace_links(ws):
+    for path in ws.rglob('*'):
+        if path.relative_to(ws).parts[0] == '.venv':
+            continue  # uv links the system interpreter in the virtual environment.
+        if path.is_symlink():
+            assert path.resolve().is_relative_to(ws) and path.exists()
+    for md in ws.rglob('*.md'):
+        if md.relative_to(ws).parts[0] == '.venv':
+            continue  # Third-party package documentation.
+        text = md.read_text()
+        assert not any(marker in text for marker in LEFTOVERS), md
+        # A Markdown link inside a code span or code fence is a literal example.
+        prose = re.sub(r'```.*?```|`[^`]*`', '', text, flags=re.S)
+        for target in re.findall(r'\[[^\]]*\]\(([^)]+)\)', prose):
+            if target.startswith(('https://', 'http://', '#')) or '<' in target:
+                continue
+            resolved = (md.parent/target.split('#')[0]).resolve()
+            assert resolved.is_relative_to(ws) and resolved.exists(), (md, target)
+
+
+@pytest.mark.parametrize('cli,profile,robot', list(product(CLIS, PROFILES, ('evo-v3', 'mock'))))
+def test_generated_workspace_links_and_cli_guidance(tmp_path, cli, profile, robot):
+    from rax.harness.launcher import populate_workspace
+    from rax.service.config import Configuration
+    config = Configuration(root=tmp_path/'sessions/test', task='inspect', robot=robot, agent_cli=cli,
+                           observation_profile=profile, subagents=2)
+    ws = config.root/'agent-workspace'
+    setup = Setup.from_config(config)
+    populate_workspace(config, ws)
+    check_workspace_links(ws)
+    assert not list(ws.rglob('robot-model'))
+    assert (ws/'.agents/skills/in-context-action-learning/SKILL.md').is_file()
+    assert (ws/'.agents/skills/camera-inspection/SKILL.md').is_file() == (robot == 'evo-v3')
+    assert 'cloth-handling' not in dict(setup.context()['robot']['first_reads'])
+    for path in ('AGENTS.md', '.agents/skills/autonomous-control/SKILL.md'):
+        instructions = (ws/path).read_text()
+        assert ('haiku' in instructions) == (cli == 'claude')
+        assert ('invoke_subagent' in instructions) == (cli == 'agy')
+        assert ('Codex' in instructions) == (cli == 'codex')
+
+
+def test_thin_sdk_modules_are_available_in_generated_workspace(workspace_for):
+    ws = workspace_for(Setup('evo-v3'))
+    for name in ('runtime', 'evo', 'geometry', 'evo_kinematics', 'dynamics_impedance',
+                 'base', 'evo_table', 'evo_wrist_capture', 'sam', 'trial'):
+        assert (ws/'api'/f'{name}.py').read_bytes() == (ROOT/'sdk'/f'{name}.py').read_bytes()
+    # Task-specific helpers must not bloat generic agent workspaces.
+    for task_mod in ('cloth.py', 'towel_reset.py', 'towel_planner.py', 'elevator.py'):
+        assert not (ws/'api'/task_mod).exists()
+
+
+def test_task_references_are_copied_into_workspace(workspace_for):
+    ws = workspace_for(Setup('evo-v3', task='fold_towel'))
+    assert (ws/'references/goal_ideal.jpg').is_file()
+
+
+@pytest.mark.parametrize('setup,expected_session,expected_gemini', [
+    (Setup('evo-v3', observation_profile='rgbd'), 'depth and camera calibration', 'evo_pixel_to_position'),
+    (Setup('evo-v3', observation_profile='rgb-only'), 'calibrated camera rays', 'evo_camera_ray'),
+    (TOWEL_SETUP, 'depth and camera calibration', None),
+])
+def test_evo_v3_workspace_has_valid_links_no_outside_paths_and_observation_profiles(
+        workspace_for, setup, expected_session, expected_gemini):
+    ws = workspace_for(setup)
+    check_workspace_links(ws)
+    session_doc = (ws/'MCP_SESSION.md').read_text()
+    assert expected_session in session_doc
+    gemini = ws/'.agents/skills/gemini/SKILL.md'
+    if expected_gemini:
+        assert expected_gemini in gemini.read_text()
+    else:
+        assert not gemini.exists()
+        assert 'sol_inspect' not in session_doc and 'towel_cycle_start' in session_doc
+        assert (ws/'.agents/skills/fold-towel-in-half/SKILL.md').is_file()
+        instructions = (ws/'AGENTS.md').read_text()
+        assert all(name in instructions for name in ('towel_reset_start', 'towel_reset_finish', 'towel_start(kind="practice")'))
+        assert '`request_operator` (kind `reset`)' not in instructions
+    autonomous = (ws/'.agents/skills/autonomous-control/SKILL.md').read_text()
+    assert '"subagent": "haiku"' not in autonomous
+    assert 'evo_follow_path' in autonomous and 'evo_set_grip' in autonomous
+    for md in ws.rglob('*.md'):
+        text = md.read_text()
+        for forbidden in ('docs/', 'EVO_V3.md', 'scripts/evo_trial_views.py', 'evaluate_trial_geometry', 'CLOTH_PRIMITIVES'):
+            assert forbidden not in text, f'Out-of-sandbox reference {forbidden!r} in {md.relative_to(ws)}'

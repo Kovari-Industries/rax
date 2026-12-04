@@ -21,49 +21,71 @@ also runs a model relay. Evo owns motion, arming checks, action limits, and
 measured stop results. For first use
 on hardware, follow the [Evo v3 adaptation guide](docs/REAL_ROBOT_ADAPTATION.md).
 
+## Mandatory RAX paradigm
+
+The coding interface must interact with the robot **only through the RAX tool interface** (`robot` MCP tools and workspace Python calling `api.runtime.Context` over `RAX_MCP_SOCKET`) inside a session launched by `scripts/start_session.sh` (or `scripts/rax run|learn`).
+
+- Do **not** command the robot directly from a host-privileged coding session in this checkout, start `rax.service.frontend` manually to bypass the launcher, contact Evo's private socket / ROS / CAN directly, or mix host administration with robot-agent control.
+- Keep host/operator actions (Evo bring-up, `scripts/rax-operator arm|disarm`, launching sessions) strictly separate from the sandboxed robot agent. See [AGENTS.md](AGENTS.md) and [Agent harnesses](docs/AGENT_HARNESSES.md).
+
 ## Set up the host
 
 1. Install your chosen CLI, Git, and Python with Jinja2, NumPy, and Pillow. Install
-   Bubblewrap for the managed Claude Code launcher. Set
-   `RAX_PYTHON` to that Python executable if it differs from `python3`. Use a
-   separate environment for the agent's Python programs and set
-   `RAX_AGENT_PYTHON` to its executable.
+   Bubblewrap for the managed Claude Code launcher. Install `uv` on the host. Set
+   `RAX_PYTHON` to the service interpreter if it differs from `python3`.
+   RAX creates a locked workspace `.venv` for each new agent session.
 2. Start the exclusive Evo agent profile. Set its trusted `session_root` to
    the RAX artifact root's `sessions` directory. The default artifact root is
    `~/.local/share/rax`. Keep it outside the checkout and Evo's private runtime directory.
    For Claude Code, set `RAX_PROTECTED_PATHS` to the absolute paths
    of additional robot software or services to hide. For Antigravity, apply the host sandbox settings before launch. See the
-   [Evo configuration](EVO_V3.md) for the socket and simulation settings.
+   [Evo configuration](docs/EVO_V3.md) for the socket and simulation settings.
 3. Sign in with your chosen CLI. Claude Code uses the RAX host relay. Codex
    and Antigravity use their own sign-in. See the
    [harness and credential guide](docs/AGENT_HARNESSES.md).
 
 ## Start a session
 
-Run these commands in the checkout on the Evo host. Select `codex` (default)
-or `agy` when you create the configuration. Both use the same launcher.
+Run these commands in the checkout on the Evo host. By default, RAX configures
+**GPT-6.2 Sol (`xhigh`, `ultrafast`)** via Codex. Select another supported
+coding-agent harness with `--preset {sol,astra,neon,opus}` (or `--cli` /
+`--agent-model`). All harnesses launch through `scripts/start_session.sh`.
 
 ```bash
+# Unified host operator CLI (recommended):
+scripts/rax run fold_towel                                      # interactive AMP mode (--preset sol default)
+scripts/rax learn fold_towel --trials 10 --mode revise-between --policy <bundle> --allow-network
+scripts/rax capture fold_towel --name goal_ideal --cameras base left_arm right_arm
+scripts/rax digest <trial-or-session>
+scripts/rax health
+scripts/rax arm | disarm | status | requests | reply | ship | dashboard
+
+# Or configure and launch directly:
 session_config=$("${RAX_PYTHON:-python3}" scripts/configure_session.py \
-  --cli codex --robot evo-v3 --task fold_towel \
-  --task-file tasks/evo-v3/fold_towel_in_half.md)
+  --robot evo-v3 --task fold_towel \
+  --task-file tasks/fold_towel/TASK.md)
 bash scripts/start_session.sh --config "$session_config"
 ```
 
-For Antigravity, use `--cli agy` in the configuration command. For another Evo
-socket, add `--control-socket /absolute/path/to/agent.sock`. Use
-`--observation-profile rgb-only` for an RGB-only session.
+Inside a launched session workspace, the sandboxed agent accesses perception and
+dynamics strictly over `RAX_MCP_SOCKET` via `python -m api.perception`
+(`observe`, `project`, `plane-fit`, `diff`, `sam`, `dynamics`). See
+[Architecture](docs/ARCHITECTURE.md#strict-two-cli-separation-agent-vs-host-operator).
 
-| Autoresearch path | Default model |
-|---|---|
-| Codex | GPT-6.2 Sol, `xhigh`, Ultrafast |
-| Antigravity | Gemini 4 Neon, `xhigh` |
-| Optional `gemini_generate` tool | Gemini 4 Neon |
+For another Evo socket, add `--control-socket /absolute/path/to/agent.sock`.
+Use `--observation-profile rgb-only` for an RGB-only session.
 
-For GPT-6.2 Astra at `xhigh` with Fast, add
-`--agent-model gpt-6.2-astra` to the Codex configuration command. You can
-also select Astra in the dashboard's **Model** field.
-[Model options](docs/AGENT_HARNESSES.md#autoresearch-models)
+### Coding agent harness models
+
+| Preset (`--preset`) | CLI (`--cli`) | Model ID | Effort | Speed tier | Notes |
+|---|---|---|---|---|---|
+| **`sol` (default)** | **`codex`** | **`gpt-6.2-sol`** | **`xhigh`** | **`ultrafast`** | **Default coding-agent harness** |
+| `astra` | `codex` | `gpt-6.2-astra` | `xhigh` | `fast` | Codex with `--agent-model gpt-6.2-astra` |
+| `neon` | `agy` | `gemini-4-neon-high` | `high` | — | Antigravity CLI default |
+| `opus` | `claude` | `claude-opus-5-5` (`anthropic/claude-opus-5.5` on OpenRouter) | `xhigh` | — | Claude Code default |
+
+*(The optional `gemini_generate` MCP tool uses Gemini 4 Neon separately from the
+coding-agent harness.)* See [Model options](docs/AGENT_HARNESSES.md#coding-agent-harness-models).
 
 ### Codex CLI
 
@@ -82,8 +104,7 @@ check the connection to `robot`. The launcher writes the session log to
 
 ### Claude Code
 
-Select `--cli claude` to use the host Messages relay.
-`scripts/start_agent.sh` remains the dedicated Claude launcher.
+Select `--cli claude` (or `--preset opus`) with `scripts/start_session.sh` or `scripts/rax` to use the host Messages relay.
 [Claude credentials](docs/AGENT_HARNESSES.md#claude-code)
 
 ### Prepare, launch and resume
@@ -101,7 +122,7 @@ workspace and have a person at the emergency stop. After the adapter connects,
 `arm` selects the most recently configured Evo v3 session. Check the printed
 session ID before you confirm. Permission applies to its **Evo backend run**,
 including later sessions on that run. A supervised Evo startup can grant this
-permission at startup. See [Evo motion permission](EVO_V3.md).
+permission at startup. See [Evo motion permission](docs/EVO_V3.md).
 
 ```bash
 scripts/rax-operator status
@@ -130,7 +151,7 @@ default under `~/.local/share/rax/skill-library/evo-v3/`.
 |---|---|
 | `EVO_AGENT_SOCKET` | Socket for the dashboard’s live telemetry. The default is `~/.local/evo/agent/agent.sock`. For a custom session socket, select the same path here. |
 | `RAX_PYTHON` | Python for the RAX tool service and host scripts |
-| `RAX_AGENT_PYTHON` | Python for agent scripts. The session's `--agent-python` takes precedence. |
+| `RAX_AGENT_PYTHON` | Optional base interpreter for the session venv. The session's `--agent-python` takes precedence. |
 | `RAX_PROTECTED_PATHS` | Additional paths hidden by the managed Claude launcher, separated by colons |
 | `RAX_ARTIFACT_ROOT` | Session and artifact root. The default is `~/.local/share/rax`. |
 | `RAX_SKILL_LIBRARY` | Override the skill library directory |
@@ -142,14 +163,14 @@ Use `scripts/rax-operator ship --dry-run` to preview a manual shipping run.
 
 | Topic | Guide |
 |---|---|
+| Intended repository layout, dependency DAG, and Evo decoupling | [Architecture](docs/ARCHITECTURE.md) |
 | Bring-up, calibration, and physical qualification | [Adapt RAX to Evo v3](docs/REAL_ROBOT_ADAPTATION.md) |
 | CLI sign-in, sandbox settings, and managed MCP setup | [Agent harnesses](docs/AGENT_HARNESSES.md) |
-| Evo tools, simulation, and stops | [Evo v3 backend](EVO_V3.md) |
-| Cloth perception and actions | [Cloth primitives](CLOTH_PRIMITIVES.md) |
-| Code-first towel half-fold policy | [Towel pixel policy](tasks/evo-v3/towel-pixel/README.md) |
+| Evo tools, simulation, and stops | [Evo v3 backend](docs/EVO_V3.md) |
+| Towel folding declarative task spec | [Fold towel task](tasks/fold_towel/TASK.md) |
 | Elevator perception and measured base control | [Elevator primitives](docs/evo/ELEVATOR_PRIMITIVES.md) |
-| Agent workspace and skills | [Agent skills](agent_skills/README.md) |
-| Offline unit tests and Evo simulation integration | [Test guide](local_tests/README.md) |
+| Agent workspace and skills | [Agent skills](prompts/skills/README.md) |
+| Offline unit tests and Evo simulation integration | [Test guide](tests/README.md) |
 
 ## License and citation
 

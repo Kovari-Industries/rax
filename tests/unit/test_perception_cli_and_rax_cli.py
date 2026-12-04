@@ -1,0 +1,427 @@
+"""Unit tests for the agent-facing `api.perception` CLI and host `scripts/rax` operator CLI."""
+import base64
+import json
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import time
+from types import SimpleNamespace
+
+import cv2
+import numpy as np
+import pytest
+
+from rax.service import operator_cli
+from sdk import perception
+
+
+def _synthetic_intrinsics(w=160, h=120, f=160.0):
+    return [f, 0.0, w / 2.0, 0.0, f, h / 2.0, 0.0, 0.0, 1.0]
+
+
+def _textured_bgr(h=120, w=160, seed=5):
+    rng = np.random.default_rng(seed)
+    base = rng.integers(35, 220, size=(h, w, 3), dtype=np.uint8)
+    yy, xx = np.indices((h, w), dtype=np.float32)
+    pat = 35 * np.sin(2 * np.pi * xx / 16.0) * np.cos(2 * np.pi * yy / 14.0)
+    img = np.clip(base.astype(np.float32) + pat[:, :, None], 0, 255).astype(np.uint8)
+    return cv2.GaussianBlur(img, (3, 3), 0.7)
+
+
+def _save_workspace_frame(ws: Path, frame_id: str, obs_id: str, cam: str, bgr: np.ndarray, depth_u16: np.ndarray):
+    folder = ws / "runtime" / "frames" / frame_id
+    folder.mkdir(parents=True, exist_ok=True)
+    rgb_file = folder / f"{cam}.jpg"
+    depth_file = folder / f"{cam}_depth.png"
+    assert cv2.imwrite(str(rgb_file), bgr)
+    assert cv2.imwrite(str(depth_file), depth_u16)
+    h, w = depth_u16.shape
+    meta = {
+        "observation_id": obs_id,
+        "frame_id": frame_id,
+        "cameras": {
+            cam: {
+                "width": w,
+                "height": h,
+                "capture_us": 1_700_000_000_000_000,
+                "path": str(rgb_file.relative_to(ws)),
+                "depth_path": str(depth_file.relative_to(ws)),
+                "depth_scale_m": 0.001,
+                "registered": True,
+                "k": _synthetic_intrinsics(w, h),
+                "distortion": [0.0, 0.0, 0.0, 0.0, 0.0],
+            }
+        },
+    }
+    (folder / "meta.json").write_text(json.dumps(meta))
+    return meta
+
+
+class _FakeCtx:
+    def __init__(self, responses):
+        self.responses = responses
+        self.calls = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+    def value(self, tool, **kwargs):
+        self.calls.append((tool, kwargs))
+        handler = self.responses[tool]
+        return handler(kwargs) if callable(handler) else handler
+
+
+# ---------------------------------------------------------------------------
+# 1. Agent-facing workspace perception CLI (`python -m api.perception ...`)
+# ---------------------------------------------------------------------------
+
+def test_agent_perception_cli_observe_and_project(capsys):
+    fake_obs = {
+        "observation_id": "obs-42",
+        "frame_id": "frame-42",
+        "cameras": {
+            "base": {"width": 640, "height": 480, "capture_us": 100, "path": "runtime/frames/frame-42/base.jpg"},
+            "left_arm": {"width": 640, "height": 480, "capture_us": 101, "path": "runtime/frames/frame-42/left_arm.jpg", "depth_path": "runtime/frames/frame-42/left_arm_depth.png"},
+            "right_arm": {"width": 640, "height": 480, "capture_us": 102, "path": "runtime/frames/frame-42/right_arm.jpg"},
+        },
+        "errors": {},
+    }
+    ctx = _FakeCtx({
+        "evo_observe": fake_obs,
+        "evo_pixel_to_position": lambda kw: {
+            "frame": "base_link",
+            "points": [{"position": [0.5, 0.1, 0.02], "valid_fraction": 1.0, "spread_m": 0.001} for _ in kw["pixels"]],
+        },
+        "evo_camera_ray": lambda kw: {
+            "frame": "base_link",
+            "origin": [0.1, 0.0, 0.9],
+            "direction": [0.0, 0.0, -1.0],
+        },
+    })
+
+    # observe filtered to two cameras
+    rc = perception.main(["observe", "--cameras", "base", "left_arm"], context_factory=lambda: ctx)
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["ok"] is True and out["observation_id"] == "obs-42"
+    assert set(out["cameras"]) == {"base", "left_arm"}
+
+    # project via evo_pixel_to_position
+    rc = perception.main(
+        ["project", "--obs", "obs-42", "--camera", "left_arm", "--pixels", "320,240", "400,260"],
+        context_factory=lambda: ctx,
+    )
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["mode"] == "pixel_to_position" and len(out["points"]) == 2
+
+    # project falls back to evo_camera_ray when pixel_to_position raises RuntimeError
+    def _fail_depth(_):
+        raise RuntimeError("depth unavailable on base camera")
+
+    ctx.responses["evo_pixel_to_position"] = _fail_depth
+    rc = perception.main(
+        ["project", "--obs", "obs-42", "--camera", "base", "--pixels", "320,240"],
+        context_factory=lambda: ctx,
+    )
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["mode"] == "camera_ray" and len(out["rays"]) == 1
+
+
+def test_agent_perception_cli_plane_fit_and_diff_offline(tmp_path, capsys):
+    ws = tmp_path / "agent-workspace"
+    bgr0 = _textured_bgr(140, 180, seed=13)
+    depth0 = np.full((140, 180), 320, dtype=np.uint16)  # 0.320 m flat plane
+    _save_workspace_frame(ws, "f0", "obs-before", "left_arm", bgr0, depth0)
+
+    # Create after frame with 2px camera shift + 7mm tent in lower active region
+    bgr1 = bgr0.copy()
+    depth1 = depth0.copy()
+    bgr1[84:132, 30:150] = bgr0[80:128, 30:150]
+    depth1[85:130, 40:140] = 313  # 7 mm rise
+    shift = np.array([[1.0, 0.0, 2.0], [0.0, 1.0, -1.0]], dtype=np.float32)
+    bgr1 = cv2.warpAffine(bgr1, shift, (180, 140), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+    depth1 = cv2.warpAffine(depth1, shift, (180, 140), flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_REPLICATE)
+    _save_workspace_frame(ws, "f1", "obs-after", "left_arm", bgr1, depth1)
+
+    def _no_socket():
+        raise AssertionError("Should resolve locally cached frames without opening RAX_MCP_SOCKET")
+
+    rc = perception.main(
+        ["plane-fit", "--obs", "obs-before", "--camera", "left_arm", "--workspace", str(ws), "--stride", "2"],
+        context_factory=_no_socket,
+    )
+    assert rc == 0
+    plane = json.loads(capsys.readouterr().out)
+    assert plane["ok"] is True
+    assert plane["height_camera_above_plane_m"] == pytest.approx(0.320, abs=0.003)
+    assert plane["mad_m"] < 0.002
+
+    rc = perception.main(
+        [
+            "diff",
+            "--before", "obs-before",
+            "--after", "obs-after",
+            "--camera", "left_arm",
+            "--workspace", str(ws),
+            "--target-uv", "90,135",
+        ],
+        context_factory=_no_socket,
+    )
+    assert rc == 0
+    diff = json.loads(capsys.readouterr().out)
+    assert diff["ok"] is True and diff["ecc_ok"] is True and diff["change_detected"] is True
+    assert diff["delta_p99_mm"] >= 6.0
+
+
+def test_agent_perception_cli_sam_and_dynamics(capsys):
+    jac = np.zeros((6, 7), dtype=float)
+    jac[:3, :3] = np.eye(3) * 0.4
+    jac[3:, 3:6] = np.eye(3) * 0.5
+    ctx = _FakeCtx({
+        "evo_sam_segment": {"job_id": "sam-1"},
+        "evo_sam_result": lambda kw: (
+            {"state": "succeeded", "frame_count": 1, "result": {"prompt": "towel"}}
+            if "frame_index" not in kw
+            else {
+                "state": "succeeded",
+                "result": {"prompt": "towel"},
+                "frame": {
+                    "overlay": {"path": "runtime/sam/sam-1/overlay.png"},
+                    "objects": [{"id": 1, "score": 0.94, "box": [10, 20, 100, 120], "mask": {"path": "runtime/sam/sam-1/mask-0.png"}}],
+                },
+            }
+        ),
+        "evo_capabilities": {"tools": [{"name": "evo_dynamics", "inputSchema": {"properties": {"side": {}}}}]},
+        "evo_dynamics": {
+            "frame": "base_link",
+            "jacobian_6x7": jac.tolist(),
+            "gravity_nm": [0.5, 1.2, 0.3, 0.8, 0.1, 0.05, 0.02],
+            "wrench_base": [0.1, -0.2, -3.5, 0.0, 0.0, 0.0],
+            "normal_force_n": 3.5,
+        },
+    })
+
+    rc = perception.main(["sam", "--obs", "obs-1", "--camera", "base", "--prompt", "towel"], context_factory=lambda: ctx)
+    assert rc == 0
+    sam_out = json.loads(capsys.readouterr().out)
+    assert sam_out["ok"] is True and sam_out["frames"][0]["object_count"] == 1
+
+    rc = perception.main(["dynamics", "--side", "left"], context_factory=lambda: ctx)
+    assert rc == 0
+    dyn_out = json.loads(capsys.readouterr().out)
+    assert dyn_out["ok"] is True and dyn_out["source"] == "evo_dynamics"
+    assert dyn_out["normal_force_n"] == pytest.approx(3.5)
+    assert len(dyn_out["stiffness_n_m"]) == 3 and len(dyn_out["sag_mm"]) == 3
+
+
+# ---------------------------------------------------------------------------
+# 2. Host operator CLI (`scripts/rax` / `rax.service.operator_cli`)
+# ---------------------------------------------------------------------------
+
+def test_rax_cli_run_dry_run_interactive_and_policy(tmp_path, capsys):
+    # Interactive default preset (sol) + allow-network
+    rc = operator_cli.main(["run", "fold_towel", "--allow-network", "--dry-run"])
+    assert rc == 0
+    res = json.loads(capsys.readouterr().out)
+    assert res["dry_run"] is True
+    assert "--preset" in res["configure_cmd"] and "sol" in res["configure_cmd"]
+    assert "--allow-network" in res["configure_cmd"]
+    assert any("tasks/fold_towel/TASK.md" in arg for arg in res["configure_cmd"])
+
+    # Compiled --policy mode
+    bundle = tmp_path / "policy.json"
+    bundle.write_text("{}")
+    rc = operator_cli.main(["run", "fold_towel", "--policy", str(bundle), "--policy-execute", "--dry-run"])
+    assert rc == 0
+    res = json.loads(capsys.readouterr().out)
+    assert "--run-policy" in res["start_cmd"] and "--policy-execute" in res["start_cmd"]
+
+
+def test_rax_cli_learn_revise_between_full_loop(tmp_path, capsys):
+    session_root = tmp_path / "session-learn"
+    session_root.mkdir()
+    cfg_file = session_root / "operator-input.json"
+    cfg_file.write_text("{}")
+    policy_dir = tmp_path / "my_policy"
+    policy_dir.mkdir()
+    rest_file = tmp_path / "rest.json"
+    rest_file.write_text(json.dumps({"left": {"left_joint1": 0.0}}))
+
+    commands_seen = []
+    park_calls = []
+
+    def fake_runner(cmd, *, capture_output=False):
+        commands_seen.append(list(cmd))
+        if any("configure_session.py" in str(c) for c in cmd):
+            return SimpleNamespace(returncode=0, stdout=str(cfg_file) + "\n", stderr="")
+        if "--run-policy" in cmd:
+            # First trial fails (rc=1), second trial succeeds (rc=0)
+            policy_runs = sum(1 for c in commands_seen if "--run-policy" in c)
+            run_dir = session_root / "policy-runs" / f"run-{policy_runs}"
+            run_dir.mkdir(parents=True, exist_ok=True)
+            (run_dir / "result.json").write_text(json.dumps({"ok": policy_runs >= 2}))
+            return SimpleNamespace(returncode=0 if policy_runs >= 2 else 1, stdout="", stderr="")
+        if "--resume" in cmd:
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    args = operator_cli.build_parser().parse_args([
+        "learn", "fold_towel",
+        "--trials", "2",
+        "--mode", "revise-between",
+        "--reset-mode", "auto",
+        "--preset", "neon",
+        "--allow-network",
+        "--max-trial-min", "12",
+        "--thermal-trip-c", "58",
+        "--policy", str(policy_dir),
+        "--rest-targets", str(rest_file),
+    ])
+    summary = operator_cli.cmd_learn(
+        args,
+        runner=fake_runner,
+        park_fn=lambda targets: (park_calls.append(targets), {"ok": True, "parked": True})[1],
+    )
+    assert summary["ok"] is True
+    assert summary["trials_completed"] == 2 and summary["trials_passed"] == 1
+    assert summary["agent_limits"]["attempt_seconds"] == 720
+    assert summary["agent_limits"]["thermal_trip_c"] == 58.0
+    assert len(park_calls) == 2
+    # Trial 1 triggered a between-trial revision; Trial 2 passed so no revision after it.
+    assert summary["trials"][0]["revision"] is not None
+    assert summary["trials"][1]["revision"] is None
+    assert (session_root / "learn-summary.json").is_file()
+    assert any("--resume" in cmd and "--non-interactive" in cmd for cmd in commands_seen)
+
+
+def test_rax_cli_capture_reference_with_host_wrists(tmp_path):
+    # Create synthetic host EVR1 file for left wrist
+    evr_path = tmp_path / "left.evr"
+    w, h = 8, 6
+    meta = {
+        "serial": "SN-L",
+        "registered": True,
+        "width": w,
+        "height": h,
+        "depth_scale_m": 0.001,
+        "capture_ns": time.monotonic_ns() - 2_000_000,
+        "sequence": 1,
+        "color_us": 100,
+        "depth_us": 100,
+    }
+    mb = json.dumps(meta).encode()
+    yuy2 = np.full((h, w, 2), 128, dtype=np.uint8)
+    depth = np.full((h, w), 300, dtype="<u2")
+    evr_path.write_bytes(struct.pack("<4I", 0x31525645, len(mb), yuy2.nbytes, depth.nbytes) + mb + yuy2.tobytes() + depth.tobytes())
+
+    wrist_cfg = tmp_path / "wrists.json"
+    wrist_cfg.write_text(json.dumps({"left": {"file": str(evr_path), "serial": "SN-L"}}))
+
+    head_ok, head_jpg = cv2.imencode(".jpg", np.full((h, w, 3), 180, dtype=np.uint8))
+    assert head_ok
+
+    class FakeReader:
+        def read(self, method):
+            assert method == "observe"
+            return {
+                "observation_id": "cap-obs-1",
+                "cameras": {
+                    "base": {
+                        "width": w,
+                        "height": h,
+                        "capture_us": time.time_ns() // 1000,
+                        "jpeg": base64.b64encode(bytes(head_jpg)).decode("ascii"),
+                    }
+                },
+            }
+
+    args = operator_cli.build_parser().parse_args([
+        "capture", "fold_towel",
+        "--name", "goal_check",
+        "--cameras", "base", "left_arm",
+        "--wrist-captures", str(wrist_cfg),
+    ])
+    res = operator_cli.cmd_capture(args, client=FakeReader(), project_root=tmp_path)
+    assert res["ok"] is True
+    ref_dir = tmp_path / "tasks" / "fold_towel" / "references"
+    assert (ref_dir / "goal_check.jpg").is_file()
+    assert (ref_dir / "goal_check_left_arm.jpg").is_file()
+    assert (ref_dir / "goal_check_left_arm_depth.png").is_file()
+    assert (ref_dir / "goal_check.meta.json").is_file()
+
+
+def test_rax_cli_digest_health_and_passthroughs(tmp_path, capsys):
+    # Build synthetic session with 2 RGB-D frames, failure.json, and sensors.jsonl
+    session_dir = tmp_path / "sess"
+    ws = session_dir / "agent-workspace"
+    bgr0 = _textured_bgr(120, 160, seed=21)
+    d0 = np.full((120, 160), 300, dtype=np.uint16)
+    _save_workspace_frame(ws, "f0", "obs-0", "left_arm", bgr0, d0)
+    time.sleep(0.02)
+    bgr1 = bgr0.copy()
+    d1 = d0.copy()
+    d1[70:110, 40:120] = 292  # 8 mm rise
+    _save_workspace_frame(ws, "f1", "obs-1", "left_arm", bgr1, d1)
+    fb_dir = session_dir / "failure-bundle"
+    fb_dir.mkdir(parents=True)
+    (fb_dir / "failure.json").write_text(json.dumps({"step": "grasp", "error": "slip"}))
+    (session_dir / "sensors.jsonl").write_text(
+        json.dumps({"effort": {"left_joint1": 1.25, "left_joint4": -2.4}}) + "\n"
+    )
+
+    dig = operator_cli.build_digest(session_dir)
+    assert dig["ok"] is True
+    assert dig["frame_count"] == 2
+    assert dig["ecc_diff"]["valid"] is True and dig["ecc_diff"]["change_detected"] is True
+    assert dig["telemetry"]["sensors"]["peak_abs_effort_nm"]["left_joint4"] == pytest.approx(2.4)
+    assert Path(dig["preview_image"]).is_file()
+    assert Path(dig["digest_path"]).is_file()
+
+    # Health table formatting + passthrough delegation
+    sample_health = {
+        "ok": True,
+        "errors": [],
+        "status": {"armed": False, "feedback_fresh": True, "recording": True, "joint_count": 16},
+        "capabilities": {"robot": "evo-v3", "simulated": False},
+        "capture_skew_ms": 4.2,
+        "cameras": {
+            "base": {"geometry_validated": True, "depth_available": False, "capture_us": 100},
+            "left_arm": {"geometry_validated": True, "depth_available": True, "nonzero_fraction": 0.91, "median_depth_m": 0.34, "capture_us": 104},
+        },
+    }
+    table = operator_cli.format_health_table(sample_health)
+    assert "EVO HEALTH: OK" in table and "left_arm" in table and "91.0%" in table
+
+    seen = []
+
+    def stub_runner(cmd, *, capture_output=False):
+        seen.append(cmd)
+        if any("evo_health_check.py" in str(c) for c in cmd):
+            return SimpleNamespace(returncode=0, stdout=json.dumps(sample_health), stderr="")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    assert operator_cli.main(["health"], runner=stub_runner) == 0
+    assert "EVO HEALTH: OK" in capsys.readouterr().out
+    assert operator_cli.main(["status"], runner=stub_runner) == 0
+    assert any("rax-operator" in str(c) for c in seen[-1])
+    assert operator_cli.main(["dashboard"], runner=stub_runner) == 0
+    assert any("run_dashboard.sh" in str(c) for c in seen[-1])
+
+
+def test_scripts_rax_wrapper_help_smoke():
+    repo_root = Path(__file__).resolve().parents[2]
+    proc = subprocess.run(
+        [str(repo_root / "scripts" / "rax"), "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0
+    for cmd in ("run", "learn", "capture", "digest", "health", "arm", "disarm", "dashboard"):
+        assert cmd in proc.stdout

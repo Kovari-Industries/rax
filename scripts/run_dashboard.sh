@@ -11,4 +11,4 @@ export PYTHONPATH="$PROJECT_ROOT"
 # The agent's own scripts run in RAX_AGENT_PYTHON, an environment without robot SDKs (a session's
 # agent_python overrides it).
 cd "$PROJECT_ROOT"
-exec "$PYTHON" -m services.dashboard.server "$@"
+exec "$PYTHON" -m rax.dashboard.server "$@"
