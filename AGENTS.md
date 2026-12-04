@@ -26,7 +26,8 @@ Human operator            --> starts/arms Evo, runs scripts/rax-operator, launch
    - Must never access this RAX checkout, Evo source/runtime directories (`~/.local/evo`, `/run/evo`), systemd units, CAN/ROS interfaces, or operator credentials.
 
 3. **Operator controls (human on host):**
-   - Physical Evo bring-up, `scripts/rax-operator arm|disarm|status|reply`, launching/resuming sessions via `scripts/start_session.sh`, and host maintenance stay separate from the coding interface.
+   - Physical Evo bring-up, `scripts/rax` (`run`, `learn`, `capture`, `digest`, `health`, `arm|disarm|status|requests|reply|ship`, `dashboard`), launching/resuming sessions via `scripts/start_session.sh`, and host maintenance stay separate from the coding interface.
+   - Never couple RAX code, tests, or agent sessions to `/home/benson/evo_ws/src/evo` binaries or Bazel targets.
 
 ## Coding agent harness models
 

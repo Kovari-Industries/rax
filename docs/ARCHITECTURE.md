@@ -13,6 +13,7 @@ This document codifies the architecture, module boundaries, Evo-decoupling contr
    - Evo (`evo_agent_backend` on `agent.sock`) is slow to compile and is treated as a **stable, capability-negotiated hardware boundary** discovered via `evo_capabilities` and tested against `protocol_fixtures.json`.
    - New perception (RGB-D plane fitting, ECC visual change verification), task logic, host-side wrist RGB-D unification, Pixel-Code-Policy bundles, and host-side safe-park/watchdog hooks iterate purely in RAX Python with **zero Evo recompiles**.
    - Optional Evo RPC extensions are discovered dynamically at runtime with clean RAX-side fallbacks.
+   - **Never couple RAX code, tests, or agent sessions to `/home/benson/evo_ws/src/evo` paths, binaries, or Bazel targets.** Everything communicates strictly over `RAX_MCP_SOCKET` (agent) or read-only `agent.sock` + host wrist captures (operator). If Evo's pure-NumPy `evo_vision` library is ever reused in RAX later, package and consume it as a standalone Python wheel.
 
 3. **AMP1 thin harness + Pixel Code Policy compiled bundles:**
    - **Core platform (`rax/`) and workspace SDK (`sdk/`) are strictly task-agnostic** (inspired by AMP1, `arXiv:2611.09892`). Task campaigns, evaluators, guards, and task-specific helpers live inside self-contained task packs under `tasks/<task>/`.
@@ -41,7 +42,7 @@ rax/
 │
 ├── rax/                            # Core task-agnostic host platform
 │   ├── harness/                    # Unified launcher (launcher, session_launcher, mcp_bridge, environment, claude_relay, claude_login)
-│   ├── service/                    # Trusted MCP frontend, config, arming, billing, operator, plugins, policy_runner, safe_park
+│   ├── service/                    # Trusted MCP frontend, config, arming, billing, operator, operator_cli, plugins, policy_runner, safe_park
 │   ├── robots/                     # Robot backend adapters (registry, mock, evo_v3/ with host-side wrist_captures RGB-D)
 │   ├── workspace/                  # Workspace builder, Jinja prompt renderer, recipes, skill_library
 │   └── dashboard/                  # Operator web UI and telemetry
@@ -68,7 +69,7 @@ rax/
 │   ├── fold_towel/                 # TASK.md, references/goal_ideal.jpg, plugin.py, campaign/guard/views, helpers/, towel-pixel/
 │   └── elevator/                   # Elevator button pressing helpers
 │
-├── scripts/                        # Thin operator CLI entrypoints
+├── scripts/                        # Thin operator CLI entrypoints (unified `scripts/rax`, `start_session.sh`, `configure_session.py`, `rax-operator`)
 ├── docs/                           # Architecture, hardware adaptation, harness, and primitive guides
 ├── experiments/                    # Quarantined R&D prototypes and offline experiment scripts
 └── tests/                          # unit/, integration/, research/, goldens/
@@ -88,6 +89,27 @@ Every task pack under `tasks/<task>/` is self-contained (task spec, reference vi
    - Provides milestone keyframe sequences in `references/` (e.g., `step1_spray.jpg`, `step2_wipe.jpg`, `goal.jpg`) together with ordered process-milestone predicates verified against intermediate observations, telemetry, and recordings (e.g., spray actuation & surface coverage -> wipe contact & sweep trajectory -> tool return), alongside optional terminal-state predicates.
 
 When a session is configured from a task pack that includes `references/`, the workspace builder copies `references/` into `agent-workspace/references/` so the sandboxed agent can inspect reference targets directly without reading outside its workspace.
+
+## Strict two-CLI separation (agent vs. host operator)
+
+RAX enforces a strict split between the **sandboxed agent perception CLI** and the **human-only host operator CLI** (zero Evo recompiles; never shell out into `/home/benson/evo_ws/src/evo`):
+
+1. **Agent-facing workspace CLI (`python -m api.perception ...`, backed by `sdk/perception.py`):**
+   - Runs strictly inside `<session>/agent-workspace` over `RAX_MCP_SOCKET` (plus workspace-local cached `runtime/frames/`), emitting compact typed JSON:
+     - `observe [--cameras base left_arm right_arm]` — capture a fresh observation and return compact camera metadata.
+     - `project --obs <id> --camera <cam> --pixels u,v ...` — wrap `evo_pixel_to_position` with automatic fallback to `evo_camera_ray`.
+     - `plane-fit --obs <id> --camera <cam>` — RANSAC + SVD surface normal, height-to-surface, and MAD scatter.
+     - `diff --before <obs1> --after <obs2> --camera <cam>` — ECC background-compensated RGB + depth change verification.
+     - `sam --obs <id> --camera <cam> --prompt "..."` — synchronous wrapper over `evo_sam_segment` + `evo_sam_result`.
+     - `dynamics --side left|right` — concise gravity, wrench, `micro_dynamics` normal-force, stiffness, and sag summary from `evo_dynamics` (with FK finite-difference fallback).
+
+2. **Host operator CLI (`scripts/rax`, backed by `rax/service/operator_cli.py`, human-only on host):**
+   - Composes `configure_session.py`, `start_session.sh`, `evo_health_check.py`, `evo_trial_views.py`, `evo_dynamics_audit.py`, `rax-operator`, and `run_dashboard.sh`:
+     - `scripts/rax run <task> [--preset sol|astra|neon|opus] [--policy <bundle>] [--allow-network] [--resume <cfg>]` — single task run in interactive AMP mode (default `sol`) or zero-LLM-latency compiled Pixel-Code-Policy mode (`--policy`).
+     - `scripts/rax learn <task> --trials N [--mode explore|revise-between] [--reset-mode auto|operator] [--preset ...] [--allow-network] [--max-trial-min M] [--thermal-trip-c C]` — bounded learning trial series; in `revise-between` mode runs trial -> safe-park to REST -> multimodal digest -> wakes coding agent between trials while motors cool to revise `policy.py`/`fit.py` and run offline `replay_policy`.
+     - `scripts/rax capture <task> --name <label> [--cameras base left_arm right_arm]` — read-only host capture saved directly to `tasks/<task>/references/<label>.jpg` (+ `.meta.json`).
+     - `scripts/rax digest <trial-or-session>` — unified offline multimodal review/failure digest combining synchronized head+wrist RGB-D frames, ECC diff, preview strip, and joint/torque/force telemetry.
+     - `scripts/rax health`, `scripts/rax arm|disarm|status|requests|reply|ship`, `scripts/rax dashboard`.
 
 ## Module dependency rules (enforced by CI)
 

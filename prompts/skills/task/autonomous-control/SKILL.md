@@ -260,11 +260,11 @@ parameters**, and **perception** using `api.policy_contract` and `api.perception
 - **Verify offline before touching hardware.** Test policy edits against saved
   observations or recorded episodes with `api.policy_contract.replay_policy(...)`
   before running live on the robot.
-- **Reuse general perception primitives.** Use `api.perception.fit_dominant_plane`,
+- **Reuse general perception primitives and CLI.** Use `api.perception.fit_dominant_plane`,
   `api.perception.backproject_depth`, and
-  `api.perception.measure_background_compensated_change` for metric surface geometry
-  and background-compensated grasp/motion checks instead of re-inventing ad-hoc
-  thresholds.
+  `api.perception.measure_background_compensated_change` in Python—or invoke the
+  workspace perception CLI (`python -m api.perception observe|project|plane-fit|diff|sam|dynamics`)
+  over `RAX_MCP_SOCKET` for compact typed JSON instead of re-inventing ad-hoc scripts.
 - **Structured failure bundles.** If an unattended policy run hits an unhandled
   failure, inspect the saved `failure.json` and `frames/` offline, update code or
   refit parameters, replay, and only then re-test live.

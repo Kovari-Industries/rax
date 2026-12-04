@@ -28,6 +28,8 @@ def test_intended_top_level_layout_and_no_legacy_trees():
         'rax/robots/evo_v3/wrist_captures.py',
         'rax/service/policy_runner.py',
         'rax/service/safe_park.py',
+        'rax/service/operator_cli.py',
+        'scripts/rax',
         'rax/workspace',
         'rax/dashboard',
         'sdk',
@@ -72,3 +74,13 @@ def test_sdk_never_statically_imports_host_rax_or_tasks():
         if bad:
             violations.append(f'{py_file.relative_to(ROOT)} imports {sorted(bad)}')
     assert not violations, 'Workspace sdk/ violated dependency DAG:\n' + '\n'.join(violations)
+
+
+def test_rax_and_sdk_never_couple_to_evo_workspace_paths():
+    violations = []
+    for folder in ('rax', 'sdk'):
+        for py_file in sorted((ROOT / folder).rglob('*.py')):
+            text = py_file.read_text(errors='ignore')
+            if 'evo_ws/src/evo' in text:
+                violations.append(str(py_file.relative_to(ROOT)))
+    assert not violations, 'RAX/SDK must never reference /home/benson/evo_ws/src/evo paths:\n' + '\n'.join(violations)

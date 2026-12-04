@@ -52,11 +52,25 @@ coding-agent harness with `--preset {sol,astra,neon,opus}` (or `--cli` /
 `--agent-model`). All harnesses launch through `scripts/start_session.sh`.
 
 ```bash
+# Unified host operator CLI (recommended):
+scripts/rax run fold_towel                                      # interactive AMP mode (--preset sol default)
+scripts/rax learn fold_towel --trials 10 --mode revise-between --policy <bundle> --allow-network
+scripts/rax capture fold_towel --name goal_ideal --cameras base left_arm right_arm
+scripts/rax digest <trial-or-session>
+scripts/rax health
+scripts/rax arm | disarm | status | requests | reply | ship | dashboard
+
+# Or configure and launch directly:
 session_config=$("${RAX_PYTHON:-python3}" scripts/configure_session.py \
   --robot evo-v3 --task fold_towel \
-  --task-file tasks/fold_towel/fold_towel_in_half.md)
+  --task-file tasks/fold_towel/TASK.md)
 bash scripts/start_session.sh --config "$session_config"
 ```
+
+Inside a launched session workspace, the sandboxed agent accesses perception and
+dynamics strictly over `RAX_MCP_SOCKET` via `python -m api.perception`
+(`observe`, `project`, `plane-fit`, `diff`, `sam`, `dynamics`). See
+[Architecture](docs/ARCHITECTURE.md#strict-two-cli-separation-agent-vs-host-operator).
 
 For another Evo socket, add `--control-socket /absolute/path/to/agent.sock`.
 Use `--observation-profile rgb-only` for an RGB-only session.
