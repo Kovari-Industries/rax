@@ -21,6 +21,13 @@ also runs a model relay. Evo owns motion, arming checks, action limits, and
 measured stop results. For first use
 on hardware, follow the [Evo v3 adaptation guide](docs/REAL_ROBOT_ADAPTATION.md).
 
+## Mandatory RAX paradigm
+
+The coding interface must interact with the robot **only through the RAX tool interface** (`robot` MCP tools and workspace Python calling `api.runtime.Context` over `RAX_MCP_SOCKET`) inside a session launched by `scripts/start_session.sh` (or `scripts/start_agent.sh` for Claude).
+
+- Do **not** command the robot directly from a host-privileged coding session in this checkout, start `services.controller.frontend` manually to bypass the launcher, contact Evo's private socket / ROS / CAN directly, or mix host administration with robot-agent control.
+- Keep host/operator actions (Evo bring-up, `scripts/rax-operator arm|disarm`, launching sessions) strictly separate from the sandboxed robot agent. See [AGENTS.md](AGENTS.md) and [Agent harnesses](docs/AGENT_HARNESSES.md).
+
 ## Set up the host
 
 1. Install your chosen CLI, Git, and Python with Jinja2, NumPy, and Pillow. Install
@@ -39,30 +46,32 @@ on hardware, follow the [Evo v3 adaptation guide](docs/REAL_ROBOT_ADAPTATION.md)
 
 ## Start a session
 
-Run these commands in the checkout on the Evo host. Select `codex` (default)
-or `agy` when you create the configuration. Both use the same launcher.
+Run these commands in the checkout on the Evo host. By default, RAX configures
+**GPT-6.2 Sol (`xhigh`, `ultrafast`)** via Codex. Select another supported
+coding-agent harness with `--preset {sol,astra,neon,opus}` (or `--cli` /
+`--agent-model`). All harnesses launch through `scripts/start_session.sh`.
 
 ```bash
 session_config=$("${RAX_PYTHON:-python3}" scripts/configure_session.py \
-  --cli codex --robot evo-v3 --task fold_towel \
+  --robot evo-v3 --task fold_towel \
   --task-file tasks/evo-v3/fold_towel_in_half.md)
 bash scripts/start_session.sh --config "$session_config"
 ```
 
-For Antigravity, use `--cli agy` in the configuration command. For another Evo
-socket, add `--control-socket /absolute/path/to/agent.sock`. Use
-`--observation-profile rgb-only` for an RGB-only session.
+For another Evo socket, add `--control-socket /absolute/path/to/agent.sock`.
+Use `--observation-profile rgb-only` for an RGB-only session.
 
-| Autoresearch path | Default model |
-|---|---|
-| Codex | GPT-6.2 Sol, `xhigh`, Ultrafast |
-| Antigravity | Gemini 4 Neon, `xhigh` |
-| Optional `gemini_generate` tool | Gemini 4 Neon |
+### Coding agent harness models
 
-For GPT-6.2 Astra at `xhigh` with Fast, add
-`--agent-model gpt-6.2-astra` to the Codex configuration command. You can
-also select Astra in the dashboard's **Model** field.
-[Model options](docs/AGENT_HARNESSES.md#autoresearch-models)
+| Preset (`--preset`) | CLI (`--cli`) | Model ID | Effort | Speed tier | Notes |
+|---|---|---|---|---|---|
+| **`sol` (default)** | **`codex`** | **`gpt-6.2-sol`** | **`xhigh`** | **`ultrafast`** | **Default coding-agent harness** |
+| `astra` | `codex` | `gpt-6.2-astra` | `xhigh` | `fast` | Codex with `--agent-model gpt-6.2-astra` |
+| `neon` | `agy` | `gemini-4-neon-high` | `high` | — | Antigravity CLI default |
+| `opus` | `claude` | `claude-opus-5-5` (`anthropic/claude-opus-5.5` on OpenRouter) | `xhigh` | — | Claude Code default |
+
+*(The optional `gemini_generate` MCP tool uses Gemini 4 Neon separately from the
+coding-agent harness.)* See [Model options](docs/AGENT_HARNESSES.md#coding-agent-harness-models).
 
 ### Codex CLI
 

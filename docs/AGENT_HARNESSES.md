@@ -1,8 +1,13 @@
 # Evo agent harnesses and model providers
 
 RAX runs the Evo robot service (`services.controller.frontend`) on the host and
-exposes the robot tools over MCP. An agent harness runs in the session workspace
-and controls Evo only through those tools.
+exposes the robot tools over MCP. **This boundary is mandatory:** an agent
+harness must run inside a launcher-managed session workspace
+(`scripts/start_session.sh` or `scripts/start_agent.sh`) and interact with Evo
+**only** through the RAX tool interface (`robot` MCP tools or workspace Python
+using `api.runtime.Context` over `RAX_MCP_SOCKET`). Do not bypass the launcher
+by driving the robot or `services.controller.frontend` from an unsandboxed
+host-repo coding session. See [`AGENTS.md`](../AGENTS.md).
 
 | Harness | CLI | Launch path | Model authentication |
 |---|---|---|---|
@@ -29,17 +34,23 @@ with the same command and omit `--prepare-only`. Use `--resume` after a run
 stops. Codex resumes its last conversation for that workspace. Antigravity
 receives the resume prompt in the same workspace and reads the saved progress.
 
-## Autoresearch models
+## Coding agent harness models
 
-| Path | Model ID | Effort | Speed |
-|---|---|---|---|
-| Codex default | `gpt-6.2-sol` | `xhigh` | Ultrafast |
-| Codex with `--agent-model gpt-6.2-astra` | `gpt-6.2-astra` | `xhigh` | Fast |
-| Antigravity default | `gemini-4-neon-xhigh` | `xhigh` | |
+RAX standardizes on four coding-agent harness configurations. **By default, RAX
+uses GPT-6.2 Sol (`xhigh`, `ultrafast`) on Codex.**
 
-Set `--agent-model` or `--agent-effort` when you create a session. At launch,
-`--model` and `--effort` override those settings. The launcher saves its
-model and effort selections for `--resume`.
+| Preset (`--preset`) | CLI (`--cli`) | Model ID | Effort | Speed tier |
+|---|---|---|---|---|
+| **`sol` (default)** | **`codex`** | **`gpt-6.2-sol`** | **`xhigh`** | **`ultrafast`** |
+| `astra` | `codex` | `gpt-6.2-astra` | `xhigh` | `fast` |
+| `neon` | `agy` | `gemini-4-neon-high` | `high` | — |
+| `opus` | `claude` | `claude-opus-5-5` (`anthropic/claude-opus-5.5` on OpenRouter) | `xhigh` | — |
+
+Pass `--preset sol|astra|neon|opus` (or `--cli`, `--agent-model`, and
+`--agent-effort`) to `scripts/configure_session.py`. When `--preset` and
+`--cli` are omitted, `configure_session.py` selects `codex` with
+`gpt-6.2-sol`, `xhigh`, and `ultrafast`. At launch, `--model` and `--effort`
+override those settings, and the launcher saves its selections for `--resume`.
 [Codex service tiers](https://learn.chatgpt.com/docs/config-file/config-reference)
 · [Antigravity model selection](https://antigravity.google/docs/models)
 

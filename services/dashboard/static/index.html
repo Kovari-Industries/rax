@@ -79,16 +79,25 @@ table.kv td { padding:1px 8px 1px 0; vertical-align:top; } table.kv td:first-chi
         <textarea id="task_text" name="task_text" placeholder="Fold the towel in half."></textarea>
         <div class="grid2">
           <div><label for="cli">CLI</label>
-            <select id="cli" name="cli"><option>codex</option><option>agy</option><option>claude</option></select></div>
+            <select id="cli" name="cli">
+              <option value="codex">codex (default: GPT-6.2 Sol xhigh ultrafast)</option>
+              <option value="agy">agy (Gemini 4 Neon high)</option>
+              <option value="claude">claude (Claude Opus 5.5 xhigh)</option>
+            </select></div>
           <div><label for="observation_profile">Observation profile</label>
             <select id="observation_profile" name="observation_profile"><option>rgbd</option><option>rgb-only</option></select></div>
           <div><label for="control_socket">Evo socket (blank: default)</label><input id="control_socket" name="control_socket"></div>
           <div><label for="effort">Effort</label>
-            <select id="effort" name="effort"><option>xhigh</option><option>max</option><option>high</option></select></div>
+            <select id="effort" name="effort"><option>xhigh</option><option>high</option><option>max</option></select></div>
           <div><label for="provider">Claude provider</label>
             <select id="provider" name="provider"><option>claude-login</option><option>anthropic</option><option>openrouter</option></select></div>
-          <div><label for="model">Model (optional)</label><input id="model" name="model" list="agent-models">
-            <datalist id="agent-models"><option value="gpt-6.2-astra">GPT-6.2 Astra Fast (Codex)</option></datalist></div>
+          <div><label for="model">Model (blank: CLI default)</label><input id="model" name="model" list="agent-models">
+            <datalist id="agent-models">
+              <option value="gpt-6.2-sol">GPT-6.2 Sol · xhigh · ultrafast (default · Codex)</option>
+              <option value="gpt-6.2-astra">GPT-6.2 Astra · xhigh · fast (Codex)</option>
+              <option value="gemini-4-neon-high">Gemini 4 Neon · high (Antigravity)</option>
+              <option value="claude-opus-5-5">Claude Opus 5.5 · xhigh (Claude Code)</option>
+            </datalist></div>
           <div><label for="session_hours">Session hours</label><input id="session_hours" name="session_hours" type="number" min="0.1" step="0.5" value="4"></div>
           <div><label for="subagents">Subagents</label><input id="subagents" name="subagents" type="number" min="0" max="8" value="2"></div>
         </div>

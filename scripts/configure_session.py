@@ -1,6 +1,12 @@
 """Write a new session configuration under the artifact root; starts nothing.
 
-    python scripts/configure_session.py --cli codex --task fold_towel --task-file tasks/evo-v3/fold_towel_in_half.md
+Supported coding-agent harness presets (default: sol):
+  --preset sol    Codex + gpt-6.2-sol, xhigh, ultrafast  (default)
+  --preset astra  Codex + gpt-6.2-astra, xhigh, fast
+  --preset neon   Antigravity (agy) + gemini-4-neon-high, high
+  --preset opus   Claude Code + claude-opus-5-5, xhigh
+
+    python scripts/configure_session.py --task fold_towel --task-file tasks/evo-v3/fold_towel_in_half.md
     bash scripts/start_session.sh --config <printed path>
 """
 import argparse
@@ -12,7 +18,10 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from services.backends import BACKENDS  # noqa: E402
-from services.controller.config import AGENT_EFFORTS, CLIS, PROFILES, PROVIDERS, Configuration  # noqa: E402
+from services.controller.config import (  # noqa: E402
+    AGENT_EFFORTS, AGENT_HARNESS_PRESETS, CLIS, DEFAULT_AGENT_CLI, DEFAULT_AGENT_EFFORTS,
+    PROFILES, PROVIDERS, Configuration,
+)
 from services.storage_root import artifact_root  # noqa: E402
 
 
@@ -22,14 +31,18 @@ def main():
     parser.add_argument('--task-file', type=Path, help='Markdown task description (TASK.md body)')
     parser.add_argument('--task-text', help='Task description text, instead of --task-file')
     parser.add_argument('--robot', choices=BACKENDS, default='evo-v3')
-    parser.add_argument('--cli', choices=CLIS, default='codex')
+    parser.add_argument('--preset', choices=tuple(AGENT_HARNESS_PRESETS),
+                        help='Named harness preset (default: sol = codex/gpt-6.2-sol/xhigh/ultrafast)')
+    parser.add_argument('--cli', choices=CLIS, default=None,
+                        help=f'Agent CLI (default: {DEFAULT_AGENT_CLI}, or selected by --preset)')
     parser.add_argument('--control-socket', type=Path, help='Absolute Evo agent socket path')
     parser.add_argument('--backend-options', type=Path, help='JSON file of backend settings')
     parser.add_argument('--agent-python', help="Python for the agent's own scripts (a venv without robot SDKs)")
     parser.add_argument('--observation-profile', choices=PROFILES, default='rgbd')
     parser.add_argument('--agent-provider', choices=PROVIDERS, default='claude-login')
-    parser.add_argument('--agent-effort', choices=AGENT_EFFORTS, default='xhigh')
-    parser.add_argument('--agent-model')
+    parser.add_argument('--agent-effort', choices=AGENT_EFFORTS, default=None,
+                        help='Reasoning effort (defaults to xhigh for codex/claude, high for agy)')
+    parser.add_argument('--agent-model', help='Override the default model for the selected CLI')
     parser.add_argument('--towel-station', type=Path, help='Operator station JSON for the physical towel campaign')
     parser.add_argument('--towel-profile', type=Path, help='Active native Evo configuration for this station')
     parser.add_argument('--session-hours', type=float, default=4.0)
@@ -39,6 +52,22 @@ def main():
     args = parser.parse_args()
     if args.task_file and args.task_text:
         parser.error('use --task-file or --task-text, not both')
+    if args.preset:
+        preset = AGENT_HARNESS_PRESETS[args.preset]
+        if args.cli and args.cli != preset['cli']:
+            parser.error(f"--preset {args.preset} requires --cli {preset['cli']}")
+        cli = preset['cli']
+        effort = args.agent_effort or preset['effort']
+        if args.agent_model:
+            model = args.agent_model
+        elif cli == 'claude' and args.agent_provider == 'openrouter':
+            model = None  # Let the OpenRouter relay default to anthropic/claude-opus-5.5.
+        else:
+            model = preset['model']
+    else:
+        cli = args.cli or DEFAULT_AGENT_CLI
+        effort = args.agent_effort or DEFAULT_AGENT_EFFORTS[cli]
+        model = args.agent_model
     options = json.loads(args.backend_options.read_text()) if args.backend_options else {}
     if args.control_socket:
         if args.robot != 'evo-v3' or not args.control_socket.is_absolute():
@@ -59,10 +88,10 @@ def main():
     root = artifact_root()/'sessions'/f'{stamp}_{args.task}_{secrets.token_hex(3)}'
     config = Configuration(
         root=root, task=args.task, task_description=description, robot=args.robot,
-        agent_cli=args.cli, backend_options=options,
+        agent_cli=cli, backend_options=options,
         agent_python=args.agent_python,
         observation_profile=args.observation_profile, agent_provider=args.agent_provider,
-        agent_effort=args.agent_effort, agent_model=args.agent_model,
+        agent_effort=effort, agent_model=model,
         session_seconds=int(args.session_hours * 3600), max_model_calls=args.max_model_calls,
         subagents=args.subagents, towel_profile=str(args.towel_profile.resolve()) if args.towel_profile else None,
         towel_station=str(args.towel_station.resolve()) if args.towel_station else None)

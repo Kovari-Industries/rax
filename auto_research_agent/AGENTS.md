@@ -9,8 +9,12 @@ robot tools, then with a controller you write that repeats it from fresh observa
 - Every motion is physical and irreversible. Scale step size and speed to clearance and
   calibration confidence: move directly through verified free space, and slow down near
   contact or tight clearances.
-- Use the MCP tools for sensing and motion. Check the limits in the robot interface,
-  respect motion refusals, and verify clearance along arm and base paths.
+- **Follow the RAX paradigm strictly:** act on the robot **only** through the
+  RAX tool interface (the MCP tools or workspace Python via `api.runtime.Context`
+  over `RAX_MCP_SOCKET`). Never bypass the tool service or access host services,
+  private Evo sockets, ROS/CAN interfaces, or paths outside this workspace.
+- Check the limits in the robot interface, respect motion refusals, and verify
+  clearance along arm and base paths.
 - When a tool fails or the robot does not reach the commanded state, read the full error
   (`reason`, and `robot_state` when left holding), re-observe, and recover from the live
   measured state.

@@ -19,7 +19,9 @@ import time
 from services import arming
 from services.backends import BACKENDS
 from services.controller import operator
-from services.controller.config import CODEX_SERVICE_TIERS, DEFAULT_AGENT_MODELS, Configuration
+from services.controller.config import (
+    CODEX_SERVICE_TIERS, DEFAULT_AGENT_CLI, DEFAULT_AGENT_EFFORTS, DEFAULT_AGENT_MODELS, Configuration,
+)
 from services.evo_v3.backend import CAMERAS
 from services.storage_root import PROJECT, artifact_root
 
@@ -193,7 +195,11 @@ class Sessions:
         model = runtime.get('model') or config.get('agent_model')
         service_tier = runtime.get('service_tier')
         if not lifecycle:
-            model = model or DEFAULT_AGENT_MODELS.get(cli)
+            if not model:
+                if cli == 'claude' and config.get('agent_provider') == 'openrouter':
+                    model = 'anthropic/claude-opus-5.5'
+                else:
+                    model = DEFAULT_AGENT_MODELS.get(cli)
             if cli == 'codex':
                 service_tier = CODEX_SERVICE_TIERS.get(model)
         process = self.process(root)
@@ -236,9 +242,11 @@ class Sessions:
         task = str(form.get('task', '')).strip()
         if not SESSION_ID.fullmatch(task):
             raise ValueError('task id: letters, digits, _ and - only')
+        cli = str(form.get('cli') or DEFAULT_AGENT_CLI)
+        effort = str(form.get('effort') or DEFAULT_AGENT_EFFORTS.get(cli, 'xhigh'))
         command = [self.python, str(self.project/'scripts/configure_session.py'), '--task', task,
                    '--task-text', str(form.get('task_text', '')), '--robot', self.robot_kind,
-                   '--cli', str(form.get('cli') or 'codex'), '--agent-effort', str(form.get('effort') or 'xhigh'),
+                   '--cli', cli, '--agent-effort', effort,
                    '--agent-provider', str(form.get('provider') or 'claude-login'),
                    '--session-hours', str(float(form.get('session_hours') or 4)),
                    '--observation-profile', str(form.get('observation_profile') or 'rgbd'),

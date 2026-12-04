@@ -8,8 +8,26 @@ import re
 
 AGENT_EFFORTS = ('high', 'xhigh', 'max')
 CLIS = ('codex', 'agy', 'claude')
-DEFAULT_AGENT_MODELS = {'codex': 'gpt-6.2-sol', 'agy': 'gemini-4-neon-xhigh'}
-CODEX_SERVICE_TIERS = {'gpt-6.2-astra': 'fast', 'gpt-6.2-sol': 'ultrafast'}
+DEFAULT_AGENT_CLI = 'codex'
+DEFAULT_AGENT_MODELS = {
+    'codex': 'gpt-6.2-sol',
+    'agy': 'gemini-4-neon-high',
+    'claude': 'claude-opus-5-5',
+}
+DEFAULT_AGENT_EFFORTS = {
+    'codex': 'xhigh',
+    'agy': 'high',
+    'claude': 'xhigh',
+}
+CODEX_SERVICE_TIERS = {'gpt-6.2-sol': 'ultrafast', 'gpt-6.2-astra': 'fast'}
+# Supported coding-agent harness configurations; GPT-6.2 Sol xhigh ultrafast is the default.
+AGENT_HARNESS_PRESETS = {
+    'sol': {'cli': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'xhigh', 'service_tier': 'ultrafast'},
+    'astra': {'cli': 'codex', 'model': 'gpt-6.2-astra', 'effort': 'xhigh', 'service_tier': 'fast'},
+    'neon': {'cli': 'agy', 'model': 'gemini-4-neon-high', 'effort': 'high', 'service_tier': None},
+    'opus': {'cli': 'claude', 'model': 'claude-opus-5-5', 'effort': 'xhigh', 'service_tier': None},
+}
+DEFAULT_AGENT_PRESET = 'sol'
 PROVIDERS = ('claude-login', 'openrouter', 'anthropic')
 PROFILES = ('rgbd', 'rgb-only')
 
@@ -26,12 +44,12 @@ class Configuration:
     agent_python: str | None = None
     observation_profile: str = 'rgbd'
     agent_provider: str = 'claude-login'
-    agent_effort: str = 'xhigh'
+    agent_effort: str | None = None  # Defaults per CLI (xhigh for codex/claude, high for agy).
     agent_model: str | None = None  # Launcher or provider default when unset.
     session_seconds: int = 4 * 3600
     max_model_calls: int = 4000
     subagents: int = 0              # 0 disables subagent guidance.
-    agent_cli: str = 'codex'
+    agent_cli: str = DEFAULT_AGENT_CLI
 
     towel_station: str | None = None  # Operator-owned campaign and thermal settings.
 
@@ -47,6 +65,8 @@ class Configuration:
             raise ValueError('Towel campaigns require an absolute towel_profile path')
         if self.agent_cli not in CLIS:
             raise ValueError(f'agent_cli must be one of {CLIS}')
+        if self.agent_effort is None:
+            object.__setattr__(self, 'agent_effort', DEFAULT_AGENT_EFFORTS[self.agent_cli])
         object.__setattr__(self, 'root', Path(self.root).resolve())
         from services.storage_root import ENVIRONMENT, artifact_root
         if not self.root.is_relative_to(artifact_root()):

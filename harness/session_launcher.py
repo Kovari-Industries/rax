@@ -12,7 +12,9 @@ import time
 
 from harness import agent_environment as agent_env
 from harness.claude_cli import launcher
-from services.controller.config import CLIS, CODEX_SERVICE_TIERS, DEFAULT_AGENT_MODELS, Configuration
+from services.controller.config import (
+    CLIS, CODEX_SERVICE_TIERS, DEFAULT_AGENT_EFFORTS, DEFAULT_AGENT_MODELS, Configuration,
+)
 from services.json_io import write_private_json
 
 
@@ -106,8 +108,8 @@ def prepare(config, args, *, reattach=False):
     model = args.model or runtime.get('model') or config.agent_model or DEFAULT_AGENT_MODELS[config.agent_cli]
     if config.towel_station and model not in ('gpt-6.2-sol', 'gpt-6.2-astra'):
         raise ValueError('Towel campaign requires gpt-6.2-sol or gpt-6.2-astra')
-    runtime.update(cli=config.agent_cli, **gemini, model=model,
-                   effort=args.effort or runtime.get('effort', config.agent_effort))
+    effort = args.effort or runtime.get('effort') or config.agent_effort or DEFAULT_AGENT_EFFORTS[config.agent_cli]
+    runtime.update(cli=config.agent_cli, **gemini, model=model, effort=effort)
     runtime.pop('service_tier', None)
     if config.agent_cli == 'codex' and model in CODEX_SERVICE_TIERS:
         runtime['service_tier'] = CODEX_SERVICE_TIERS[model]
@@ -227,7 +229,10 @@ def main(argv=None):
     # used for preparation also selects the correct implementation on reattachment.
     record = config.root/'agent-lifecycle.json'
     cli = args.cli or (json.loads(record.read_text()).get('cli', 'claude') if record.exists() else config.agent_cli)
-    config = replace(config, agent_cli=cli)
+    if args.cli and args.cli != config.agent_cli and not args.effort and not record.exists():
+        config = replace(config, agent_cli=cli, agent_effort=DEFAULT_AGENT_EFFORTS[cli])
+    else:
+        config = replace(config, agent_cli=cli)
     if bool(args.fold_trial) != bool(args.fold_inputs) or (args.fold_trial and not config.towel_station):
         parser.error('--fold-trial and --fold-inputs require a towel station and must be supplied together')
     if args.reset_mode and not args.fold_trial:

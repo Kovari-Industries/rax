@@ -28,12 +28,12 @@ def input_file(tmp_path, cli):
     return config, path
 
 
-@pytest.mark.parametrize(('cli', 'selected_model', 'model', 'tier'), [
-    ('codex', None, 'gpt-6.2-sol', 'ultrafast'),
-    ('codex', 'gpt-6.2-astra', 'gpt-6.2-astra', 'fast'),
-    ('agy', None, 'gemini-4-neon-xhigh', None),
+@pytest.mark.parametrize(('cli', 'selected_model', 'model', 'effort', 'tier'), [
+    ('codex', None, 'gpt-6.2-sol', 'xhigh', 'ultrafast'),
+    ('codex', 'gpt-6.2-astra', 'gpt-6.2-astra', 'xhigh', 'fast'),
+    ('agy', None, 'gemini-4-neon-high', 'high', None),
 ])
-def test_autoresearch_model_selection(tmp_path, monkeypatch, cli, selected_model, model, tier):
+def test_autoresearch_model_selection(tmp_path, monkeypatch, cli, selected_model, model, effort, tier):
     config, path = input_file(tmp_path, cli)
     if selected_model:
         path.write_text(json.dumps(replace(config, agent_model=selected_model).to_dict()))
@@ -43,7 +43,7 @@ def test_autoresearch_model_selection(tmp_path, monkeypatch, cli, selected_model
     args = ['--config', str(path), '--no-gemini']
     session.main([*args, '--prepare-only'])
     runtime = json.loads((config.root/'session-runtime.json').read_text())
-    assert (runtime['model'], runtime['effort'], runtime.get('service_tier')) == (model, 'xhigh', tier)
+    assert (runtime['model'], runtime['effort'], runtime.get('service_tier')) == (model, effort, tier)
     for flags in (['--non-interactive'], ['--resume']):
         with pytest.raises(SystemExit) as exit:
             session.main([*args, *flags])
@@ -52,9 +52,28 @@ def test_autoresearch_model_selection(tmp_path, monkeypatch, cli, selected_model
         model_flag = '-m' if '-m' in command else '--model'
         assert command[command.index(model_flag)+1] == model
         if cli == 'codex':
-            assert 'model_reasoning_effort="xhigh"' in command and f'service_tier="{tier}"' in command
+            assert f'model_reasoning_effort="{effort}"' in command and f'service_tier="{tier}"' in command
         else:
-            assert command[command.index('--effort')+1] == 'xhigh'
+            assert command[command.index('--effort')+1] == effort
+
+
+@pytest.mark.parametrize(('extra_args', 'expected'), [
+    ([], ('codex', None, 'xhigh')),
+    (['--preset', 'sol'], ('codex', 'gpt-6.2-sol', 'xhigh')),
+    (['--preset', 'astra'], ('codex', 'gpt-6.2-astra', 'xhigh')),
+    (['--preset', 'neon'], ('agy', 'gemini-4-neon-high', 'high')),
+    (['--preset', 'opus'], ('claude', 'claude-opus-5-5', 'xhigh')),
+    (['--preset', 'opus', '--agent-provider', 'openrouter'], ('claude', None, 'xhigh')),
+])
+def test_configure_session_presets(tmp_path, extra_args, expected):
+    proc = subprocess.run(
+        [sys.executable, str(launcher.PROJECT/'scripts/configure_session.py'),
+         '--robot', 'mock', '--task', 'inspect', '--task-text', 'Read status.', *extra_args],
+        cwd=launcher.PROJECT, env={**os.environ, 'RAX_ARTIFACT_ROOT': str(tmp_path)},
+        capture_output=True, text=True, check=True,
+    )
+    config = json.loads(Path(proc.stdout.strip()).read_text())
+    assert (config['agent_cli'], config['agent_model'], config['agent_effort']) == expected
 
 
 @pytest.mark.parametrize('cli', ['codex', 'agy'])
