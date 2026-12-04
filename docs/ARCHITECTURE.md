@@ -71,8 +71,7 @@ rax/
 │
 ├── scripts/                        # Thin operator CLI entrypoints (unified `scripts/rax`, `start_session.sh`, `configure_session.py`, `rax-operator`)
 ├── docs/                           # Architecture, hardware adaptation, harness, and primitive guides
-├── experiments/                    # Quarantined R&D prototypes and offline experiment scripts
-└── tests/                          # unit/, integration/, research/, goldens/
+└── tests/                          # unit/, integration/, goldens/
 ```
 
 ## Task-pack contract (`tasks/<task>/`)

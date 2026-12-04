@@ -3,7 +3,6 @@
 /external
 /tests/*
 !/tests/unit/
-!/tests/research/
 !/tests/integration/
 /tests/integration/*
 !/tests/integration/test_evo_agent_runtime.py
@@ -54,7 +53,6 @@ __pycache__/
 .vscode/
 
 .venv/
-.venv-icl/
 .local-data/
 
 /Log/OrbbecSDK.log.txt

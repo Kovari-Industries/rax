@@ -52,6 +52,8 @@ def test_intended_top_level_layout_and_no_legacy_trees():
         'agent_skills',
         'agent_blocks',
         'local_tests',
+        'experiments/icl_dynamics',
+        'tests/research',
         'EVO_V3.md',
         'CLOTH_PRIMITIVES.md',
     ):

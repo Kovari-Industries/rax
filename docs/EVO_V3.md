@@ -170,7 +170,7 @@ With a qualified ridge-calibrated force estimate, use one `contact_stop`
 approach for touchdown. Check for `reason="contact_detected"` and
 `physical_stop_verified=true`. Then use one `evo_normal_slide` action along
 the calibrated surface. Set the fixture, travel, and force limits for that
-setup. [Force estimation and contact controls](TWO_MODEL_ACTIVE_CONTROL.md)
+setup.
 
 Grip targets persist during normal actions
 while operator arming, measured feedback, recording, and the client lease remain

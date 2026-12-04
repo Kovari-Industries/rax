@@ -19,49 +19,6 @@ synthetic feedback.
 GitHub Actions runs the same suite on pushes to `real/evo-v3` and pull requests
 that target that branch.
 
-## Offline proprioception research tests
-
-The standard suite checks the Python API and validates motion requests with the
-RAX tool schemas. It does not require PyTorch, training data, or model weights.
-The separate research suite checks the extractor, training code, and cached models.
-
-```text
-Standard Python environment  → tests/unit
-Orin research environment    → tests/research + the standard ICL tests
-```
-
-[The pinned research packages](../experiments/icl_dynamics/requirements-orin.txt)
-describe the tested Linux aarch64 environment with Python 3.13.15 and CUDA 13.0
-PyTorch wheels. To restore it from a local directory of matching wheels, run the
-following commands. Set `WHEELHOUSE` to that directory first.
-
-```bash
-uv venv --offline --python 3.13.15 .venv-icl
-uv pip install --offline --no-index --find-links "$WHEELHOUSE" --no-deps \
-  --python .venv-icl/bin/python -r experiments/icl_dynamics/requirements-orin.txt
-```
-
-The list includes transitive dependencies. The Seldon adapter imports the model
-directly because its wrapper requires a different version of
-`structured-data-models`. Supply the following model snapshots in the local
-Hugging Face cache before running the research tests.
-
-| Model repository | Cached revision used for verification |
-|---|---|
-| `nvidia/Kumo-Tabular` | `v1.0.1` at `3c3e10bbdb590ace29e7026847f92db3c603096d` and `main` at `c5893d418e162b9f841ae179dc767afefff73831` |
-| `Neuralk-AI/seldon-mini` | `9d917b8184d61b70f7f7352a6cc57c25d33e9936` |
-| `jingang/TabICL` | `4dcd344ece2c00be9e831fdd35bed57b5ad83e19` |
-
-```bash
-HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 \
-  PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv-icl/bin/python -m pytest -q -ra \
-  tests/research tests/unit/test_icl_*.py
-```
-
-The recorded-bank test uses the local Phase 1 and Phase 3 tables. Pytest
-reports missing optional recordings and unavailable CUDA tests as skips.
-Neither suite sends commands to a robot.
-
 ## Evo runtime integration
 
 The Evo complete-path check requires the dedicated mock runtime described in
