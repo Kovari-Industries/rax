@@ -10,7 +10,7 @@ from mcap.reader import make_reader
 from mcap_ros2.decoder import DecoderFactory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from auto_research_agent.api.dynamics_impedance import ActuatorImpedanceConfig, identify_jaw_impedance
+from sdk.dynamics_impedance import ActuatorImpedanceConfig, identify_jaw_impedance
 
 SIDES = ("left", "right")
 MOTORS = tuple(f"{s}_joint{i}" for s in SIDES for i in (1, 4))

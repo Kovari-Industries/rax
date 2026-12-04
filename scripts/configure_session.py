@@ -6,7 +6,7 @@ Supported coding-agent harness presets (default: sol):
   --preset neon   Antigravity (agy) + gemini-4-neon-high, high
   --preset opus   Claude Code + claude-opus-5-5, xhigh
 
-    python scripts/configure_session.py --task fold_towel --task-file tasks/evo-v3/fold_towel_in_half.md
+    python scripts/configure_session.py --task fold_towel --task-file tasks/fold_towel/TASK.md
     bash scripts/start_session.sh --config <printed path>
 """
 import argparse
@@ -17,12 +17,12 @@ import secrets
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from services.backends import BACKENDS  # noqa: E402
-from services.controller.config import (  # noqa: E402
+from rax.robots.registry import BACKENDS  # noqa: E402
+from rax.service.config import (  # noqa: E402
     AGENT_EFFORTS, AGENT_HARNESS_PRESETS, CLIS, DEFAULT_AGENT_CLI, DEFAULT_AGENT_EFFORTS,
     PROFILES, PROVIDERS, Configuration,
 )
-from services.storage_root import artifact_root  # noqa: E402
+from rax.storage_root import artifact_root  # noqa: E402
 
 
 def main():
@@ -43,6 +43,10 @@ def main():
     parser.add_argument('--agent-effort', choices=AGENT_EFFORTS, default=None,
                         help='Reasoning effort (defaults to xhigh for codex/claude, high for agy)')
     parser.add_argument('--agent-model', help='Override the default model for the selected CLI')
+    parser.add_argument('--allow-network', action='store_true',
+                        help='Allow outbound network inside the agent sandbox (private sockets/paths remain hidden)')
+    parser.add_argument('--agent-limits', help='JSON object or file path of configurable agent-in-the-loop limits')
+    parser.add_argument('--task-plugin', help='Optional TaskPlugin ("module:Class") attached to the host MCP frontend')
     parser.add_argument('--towel-station', type=Path, help='Operator station JSON for the physical towel campaign')
     parser.add_argument('--towel-profile', type=Path, help='Active native Evo configuration for this station')
     parser.add_argument('--session-hours', type=float, default=4.0)
@@ -69,19 +73,23 @@ def main():
         effort = args.agent_effort or DEFAULT_AGENT_EFFORTS[cli]
         model = args.agent_model
     options = json.loads(args.backend_options.read_text()) if args.backend_options else {}
+    agent_limits = {}
+    if args.agent_limits:
+        limit_path = Path(args.agent_limits)
+        agent_limits = json.loads(limit_path.read_text()) if limit_path.is_file() else json.loads(args.agent_limits)
     if args.control_socket:
         if args.robot != 'evo-v3' or not args.control_socket.is_absolute():
             parser.error('--control-socket requires evo-v3 and an absolute path')
         options['control_socket'] = str(args.control_socket)
     if args.towel_station:
-        from services.controller.towel_campaign import station_settings
+        from tasks.fold_towel.campaign import station_settings
         station_settings(args.towel_station)
         if not args.towel_profile:
             parser.error('Supply the native robot-active.yaml with --towel-profile')
-        from services.controller.towel_guard import physical_profile
+        from tasks.fold_towel.guard import physical_profile
         physical_profile(args.towel_profile)
         if not args.task_text and not args.task_file:
-            args.task_file = Path(__file__).resolve().parents[1]/'tasks/evo-v3/fold_towel_in_half.md'
+            args.task_file = Path(__file__).resolve().parents[1]/'tasks/fold_towel/TASK.md'
         args.subagents = 0
     description = args.task_file.read_text() if args.task_file else (args.task_text or '')
     stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
@@ -92,6 +100,7 @@ def main():
         agent_python=args.agent_python,
         observation_profile=args.observation_profile, agent_provider=args.agent_provider,
         agent_effort=effort, agent_model=model,
+        allow_network=args.allow_network, agent_limits=agent_limits, task_plugin=args.task_plugin,
         session_seconds=int(args.session_hours * 3600), max_model_calls=args.max_model_calls,
         subagents=args.subagents, towel_profile=str(args.towel_profile.resolve()) if args.towel_profile else None,
         towel_station=str(args.towel_station.resolve()) if args.towel_station else None)

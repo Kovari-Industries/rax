@@ -2,12 +2,12 @@
 
 Every skill an agent can receive lives here, once. The workspace template
 (`auto_research_agent/`) holds only the instructions and the agent-side MCP client;
-`services/workspace/build.py` builds each new session's `.agents/skills/`.
+`rax/workspace/build.py` builds each new session's `.agents/skills/`.
 
 ## Layout: by axis
 
 Each workspace takes the layers of its setup, in this order (`SKILL_LAYERS` in
-`services/workspace/recipes.py`); a later layer adds to or replaces files of the same
+`rax/workspace/recipes.py`); a later layer adds to or replaces files of the same
 skill, and an absent layer is skipped:
 
 | Layer | Contents |
@@ -24,10 +24,10 @@ perception and control layers and puts the skills in `.agents/skills/`. Task
 skills link to stable names such as `robot-interface` and `object-localization`.
 
 Robot-specific facts a shared source needs come from `robot.*` (`ROBOT_FACTS` in
-`services/workspace/setup.py`): tool names, cameras, the overview camera.
+`rax/workspace/setup.py`): tool names, cameras, the overview camera.
 
 ## Templates
 
-Every `.md` is rendered with Jinja (`services/workspace/templates.py`) against
+Every `.md` is rendered with Jinja (`rax/workspace/templates.py`) against
 `Setup.context()` plus `vocab.*`; unknown names fail the build. Reusable passages are
 registered in `prompts/blocks/blocks.toml`. Use the Jinja `block` helper with a registered ID.

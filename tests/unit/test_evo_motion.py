@@ -3,7 +3,7 @@ import socket
 import threading
 from types import SimpleNamespace
 import pytest
-from services import arming
+from rax.service import arming
 from operator_trials.evo_motion import validate_step, request
 
 @pytest.mark.parametrize('args', [ {'delta':[[float('nan'),0,0],[0,0,0]]}, {'delta':[[.03,.03,0],[0,0,0]]}, {'delta':[[.03,0,0],[0,0,0]],'duration_s':2}, {'delta':[[0,0,0],[0,0,0]],'grippers':[0,.1]}, {'delta':[[0,0,0],[0,0,0]],'base':1} ])

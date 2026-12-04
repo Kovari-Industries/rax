@@ -5,9 +5,9 @@ import json
 import pytest
 
 from conftest import configuration, frontend
-from services.controller.billing import NANODOLLARS, SESSION_LIMIT, nanodollars, reserve_cost
-from services.controller.gemini import GeminiRouter, MODEL
-from services.controller.session import Session
+from rax.service.billing import NANODOLLARS, SESSION_LIMIT, nanodollars, reserve_cost
+from rax.service.gemini import GeminiRouter, MODEL
+from rax.service.session import Session
 
 
 def response(cost=.001):

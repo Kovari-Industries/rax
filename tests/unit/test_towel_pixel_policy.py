@@ -10,8 +10,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import evo_pixel_fold as runner
-from api.towel_pixel_policy import Policy, JOINTS, JAWS, arguments
-from api.towel_fold_geometry import GeometryFold, localize
+from tasks.fold_towel.helpers.towel_pixel_policy import Policy, JOINTS, JAWS, arguments
+from tasks.fold_towel.helpers.towel_fold_geometry import GeometryFold, localize
 
 
 def test_metric_fold_with_two_material_points_and_relative_joints():
@@ -454,7 +454,7 @@ def test_shadow_and_replay_cannot_issue_unlogged_predictions(tmp_path, monkeypat
 
 
 def test_contact_uses_both_measured_distributions_at_similar_poses():
-    from api.towel_fold_geometry import table_contact
+    from tasks.fold_towel.helpers.towel_fold_geometry import table_contact
 
     def sample(torque):
         return dict(q_rad=[0.0] * 7, dq_rad_s=[0.0] * 7, torque_nm=[torque] + [0.0] * 6)
@@ -727,7 +727,7 @@ def campaign_setup(tmp_path, metric_scene, fault=None):
 def test_campaign_recovers_and_completes_same_trial(fault, tmp_path, monkeypatch, metric_scene):
     robot, args = campaign_setup(tmp_path, metric_scene, fault)
     # The robot and its images are synthetic. Journal persistence has separate tests.
-    monkeypatch.setattr("api.trial.os.fsync", lambda fd: None)
+    monkeypatch.setattr("sdk.trial.os.fsync", lambda fd: None)
     def sample(trial, args, station, fk, when):
         obs, wrists = robot.scene()
         if fault in ("first_miss", "scaled"):
@@ -923,7 +923,7 @@ def test_retry_second_corner_preserves_observed_first_grasp(metric_scene):
 
 
 def test_real_contour_counts_missing_cloth_between_aligned_corners():
-    from api.towel_pixel_policy import footprint_overlap
+    from tasks.fold_towel.helpers.towel_pixel_policy import footprint_overlap
     flat = [[0, 100], [100, 100], [100, 0], [0, 0]]
     bowed = [[0, 50], [100, 50], [100, 0], [50, 35], [0, 0]]
     assert footprint_overlap(flat, bowed) < .8
@@ -1004,7 +1004,7 @@ def test_persistent_ambiguity_ends_after_one_extra_view(metric_scene, tmp_path, 
 
 
 def test_phase_deadline_and_allowances_survive_reentry():
-    from api.towel_phases import PhaseBudget, PhaseExpired
+    from tasks.fold_towel.helpers.towel_phases import PhaseBudget, PhaseExpired
     now = [0.]
     budget = PhaseBudget(lambda: now[0])
     budget.enter('grasp')

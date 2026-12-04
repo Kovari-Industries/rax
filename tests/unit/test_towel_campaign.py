@@ -11,12 +11,12 @@ from unittest.mock import Mock
 
 import pytest
 
-from services.controller.frontend import Frontend
-from services.controller.towel_campaign import ATTEMPT_SECONDS, JOINTS, RESET_SECONDS, Campaign, station_settings
-from services.controller.towel_campaign import validate_station_settings
-from services.controller.towel_campaign import QUERY_ALLOWANCE, QUERY_LIMIT, QUERY_RESERVE, TOKEN_LIMIT, TOKEN_RESERVE
-from services.controller.towel_guard import TowelGuard, physical_profile
-from services.evo_v3.backend import EvoRefused, EvoV3Backend
+from rax.service.frontend import Frontend
+from tasks.fold_towel.campaign import ATTEMPT_SECONDS, JOINTS, RESET_SECONDS, Campaign, station_settings
+from tasks.fold_towel.campaign import validate_station_settings
+from tasks.fold_towel.campaign import QUERY_ALLOWANCE, QUERY_LIMIT, QUERY_RESERVE, TOKEN_LIMIT, TOKEN_RESERVE
+from tasks.fold_towel.guard import TowelGuard, physical_profile
+from rax.robots.evo_v3.backend import EvoRefused, EvoV3Backend
 
 
 def prepare_station(station, *options, check=True):
@@ -269,7 +269,7 @@ def test_reject_mixed_profile(tmp_path, component):
 def test_snapshot_preserves_executable_and_detects_change(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "scripts"))
     import evo_pixel_fold as runner
-    from services.controller.towel_revision import freeze
+    from tasks.fold_towel.revision import freeze
     bundle = tmp_path/'input.json'
     bundle.write_text('{}')
     ident, snapshot = freeze(bundle, tmp_path/'bundles')
@@ -279,7 +279,7 @@ def test_snapshot_preserves_executable_and_detects_change(tmp_path, monkeypatch)
     for name, digest in hashes.items():
         path, = snapshot.rglob(name)
         assert runner.digest(path) == digest
-    (snapshot/'auto_research_agent/api/towel_reset.py').write_text('changed')
+    (snapshot/'tasks/fold_towel/helpers/towel_reset.py').write_text('changed')
     with pytest.raises(ValueError, match='changed'):
         freeze(bundle, tmp_path/'bundles')
 
@@ -301,7 +301,7 @@ def station(ledger, monkeypatch):
     # Drive each monitor poll explicitly with the same clock as the ledger.
     monkeypatch.setattr(TowelGuard, 'monitor', lambda self: None)
     frontend = Frontend(SimpleNamespace(config=config, audit=Mock(), close=Mock()), backend)
-    frontend.towel.campaign.clock = lambda: now[0]
+    frontend.plugin.guard.campaign.clock = lambda: now[0]
     path = Path(campaign.settings['temperature_file'])
     path.write_text(json.dumps({k: dict(stamp_s=now[0], mos_c=25, rotor_c=24, drive_status=1, valid=True)
                                 for k in JOINTS}))
@@ -343,7 +343,7 @@ def saved_captures(station):
 
 @pytest.fixture
 def no_sol(monkeypatch):
-    from services.controller import sol
+    from tasks.fold_towel import sol
 
     inspect = Mock(side_effect=AssertionError('Unexpected Sol inspection'))
     monkeypatch.setattr(sol, 'inspect', inspect)
@@ -375,11 +375,11 @@ def test_live_sol_available_only_in_practice(station, monkeypatch, no_sol, kind)
     dict(observation_id='first', checks=['edge'], path='image.jpg'),
 ])
 def test_live_sol_validates_arguments(station, no_sol, arguments):
-    station.towel.campaign.start('practice')
+    station.plugin.guard.campaign.start('practice')
     error = refusal(station, 'sol_inspect', arguments)
     assert error['stage'] == 'validation' and error['type'] == 'ValueError'
     station.backend.status.assert_not_called()
-    assert station.towel.campaign.status()['queries_used'] == 0
+    assert station.plugin.guard.campaign.status()['queries_used'] == 0
 
 
 @pytest.mark.parametrize('arguments,labels,close_cycle', [
@@ -390,7 +390,7 @@ def test_live_sol_validates_arguments(station, no_sol, arguments):
      ['before:base', 'after:base'], True),
 ])
 def test_live_sol_inspects_saved_images_in_order(station, monkeypatch, arguments, labels, close_cycle):
-    from services.controller import sol
+    from tasks.fold_towel import sol
 
     capture_views(station, 'first', 0)
     cycle = call(station, 'towel_cycle_start', kind='practice', key='capture')
@@ -400,7 +400,7 @@ def test_live_sol_inspects_saved_images_in_order(station, monkeypatch, arguments
         call(station, 'towel_cycle_start', kind='practice', key='next')
     call(station, 'towel_start', kind='practice')
     station.backend.status.reset_mock()
-    campaign = station.towel.campaign
+    campaign = station.plugin.guard.campaign
     paired = 'compare_observation_id' in arguments
     ident = arguments['observation_id']
     if paired:
@@ -458,24 +458,24 @@ def test_frontend_rejects_invalid_comparison_before_inspection(station, saved_ca
     error = refusal(station, 'sol_inspect', dict(observation_id='first', compare_observation_id=second,
                                                  cameras=cameras, checks=['edge']))
     assert error['stage'] == 'validation' and reason in error['reason']
-    assert station.towel.campaign.status()['queries_used'] == 0
+    assert station.plugin.guard.campaign.status()['queries_used'] == 0
 
 
 def test_comparison_requires_selected_camera_in_later_capture(station, saved_captures):
-    from services.controller.towel_views import view_folder
+    from tasks.fold_towel.views import view_folder
 
     path = view_folder(station.s.config.root, 'later')/'capture.json'
     observation = json.loads(path.read_text())
     del observation['cameras']['right_arm']
     path.write_text(json.dumps(observation))
-    from services.controller.towel_views import saved_views
+    from tasks.fold_towel.views import saved_views
     with pytest.raises(ValueError, match='mismatched capture or cameras'):
         saved_views(station.s.config.root, 'first', ['right_arm'], 'later')
-    assert station.towel.campaign.status()['queries_used'] == 0
+    assert station.plugin.guard.campaign.status()['queries_used'] == 0
 
 
 def test_live_sol_excludes_other_sessions_completed_cycles(station, monkeypatch, no_sol):
-    campaign = station.towel.campaign
+    campaign = station.plugin.guard.campaign
     with monkeypatch.context() as other:
         other.setattr(campaign, 'session', 'previous')
         cycle = call(station, 'towel_cycle_start', kind='practice', key='previous')
@@ -490,7 +490,7 @@ def test_live_sol_excludes_other_sessions_completed_cycles(station, monkeypatch,
 
 @pytest.mark.parametrize('active', [False, True])
 def test_live_sol_refuses_cooldown(station, saved_captures, no_sol, active):
-    campaign = station.towel.campaign
+    campaign = station.plugin.guard.campaign
     if active:
         campaign.start('practice')
         station.backend.status.return_value['recording'] = False
@@ -502,7 +502,7 @@ def test_live_sol_refuses_cooldown(station, saved_captures, no_sol, active):
 
 
 def test_live_sol_preserves_reserve_with_unfinished_evaluation_trial(station, saved_captures, no_sol):
-    campaign = station.towel.campaign
+    campaign = station.plugin.guard.campaign
     revision = 'a' * 64
     rehearsal = campaign.start('rehearsal', revision)
     campaign.finish(rehearsal['id'], 'success', success())
@@ -515,9 +515,9 @@ def test_live_sol_preserves_reserve_with_unfinished_evaluation_trial(station, sa
     (QUERY_LIMIT - QUERY_RESERVE, 0), (0, TOKEN_LIMIT - TOKEN_RESERVE - QUERY_ALLOWANCE + 1),
 ])
 def test_live_sol_preserves_evaluation_reserve(station, saved_captures, monkeypatch, queries, tokens):
-    from services.controller import sol
+    from tasks.fold_towel import sol
 
-    campaign = station.towel.campaign
+    campaign = station.plugin.guard.campaign
     campaign.data.update(queries=queries, tokens=tokens)
     campaign.save()
     monkeypatch.setattr(sol.shutil, 'which', lambda name: '/test/codex')
@@ -530,16 +530,16 @@ def test_live_sol_preserves_evaluation_reserve(station, saved_captures, monkeypa
 
 
 def test_sol_cli_failure_reports_stderr_and_retains_reservation(station, saved_captures, monkeypatch):
-    from services.controller import sol
+    from tasks.fold_towel import sol
 
     monkeypatch.setattr(sol.shutil, 'which', lambda name: '/test/codex')
     result = SimpleNamespace(returncode=3, stdout='warning: retrying\n\n', stderr='login expired')
     monkeypatch.setattr(sol.subprocess, 'run', Mock(return_value=result))
-    from services.controller.towel_views import saved_views
+    from tasks.fold_towel.views import saved_views
     obs, views = saved_views(station.s.config.root, 'first', ['base'])
     with pytest.raises(RuntimeError, match='login expired'):
-        sol.inspect(station.towel.campaign, obs, views, ['edge'])
-    assert station.towel.campaign.status()['weighted_tokens'] == QUERY_ALLOWANCE
+        sol.inspect(station.plugin.guard.campaign, obs, views, ['edge'])
+    assert station.plugin.guard.campaign.status()['weighted_tokens'] == QUERY_ALLOWANCE
 
 
 MOVE = dict(waypoints=[dict(targets={'left_joint1': .1}, duration_s=1)])
@@ -567,18 +567,18 @@ def timeout(ident, **fields):
                               {'duration_s': 1, 'neck_yaw_pitch_rad': [0., 0.]}])),
 ])
 def test_simulated_neck_refuses_dispatch_and_preview(station, name, arguments):
-    start_observed(station.towel)
+    start_observed(station.plugin.guard)
     for tool, args in [(name, arguments), ('evo_preview', {'action': {'kind': name[4:], **arguments}})]:
         assert 'Neck is simulated/inactive' in refusal(station, tool, args)['reason']
     station.backend.call.assert_not_called()
-    assert station.towel.campaign.pause is None
+    assert station.plugin.guard.campaign.pause is None
 
 
 @pytest.mark.parametrize('joint,subsystem', [('neck_yaw_joint', 'Neck'), ('neck_pitch_joint', 'Neck'),
                                               ('carriage_joint', 'Carriage')])
 @pytest.mark.parametrize('index', [0, 1, 2])
 def test_inactive_joint_in_any_body_waypoint(station, joint, subsystem, index):
-    guard = station.towel
+    guard = station.plugin.guard
     path = Path(guard.profile)
     path.write_text(json.dumps({**json.loads(path.read_text()), 'carriage': {'mode': 'sim'}}))
     guard._refresh_profile()
@@ -592,7 +592,7 @@ def test_inactive_joint_in_any_body_waypoint(station, joint, subsystem, index):
 
 
 def test_body_records_before_positions_from_all_segments(station):
-    guard = station.towel
+    guard = station.plugin.guard
     start_observed(guard)
     station.backend.status.return_value['state']['positions'].update(right_joint2=.4, right_joint3=.5)
     station.backend.call.return_value = (dict(action_id='move', state='accepted'), [])
@@ -602,7 +602,7 @@ def test_body_records_before_positions_from_all_segments(station):
 
 
 def test_timeout_progress_streak_and_duplicate_results(station):
-    guard = station.towel
+    guard = station.plugin.guard
     start_observed(guard)
     status = station.backend.status.return_value
     for ident in ('zero', 'partial', 'fallback', 'zero-again', 'success', '1', '2', '3', '4'):
@@ -637,7 +637,7 @@ def test_timeout_progress_streak_and_duplicate_results(station):
 @pytest.mark.parametrize('fault', ['hot', 'missing_can', 'stale_can', 'drive_fault', 'fault', 'final_fault', 'blocked',
                                    'feedback', 'recorder', 'unverified', 'cancelled', 'other_failure'])
 def test_faults_override_partial_progress(station, fault):
-    guard = station.towel
+    guard = station.plugin.guard
     start_observed(guard)
     dispatch(guard, 'move')
     status = station.backend.status.return_value
@@ -677,7 +677,7 @@ def test_faults_override_partial_progress(station, fault):
 
 
 def test_clean_refusal_preserves_grips_and_transport_failure_pauses(station):
-    guard = station.towel
+    guard = station.plugin.guard
     start_observed(guard)
     station.backend.call.side_effect = EvoRefused('preview limit')
     with pytest.raises(EvoRefused):
@@ -692,7 +692,7 @@ def test_clean_refusal_preserves_grips_and_transport_failure_pauses(station):
 
 
 def test_verified_sensor_stops_reset_on_success_and_pause_on_fourth(station):
-    guard = station.towel
+    guard = station.plugin.guard
     start_observed(guard)
     events = [('Stale or unsynchronized motor effort', 1), ('motor effort unavailable for left', 2),
               ('healthy arm feedback unavailable for force control', 3), ('success', 0),
@@ -718,7 +718,7 @@ def test_verified_sensor_stops_reset_on_success_and_pause_on_fourth(station):
 
 @pytest.mark.parametrize('change', ['cancelled', 'unverified', 'receipt_fault', 'feedback', 'hot', 'transport'])
 def test_sensor_stop_with_fault_or_unverified_health(station, change):
-    guard = station.towel
+    guard = station.plugin.guard
     start_observed(guard)
     dispatch(guard, 'move')
     result = dict(action_id='move', reason='missing new force sample',
@@ -742,7 +742,7 @@ def test_sensor_stop_with_fault_or_unverified_health(station, change):
 
 @pytest.fixture
 def cooling(station):
-    guard = station.towel
+    guard = station.plugin.guard
     c = guard.campaign
     start_observed(guard)
     c.settings['rest_targets'] = REST
@@ -807,7 +807,7 @@ def test_cooldown_refuses_other_motion(cooling, tool, args):
 
 
 def test_verified_nonfault_reset_can_park_without_post_pause_observation(station):
-    guard = station.towel
+    guard = station.plugin.guard
     c = guard.campaign
     c.settings['rest_targets'] = REST
     c.reset_start()
@@ -900,7 +900,7 @@ def test_failed_park_receipt_cannot_be_lost_when_temperatures_fall(cooling, stop
     {'armed': False},
 ])
 def test_idle_status_can_confirm_stop_without_hold(station, status):
-    guard = station.towel
+    guard = station.plugin.guard
     guard.incident('trip')
     guard.verify_stop(dict(status, active_action=None))
     station.backend.call.assert_not_called()
@@ -908,7 +908,7 @@ def test_idle_status_can_confirm_stop_without_hold(station, status):
 
 
 def test_disarm_and_restart_require_new_stop_proof(station):
-    guard = station.towel
+    guard = station.plugin.guard
     guard.incident('heat trip')
     guard.incident('physical stop unverified', 'unverified')
     guard.verify_stop(dict(armed=False, motion_blocked=True, active_action=None,
@@ -926,7 +926,7 @@ def test_disarm_and_restart_require_new_stop_proof(station):
 
 
 def test_unverified_hold_receipt_latches_thermal_lockout(station):
-    guard = station.towel
+    guard = station.plugin.guard
     start_observed(guard)
     guard.campaign.settings['rest_targets'] = REST
     guard.campaign.temperatures = Mock(return_value=dict.fromkeys(JOINTS, 61))
@@ -942,7 +942,7 @@ def test_unverified_hold_receipt_latches_thermal_lockout(station):
 
 
 def test_verify_stop_retries_refusal_and_latches_only_for_accepted_run(station):
-    guard = station.towel
+    guard = station.plugin.guard
     guard.incident('trip', 'a')
     status = dict(armed=True, active_action={'action_id': 'a'}, motion_run='first')
     station.backend.call.side_effect = [EvoRefused('no lease'), (dict(action_id='hold1', state='stopping'), []),
@@ -961,7 +961,7 @@ def test_verify_stop_retries_refusal_and_latches_only_for_accepted_run(station):
 @pytest.mark.parametrize('kind', ['practice', 'rehearsal'])
 @pytest.mark.parametrize('mode', [{}, {'reset_mode': 'auto'}])
 def test_reset_motion_and_auto_start(station, monkeypatch, kind, mode):
-    guard = station.towel
+    guard = station.plugin.guard
     campaign = guard.campaign
     args = dict(kind=kind, **mode)
     if kind == 'rehearsal':
@@ -990,10 +990,10 @@ def test_reset_motion_and_auto_start(station, monkeypatch, kind, mode):
 
 
 def test_operator_staging_and_evaluation_closes_resets(station, monkeypatch, capsys):
-    from services.controller import operator
+    from rax.service import operator
 
     revision = 'c'*64
-    guard = station.towel
+    guard = station.plugin.guard
     monkeypatch.setenv('RAX_TOWEL_KIND', 'rehearsal')
     monkeypatch.setenv('RAX_TOWEL_REVISION', revision)
     wait = Mock(side_effect=[{'done': False}, {'done': True}, {'done': True}])
@@ -1018,7 +1018,7 @@ def test_operator_staging_and_evaluation_closes_resets(station, monkeypatch, cap
 @pytest.mark.parametrize('reset', [False, True])
 @pytest.mark.parametrize('active', [{'action_id': 'move'}, {'state': 'running'}])
 def test_expiration_stops_once_with_no_cooldown(station, ledger, reset, active):
-    guard = station.towel
+    guard = station.plugin.guard
     campaign = guard.campaign
     row = campaign.reset_start() if reset else campaign.start('practice')
     guard.observed_at = row['start']
@@ -1042,7 +1042,7 @@ def test_expiration_stops_once_with_no_cooldown(station, ledger, reset, active):
 
 
 def test_reset_pause_and_fresh_observation_after_resume(station, ledger):
-    guard = station.towel
+    guard = station.plugin.guard
     row = call(station, 'towel_reset_start', reason='straighten towel')
     guard.observed_at = row['start']
     now = ledger[1]
@@ -1062,7 +1062,7 @@ def test_reset_pause_and_fresh_observation_after_resume(station, ledger):
 
 
 def test_read_refusals_and_skew_leave_reset_open(station, monkeypatch):
-    from services.controller import towel_views
+    from tasks.fold_towel import views as towel_views
 
     call(station, 'towel_reset_start')
     for name in ('evo_observe', 'evo_action_status', 'evo_status'):
@@ -1070,10 +1070,10 @@ def test_read_refusals_and_skew_leave_reset_open(station, monkeypatch):
     station.backend.call.return_value = ({}, [])
     monkeypatch.setattr(towel_views, 'capture', Mock(side_effect=ValueError('Camera exposures are stale or unsynchronized')))
     assert 'unsynchronized' in refusal(station, 'evo_observe', {})['reason']
-    assert station.towel.campaign.pause is None
+    assert station.plugin.guard.campaign.pause is None
     station.backend.call.side_effect = ConnectionError('transport unavailable')
     assert refusal(station, 'evo_status', {})['stage'] == 'robot_execution'
-    assert station.towel.campaign.pause
+    assert station.plugin.guard.campaign.pause
 
 
 @pytest.mark.parametrize('name,arguments', [
@@ -1095,7 +1095,7 @@ def test_towel_schema_failures_precede_execution(station, name, arguments):
 def test_capture_retries_prestart_head_and_skewed_wrists_in_one_frame_folder(tmp_path, monkeypatch, age):
     import base64
     import struct
-    from services.controller import towel_views
+    from tasks.fold_towel import views as towel_views
 
     backend = EvoV3Backend(SimpleNamespace(root=tmp_path, backend_options={}))
     clock = SimpleNamespace(now=20., sleeps=[])
@@ -1142,7 +1142,7 @@ def test_capture_retries_prestart_head_and_skewed_wrists_in_one_frame_folder(tmp
     assert base64.b64decode(views[0]['data']) == (folder/'right_arm.jpg').read_bytes()
 
     # The live stream can advance while the head response travels to the controller.
-    from auto_research_agent.api.evo_wrist_capture import record_wrist_pair
+    from sdk.evo_wrist_capture import record_wrist_pair
     publish(.01)
     journal = SimpleNamespace(directory=tmp_path, workspace=workspace, annotate=Mock())
     options = dict(head_observation_id='new', head_cameras=observation['cameras'],
@@ -1180,11 +1180,11 @@ def test_reset_survives_restart_without_charging_placement(ledger):
 def test_auto_start_requires_healthy_idle_hardware(station, change):
     station.backend.status.return_value.update(change)
     error = refusal(station, 'towel_start', {'kind': 'practice', 'reset_mode': 'auto'})
-    assert error['type'] == 'ValueError' and station.towel.campaign.status()['starts'] == 0
+    assert error['type'] == 'ValueError' and station.plugin.guard.campaign.status()['starts'] == 0
 
 
 def test_motion_during_cooldown_requires_a_new_stop_receipt(station):
-    guard = station.towel
+    guard = station.plugin.guard
     guard.incident('heat', stopped=True)
     station.backend.call.return_value = (dict(state='stopping', action_id='hold'), [])
     guard.verify_stop(dict(armed=True, active_action={'action_id': 'unexpected'}, motion_run='new'))
@@ -1218,7 +1218,7 @@ def reset_frame(state="flat_reachable"):
 @pytest.mark.parametrize("guarded", [False, True])
 @pytest.mark.parametrize("state", ["flat_reachable", "flat_out_of_bounds", "folded", "crumpled", "absent"])
 def test_reset_acts_on_measured_state_and_closes_its_own_receipt(ledger, monkeypatch, guarded, state):
-    from auto_research_agent.api import towel_reset as reset
+    from tasks.fold_towel.helpers import towel_reset as reset
     campaign, _, _ = ledger
     if not guarded:
         campaign.start("practice")
@@ -1264,7 +1264,7 @@ def test_reset_acts_on_measured_state_and_closes_its_own_receipt(ledger, monkeyp
 
 
 def test_reset_footprint_reference_and_visibility():
-    from auto_research_agent.api.towel_reset import assess_towel
+    from tasks.fold_towel.helpers.towel_reset import assess_towel
     outline = [[0, 50], [100, 50], [100, 0], [0, 0]]
     obs = dict(points={}, outline=outline)
     assert assess_towel(dict(obs, reference_outline=[[0, 100], [100, 100], [100, 0], [0, 0]]))["state"] == "folded"
@@ -1278,7 +1278,7 @@ def test_reset_footprint_reference_and_visibility():
 
 @pytest.mark.parametrize("failure", ["repeated_frame", "no_effect", "expired"])
 def test_guarded_reset_budgets_and_distinct_exposures(ledger, monkeypatch, failure):
-    from auto_research_agent.api import towel_reset as reset
+    from tasks.fold_towel.helpers import towel_reset as reset
     campaign, now, _ = ledger
     def value(name, **kw):
         if name == "status":
@@ -1304,7 +1304,7 @@ def test_guarded_reset_budgets_and_distinct_exposures(ledger, monkeypatch, failu
 
 
 def test_reset_waits_for_host_cooldown_before_opening(ledger, monkeypatch):
-    from auto_research_agent.api import towel_reset as reset
+    from tasks.fold_towel.helpers import towel_reset as reset
     c, _, _ = ledger
     c.incident("hot", stopped=True)
     def rearm(_):
@@ -1323,7 +1323,7 @@ def test_reset_waits_for_host_cooldown_before_opening(ledger, monkeypatch):
 
 
 def test_preview_scales_from_measured_pose_and_returns_verified_timeout():
-    from auto_research_agent.api.towel_reset import preview_and_execute
+    from tasks.fold_towel.helpers.towel_reset import preview_and_execute
     previews, dispatched = [], []
     def value(name, **kw):
         if name == "evo_status":
@@ -1381,7 +1381,7 @@ def test_campaign_stages_before_charging_trial(tmp_path, monkeypatch, kind, requ
 
 @pytest.mark.parametrize("mode", ["unfold", "flatten", "nudge"])
 def test_reset_primitives_preview_contact_support_release_and_withdraw(mode):
-    from auto_research_agent.api import towel_reset as reset
+    from tasks.fold_towel.helpers import towel_reset as reset
     import numpy as np
     obs = reset_frame({"unfold": "folded", "flatten": "crumpled", "nudge": "flat_out_of_bounds"}[mode])
     obs["flat_depth_m"] = 0.20
@@ -1438,7 +1438,7 @@ def test_reset_primitives_preview_contact_support_release_and_withdraw(mode):
 
 
 def test_cooldown_with_no_rearm_yields_without_moving_or_closing_receipt(monkeypatch):
-    from auto_research_agent.api import towel_reset as reset
+    from tasks.fold_towel.helpers import towel_reset as reset
     monkeypatch.setattr(reset, "COOLDOWN_WAIT_S", 0)
     ctx = Mock()
     ctx.value.return_value = dict(towel_campaign=dict(cooldown={"reason": "hot"}, reset={"start": 1}))
@@ -1448,7 +1448,7 @@ def test_cooldown_with_no_rearm_yields_without_moving_or_closing_receipt(monkeyp
 
 
 def test_ensure_robot_ready_backs_resting_elbow_into_nominal_interior():
-    from auto_research_agent.api import towel_reset as reset
+    from tasks.fold_towel.helpers import towel_reset as reset
     positions = {
         "left_joint1": 0.036, "left_joint2": -0.039, "left_joint3": -0.167,
         "left_joint4": -0.099, "left_joint5": -0.178, "left_joint6": -0.014, "left_joint7": 0.172,
@@ -1484,7 +1484,7 @@ def test_ensure_robot_ready_backs_resting_elbow_into_nominal_interior():
 
 
 def test_autonomous_reset_runs_robot_adjustment_on_first_observation(ledger):
-    from auto_research_agent.api import towel_reset as reset
+    from tasks.fold_towel.helpers import towel_reset as reset
     campaign, _, _ = ledger
     q = {"left_joint4": -0.099, "right_joint4": -0.014}
     moved = []
@@ -1528,7 +1528,7 @@ def test_autonomous_reset_runs_robot_adjustment_on_first_observation(ledger):
 
 
 def test_towel_guard_allows_sim_carriage_and_drivetrain_and_blocks_their_motion(tmp_path):
-    from services.controller.towel_guard import TowelGuard, physical_profile
+    from tasks.fold_towel.guard import TowelGuard, physical_profile
     profile = tmp_path / "robot-active.yaml"
     profile.write_text(
         "left_arm: {mode: real}\nright_arm: {mode: real}\n"
@@ -1603,7 +1603,7 @@ def test_cycle_records_physical_receipts_without_sol(ledger, tmp_path, monkeypat
     from contextlib import nullcontext
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "scripts"))
     import evo_pixel_fold as runner
-    from services.controller import sol
+    from tasks.fold_towel import sol
     spy = Mock(side_effect=AssertionError('Sol unavailable'))
     monkeypatch.setattr(sol, 'inspect', spy)
     campaign, now, _ = ledger
@@ -1656,7 +1656,7 @@ def test_cycle_records_physical_receipts_without_sol(ledger, tmp_path, monkeypat
 
 
 def test_flatten_rejects_stroke_outside_table_before_any_motion():
-    from auto_research_agent.api import towel_reset
+    from tasks.fold_towel.helpers import towel_reset
     obs = reset_frame("crumpled")
     obs["table_bounds"] = [[0., .08], [-.2, .2]]
     obs["flat_depth_m"] = .2
@@ -1670,9 +1670,9 @@ def test_flatten_rejects_stroke_outside_table_before_any_motion():
 
 
 def test_review_slots_reconcile_once_and_do_not_change_outcomes(ledger, monkeypatch, tmp_path):
-    from services.controller import towel_review
-    from services.controller.towel_views import view_folder
-    from services.json_io import write_private_json
+    from tasks.fold_towel import review as towel_review
+    from tasks.fold_towel.views import view_folder
+    from rax.json_io import write_private_json
     campaign, now, _ = ledger
     enqueued = []
     monkeypatch.setattr(towel_review, 'launch', enqueued.append)
@@ -1764,9 +1764,9 @@ def test_interrupted_cycle_keeps_its_receipts_and_retry_allowance(ledger):
 def test_reset_replays_measured_travel_without_reissuing_a_motion(tmp_path, monkeypatch, lose_tip):
     from copy import deepcopy
     import numpy as np
-    from auto_research_agent.api import towel_reset as reset
-    from auto_research_agent.api.trial import ReplayContext, TrialContext
-    from auto_research_agent.api.towel_phases import PhaseBudget
+    from tasks.fold_towel.helpers import towel_reset as reset
+    from sdk.trial import ReplayContext, TrialContext
+    from tasks.fold_towel.helpers.towel_phases import PhaseBudget
 
     frame = reset_frame('flat_out_of_bounds')
     points = frame['points']
@@ -1835,7 +1835,7 @@ def test_reset_replays_measured_travel_without_reissuing_a_motion(tmp_path, monk
 
 
 def test_station_wrist_map_and_cached_fk(monkeypatch):
-    from auto_research_agent.api.towel_reset import apply_wrist_model_map
+    from tasks.fold_towel.helpers.towel_reset import apply_wrist_model_map
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "scripts"))
     from evo_pixel_fold import cached_fk
     q = dict(left_joint5=.1, left_joint6=-.2, left_joint7=.3, right_joint5=.4)
@@ -1855,7 +1855,7 @@ def test_station_wrist_map_and_cached_fk(monkeypatch):
 class ThermalArmFixture:
     """Each palm translates with three measured joints. The right arm starts extended."""
     def __init__(self):
-        from auto_research_agent.api.evo_kinematics import arm_joints
+        from sdk.evo_kinematics import arm_joints
         self.q = {n: 0. for s in ("left","right") for n in arm_joints(s)}
         self.rest = {s: {n:0. for n in arm_joints(s)} for s in ("left","right")}
         self.q.update(left_joint1=.20, right_joint1=.35)
@@ -1876,7 +1876,7 @@ class ThermalArmFixture:
         if tool == "evo_status":
             return {"state":{"positions":self.q.copy()}}
         if tool == "evo_preview":
-            from services.evo_v3.backend import BY_NAME, validate_value
+            from rax.robots.evo_v3.backend import BY_NAME, validate_value
             validate_value(args, BY_NAME[tool]["inputSchema"])
             self.preview = args["action"]
             return {"valid":not self.refuse}
@@ -1892,7 +1892,7 @@ class ThermalArmFixture:
 
 
 def test_thermal_retracts_extended_arm_vertically_parks_then_moves_other_arm():
-    from auto_research_agent.api.towel_reset import ensure_thermal_headroom
+    from tasks.fold_towel.helpers.towel_reset import ensure_thermal_headroom
     robot = ThermalArmFixture()
     sleeps = []
     result = ensure_thermal_headroom(robot, rest_targets=robot.rest, sleep_fn=sleeps.append)
@@ -1913,7 +1913,7 @@ def test_thermal_retracts_extended_arm_vertically_parks_then_moves_other_arm():
 
 @pytest.mark.parametrize("thermal", [None, dict(max_c=45., headroom_c=15.)])
 def test_thermal_no_op_without_hot_reading(thermal):
-    from auto_research_agent.api.towel_reset import ensure_thermal_headroom
+    from tasks.fold_towel.helpers.towel_reset import ensure_thermal_headroom
     ctx = Mock()
     ctx.value.return_value = {"towel_campaign":{"thermal":thermal}}
     assert not ensure_thermal_headroom(ctx)["cooled"]
@@ -1921,7 +1921,7 @@ def test_thermal_no_op_without_hot_reading(thermal):
 
 
 def test_thermal_timeout_and_refusal_do_not_resume():
-    from auto_research_agent.api.towel_reset import ensure_thermal_headroom
+    from tasks.fold_towel.helpers.towel_reset import ensure_thermal_headroom
     robot = ThermalArmFixture()
     with pytest.raises(TimeoutError, match="confirmed cooling"):
         ensure_thermal_headroom(robot, rest_targets=robot.rest, max_wait_s=0)
@@ -1933,7 +1933,7 @@ def test_thermal_timeout_and_refusal_do_not_resume():
 
 
 def test_mapped_reset_withdraws_only_mapped_arm_in_joint_space():
-    from auto_research_agent.api import towel_reset as reset
+    from tasks.fold_towel.helpers import towel_reset as reset
     robot = ThermalArmFixture()
     robot.q["left_joint3"] = .20
     # In this measured model the vertical axis is driven by the flipped fifth encoder.
@@ -1952,7 +1952,7 @@ def test_mapped_reset_withdraws_only_mapped_arm_in_joint_space():
 
 def test_anchor_and_iron_keeps_sweep_inside_table_and_lifts_in_order():
     import numpy as np
-    from auto_research_agent.api import towel_reset as reset
+    from tasks.fold_towel.helpers import towel_reset as reset
     obs = reset_frame("crumpled")
     bounds = [[.31,.68],[-.15,.15]]
     jaws = {s:dict(open=-.45,close=-.025) for s in reset.SIDES}
@@ -1981,7 +1981,7 @@ def test_anchor_and_iron_keeps_sweep_inside_table_and_lifts_in_order():
 
 
 def test_thermal_partial_park_stops_before_the_other_arm():
-    from auto_research_agent.api import towel_reset as reset
+    from tasks.fold_towel.helpers import towel_reset as reset
     robot = ThermalArmFixture()
     def move(ctx, tool, request):
         if request["targets"] == robot.rest["right"]:
@@ -1994,7 +1994,7 @@ def test_thermal_partial_park_stops_before_the_other_arm():
 
 
 def test_reset_reobserves_after_rest_before_selecting_ironing(monkeypatch):
-    from auto_research_agent.api import towel_reset as reset
+    from tasks.fold_towel.helpers import towel_reset as reset
     from itertools import count
     hot = True
     state = "crumpled"
@@ -2027,7 +2027,7 @@ def test_reset_reobserves_after_rest_before_selecting_ironing(monkeypatch):
 
 
 def test_ironing_checks_clearance_before_releasing_or_moving():
-    from auto_research_agent.api import towel_reset as reset
+    from tasks.fold_towel.helpers import towel_reset as reset
     obs = reset_frame("crumpled")
     obs["positions"]["left_finger_joint1"] = -.025
     robot = ThermalArmFixture()
@@ -2038,7 +2038,7 @@ def test_ironing_checks_clearance_before_releasing_or_moving():
     assert not robot.moves
 
 def test_thermal_rest_checks_both_tip_landmarks_before_first_move():
-    from auto_research_agent.api.towel_reset import ensure_thermal_headroom
+    from tasks.fold_towel.helpers.towel_reset import ensure_thermal_headroom
     robot = ThermalArmFixture()
     obs = dict(points={"right_tip":[.35,0,0], "table":[0,0,-.2]}, table_bounds=[[-1,1],[-1,1]])
     with pytest.raises((ValueError, KeyError), match="left_tip"):
@@ -2047,8 +2047,8 @@ def test_thermal_rest_checks_both_tip_landmarks_before_first_move():
 
 
 def test_operator_request_during_reset_marks_cycle_assisted(station, monkeypatch):
-    from services.controller import operator
-    campaign = station.towel.campaign
+    from rax.service import operator
+    campaign = station.plugin.guard.campaign
     cycle = campaign.cycle_start("reset-help", "practice")
     trial = campaign.start("practice")
     campaign.finish(trial["id"], "indeterminate", dict(reason="cloth occluded"))
@@ -2060,7 +2060,7 @@ def test_operator_request_during_reset_marks_cycle_assisted(station, monkeypatch
 
 
 def test_flattening_progress_preserves_reset_retry(monkeypatch):
-    from auto_research_agent.api import towel_reset as reset
+    from tasks.fold_towel.helpers import towel_reset as reset
     views, strokes = [], []
     def observe():
         frame = reset_frame("crumpled" if len(strokes) < 3 else "flat_reachable")

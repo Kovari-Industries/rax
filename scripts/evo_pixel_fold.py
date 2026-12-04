@@ -17,15 +17,16 @@ from evo_trial_views import read_capture, wrist
 from evo_trial_joints import at_capture
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "auto_research_agent"))
-from api.cloth_trial import TrialContext
-from api.evo import Evo
-from api.evo_wrist_capture import record_wrist_pair
-from api.runtime import Context
-from api import towel_evidence, towel_phases
-from api import towel_pixel_policy as policy
-from api import towel_fold_geometry as geometry
-from api import towel_planner, towel_reset
+sys.path.insert(0, str(ROOT))
+from sdk.trial import TrialContext
+from sdk import evo as evo_mod, evo_kinematics, evo_wrist_capture
+from sdk.evo import Evo
+from sdk.evo_wrist_capture import record_wrist_pair
+from sdk.runtime import Context
+from tasks.fold_towel.helpers import towel_evidence, towel_phases
+from tasks.fold_towel.helpers import towel_pixel_policy as policy
+from tasks.fold_towel.helpers import towel_fold_geometry as geometry
+from tasks.fold_towel.helpers import towel_planner, towel_reset
 
 def read(path):
     return json.loads(path.read_text())
@@ -43,9 +44,9 @@ def signature():
             Path(policy.__file__), Path(towel_evidence.__file__), Path(towel_phases.__file__),
             Path(geometry.__file__),
             Path(towel_planner.__file__),
-            Path(towel_reset.__file__), Path(policy.__file__).with_name("evo_kinematics.py"),
-            Path(policy.__file__).with_name("evo.py"),
-            Path(policy.__file__).with_name("evo_wrist_capture.py"),
+            Path(towel_reset.__file__), Path(evo_kinematics.__file__),
+            Path(evo_mod.__file__),
+            Path(evo_wrist_capture.__file__),
             Path(__file__).with_name("evo_trial_views.py"),
             Path(__file__).with_name("evo_trial_joints.py"),
         )
@@ -1198,7 +1199,7 @@ def campaign_run(args, *, ready=None):
     independent = args.trial_kind in ("rehearsal", "evaluation")
     if args.revision:
         sys.path.insert(0, str(ROOT))
-        from services.controller.towel_revision import revision
+        from tasks.fold_towel.revision import revision
         if args.revision != revision(args.bundle):
             raise ValueError("Frozen program or calibrated bundle changed after launch")
     if not args.execute or (independent and (args.approach_only or not args.sensors or

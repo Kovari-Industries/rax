@@ -73,6 +73,21 @@ rax/
 └── tests/                          # unit/, integration/, research/, goldens/
 ```
 
+## Task-pack contract (`tasks/<task>/`)
+
+Every task pack under `tasks/<task>/` is self-contained (task spec, reference visuals, optional campaign/guard plugin, task helpers, and compiled policy bundles) and explicitly supports **both** task classes:
+
+1. **State-defined tasks** (e.g., `tasks/fold_towel/`):
+   - Success is determined by the achieved end state rather than a hardcoded motion script.
+   - Provides declarative terminal-state criteria in `TASK.md` plus terminal reference image(s) in `references/` (e.g., `references/goal_ideal.jpg` for the quarter-folded towel target, and optional `references/goal_min_pass.jpg`).
+   - Leaves strategy selection (fold order, grasp sites, single-arm vs. bimanual sequence) to the RAX agent.
+
+2. **Process-defined tasks** (e.g., spraying a countertop with a spray bottle and wiping it clean):
+   - A final photo alone cannot distinguish completion from doing nothing, so completion requires verifying ordered intermediate physical events.
+   - Provides milestone keyframe sequences in `references/` (e.g., `step1_spray.jpg`, `step2_wipe.jpg`, `goal.jpg`) together with ordered process-milestone predicates verified against intermediate observations, telemetry, and recordings (e.g., spray actuation & surface coverage -> wipe contact & sweep trajectory -> tool return), alongside optional terminal-state predicates.
+
+When a session is configured from a task pack that includes `references/`, the workspace builder copies `references/` into `agent-workspace/references/` so the sandboxed agent can inspect reference targets directly without reading outside its workspace.
+
 ## Module dependency rules (enforced by CI)
 
 ```mermaid

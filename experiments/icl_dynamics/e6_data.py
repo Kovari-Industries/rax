@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 
-from auto_research_agent.api.dynamics_impedance import jetson105_default
+from sdk.dynamics_impedance import jetson105_default
 from . import phase2 as p
 from . import run_e2_gravity_sag as sag
 from . import run_e3_external_wrench as wrench

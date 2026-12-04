@@ -88,7 +88,7 @@ result = evo.follow_path(
 
 ### Hook 4 — On-Demand Episodic Reasoner (`Kumo-S` in `rax`)
 ```python
-from auto_research_agent.api.icl_proprio import KumoProprioReasoner
+from experiments.icl_dynamics.icl_proprio import KumoProprioReasoner
 
 reasoner = KumoProprioReasoner(device="cuda")  # lazy: 0.0 MiB VRAM until first call
 grasp = reasoner.verify_jaw_grasp(jaw_samples, session_empty_samples=empty_closes)

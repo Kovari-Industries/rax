@@ -30,7 +30,7 @@ def running_http_server(server):
 
 def configuration(base, *, provider='anthropic', **overrides):
     """A mock-robot session configuration under `base` (which must be in the artifact root)."""
-    from services.controller.config import Configuration
+    from rax.service.config import Configuration
     return Configuration(**{'root': Path(base)/'session', 'task': 'stack_cups', 'robot': 'mock',
                             'task_description': 'Stack the red cup on the blue cup.',
                             'agent_provider': provider, **overrides})
@@ -38,9 +38,9 @@ def configuration(base, *, provider='anthropic', **overrides):
 
 def frontend(base, gemini=None):
     """A mock-robot frontend with its own session ledger."""
-    from services.controller.frontend import Frontend
-    from services.controller.session import Session
-    from services.mock_backend import MockBackend
+    from rax.service.frontend import Frontend
+    from rax.service.session import Session
+    from rax.robots.mock import MockBackend
     config = configuration(base)
     return Frontend(Session(config), MockBackend(config), gemini)
 

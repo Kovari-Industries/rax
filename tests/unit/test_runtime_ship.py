@@ -5,7 +5,7 @@ import zipfile
 
 import pytest
 
-from services import runtime_ship
+from rax.service import runtime_ship
 
 
 def session(root, name, status='exited'):

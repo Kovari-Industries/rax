@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from auto_research_agent.api.dynamics_impedance import estimate_external_wrench, jetson105_default
+from sdk.dynamics_impedance import estimate_external_wrench, jetson105_default
 from experiments.icl_dynamics import phase2 as p
 from experiments.icl_dynamics import run_e2_gravity_sag as e2, run_e3_external_wrench as e3
 from experiments.icl_dynamics.models import (CalibratedPhysicsAdapter, KumoTabularAdapter, LightGBMAdapter,

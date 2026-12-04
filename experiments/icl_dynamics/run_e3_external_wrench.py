@@ -15,7 +15,7 @@ import pandas as pd
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from auto_research_agent.api.dynamics_impedance import jetson105_default
+from sdk.dynamics_impedance import jetson105_default
 from experiments.icl_dynamics import phase2 as p
 from experiments.icl_dynamics.models import project_torque_to_wrench, regression_metrics, wrench_projection_matrix
 

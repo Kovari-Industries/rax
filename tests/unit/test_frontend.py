@@ -27,16 +27,16 @@ def test_tools_are_status_plus_backend_tools(tmp_path):
 
 def test_legacy_config_without_towel_station(tmp_path):
     from types import SimpleNamespace
-    from services.controller.frontend import Frontend
-    from services.evo_v3.backend import EvoV3Backend
-    from services.workspace.setup import Setup
+    from rax.service.frontend import Frontend
+    from rax.robots.evo_v3.backend import EvoV3Backend
+    from rax.workspace.setup import Setup
 
     config = SimpleNamespace(root=tmp_path, robot='evo-v3', task='inspect', agent_cli='codex',
                              backend_options={}, observation_profile='rgbd', subagents=0)
     setup = Setup.from_config(config)
     frontend = Frontend(SimpleNamespace(config=config, close=lambda: None), EvoV3Backend(config))
     try:
-        assert frontend.towel is None and not setup.towel_campaign
+        assert frontend.plugin is None and not setup.towel_campaign
         assert 'towel_reset_start' not in {t['name'] for t in frontend.tools()}
     finally:
         frontend.close()
@@ -96,11 +96,10 @@ def test_every_call_is_audited(tmp_path):
     assert [e['event'] for e in events] == ['mcp_request', 'mcp_result', 'mcp_request', 'mcp_error']
 
 
-@pytest.mark.parametrize('name', ['status', 'sol_inspect', 'towel_start', 'towel_finish', 'towel_checkpoint',
-                                  'towel_reset_start', 'towel_reset_finish'])
+@pytest.mark.parametrize('name', ['status', 'gemini_generate', 'request_operator', 'skill_library_merge'])
 def test_backend_tools_may_not_shadow_harness_tools(tmp_path, name):
-    from services.controller.frontend import Frontend
-    from services.controller.session import Session
+    from rax.service.frontend import Frontend
+    from rax.service.session import Session
 
     class Shadow:
         def tools(self):
@@ -114,11 +113,33 @@ def test_backend_tools_may_not_shadow_harness_tools(tmp_path, name):
         session.close()
 
 
+@pytest.mark.parametrize('name', ['sol_inspect', 'towel_start', 'towel_finish', 'towel_checkpoint',
+                                  'towel_reset_start', 'towel_reset_finish'])
+def test_backend_tools_may_not_shadow_active_plugin_tools(tmp_path, name, monkeypatch):
+    from rax.service.frontend import Frontend
+    from rax.service.plugins import TaskPlugin
+    from rax.service.session import Session
+    from tasks.fold_towel.plugin import SOL_INSPECT, TOWEL_TOOLS
+
+    class FakePlugin(TaskPlugin):
+        def tools(self):
+            return [*TOWEL_TOOLS, SOL_INSPECT]
+
+    class Shadow:
+        def tools(self):
+            return [{'name': name, 'description': '', 'inputSchema': {'type': 'object'}}]
+    monkeypatch.setattr('rax.service.frontend.load_task_plugin', lambda cfg, b: FakePlugin())
+    config = configuration(tmp_path)
+    session = Session(config)
+    try:
+        with pytest.raises(ValueError, match='harness tool names'):
+            Frontend(session, Shadow())
+    finally:
+        session.close()
+
+
 def test_socket_serves_the_agent_cli_bridge_and_python_scripts(tmp_path, monkeypatch):
-    import sys
-    from pathlib import Path
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]/'auto_research_agent'))
-    from api.runtime import Context
+    from sdk.runtime import Context
     f = frontend(tmp_path)
     path = tmp_path/'mcp.sock'
     stop = threading.Event()
@@ -143,7 +164,7 @@ def test_socket_serves_the_agent_cli_bridge_and_python_scripts(tmp_path, monkeyp
 
 
 def test_request_operator_waits_for_the_reply(tmp_path):
-    from services.controller import operator
+    from rax.service import operator
     f = frontend(tmp_path)
     root = f.s.config.root
 
@@ -186,10 +207,10 @@ def test_a_handled_stop_reports_its_reason_and_the_measured_state(tmp_path):
 
 def test_skill_library_merge_is_listed_with_a_clone_and_merges_through_mcp(tmp_path):
     import subprocess
-    from services import skill_library
-    from services.controller.frontend import Frontend
-    from services.controller.session import Session
-    from services.mock_backend import MockBackend
+    from rax.workspace import skill_library
+    from rax.service.frontend import Frontend
+    from rax.service.session import Session
+    from rax.robots.mock import MockBackend
     assert 'skill_library_merge' not in {t['name'] for t in frontend(tmp_path/'a').tools()}  # no clone: not listed
     config = configuration(tmp_path/'b')
     workspace = config.root/'agent-workspace'
@@ -217,7 +238,7 @@ def test_skill_library_merge_is_listed_with_a_clone_and_merges_through_mcp(tmp_p
 
 def test_socket_keeps_ordinary_backend_calls_serial(tmp_path):
     from concurrent.futures import ThreadPoolExecutor
-    from auto_research_agent.api.runtime import Context
+    from sdk.runtime import Context
 
     f = frontend(tmp_path)
     entered = threading.Event()

@@ -4,7 +4,7 @@ import copy
 import time
 
 import pytest
-from auto_research_agent.api.cloth import (
+from tasks.fold_towel.helpers.cloth import (
     Cloth,
     ClothSettings,
     ClothUncertain,
@@ -12,8 +12,8 @@ from auto_research_agent.api.cloth import (
     Scene,
     Pile,
 )
-from auto_research_agent.api.cloth_geometry import triangulate, on_measured_plane
-from auto_research_agent.api.evo import Evo, EvoActionFailed
+from tasks.fold_towel.helpers.cloth_geometry import triangulate, on_measured_plane
+from sdk.evo import Evo, EvoActionFailed
 
 Q = (0, 0, 0, 1)
 CORNERS = ((0.4, 0.15, 0.5), (0.4, -0.15, 0.5), (0.6, -0.15, 0.5), (0.6, 0.15, 0.5))

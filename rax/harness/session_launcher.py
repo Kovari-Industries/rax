@@ -1,4 +1,5 @@
 """Prepare and run a managed Codex, Antigravity or Claude Code robot session."""
+from importlib import import_module
 import argparse
 from dataclasses import replace
 import json
@@ -12,10 +13,23 @@ import time
 
 from rax.harness import environment as agent_env
 from rax.harness import launcher
-from services.controller.config import (
-    CLIS, CODEX_SERVICE_TIERS, DEFAULT_AGENT_EFFORTS, DEFAULT_AGENT_MODELS, Configuration,
+from rax.service.config import (
+    AGENT_HARNESS_PRESETS, CLIS, CODEX_SERVICE_TIERS, DEFAULT_AGENT_EFFORTS, DEFAULT_AGENT_MODELS, Configuration,
 )
-from services.json_io import write_private_json
+from rax.json_io import write_private_json
+
+APPROVED_CAMPAIGN_MODELS = frozenset({
+    *(preset['model'] for preset in AGENT_HARNESS_PRESETS.values()),
+    'anthropic/claude-opus-5.5',
+})
+
+
+def _towel_campaign_mod():
+    return import_module('tasks.fold_towel.campaign')
+
+
+def _towel_revision_mod():
+    return import_module('tasks.fold_towel.revision')
 
 
 def bridge_arguments(sock):
@@ -32,7 +46,7 @@ def codex_runtime_dir():
     return directory
 
 
-def codex_settings(sock, campaign=None):
+def codex_settings(sock, campaign=None, *, allow_network=False):
     # Supply these trusted settings at invocation too. A fresh, non-Git workspace
     # can be untrusted in headless Codex, which skips project configuration.
     server = {'command': json.dumps(sys.executable), 'args': json.dumps(bridge_arguments(sock)),
@@ -42,12 +56,12 @@ def codex_settings(sock, campaign=None):
     runtime_dir = codex_runtime_dir()
     if runtime_dir:
         filesystem[json.dumps(str(runtime_dir))] = '"read"'
+    network = {'enabled': 'true'} if allow_network else {'enabled': 'false'}
     settings = {'': {'default_permissions': '"rax"'},
             'permissions.rax.filesystem': filesystem,
-            'permissions.rax.network': {'enabled': 'false'}, 'mcp_servers.robot': server}
+            'permissions.rax.network': network, 'mcp_servers.robot': server}
     if campaign:
-        from services.controller.towel_campaign import station_settings
-        station = station_settings(campaign)
+        station = _towel_campaign_mod().station_settings(campaign)
         # Scripted geometry can read the live SDK files. Keep private station state host-side.
         files = [device['file'] for device in station.get('wrists', {}).values()]
         if station.get('sensors_file'):
@@ -55,24 +69,24 @@ def codex_settings(sock, campaign=None):
         for path in files:
             settings['permissions.rax.filesystem'][json.dumps(str(Path(path).parent))] = '"read"'
         settings['permissions.rax.filesystem'][json.dumps(str(Path(sock).parent))] = '"write"'
-        settings['permissions.rax.network'] = {
-            'enabled': 'true',
-            'allow_unix_sockets': json.dumps([str(sock)]),
-            'domains': '{}',
-        }
+        settings['permissions.rax.network'] = (
+            {'enabled': 'true', 'allow_unix_sockets': json.dumps([str(sock)])}
+            if allow_network else
+            {'enabled': 'true', 'allow_unix_sockets': json.dumps([str(sock)]), 'domains': '{}'}
+        )
         settings['features'] = {'view_image': 'false', 'image_generation': 'false', 'multi_agent': 'false',
                                 'multi_agent_v2': 'false'}
     return settings
 
 
-def write_mcp_configs(workspace, sock, campaign=None):
+def write_mcp_configs(workspace, sock, campaign=None, *, allow_network=False):
     for name in ('.codex', '.agents'):
         directory = workspace/name
         if directory.is_symlink():
             raise ValueError(f'Unsafe workspace configuration directory: {name}')
         directory.mkdir(exist_ok=True)
     lines = []
-    for section, entries in codex_settings(sock, campaign).items():
+    for section, entries in codex_settings(sock, campaign, allow_network=allow_network).items():
         if section:
             lines.extend(['', f'[{section}]'])
         lines.extend(f'{key} = {value}' for key, value in entries.items())
@@ -106,8 +120,11 @@ def prepare(config, args, *, reattach=False):
     if key and Path(key).resolve().is_relative_to(workspace):
         raise ValueError('Store the Gemini credential outside the agent workspace')
     model = args.model or runtime.get('model') or config.agent_model or DEFAULT_AGENT_MODELS[config.agent_cli]
-    if config.towel_station and model not in ('gpt-6.2-sol', 'gpt-6.2-astra'):
-        raise ValueError('Towel campaign requires gpt-6.2-sol or gpt-6.2-astra')
+    if config.towel_station:
+        station = _towel_campaign_mod().station_settings(config.towel_station)
+        allowed = config.agent_limits.get('allowed_models') or station.get('allowed_models') or APPROVED_CAMPAIGN_MODELS
+        if model not in allowed:
+            raise ValueError(f'Towel campaign requires an allowed model ({sorted(allowed)}), got {model!r}')
     effort = args.effort or runtime.get('effort') or config.agent_effort or DEFAULT_AGENT_EFFORTS[config.agent_cli]
     runtime.update(cli=config.agent_cli, **gemini, model=model, effort=effort)
     runtime.pop('service_tier', None)
@@ -119,7 +136,8 @@ def prepare(config, args, *, reattach=False):
         workspace.mkdir(mode=0o700)
         manifest = launcher.populate_workspace(config, workspace, gemini=bool(key))
         write_private_json(root/'workspace-manifest.json', manifest)
-    write_mcp_configs(workspace, launcher.socket_path(root), config.towel_station)
+    write_mcp_configs(workspace, launcher.socket_path(root), config.towel_station,
+                      allow_network=config.allow_network)
     write_private_json(private, runtime)
     write_private_json(root/'configuration.json', config.to_dict())
     return runtime
@@ -147,7 +165,8 @@ def cli_command(config, runtime, prompt, *, interactive, resume):
     service_tier = runtime.get('service_tier')
     if service_tier:
         command.extend(['-c', f'service_tier={json.dumps(service_tier)}'])
-    for section, entries in codex_settings(launcher.socket_path(config.root), config.towel_station).items():
+    for section, entries in codex_settings(launcher.socket_path(config.root), config.towel_station,
+                                           allow_network=config.allow_network).items():
         if section:
             table = ', '.join(f'{key} = {value}' for key, value in entries.items())
             command.extend(['-c', f'{section}={{{table}}}'])
@@ -193,11 +212,11 @@ def launch(config, runtime, command, seconds):
                                                   timeout=min(120, seconds), runtime=runtime)
             agent = subprocess.Popen([binary, *command[1:]], env=env, cwd=workspace)
             if config.towel_station:
-                from services.controller.towel_campaign import launcher_pause, ledger_path, station_settings
-                ledger = ledger_path(station_settings(config.towel_station))
+                tc = _towel_campaign_mod()
+                ledger = tc.ledger_path(tc.station_settings(config.towel_station))
                 start = time.time()
                 while agent.poll() is None:
-                    remaining = deadline - time.monotonic() + launcher_pause(ledger, start, time.time())
+                    remaining = deadline - time.monotonic() + tc.launcher_pause(ledger, start, time.time())
                     if remaining <= 0:
                         raise subprocess.TimeoutExpired(command, seconds)
                     try:
@@ -263,11 +282,11 @@ def main(argv=None):
             prompt = (workspace/'START_PROMPT.md').read_text().strip()
         interactive = not args.non_interactive and args.exec_prompt is None
         if args.fold_trial:
-            from services.controller.towel_revision import freeze
-            from services.controller.towel_campaign import ledger_path, station_settings
+            freeze = _towel_revision_mod().freeze
+            tc = _towel_campaign_mod()
             inputs = json.loads(args.fold_inputs.read_text())
             paths = {k: Path(inputs[k]).resolve(strict=True) for k in ('bundle','left','right','sensors')}
-            ledger = ledger_path(station_settings(config.towel_station))
+            ledger = tc.ledger_path(tc.station_settings(config.towel_station))
             environment = Path(inputs['environment']).resolve(strict=True) if 'environment' in inputs else None
             revision_id, snapshot = freeze(paths['bundle'], ledger.parent/'bundles', environment)
             runtime.update(frozen_revision=revision_id, frozen_kind=args.fold_trial)

@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from auto_research_agent.api.towel_pad_projection import fit_at_opening, project
+from tasks.fold_towel.helpers.towel_pad_projection import fit_at_opening, project
 
 
 def sample(angle, shift, jaw=-0.32):

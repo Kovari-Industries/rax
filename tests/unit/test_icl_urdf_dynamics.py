@@ -4,7 +4,7 @@ import json
 import numpy as np
 import pytest
 
-from auto_research_agent.api.evo_kinematics import arm_joints, finite_difference_jacobian
+from sdk.evo_kinematics import arm_joints, finite_difference_jacobian
 from experiments.icl_dynamics.urdf_dynamics import URDFArmDynamics
 
 

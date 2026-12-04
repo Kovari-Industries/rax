@@ -6,10 +6,10 @@ import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
-from auto_research_agent.api import dynamics_impedance as dyn
-from auto_research_agent.api.evo import Evo, EvoActionFailed
-from services.evo_v3.backend import EvoV3Backend
-from services.evo_v3.dynamics import finite_difference_jacobian, query_dynamics
+from sdk import dynamics_impedance as dyn
+from sdk.evo import Evo, EvoActionFailed
+from rax.robots.evo_v3.backend import EvoV3Backend
+from rax.robots.evo_v3.dynamics import finite_difference_jacobian, query_dynamics
 
 
 def test_spd_geometry_and_affine_invariance():

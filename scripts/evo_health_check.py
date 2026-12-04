@@ -14,9 +14,9 @@ import numpy as np
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from services.controller.config import Configuration
-from services.evo_v3.backend import BY_NAME, CAMERAS, DEFAULTS, EvoReader, EvoV3Backend
-from services.storage_root import artifact_root
+from rax.service.config import Configuration
+from rax.robots.evo_v3.backend import BY_NAME, CAMERAS, DEFAULTS, EvoReader, EvoV3Backend
+from rax.storage_root import artifact_root
 
 
 def require(condition, message):

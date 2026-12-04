@@ -3,7 +3,7 @@
 The launcher (trusted, operator-run) prepares a session under the artifact root:
 
     <session>/
-      configuration.json     operator configuration (services.controller.config)
+      configuration.json     operator configuration (rax.service.config)
       model-relay.json       provider, models and the credential *path* (never the token)
       agent-workspace/       the agent's cwd and its only writable directory
       claude-home/           CLAUDE_CONFIG_DIR and HOME of the agent: settings.json, mcp.json
@@ -13,7 +13,7 @@ The launcher (trusted, operator-run) prepares a session under the artifact root:
 and per launch starts two host services the agent cannot read or modify:
 
 - the Messages relay on 127.0.0.1:<port>, which holds the model credential;
-- the robot service (services.controller.frontend --socket), the only robot owner.
+- the robot service (rax.service.frontend --socket), the only robot owner.
 
 Claude Code runs with ``--permission-mode dontAsk`` and an explicit allow list, so
 the Read/Edit/Write tools reach only the workspace, and every Bash command runs in
@@ -40,8 +40,8 @@ import sys
 import time
 
 from rax.harness.claude_relay import ANY_MODEL, Credential, MessagesRelay, PROVIDERS
-from services.controller.config import Configuration
-from services.json_io import write_private_json
+from rax.service.config import Configuration
+from rax.json_io import write_private_json
 
 PROJECT = Path(__file__).resolve().parents[2]
 HOME_NAME = 'claude-home'
@@ -118,7 +118,7 @@ def protected_paths(config):
     private = [Path.home()/'.local/evo', Path('/run/evo')]
     evo_paths = []
     if getattr(config, 'robot', None) == 'evo-v3':
-        from services.evo_v3.backend import DEFAULTS
+        from rax.robots.evo_v3.backend import DEFAULTS
         evo_socket = Path(config.backend_options.get('control_socket', DEFAULTS['control_socket']))
         runtime = evo_socket.parent.parent if evo_socket.parent.name == 'agent' else evo_socket.parent
         private.append(runtime)
@@ -198,7 +198,7 @@ def settings(config, workspace, socket):
 
 def populate_workspace(config, workspace, *, gemini=True):
     """Template, skills, TASK.md and the contract for a new agent workspace."""
-    from services.workspace import Setup, build, recipe_for
+    from rax.workspace import Setup, build, recipe_for
     for name in ('code', 'memory', 'output', 'runtime/frames', 'tmp'):
         (workspace/name).mkdir(parents=True, exist_ok=True)
     built = build(recipe_for(), Setup.from_config(config, gemini=gemini), workspace)
@@ -208,7 +208,7 @@ def populate_workspace(config, workspace, *, gemini=True):
         (workspace/'CLAUDE.md').write_text('@AGENTS.md\n')
         (workspace/'.claude').mkdir(exist_ok=True)
         (workspace/'.claude/skills').symlink_to('../.agents/skills', target_is_directory=True)
-    from services import skill_library  # the persistent, agent-written task skills (separate from .agents/skills)
+    from rax.workspace import skill_library  # the persistent, agent-written task skills (separate from .agents/skills)
     built['python_environment'] = 'uv'
     built['skill_library'] = skill_library.checkout(config, workspace)
     return built
@@ -296,14 +296,14 @@ def refresh_harness(config, deployed):
 def refresh_workspace(config, workspace, *, gemini):
     """Refresh the installed harness and remote library ref in a stopped workspace."""
     import tempfile
-    from services import skill_library
+    from rax.workspace import skill_library
 
     if workspace.is_symlink() or (workspace/'.agents').is_symlink():
         raise ValueError('Workspace and .agents must be real directories')
     with tempfile.TemporaryDirectory(prefix='rax-refresh-', dir=config.root) as scratch:
         fresh = Path(scratch)/WORKSPACE_NAME
         fresh.mkdir()
-        from services.workspace import Setup, build, recipe_for
+        from rax.workspace import Setup, build, recipe_for
         built = build(recipe_for(), Setup.from_config(config, gemini=gemini), fresh)
         if config.agent_cli == 'claude':
             (fresh/'CLAUDE.md').write_text('@AGENTS.md\n')
@@ -414,7 +414,7 @@ def start_robot_service(config, deployed, log, *, started_at, timeout=120, runti
         raise ValueError('Unsafe session socket directory')
     socket.parent.chmod(0o700)
     socket.unlink(missing_ok=True)
-    args = [sys.executable, '-m', 'services.controller.frontend', '--config', str(deployed['configuration']),
+    args = [sys.executable, '-m', 'rax.service.frontend', '--config', str(deployed['configuration']),
             '--socket', str(socket), '--started-at', str(started_at)]
     if relay.get('gemini_key_file'):
         args += ['--key-file', relay['gemini_key_file'], '--gemini-provider', relay.get('gemini_provider', 'openrouter')]
@@ -584,9 +584,10 @@ def launch_attempt(config, args):
                 raise ValueError('--prepare-only and --resume cannot be combined')
             seconds -= attempt_seconds(attempts)
             if config.towel_station:
-                from services.controller.towel_campaign import launcher_pause, ledger_path, station_settings
-                ledger = ledger_path(station_settings(config.towel_station))
-                seconds += sum(launcher_pause(ledger, row['started_at'], row['finished_at']) for row in attempts)
+                from importlib import import_module
+                tc = import_module('tasks.fold_towel.campaign')
+                ledger = tc.ledger_path(tc.station_settings(config.towel_station))
+                seconds += sum(tc.launcher_pause(ledger, row['started_at'], row['finished_at']) for row in attempts)
             if seconds <= 0 or (config.agent_cli == 'claude' and int(seconds) < 60):
                 raise SystemExit('The session has no wall-clock budget left to resume')
         elif previous and not prepared:
@@ -667,7 +668,7 @@ def main(argv=None, *, config=None, args=None):
 
 
 def start_shipper(root):
-    """Zip and ship this run off the robot once the launcher lets go of it (services.runtime_ship).
+    """Zip and ship this run off the robot once the launcher lets go of it (rax.service.runtime_ship).
 
     Detached so the operator's terminal returns at once. Off unless RAX_SHIP_DEST names
     a destination; RAX_SHIP=0 disables it as well.
@@ -676,13 +677,13 @@ def start_shipper(root):
     from pathlib import Path as _Path
     import subprocess as _subprocess
     import sys as _sys
-    from services.storage_root import artifact_root
+    from rax.storage_root import artifact_root
     if _os.environ.get('RAX_SHIP', '1') == '0' or not _os.environ.get('RAX_SHIP_DEST'):
         return
     project = _Path(__file__).resolve().parents[2]
     try:
         log = open(artifact_root()/'ship.log', 'ab')
-        _subprocess.Popen([_sys.executable, '-m', 'services.runtime_ship', '--session', str(root), '--sweep'],
+        _subprocess.Popen([_sys.executable, '-m', 'rax.service.runtime_ship', '--session', str(root), '--sweep'],
                           cwd=project, stdin=_subprocess.DEVNULL, stdout=log, stderr=_subprocess.STDOUT,
                           start_new_session=True)
         print(f'shipping this run in the background; see {artifact_root()/"ship.log"}', file=_sys.stderr)

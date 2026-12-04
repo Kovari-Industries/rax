@@ -23,8 +23,8 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from auto_research_agent.api.dynamics_impedance import identify_jaw_impedance
-from auto_research_agent.api.icl_proprio import JAW_FEATURES, jaw_statistics
+from sdk.dynamics_impedance import identify_jaw_impedance
+from experiments.icl_dynamics.icl_proprio import JAW_FEATURES, jaw_statistics
 from .extract_proprio_tables import DEFAULT_DEC_BAGS_DIR, REPO_ROOT, extract_mcap_episode
 from .phase2 import DEFAULT_URDF
 from .urdf_dynamics import URDFArmDynamics

@@ -1,5 +1,5 @@
 import pytest
-from services.controller.gemini_google import GoogleGeminiRouter, MODEL
+from rax.service.gemini_google import GoogleGeminiRouter, MODEL
 
 
 def test_google_wire_contract_and_missing_cost():
@@ -32,7 +32,7 @@ def test_vlm_helper_drops_reasoning_for_google_transport():
     import importlib.util, json
     from pathlib import Path
 
-    path = Path(__file__).resolve().parents[2] / 'agent_skills/auto-research/gemini/scripts/vlm.py'
+    path = Path(__file__).resolve().parents[2] / 'prompts/skills/auto-research/gemini/scripts/vlm.py'
     spec = importlib.util.spec_from_file_location('vlm_google_test', path)
     vlm = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(vlm)

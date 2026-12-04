@@ -58,7 +58,7 @@ def test_proprioception_uses_acquisition_time(tmp_path):
 
 
 def test_invalid_second_wrist_leaves_trial_untouched(tmp_path):
-    from auto_research_agent.api.evo_wrist_capture import record_wrist_pair
+    from sdk.evo_wrist_capture import record_wrist_pair
     from types import SimpleNamespace
 
     directory = tmp_path / "trial"

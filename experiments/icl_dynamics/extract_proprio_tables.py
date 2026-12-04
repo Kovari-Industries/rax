@@ -30,7 +30,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from auto_research_agent.api.dynamics_impedance import (
+from sdk.dynamics_impedance import (
     ActuatorImpedanceConfig,
     identify_jaw_impedance,
     jetson105_default,

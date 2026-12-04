@@ -4,9 +4,9 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
-from auto_research_agent.api import icl_proprio as api
-from auto_research_agent.api.evo import Evo, EvoActionFailed
-from services.evo_v3.backend import BY_NAME, validate_value
+from experiments.icl_dynamics import icl_proprio as api
+from sdk.evo import Evo, EvoActionFailed
+from rax.robots.evo_v3.backend import BY_NAME, validate_value
 
 
 def jaw_close(offset=0.):

@@ -16,7 +16,7 @@ Human operator            --> starts/arms Evo, runs scripts/rax-operator, launch
 1. **Repo coding sessions (working in this checkout):**
    - Develop and test RAX services, harness code, skills, docs, and offline unit tests (`pytest`).
    - Do **not** drive or probe physical robot hardware from a host-privileged coding session.
-   - Do **not** start `services.controller.frontend` manually to command the robot or run ad-hoc scripts against `RAX_MCP_SOCKET`, `~/.local/evo/agent/agent.sock`, ROS, or CAN from this checkout.
+   - Do **not** start `rax.service.frontend` manually to command the robot or run ad-hoc scripts against `RAX_MCP_SOCKET`, `~/.local/evo/agent/agent.sock`, ROS, or CAN from this checkout.
    - Do **not** bypass `scripts/start_session.sh` by invoking standalone `codex`, `agy`, or `claude` directly against a live robot session or editing active session workspaces/campaign ledgers from outside a managed session to execute trials.
    - When robot work is needed, hand the operator the `scripts/configure_session.py` / `scripts/start_session.sh` command so the robot-facing agent runs inside its sandboxed session.
 
@@ -44,6 +44,6 @@ Use `scripts/configure_session.py` with one of the four supported harness preset
 - [Architecture & intended repository layout](docs/ARCHITECTURE.md)
 - [RAX overview and session launch](README.md)
 - [Agent harnesses, sandbox confinement, and MCP setup](docs/AGENT_HARNESSES.md)
-- [Evo v3 backend and operator arming](EVO_V3.md)
+- [Evo v3 backend and operator arming](docs/EVO_V3.md)
 - [Real-robot adaptation guide](docs/REAL_ROBOT_ADAPTATION.md)
 - [Session workspace agent template](prompts/AGENTS.md)

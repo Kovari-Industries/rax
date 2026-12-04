@@ -1,7 +1,7 @@
 """Lease client for Evo #1230's hardware-loop hold correction, not a torque controller."""
 import math
 import time
-from services import arming
+from rax.service import arming
 
 
 def trial_limit(profile):

@@ -6,11 +6,11 @@ from dataclasses import replace
 
 import pytest
 
-from auto_research_agent.api.cloth import ClothUncertain
-from auto_research_agent.api.cloth_actions import ClothActions
-from auto_research_agent.api.cloth_vision import ClothVision
-from auto_research_agent.api.cloth_trial import TrialContext, ReplayContext
-from auto_research_agent.api.towel_planner import plan_half_fold, area, placement_yaw
+from tasks.fold_towel.helpers.cloth import ClothUncertain
+from tasks.fold_towel.helpers.cloth_actions import ClothActions
+from tasks.fold_towel.helpers.cloth_vision import ClothVision
+from tasks.fold_towel.helpers.cloth_trial import TrialContext, ReplayContext
+from tasks.fold_towel.helpers.towel_planner import plan_half_fold, area, placement_yaw
 from tests.unit.test_cloth import CORNERS, Context, fixture, motions
 
 

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import ANY, Mock
 
 import pytest
-from services.evo_v3.backend import EvoV3Backend, EvoRefused, TOOLS
+from rax.robots.evo_v3.backend import EvoV3Backend, EvoRefused, TOOLS
 
 
 @contextlib.contextmanager
@@ -385,7 +385,7 @@ def test_rgbd_observation_saves_depth_png_and_validates_format(tmp_path):
 
 
 def test_shared_contract_fixture():
-    fixtures = json.loads(Path("services/evo_v3/protocol_fixtures.json").read_text())
+    fixtures = json.loads(Path("rax/robots/evo_v3/protocol_fixtures.json").read_text())
     assert fixtures["capabilities_request"]["version"] == 1
     assert fixtures["accepted_response"]["result"]["state"] == "accepted"
     names = {tool["name"] for tool in TOOLS}
@@ -424,8 +424,8 @@ def test_shared_contract_fixture():
 
 
 def test_registry_workspace_and_python_helpers(tmp_path):
-    from services.backends import BACKENDS, backend_class
-    from services.workspace import ROBOT_FACTS, Setup, build, recipe_for
+    from rax.robots.registry import BACKENDS, backend_class
+    from rax.workspace import ROBOT_FACTS, Setup, build, recipe_for
 
     assert set(BACKENDS) == set(ROBOT_FACTS) == {"evo-v3", "mock"}
     assert backend_class("evo-v3") is EvoV3Backend
@@ -455,8 +455,9 @@ def test_registry_workspace_and_python_helpers(tmp_path):
     loc = (skills / "object-localization/SKILL.md").read_text()
     assert "evo_pixel_to_position" in loc and "_depth.png" in loc
     assert (workspace / "api/evo.py").is_file()
-    assert (workspace / "api/cloth.py").is_file()
-    assert (workspace / "api/cloth_geometry.py").is_file()
+    assert (workspace / "api/geometry.py").is_file()
+    assert (workspace / "api/runtime.py").is_file()
+    assert not (workspace / "api/cloth.py").exists()
 
     rgb_ws = tmp_path / "ws-rgb"
     rgb_setup = Setup(robot="evo-v3", observation_profile="rgb-only", gemini=False)
@@ -490,7 +491,7 @@ def test_evo_runtime_paths_and_arming_are_protected(tmp_path):
 
 
 def test_wait_helper_returns_only_terminal_result():
-    from auto_research_agent.api.evo import Evo
+    from sdk.evo import Evo
 
     class Context:
         calls = []
@@ -520,7 +521,7 @@ def test_wait_helper_returns_only_terminal_result():
     ],
 )
 def test_initialize_hold_uses_the_measured_pose(active_action, verified, expected_calls):
-    from auto_research_agent.api.evo import Evo
+    from sdk.evo import Evo
 
     calls = []
 
@@ -545,7 +546,7 @@ def test_initialize_hold_uses_the_measured_pose(active_action, verified, expecte
 
 
 def test_evo_history_skill_matches_the_tool_contract(tmp_path):
-    from services.workspace import Setup, build, recipe_for
+    from rax.workspace import Setup, build, recipe_for
 
     workspace = tmp_path / "ws"
     build(
@@ -580,7 +581,7 @@ def test_gripper_discovery_uses_joint_angle_units():
 
 @contextlib.contextmanager
 def frontend_socket(client, tmp_path, audit=lambda _: None):
-    from services.controller.frontend import Frontend
+    from rax.service.frontend import Frontend
 
     frontend = Frontend(
         SimpleNamespace(config=client.config, audit=audit, close=lambda: None),
@@ -609,7 +610,7 @@ def frontend_socket(client, tmp_path, audit=lambda _: None):
 @pytest.mark.parametrize("slow_tool", ["evo_observe", "evo_fk"])
 def test_frontend_socket_stop_bypasses_slow_request(tmp_path, stop_tool, slow_tool):
     from concurrent.futures import ThreadPoolExecutor
-    from auto_research_agent.api.runtime import Context
+    from sdk.runtime import Context
 
     blocked = threading.Event()
     release = threading.Event()
@@ -680,7 +681,7 @@ def test_frontend_socket_stop_bypasses_slow_request(tmp_path, stop_tool, slow_to
 
 
 def test_frontend_socket_stop_bypasses_blocked_image_write(tmp_path):
-    from auto_research_agent.api.runtime import Context
+    from sdk.runtime import Context
 
     observed = threading.Event()
     encoded = base64.b64encode(
@@ -728,7 +729,7 @@ def test_frontend_socket_stop_bypasses_blocked_image_write(tmp_path):
 @pytest.mark.parametrize("audit_fault", ["blocked", "failed"])
 def test_socket_stop_bypasses_status_and_audit(tmp_path, stop_tool, audit_fault):
     from concurrent.futures import ThreadPoolExecutor
-    from auto_research_agent.api.runtime import Context
+    from sdk.runtime import Context
 
     entered, release = threading.Event(), threading.Event()
 
@@ -765,7 +766,7 @@ def test_socket_stop_bypasses_status_and_audit(tmp_path, stop_tool, audit_fault)
 def test_failed_stop_withdraws_lease_through_frontend_socket(
     tmp_path, stop_tool, response
 ):
-    from auto_research_agent.api.runtime import Context
+    from sdk.runtime import Context
 
     with service(tmp_path, lambda _: response) as (client, received):
         client._ensure_session()
@@ -791,7 +792,7 @@ def test_failed_stop_withdraws_lease_through_frontend_socket(
 
 @pytest.mark.parametrize("stop_tool", ["evo_cancel", "evo_hold"])
 def test_socket_stop_timeout_withdraws_lease(tmp_path, stop_tool):
-    from auto_research_agent.api.runtime import Context
+    from sdk.runtime import Context
 
     release = threading.Event()
 
@@ -825,7 +826,7 @@ def test_socket_stop_timeout_withdraws_lease(tmp_path, stop_tool):
 
 
 def test_cloth_action_fixtures_cross_the_adapter_with_session_ownership(tmp_path):
-    fixtures = json.loads(Path("services/evo_v3/protocol_fixtures.json").read_text())
+    fixtures = json.loads(Path("rax/robots/evo_v3/protocol_fixtures.json").read_text())
     with service(tmp_path, lambda r: {"action_id": r["id"], "state": "accepted"}) as (
         client,
         received,
@@ -865,7 +866,7 @@ def test_image_history_retrieval_saves_artifact_and_keeps_capture_identity(tmp_p
 
 def test_operator_permission_follows_the_evo_run(tmp_path):
     import fcntl
-    from services import arming
+    from rax.service import arming
 
     directory = tmp_path / "private"
     directory.mkdir(mode=0o700)
@@ -889,7 +890,7 @@ def test_operator_permission_follows_the_evo_run(tmp_path):
 
 
 def test_evo_operator_control_before_connection(tmp_path):
-    from services import arming
+    from rax.service import arming
 
     (tmp_path / "operator-input.json").write_text('{"robot":"evo-v3"}')
     assert not arming.read(tmp_path)["armed"]
@@ -898,7 +899,7 @@ def test_evo_operator_control_before_connection(tmp_path):
 
 
 def test_status_discovers_run_without_claiming_or_enabling_motion(tmp_path):
-    from services import arming
+    from rax.service import arming
 
     with service(tmp_path, lambda request: {"armed": False, "owner": None, "motion_run": "motion-run-test01"}) as (client, calls):
         reply, _ = client.call("evo_status", {})
@@ -911,7 +912,7 @@ def test_status_discovers_run_without_claiming_or_enabling_motion(tmp_path):
 @pytest.mark.parametrize("old_run_state", ["missing", "unlocked"])
 def test_status_rebinds_ended_run_without_claiming_or_enabling_motion(tmp_path, old_run_state):
     import fcntl
-    from services import arming
+    from rax.service import arming
 
     old_run = tmp_path / "motion-run-test00"
     old_run.mkdir(mode=0o700)
@@ -936,7 +937,7 @@ def test_status_rebinds_ended_run_without_claiming_or_enabling_motion(tmp_path, 
 def test_delayed_heartbeat_ack_uses_send_cadence(monkeypatch, tmp_path):
     backend = EvoV3Backend(SimpleNamespace(root=tmp_path, backend_options={}))
     clock = iter([0., .24, .24, .25])
-    monkeypatch.setattr("services.evo_v3.backend.time.monotonic", lambda: next(clock))
+    monkeypatch.setattr("rax.robots.evo_v3.backend.time.monotonic", lambda: next(clock))
     delays = []
     monkeypatch.setattr(backend._stop, "wait", delays.append)
     def rpc(method, args, *, timeout):

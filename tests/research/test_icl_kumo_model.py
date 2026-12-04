@@ -9,7 +9,7 @@ import weakref
 import numpy as np
 import pytest
 
-from auto_research_agent.api import icl_proprio as api
+from experiments.icl_dynamics import icl_proprio as api
 from tests.unit.test_icl_kumo_episodic_api import contact_window, jaw_close
 
 DATA = Path(__file__).resolve().parents[2] / ".local-data"

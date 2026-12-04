@@ -18,7 +18,7 @@ def test_target_change_stale_and_future():
   with pytest.raises(RuntimeError):check_sample(sample(),now,ref)
 
 def test_legacy_correction_is_not_an_agent_tool(tmp_path):
- from services.evo_v3.backend import EvoV3Backend
+ from rax.robots.evo_v3.backend import EvoV3Backend
  b=EvoV3Backend(S(root=tmp_path,backend_options={}))
  with pytest.raises(ValueError,match='unknown Evo tool'):b.call('evo_hold_correct',{'arm':'left'})
  with pytest.raises(ValueError):b.call('evo_hold_correct',{'arm':'left','torque':1.5})

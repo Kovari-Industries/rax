@@ -5,7 +5,7 @@ import io
 import pytest
 from PIL import Image
 
-from services.controller.gemini import GeminiRouter, MAX_IMAGE_BYTES
+from rax.service.gemini import GeminiRouter, MAX_IMAGE_BYTES
 
 
 def picture(fmt='PNG', size=(12, 8)):
@@ -69,6 +69,6 @@ def test_image_count_and_byte_limits(monkeypatch):
     with pytest.raises(ValueError):
         prepare([{'type': 'image', 'mimeType': 'image/png',
                   'data': 'A' * (4 * ((MAX_IMAGE_BYTES + 2) // 3) + 1)}])
-    monkeypatch.setattr('services.controller.gemini.MAX_IMAGE_TOTAL_BYTES', len(raw))
+    monkeypatch.setattr('rax.service.gemini.MAX_IMAGE_TOTAL_BYTES', len(raw))
     with pytest.raises(ValueError):
         prepare([image_block(raw)] * 2)

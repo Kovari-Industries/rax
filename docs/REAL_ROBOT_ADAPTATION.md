@@ -127,9 +127,9 @@ recording. `TrialContext` saves this reference in `recording.json` alongside
 the call journal. Use offline replay to review the action sequence and the
 original image evidence. Promote a procedure to the Evo skill library only
 for the conditions its physical trials establish. See the [trial record and
-replay guide](../CLOTH_PRIMITIVES.md#trial-records-and-replay) and the
+replay guide](CLOTH_PRIMITIVES.md#trial-records-and-replay) and the
 [Evo trial measurements](evo_trials_2026_10_20.md).
 
 For local base control and elevator work, check the optional `scene`
 capabilities and complete the [elevator qualification plan](evo/ELEVATOR_ROBOT_TEST_PLAN.md).
-The [Evo backend guide](../EVO_V3.md) lists tools, limits, and simulation results.
+The [Evo backend guide](EVO_V3.md) lists tools, limits, and simulation results.

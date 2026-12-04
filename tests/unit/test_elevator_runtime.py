@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from services.evo_v3.elevator import ElevatorRuntime
+from rax.robots.evo_v3.elevator import ElevatorRuntime
 
 
 def runtime(step, *, stopped=True, drive=None):
@@ -138,7 +138,7 @@ def test_wrapper_uses_existing_evo_socket_and_forwards_command_deadline(tmp_path
 
 def test_slow_evo_detector_does_not_block_hold(tmp_path):
     from tests.unit.test_evo_v3_backend import service
-    from services.evo_v3.backend import EvoRefused
+    from rax.robots.evo_v3.backend import EvoRefused
     entered, release, held = threading.Event(), threading.Event(), threading.Event()
     errors = []
 

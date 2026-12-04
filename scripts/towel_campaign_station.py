@@ -8,7 +8,7 @@ import random
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from services.controller.towel_campaign import JOINTS, validate_station_settings, ledger_path, station_settings
+from tasks.fold_towel.campaign import JOINTS, validate_station_settings, ledger_path, station_settings
 
 
 def positive_int(value):
@@ -82,7 +82,7 @@ def report(station):
     path = ledger_path(station_settings(station))
     data = json.loads(path.read_text())
     rows = data.get('cycles', [])
-    from services.controller.towel_campaign import cycle_metrics
+    from tasks.fold_towel.campaign import cycle_metrics
     reviews = []
     for row in rows:
         if 'review_slot' in row:

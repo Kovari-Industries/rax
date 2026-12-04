@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from services import skill_library as lib
+from rax.workspace import skill_library as lib
 
 SECTIONS = '\n\n'.join(f'## {s}\ntext' for s in lib.SECTIONS) + '\n\n### Perception checkpoints\nNone\n'
 

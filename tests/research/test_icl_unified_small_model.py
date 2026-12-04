@@ -8,7 +8,7 @@ import pandas as pd
 import pytest
 import torch
 
-from auto_research_agent.api.dynamics_impedance import jetson105_default
+from sdk.dynamics_impedance import jetson105_default
 from experiments.icl_dynamics import phase2 as p, unified_small_model as u
 from experiments.icl_dynamics.e6_students import MicroResMLPQuantile, OnlineRidgeStudent, export_student_json
 from experiments.icl_dynamics.extract_proprio_tables import compute_episode_arm_dataframe

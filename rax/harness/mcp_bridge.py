@@ -1,6 +1,6 @@
 """Stdio MCP server for Claude Code that forwards to the session's robot service socket.
 
-Claude Code spawns this as its MCP server; the robot service (services.controller.frontend
+Claude Code spawns this as its MCP server; the robot service (rax.service.frontend
 --socket) is started once by the launcher and owns the robot, so Claude Code's direct
 tool calls and the agent's Python scripts share one serialized robot owner.
 """

@@ -4,7 +4,7 @@ import math
 import socket
 import time
 import uuid
-from services import arming
+from rax.service import arming
 
 
 def validate_step(args):

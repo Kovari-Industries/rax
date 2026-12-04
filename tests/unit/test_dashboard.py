@@ -13,11 +13,11 @@ from urllib.request import Request, urlopen
 import pytest
 
 from conftest import running_http_server
-from services.dashboard import sessions as sessions_module
-from services.dashboard.server import COOKIE, make_server
-from services.dashboard.sessions import Sessions
-from services.controller.config import Configuration
-from services import arming
+from rax.dashboard import sessions as sessions_module
+from rax.dashboard.server import COOKIE, make_server
+from rax.dashboard.sessions import Sessions
+from rax.service.config import Configuration
+from rax.service import arming
 
 PROJECT = Path(__file__).resolve().parents[2]
 
@@ -299,7 +299,7 @@ def test_frames_and_activity(dashboard):
 
 
 def test_evo_telemetry_socket(tmp_path, monkeypatch):
-    from services.dashboard.telemetry import EvoTelemetry
+    from rax.dashboard.telemetry import EvoTelemetry
     from test_evo_v3_backend import service
     from test_evo_health_check import EvoFixture
     fixture = EvoFixture()
@@ -312,7 +312,7 @@ def test_evo_telemetry_socket(tmp_path, monkeypatch):
 
 
 def test_evo_telemetry_missing_socket(tmp_path):
-    from services.dashboard.telemetry import EvoTelemetry
+    from rax.dashboard.telemetry import EvoTelemetry
     report = EvoTelemetry(tmp_path/'missing.sock').snapshot()
     assert report['kind'] == 'evo-v3' and report['ok'] is False and report['error']
 
@@ -357,7 +357,7 @@ def test_configured_cli_partial_frame_and_depth(tmp_path):
 
 
 def test_telemetry_uses_only_read_calls(monkeypatch, tmp_path):
-    from services.dashboard import telemetry
+    from rax.dashboard import telemetry
     calls = []
     def read(client, method):
         calls.append(method)

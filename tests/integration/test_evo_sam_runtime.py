@@ -13,14 +13,14 @@ import time
 
 import pytest
 
-from auto_research_agent.api.evo import Evo
-from auto_research_agent.api.runtime import Context
-from auto_research_agent.api.sam import Sam
-from services import arming
-from services.controller.config import Configuration
-from services.controller.frontend import Frontend
-from services.controller.session import Session
-from services.evo_v3.backend import EvoV3Backend
+from sdk.evo import Evo
+from sdk.runtime import Context
+from sdk.sam import Sam
+from rax.service import arming
+from rax.service.config import Configuration
+from rax.service.frontend import Frontend
+from rax.service.session import Session
+from rax.robots.evo_v3.backend import EvoV3Backend
 
 pytestmark = pytest.mark.skipif(
     not os.environ.get("EVO_SAM_TEST_STATE"),

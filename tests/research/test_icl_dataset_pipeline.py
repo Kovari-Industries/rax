@@ -3,7 +3,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from auto_research_agent.api import dynamics_impedance as dyn_ref
+from sdk import dynamics_impedance as dyn_ref
 from experiments.icl_dynamics.extract_proprio_tables import (
     compute_episode_arm_dataframe,
     extract_mcap_episode,

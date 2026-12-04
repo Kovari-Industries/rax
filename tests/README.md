@@ -65,7 +65,7 @@ Neither suite sends commands to a robot.
 ## Evo runtime integration
 
 The Evo complete-path check requires the dedicated mock runtime described in
-[EVO_V3.md](../EVO_V3.md). It checks the runtime's simulation flag before it arms a test session.
+[EVO_V3.md](../docs/EVO_V3.md). It checks the runtime's simulation flag before it arms a test session.
 Run it with the isolated socket and session root:
 
 ```bash

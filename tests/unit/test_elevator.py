@@ -5,9 +5,9 @@ import time
 
 import pytest
 
-from auto_research_agent.api.base import Base, PrimitiveError
-from auto_research_agent.api.elevator import ArmProfile, Elevator, ElevatorSettings
-from auto_research_agent.api.evo import Evo, EvoActionFailed
+from sdk.base import Base, PrimitiveError
+from tasks.elevator.elevator import ArmProfile, Elevator, ElevatorSettings
+from sdk.evo import Evo, EvoActionFailed
 
 
 def posture(side, bend=1.0):
@@ -380,7 +380,7 @@ def test_press_entry_and_exit_through_real_rax_frontend_and_adapter(tmp_path, mo
         return original_connect(connection, address)
 
     monkeypatch.setattr(socket.socket, "connect", local_only)
-    from auto_research_agent.api.runtime import Context
+    from sdk.runtime import Context
     from tests.unit.test_evo_v3_backend import service, frontend_socket
 
     robot = RobotContext()
@@ -429,16 +429,17 @@ def test_press_entry_and_exit_through_real_rax_frontend_and_adapter(tmp_path, mo
 
 
 def test_elevator_api_and_scene_reads_reach_generated_workspace(tmp_path):
-    from services.workspace import Setup, build, recipe_for
+    from rax.workspace import Setup, build, recipe_for
     import json
 
     workspace = tmp_path / "agent"
     build(recipe_for(), Setup("evo-v3", "elevator", "claude", "rgb-only"), workspace)
-    assert (workspace / "api/elevator.py").is_file()
+    assert (workspace / "api/evo.py").is_file()
     assert (workspace / "api/base.py").is_file()
+    assert not (workspace / "api/elevator.py").exists()
     contract = json.loads((workspace / "MCP_CONTRACT.json").read_text())
-    from services.evo_v3.backend import CLIENT_TOOLS
-    from services.workspace import ROBOT_FACTS
+    from rax.robots.evo_v3.backend import CLIENT_TOOLS
+    from rax.workspace import ROBOT_FACTS
 
     names = {tool["name"] for tool in CLIENT_TOOLS}
     assert names == set(ROBOT_FACTS["evo-v3"]["tools"])

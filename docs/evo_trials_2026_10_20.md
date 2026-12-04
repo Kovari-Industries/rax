@@ -43,7 +43,7 @@ The first live hold passed. A subsequent 2 cm upward step failed measured
 settling: modeled palm positions moved about 4 mm downward. Motion was withdrawn
 and stop was verified. No grasp or fold was attempted. The motion server was
 then stopped. MCAP: jetson-105 `/home/benson/evo_bags/2026-10-20T23-09Z_run-0000`.
-Task definition: `tasks/evo-v3/fold_towel_in_half.md`. Do not promote this
+Task definition: `tasks/fold_towel/fold_towel_in_half.md`. Do not promote this
 primitive as task-confirmed until the tracking error is resolved.
 
 ## Fixed-target J4 correction candidate

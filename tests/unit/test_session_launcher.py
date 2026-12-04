@@ -258,8 +258,8 @@ session_launcher.main()
 
 
 def test_legacy_configuration_defaults_to_codex_outside_the_checkout(tmp_path, monkeypatch):
-    from services.controller.config import Configuration
-    from services.storage_root import artifact_root
+    from rax.service.config import Configuration
+    from rax.storage_root import artifact_root
     monkeypatch.setenv('HOME', str(tmp_path))
     monkeypatch.delenv('RAX_ARTIFACT_ROOT')
     assert artifact_root() == tmp_path/'.local/share/rax'
@@ -271,7 +271,7 @@ def test_legacy_configuration_defaults_to_codex_outside_the_checkout(tmp_path, m
 
 @pytest.fixture
 def towel_inputs(tmp_path):
-    from services.controller.towel_campaign import JOINTS
+    from tasks.fold_towel.campaign import JOINTS
 
     config, path = input_file(tmp_path, 'codex')
     station = tmp_path/'station.json'
@@ -286,7 +286,7 @@ def towel_inputs(tmp_path):
 
 
 def test_towel_launcher_astra_and_parent_directory_permissions(towel_inputs, monkeypatch):
-    from services.workspace.setup import Setup
+    from rax.workspace.setup import Setup
 
     config, path = towel_inputs
     monkeypatch.setenv('RAX_SHIP', '0')
@@ -310,8 +310,22 @@ def test_towel_launcher_astra_and_parent_directory_permissions(towel_inputs, mon
 
 def test_towel_launcher_rejects_unknown_model(towel_inputs):
     _, path = towel_inputs
-    with pytest.raises(ValueError, match='requires gpt-6.2-sol or gpt-6.2-astra'):
+    with pytest.raises(ValueError, match='requires an allowed model'):
         session.main(['--config', str(path), '--no-gemini', '--prepare-only', '--model', 'other'])
+
+
+def test_towel_launcher_supports_gemini_neon_and_allow_network(towel_inputs, monkeypatch):
+    config, path = towel_inputs
+    monkeypatch.setenv('RAX_SHIP', '0')
+    neon_cfg = replace(config, agent_cli='agy', agent_model='gemini-4-neon-high',
+                       agent_effort='high', allow_network=True)
+    path.write_text(json.dumps(neon_cfg.to_dict()))
+    session.main(['--config', str(path), '--no-gemini', '--prepare-only'])
+    runtime = json.loads((config.root/'session-runtime.json').read_text())
+    assert (runtime['cli'], runtime['model'], runtime['effort']) == ('agy', 'gemini-4-neon-high', 'high')
+    toml = tomllib.loads((config.root/'agent-workspace/.codex/config.toml').read_text())
+    assert toml['permissions']['rax']['network']['enabled'] is True
+    assert 'domains' not in toml['permissions']['rax']['network']
 
 
 @pytest.mark.parametrize('profile', [None, 'robot.yaml'])

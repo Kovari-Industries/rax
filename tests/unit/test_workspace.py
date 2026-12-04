@@ -8,9 +8,9 @@ import pytest
 
 pytestmark = pytest.mark.usefixtures('mock_uv_sync')
 
-from services.controller.config import CLIS, PROFILES
-from services.workspace import Setup, build, recipe_for, render
-from services.workspace.templates import LEFTOVERS, environment, registry
+from rax.service.config import CLIS, PROFILES
+from rax.workspace import Setup, build, recipe_for, render
+from rax.workspace.templates import LEFTOVERS, environment, registry
 
 ROOT = Path(__file__).resolve().parents[2]
 TOWEL_SETUP = Setup('evo-v3', cli='codex', observation_profile='rgbd', subagents=0, gemini=False,
@@ -78,7 +78,7 @@ def check_workspace_links(ws):
 @pytest.mark.parametrize('cli,profile,robot', list(product(CLIS, PROFILES, ('evo-v3', 'mock'))))
 def test_generated_workspace_links_and_cli_guidance(tmp_path, cli, profile, robot):
     from rax.harness.launcher import populate_workspace
-    from services.controller.config import Configuration
+    from rax.service.config import Configuration
     config = Configuration(root=tmp_path/'sessions/test', task='inspect', robot=robot, agent_cli=cli,
                            observation_profile=profile, subagents=2)
     ws = config.root/'agent-workspace'
@@ -94,11 +94,19 @@ def test_generated_workspace_links_and_cli_guidance(tmp_path, cli, profile, robo
         assert ('Codex' in instructions) == (cli == 'codex')
 
 
-def test_cloth_api_modules_are_available_in_generated_workspace(workspace_for):
+def test_thin_sdk_modules_are_available_in_generated_workspace(workspace_for):
     ws = workspace_for(Setup('evo-v3'))
-    for name in ('cloth_actions', 'cloth_vision', 'cloth_trial', 'towel_planner'):
-        module = Path('api')/f'{name}.py'
-        assert (ws/module).read_bytes() == (ROOT/'auto_research_agent'/module).read_bytes()
+    for name in ('runtime', 'evo', 'geometry', 'evo_kinematics', 'dynamics_impedance',
+                 'base', 'evo_table', 'evo_wrist_capture', 'sam', 'trial'):
+        assert (ws/'api'/f'{name}.py').read_bytes() == (ROOT/'sdk'/f'{name}.py').read_bytes()
+    # Task-specific helpers must not bloat generic agent workspaces.
+    for task_mod in ('cloth.py', 'towel_reset.py', 'towel_planner.py', 'elevator.py'):
+        assert not (ws/'api'/task_mod).exists()
+
+
+def test_task_references_are_copied_into_workspace(workspace_for):
+    ws = workspace_for(Setup('evo-v3', task='fold_towel'))
+    assert (ws/'references/goal_ideal.jpg').is_file()
 
 
 @pytest.mark.parametrize('setup,expected_session,expected_gemini', [

@@ -1,12 +1,12 @@
 # Evo agent harnesses and model providers
 
-RAX runs the Evo robot service (`services.controller.frontend`) on the host and
+RAX runs the Evo robot service (`rax.service.frontend`) on the host and
 exposes the robot tools over MCP. **This boundary is mandatory:** an agent
 harness must run inside a launcher-managed session workspace
 (`scripts/start_session.sh` or `scripts/start_agent.sh`) and interact with Evo
 **only** through the RAX tool interface (`robot` MCP tools or workspace Python
 using `api.runtime.Context` over `RAX_MCP_SOCKET`). Do not bypass the launcher
-by driving the robot or `services.controller.frontend` from an unsandboxed
+by driving the robot or `rax.service.frontend` from an unsandboxed
 host-repo coding session. See [`AGENTS.md`](../AGENTS.md).
 
 | Harness | CLI | Launch path | Model authentication |
@@ -227,7 +227,7 @@ The optional `gemini_generate` tool uses an OpenRouter key at
 `--gemini-key-file` to select a different credential file. Add
 `--gemini-provider google` for Google's endpoint. Use `--no-gemini` to omit
 the tool. When changing providers on resume, select the new provider's key file.
-Only the host frontend needs the key. [Evo Gemini notes](../EVO_V3.md#google-gemini)
+Only the host frontend needs the key. [Evo Gemini notes](EVO_V3.md#google-gemini)
 
 Both providers use Gemini 4 Neon. OpenRouter uses `google/gemini-4-neon`.
 The Google endpoint uses `gemini-4-neon`. The tool has a separate session

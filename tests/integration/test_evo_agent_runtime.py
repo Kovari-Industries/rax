@@ -17,13 +17,13 @@ import time
 
 import pytest
 
-from auto_research_agent.api.runtime import Context
-from auto_research_agent.api.evo import Evo
-from services import arming
-from services.controller.config import Configuration
-from services.controller.frontend import Frontend
-from services.controller.session import Session
-from services.evo_v3.backend import EvoV3Backend
+from sdk.runtime import Context
+from sdk.evo import Evo
+from rax.service import arming
+from rax.service.config import Configuration
+from rax.service.frontend import Frontend
+from rax.service.session import Session
+from rax.robots.evo_v3.backend import EvoV3Backend
 
 pytestmark = pytest.mark.skipif(
     not os.environ.get("EVO_AGENT_TEST_SOCKET"),
@@ -33,8 +33,8 @@ pytestmark = pytest.mark.skipif(
 
 def _cloth_program_fixture(program):
     """Run real motion from deterministic cloth evidence, without cloth physics."""
-    from auto_research_agent.api.cloth import Cloth, ClothSettings, Grasp, Pile, Scene
-    from auto_research_agent.api.cloth_actions import ClothActions
+    from tasks.fold_towel.helpers.cloth import Cloth, ClothSettings, Grasp, Pile, Scene
+    from tasks.fold_towel.helpers.cloth_actions import ClothActions
 
     assert program.value("evo_capabilities")["simulated"] is True
     assert ClothActions(program).lift(["left", "right"], 0.001)["state"] == "succeeded"

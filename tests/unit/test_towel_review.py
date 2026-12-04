@@ -5,7 +5,7 @@ import sys
 
 import pytest
 
-from services.controller import towel_review as review
+from tasks.fold_towel import review
 
 
 def test_sampler_prioritizes_contradictions_and_reserves_random_success_audits():

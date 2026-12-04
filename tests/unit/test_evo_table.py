@@ -1,7 +1,7 @@
 from unittest.mock import Mock
 import pytest
-from auto_research_agent.api.cloth_trial import artifacts
-from auto_research_agent.api.evo_table import execute_step
+from tasks.fold_towel.helpers.cloth_trial import artifacts
+from sdk.evo_table import execute_step
 
 
 def test_pose_frame_is_not_a_sam_image():
@@ -32,7 +32,7 @@ def test_close_requires_visible_cloth_and_records_observations(monkeypatch):
         cloth_between_pads=False,
     )
     called = Mock(return_value=dict(action_id="grip", physical_stop_verified=True))
-    monkeypatch.setattr("auto_research_agent.api.evo_table.Evo.execute", called)
+    monkeypatch.setattr("sdk.evo_table.Evo.execute", called)
     with pytest.raises(ValueError, match="between pads"):
         execute_step(t, request, movement={"kind": "set_grip"}, observe=lambda *_: obs)
     called.assert_not_called()
@@ -54,8 +54,8 @@ def test_close_requires_visible_cloth_and_records_observations(monkeypatch):
 
 
 def test_observed_move_ends_on_measured_contact(monkeypatch):
-    from auto_research_agent.api.evo import EvoActionFailed
-    from auto_research_agent.api.evo_table import move_until
+    from sdk.evo import EvoActionFailed
+    from sdk.evo_table import move_until
 
     trial = Mock()
     trial.value.side_effect = [
@@ -76,7 +76,7 @@ def test_observed_move_ends_on_measured_contact(monkeypatch):
             dict(state="cancelled", physical_stop_verified=True, action_id=action["action_id"])
         )
 
-    monkeypatch.setattr("auto_research_agent.api.evo_table.Evo.wait", wait)
+    monkeypatch.setattr("sdk.evo_table.Evo.wait", wait)
     samples = iter(
         [
             dict(acquired_ns=i, observation_id=str(i), decision=d)
@@ -89,7 +89,7 @@ def test_observed_move_ends_on_measured_contact(monkeypatch):
 
 
 def test_missing_view_prevents_observed_move():
-    from auto_research_agent.api.evo_table import move_until
+    from sdk.evo_table import move_until
 
     trial = Mock()
 
@@ -103,8 +103,8 @@ def test_missing_view_prevents_observed_move():
 
 
 def test_full_trial_log_still_stops_the_accepted_action(tmp_path, monkeypatch):
-    from auto_research_agent.api.cloth_trial import TrialContext
-    from auto_research_agent.api.evo_table import move_until
+    from tasks.fold_towel.helpers.cloth_trial import TrialContext
+    from sdk.evo_table import move_until
 
     context = Mock()
     context.value.side_effect = [

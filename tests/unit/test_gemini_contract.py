@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from services.controller.gemini import GeminiRouter, MODEL, MAX_TEXT_BYTES
+from rax.service.gemini import GeminiRouter, MODEL, MAX_TEXT_BYTES
 from test_gemini_images import picture
 
 QUESTION = [{'role': 'user', 'content': 'Add 2 and 3.'}]
@@ -147,7 +147,7 @@ def test_failed_provider_keeps_reservation_even_for_tool_calls(tmp_path):
 def test_skill_python_examples_follow_the_contract():
     from pathlib import Path
     import re
-    reference = Path(__file__).resolve().parents[2]/'agent_skills/auto-research/gemini/references/api.md'
+    reference = Path(__file__).resolve().parents[2]/'prompts/skills/auto-research/gemini/references/api.md'
     seen = []
     class Context:
         def call(self, name, **arguments):

@@ -8,7 +8,7 @@ from PIL import Image
 import pytest
 
 from scripts import evo_health_check as health
-from services.evo_v3.backend import CAMERAS, DEFAULTS, EvoReader
+from rax.robots.evo_v3.backend import CAMERAS, DEFAULTS, EvoReader
 from test_evo_v3_backend import service
 
 

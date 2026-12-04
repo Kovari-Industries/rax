@@ -25,7 +25,7 @@ on hardware, follow the [Evo v3 adaptation guide](docs/REAL_ROBOT_ADAPTATION.md)
 
 The coding interface must interact with the robot **only through the RAX tool interface** (`robot` MCP tools and workspace Python calling `api.runtime.Context` over `RAX_MCP_SOCKET`) inside a session launched by `scripts/start_session.sh` (or `scripts/start_agent.sh` for Claude).
 
-- Do **not** command the robot directly from a host-privileged coding session in this checkout, start `services.controller.frontend` manually to bypass the launcher, contact Evo's private socket / ROS / CAN directly, or mix host administration with robot-agent control.
+- Do **not** command the robot directly from a host-privileged coding session in this checkout, start `rax.service.frontend` manually to bypass the launcher, contact Evo's private socket / ROS / CAN directly, or mix host administration with robot-agent control.
 - Keep host/operator actions (Evo bring-up, `scripts/rax-operator arm|disarm`, launching sessions) strictly separate from the sandboxed robot agent. See [AGENTS.md](AGENTS.md) and [Agent harnesses](docs/AGENT_HARNESSES.md).
 
 ## Set up the host
@@ -39,7 +39,7 @@ The coding interface must interact with the robot **only through the RAX tool in
    `~/.local/share/rax`. Keep it outside the checkout and Evo's private runtime directory.
    For Claude Code, set `RAX_PROTECTED_PATHS` to the absolute paths
    of additional robot software or services to hide. For Antigravity, apply the host sandbox settings before launch. See the
-   [Evo configuration](EVO_V3.md) for the socket and simulation settings.
+   [Evo configuration](docs/EVO_V3.md) for the socket and simulation settings.
 3. Sign in with your chosen CLI. Claude Code uses the RAX host relay. Codex
    and Antigravity use their own sign-in. See the
    [harness and credential guide](docs/AGENT_HARNESSES.md).
@@ -54,7 +54,7 @@ coding-agent harness with `--preset {sol,astra,neon,opus}` (or `--cli` /
 ```bash
 session_config=$("${RAX_PYTHON:-python3}" scripts/configure_session.py \
   --robot evo-v3 --task fold_towel \
-  --task-file tasks/evo-v3/fold_towel_in_half.md)
+  --task-file tasks/fold_towel/fold_towel_in_half.md)
 bash scripts/start_session.sh --config "$session_config"
 ```
 
@@ -109,7 +109,7 @@ workspace and have a person at the emergency stop. After the adapter connects,
 `arm` selects the most recently configured Evo v3 session. Check the printed
 session ID before you confirm. Permission applies to its **Evo backend run**,
 including later sessions on that run. A supervised Evo startup can grant this
-permission at startup. See [Evo motion permission](EVO_V3.md).
+permission at startup. See [Evo motion permission](docs/EVO_V3.md).
 
 ```bash
 scripts/rax-operator status
@@ -153,10 +153,10 @@ Use `scripts/rax-operator ship --dry-run` to preview a manual shipping run.
 | Intended repository layout, dependency DAG, and Evo decoupling | [Architecture](docs/ARCHITECTURE.md) |
 | Bring-up, calibration, and physical qualification | [Adapt RAX to Evo v3](docs/REAL_ROBOT_ADAPTATION.md) |
 | CLI sign-in, sandbox settings, and managed MCP setup | [Agent harnesses](docs/AGENT_HARNESSES.md) |
-| Evo tools, simulation, and stops | [Evo v3 backend](EVO_V3.md) |
-| Cloth perception and actions | [Cloth primitives](CLOTH_PRIMITIVES.md) |
-| On-robot towel exploration, recovery and evaluation | [Physical towel campaign](tasks/evo-v3/towel-pixel/CAMPAIGN.md) |
-| Code-first towel half-fold policy | [Towel pixel policy](tasks/evo-v3/towel-pixel/README.md) |
+| Evo tools, simulation, and stops | [Evo v3 backend](docs/EVO_V3.md) |
+| Cloth perception and actions | [Cloth primitives](docs/CLOTH_PRIMITIVES.md) |
+| On-robot towel exploration, recovery and evaluation | [Physical towel campaign](tasks/fold_towel/towel-pixel/CAMPAIGN.md) |
+| Code-first towel half-fold policy | [Towel pixel policy](tasks/fold_towel/towel-pixel/README.md) |
 | Elevator perception and measured base control | [Elevator primitives](docs/evo/ELEVATOR_PRIMITIVES.md) |
 | Agent workspace and skills | [Agent skills](prompts/skills/README.md) |
 | Offline unit tests and Evo simulation integration | [Test guide](tests/README.md) |

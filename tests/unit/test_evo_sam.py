@@ -10,9 +10,9 @@ import cv2
 import numpy as np
 import pytest
 
-from auto_research_agent.api.cloth_trial import TrialContext, ReplayContext
-from auto_research_agent.api.runtime import Context
-from auto_research_agent.api.sam import Sam
+from tasks.fold_towel.helpers.cloth_trial import TrialContext, ReplayContext
+from sdk.runtime import Context
+from sdk.sam import Sam
 from test_evo_v3_backend import frontend_socket, service
 
 
@@ -188,8 +188,8 @@ def test_wait_timeout_cancels_job():
 
 
 def test_shared_sam_protocol_requests():
-    fixtures = json.loads(Path("services/evo_v3/protocol_fixtures.json").read_text())
-    from services.evo_v3.backend import BY_NAME, validate_value
+    fixtures = json.loads(Path("rax/robots/evo_v3/protocol_fixtures.json").read_text())
+    from rax.robots.evo_v3.backend import BY_NAME, validate_value
 
     for request in fixtures["sam_requests"]:
         params = {k: v for k, v in request.items() if k not in ("operation", "frames")}
@@ -246,7 +246,7 @@ def test_wait_deadline_covers_status_and_frame_retrieval_through_frontend(
     tmp_path, monkeypatch, expire_at
 ):
     from types import SimpleNamespace
-    from auto_research_agent.api import sam as sam_module
+    from sdk import sam as sam_module
 
     clock = [0.0]
     monkeypatch.setattr(sam_module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
@@ -277,7 +277,7 @@ def test_wait_deadline_covers_status_and_frame_retrieval_through_frontend(
 
 def test_wait_reports_timeout_when_cancellation_fails(monkeypatch):
     from types import SimpleNamespace
-    from auto_research_agent.api import sam as sam_module
+    from sdk import sam as sam_module
 
     clock = [0.0]
     monkeypatch.setattr(sam_module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
