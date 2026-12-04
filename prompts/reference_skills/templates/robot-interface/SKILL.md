@@ -5,7 +5,7 @@ description: The <robot name>'s tools, frames, units, limits, measured motion, g
 
 <!--
 Template for the one robot-specific skill every universal skill points to. Copy it to
-agent_skills/control/<robot>/robot-interface/SKILL.md and replace every <...>
+prompts/skills/control/<robot>/robot-interface/SKILL.md and replace every <...>
 placeholder (written \<...> in the body, so GitHub does not hide it as an HTML tag).
 
 Rules:
@@ -17,7 +17,7 @@ Rules:
 - Delete sections that do not apply (no base, no gripper, no stream), and remove these
   comments.
 
-Example: agent_skills/control/evo-v3/robot-interface/SKILL.md
+Example: prompts/skills/control/evo-v3/robot-interface/SKILL.md
 -->
 
 # \<Robot name> robot interface

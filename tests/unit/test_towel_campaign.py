@@ -68,7 +68,7 @@ def test_prepare_stratified_placements(tmp_path, limits, options):
 
 
 def test_prepare_custom_order_and_sensor_access(tmp_path):
-    from harness.session_launcher import codex_settings
+    from rax.harness.session_launcher import codex_settings
 
     placements = tmp_path/'placements.json'
     custom = dict(practice=[f'p{i}' for i in range(20)], evaluation=[f'e{i}' for i in range(5)])

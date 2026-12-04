@@ -6,7 +6,7 @@ import time
 import pytest
 
 from conftest import configuration
-from harness.claude_cli import launcher
+from rax.harness import launcher
 
 pytestmark = pytest.mark.usefixtures('mock_uv_sync')
 
@@ -108,7 +108,7 @@ def test_mcp_config_bridges_to_the_robot_service_socket(deployed):
     _, d = deployed
     server = json.loads((d['claude_home']/'mcp.json').read_text())['mcpServers']['robot']
     assert server['type'] == 'stdio' and server['args'] == [
-        str(launcher.PROJECT/'harness/claude_cli/mcp_bridge.py'), str(d['socket'])]
+        str(launcher.PROJECT/'rax/harness/mcp_bridge.py'), str(d['socket'])]
 
 
 def test_cli_arguments_and_environment_hold_no_credential(deployed):

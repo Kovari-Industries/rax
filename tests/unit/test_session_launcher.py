@@ -14,8 +14,8 @@ except ImportError:
 import pytest
 
 from conftest import configuration
-from harness import session_launcher as session
-from harness.claude_cli import launcher
+from rax.harness import session_launcher as session
+from rax.harness import launcher
 
 pytestmark = pytest.mark.usefixtures('mock_uv_sync')
 
@@ -221,7 +221,7 @@ from pathlib import Path
 from shlex import quote
 import subprocess
 import sys
-from harness import agent_environment, session_launcher
+from rax.harness import environment as agent_environment, session_launcher
 def sync(project, venv, python=None):
     interpreter = venv/'bin/python'
     interpreter.parent.mkdir(parents=True, exist_ok=True)

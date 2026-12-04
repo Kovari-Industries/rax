@@ -48,7 +48,7 @@ def frontend(base, gemini=None):
 @pytest.fixture
 def mock_uv_sync(monkeypatch):
     """Unit tests for workspace layout and CLI arguments can run without a package index."""
-    from harness import agent_environment
+    from rax.harness import environment
     from shlex import quote
 
     def create(project, venv, python=None):
@@ -58,4 +58,4 @@ def mock_uv_sync(monkeypatch):
         interpreter.chmod(0o755)
         return interpreter
 
-    monkeypatch.setattr(agent_environment, 'sync', create)
+    monkeypatch.setattr(environment, 'sync', create)

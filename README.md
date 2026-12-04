@@ -158,7 +158,7 @@ Use `scripts/rax-operator ship --dry-run` to preview a manual shipping run.
 | On-robot towel exploration, recovery and evaluation | [Physical towel campaign](tasks/evo-v3/towel-pixel/CAMPAIGN.md) |
 | Code-first towel half-fold policy | [Towel pixel policy](tasks/evo-v3/towel-pixel/README.md) |
 | Elevator perception and measured base control | [Elevator primitives](docs/evo/ELEVATOR_PRIMITIVES.md) |
-| Agent workspace and skills | [Agent skills](agent_skills/README.md) |
+| Agent workspace and skills | [Agent skills](prompts/skills/README.md) |
 | Offline unit tests and Evo simulation integration | [Test guide](tests/README.md) |
 
 ## License and citation

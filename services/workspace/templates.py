@@ -26,7 +26,7 @@ except ImportError:  # Python 3.10 (the robot environment)
 from jinja2 import FileSystemLoader, StrictUndefined, TemplateSyntaxError, UndefinedError
 from jinja2.sandbox import SandboxedEnvironment
 
-BLOCKS = Path(__file__).resolve().parents[2] / 'agent_blocks'
+BLOCKS = Path(__file__).resolve().parents[2] / 'prompts' / 'blocks'
 LEFTOVERS = ('{%', '{{', '{#', '<!-- capability:', '<!-- end-capability')
 TIERS = ('core', 'mutable')
 

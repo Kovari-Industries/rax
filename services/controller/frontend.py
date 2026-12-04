@@ -2,7 +2,7 @@
 
 One process per session owns the robot backend (services.backends). It speaks
 newline-delimited JSON-RPC (MCP tools) on a private Unix socket, multiplexing the
-agent CLI's stdio bridge (harness/claude_cli/mcp_bridge.py) and the agent's own
+agent CLI's stdio bridge (rax/harness/mcp_bridge.py) and the agent's own
 Python scripts (auto_research_agent/api/runtime.py). Ordinary calls share one
 dispatcher, so two clients never start motion at once. Backends can declare
 status tools that use a separate dispatcher. Stop tools bypass both dispatchers

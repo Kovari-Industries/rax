@@ -11,7 +11,7 @@ Providers:
 - ``openrouter``: https://openrouter.ai/api/v1/messages with the OpenRouter key.
 - ``anthropic``: https://api.anthropic.com/v1/messages with an API key (x-api-key).
 - ``claude-login``: https://api.anthropic.com with the dedicated experiment account's
-  long-lived ``claude setup-token`` token (harness/claude_cli/experiment_login.py),
+  long-lived ``claude setup-token`` token (harness/claude_cli/claude_login.py),
   re-read for every request so a rotated token takes effect at once. The operator's
   personal Claude login (~/.claude) is refused.
 """
@@ -30,7 +30,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from harness.claude_cli.relay_common import CallCounter, LoopbackHTTPServer, UnixHTTPServer, retry_delay
+from rax.harness.relay_common import CallCounter, LoopbackHTTPServer, UnixHTTPServer, retry_delay
 
 MAX_BODY = 256*1024*1024
 REQUEST_TIMEOUT_SECONDS = 120

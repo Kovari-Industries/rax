@@ -30,4 +30,4 @@ Robot-specific facts a shared source needs come from `robot.*` (`ROBOT_FACTS` in
 
 Every `.md` is rendered with Jinja (`services/workspace/templates.py`) against
 `Setup.context()` plus `vocab.*`; unknown names fail the build. Reusable passages are
-registered in `agent_blocks/blocks.toml`. Use the Jinja `block` helper with a registered ID.
+registered in `prompts/blocks/blocks.toml`. Use the Jinja `block` helper with a registered ID.

@@ -24,7 +24,7 @@ robot service hidden, and the repository, credentials, the operator's RAX_PROTEC
 The robot is reachable only through the MCP tools.
 """
 import argparse
-from harness import agent_environment as agent_env
+from rax.harness import environment as agent_env
 from contextlib import contextmanager
 from dataclasses import replace
 import fcntl
@@ -39,7 +39,7 @@ import subprocess
 import sys
 import time
 
-from harness.claude_cli.messages_relay import ANY_MODEL, Credential, MessagesRelay, PROVIDERS
+from rax.harness.claude_relay import ANY_MODEL, Credential, MessagesRelay, PROVIDERS
 from services.controller.config import Configuration
 from services.json_io import write_private_json
 
@@ -228,9 +228,9 @@ def deploy(config, *, key_file=None, gemini_key_file=None, gemini_provider="open
     model = config.agent_model or PROVIDERS[provider]['model']
     account = None
     if provider == 'claude-login':
-        from harness.claude_cli import experiment_login
-        key_file = key_file or experiment_login.token_file()  # Never the personal ~/.claude login.
-        account = experiment_login.status()
+        from rax.harness import claude_login
+        key_file = key_file or claude_login.token_file()  # Never the personal ~/.claude login.
+        account = claude_login.status()
     Credential(provider, key_file=key_file)  # Validate before provisioning.
     write_private_json(root/'model-relay.json', {
         'provider': provider, 'base_url': PROVIDERS[provider]['base_url'], 'model': model,
@@ -252,7 +252,7 @@ def deploy(config, *, key_file=None, gemini_key_file=None, gemini_provider="open
         'projects': {str(workspace): {'hasTrustDialogAccepted': True, 'hasCompletedProjectOnboarding': True}}}))
     (home/'mcp.json').write_text(json.dumps({'mcpServers': {MCP_SERVER: {
         'type': 'stdio', 'command': sys.executable,
-        'args': [str(PROJECT/'harness/claude_cli/mcp_bridge.py'), str(socket)]}}}))
+        'args': [str(PROJECT/'rax/harness/mcp_bridge.py'), str(socket)]}}}))
     deployed = deployed_paths(config, binary, model)
     deployed['effort'] = effort or config.agent_effort
     return deployed
@@ -623,10 +623,10 @@ def main(argv=None, *, config=None, args=None):
         relay_path = config.root/'model-relay.json'
         relay = json.loads(relay_path.read_text()) if reattach else {}
         if config.agent_provider == 'claude-login' and not args.key_file:
-            from harness.claude_cli import experiment_login
-            token = experiment_login.token_file()
+            from rax.harness import claude_login
+            token = claude_login.token_file()
             if not reattach or relay.get('key_file') == str(token):
-                experiment_login.check()
+                claude_login.check()
         gemini = gemini_options(args, relay)
         warn_unsafe_defaults(config)
         if reattach:

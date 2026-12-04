@@ -9,8 +9,8 @@ import time
 import pytest
 
 from conftest import running_http_server
-from harness.claude_cli import messages_relay
-from harness.claude_cli.messages_relay import BUDGET_EXHAUSTED, Credential, MessagesRelay, OAUTH_BETA
+from rax.harness import claude_relay
+from rax.harness.claude_relay import BUDGET_EXHAUSTED, Credential, MessagesRelay, OAUTH_BETA
 
 MODEL = 'anthropic/claude-opus-5.5'
 SSE = (b'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":11,'
@@ -249,7 +249,7 @@ class FakeRelay:
 
 
 def test_the_agent_continues_its_conversation_after_the_usage_reset(tmp_path, monkeypatch):
-    from harness.claude_cli import launcher as claude
+    from rax.harness import launcher as claude
     monkeypatch.setattr(claude, 'latest_claude_session', lambda home: 'conv')
     relay, runs, waits, slept = FakeRelay(), [], [], []
     def run(prompt, remaining):
@@ -271,7 +271,7 @@ def test_the_agent_continues_its_conversation_after_the_usage_reset(tmp_path, mo
 
 @pytest.mark.parametrize('interactive', [True, False])
 def test_no_usage_wait_when_interactive_or_not_limited(tmp_path, interactive):
-    from harness.claude_cli import launcher as claude
+    from rax.harness import launcher as claude
     relay, runs = FakeRelay(), []
     def run(prompt, remaining):
         runs.append(prompt)
@@ -284,7 +284,7 @@ def test_no_usage_wait_when_interactive_or_not_limited(tmp_path, interactive):
 
 
 def test_any_model_and_refusals_with_their_reason():
-    from harness.claude_cli.messages_relay import refusal
+    from rax.harness.claude_relay import refusal
     ok = {'model': 'claude-haiku-5-5', 'max_tokens': 8, 'messages': []}
     assert refusal(ok, None) is None
     assert 'not enabled' in refusal({**ok, 'model': 'bad model!'}, None)
@@ -294,7 +294,7 @@ def test_any_model_and_refusals_with_their_reason():
 
 def test_provider_errors_reach_the_client_quickly_and_are_logged(tmp_path, monkeypatch, start_relay):
     """An overloaded provider is retried only briefly; the client then sees the error and the log records it."""
-    monkeypatch.setattr(messages_relay, 'RETRY_WINDOW_SECONDS', 1.0)
+    monkeypatch.setattr(claude_relay, 'RETRY_WINDOW_SECONDS', 1.0)
     hits = []
 
     class Handler(ProviderHandler):
@@ -346,7 +346,7 @@ def _stalling_handler(stall_before_headers, hits):
 @pytest.mark.parametrize('before_headers', [True, False])
 def test_a_stalled_stream_is_given_up_quickly(tmp_path, monkeypatch, before_headers, start_relay):
     """Silence before the response is retried upstream; silence mid-stream resets the client connection."""
-    monkeypatch.setattr(messages_relay, 'STREAM_IDLE_SECONDS', 0.5)
+    monkeypatch.setattr(claude_relay, 'STREAM_IDLE_SECONDS', 0.5)
     hits = []
     start_relay(_stalling_handler(before_headers, hits), usage_log=tmp_path/'usage.jsonl')
     with unix_client(tmp_path/'relay.sock', timeout=10) as connection:

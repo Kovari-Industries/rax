@@ -4,7 +4,7 @@ import stat
 
 import pytest
 
-from harness.claude_cli import experiment_login as login
+from rax.harness import claude_login as login
 
 
 @pytest.fixture
@@ -74,7 +74,7 @@ def test_check_rejects_revoked_and_personal_tokens(isolated, monkeypatch):
 
 
 def test_deploy_defaults_to_the_experiment_token_and_records_the_account(isolated, mock_uv_sync):
-    from harness.claude_cli import launcher
+    from rax.harness import launcher
     from conftest import configuration
     login.install('sk-ant-oat01-x', {'email': 'robot@lab.example', 'organization': 'Lab'})
     config = configuration(isolated/'runtime', provider='claude-login')

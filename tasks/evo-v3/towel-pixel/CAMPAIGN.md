@@ -72,7 +72,7 @@ bash scripts/start_session.sh --config "$config" --non-interactive
 
 ## Practice and autoresearch
 
-The lead agent uses `robot-interface` and `whole-body-control` for native preview, motion and measured stops. `object-localization` supplies the camera geometry. `grasping` and `cloth-handling` supply pickup, support and release checks. `manual-robot-control`, `autonomous-control` and `continual-learning` guide the transition from one measured step to a reusable program. The campaign installs an executable `fold-towel-in-half` skill. [Fold skill](../../../agent_skills/control/evo-v3/fold-towel-in-half/SKILL.md)
+The lead agent uses `robot-interface` and `whole-body-control` for native preview, motion and measured stops. `object-localization` supplies the camera geometry. `grasping` and `cloth-handling` supply pickup, support and release checks. `manual-robot-control`, `autonomous-control` and `continual-learning` guide the transition from one measured step to a reusable program. The campaign installs an executable `fold-towel-in-half` skill. [Fold skill](../../../prompts/skills/control/evo-v3/fold-towel-in-half/SKILL.md)
 
 Start with a staged placement. Localize the four corners, two working pads and support plane. Test each grasp by checking that the same material moves during a lift and a short pull. Observe retention through transfer. Use measured support and alignment before opening either jaw. Withdraw and inspect the released towel from fresh views.
 

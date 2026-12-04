@@ -3,7 +3,7 @@ import platform
 import subprocess
 import sys
 
-from harness.agent_environment import sync
+from rax.harness.environment import sync
 
 
 def test_sync_creates_environment_from_locked_project(tmp_path, monkeypatch):

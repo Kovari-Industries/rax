@@ -187,7 +187,7 @@ inspection, small interactions, and trial record/replay. These live entirely in
 RAX. The geometric planner is optional; learned policies can use the same motion
 interface without it.
 
-The [cloth handling instructions](agent_skills/control/evo-v3/cloth-handling/SKILL.md)
+The [cloth handling instructions](prompts/skills/control/evo-v3/cloth-handling/SKILL.md)
 describe the Python routines for crumpled towel unfolding, measured half-folds,
 and folded packet stacking. A task perception function must supply current metric
 geometry and cloth checks. The library includes calibrated ray triangulation and
@@ -210,9 +210,9 @@ They do not simulate cloth mechanics or qualify physical folding performance.
 The complete-path mock test also runs the cloth program through the frontend
 socket, with the native model, bridge, and measured mock controllers.
 
-Reusable skills live in `agent_skills/control/evo-v3/`,
-`agent_skills/perception/common/`, `agent_skills/perception/depth-evo-v3/`, and
-`agent_skills/perception/rgb-only-evo-v3/`. They render into each new RAX
+Reusable skills live in `prompts/skills/control/evo-v3/`,
+`prompts/skills/perception/common/`, `prompts/skills/perception/depth-evo-v3/`, and
+`prompts/skills/perception/rgb-only-evo-v3/`. They render into each new RAX
 workspace. See the [test guide](tests/README.md) for the current offline
 unit suite and isolated Evo simulation checks.
 

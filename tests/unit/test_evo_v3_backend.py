@@ -467,7 +467,7 @@ def test_registry_workspace_and_python_helpers(tmp_path):
 
 
 def test_evo_runtime_paths_and_arming_are_protected(tmp_path):
-    from harness.claude_cli.launcher import protected_paths, denied_hosts
+    from rax.harness.launcher import protected_paths, denied_hosts
 
     config = SimpleNamespace(
         root=tmp_path,

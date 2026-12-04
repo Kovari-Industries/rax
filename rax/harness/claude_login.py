@@ -29,7 +29,7 @@ import sys
 import tempfile
 import time
 
-from harness.claude_cli.messages_relay import OAUTH_BETA, PROVIDERS, Credential, _private_text
+from rax.harness.claude_relay import OAUTH_BETA, PROVIDERS, Credential, _private_text
 
 SETUP = 'bash scripts/setup_claude_experiment_login.sh'
 

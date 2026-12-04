@@ -8,7 +8,7 @@ from pathlib import Path
 import shutil
 
 from .contract_files import write_contract
-from .recipe import SKILL_SOURCE
+from .recipe import PROJECT, SKILL_SOURCE
 from .templates import render
 
 IGNORE = shutil.ignore_patterns('__pycache__', '*.pyc')
@@ -47,7 +47,7 @@ def apply_role(recipe, setup, workspace):
         target = skills/'fold-towel-in-half'/'scripts'
         target.mkdir(parents=True, exist_ok=True)
         for name in ('evo_pixel_fold.py','evo_trial_views.py','evo_trial_joints.py'):
-            shutil.copy2(SKILL_SOURCE.parent/'scripts'/name, target/name)
+            shutil.copy2(PROJECT/'scripts'/name, target/name)
     for metadata in sorted(skills.glob('*/agents/openai.yaml')):  # Codex-only skill metadata.
         metadata.unlink()
         if not any(metadata.parent.iterdir()):
@@ -93,7 +93,16 @@ def build(recipe, setup, workspace, *, copy_template=True):
     if skills.is_symlink():
         raise ValueError('Workspace templates must not contain symlinked skills')
     if copy_template:
-        shutil.copytree(recipe.template, workspace, dirs_exist_ok=True, ignore=TEMPLATE_IGNORE)
+        workspace.mkdir(parents=True, exist_ok=True)
+        if recipe.sdk is not None:
+            for name in ('AGENTS.md', 'START_PROMPT.md'):
+                src = recipe.template / name
+                if src.is_file():
+                    _no_link(src, name)
+                    shutil.copy2(src, workspace / name)
+            shutil.copytree(recipe.sdk, workspace / 'api', dirs_exist_ok=True, ignore=TEMPLATE_IGNORE)
+        else:
+            shutil.copytree(recipe.template, workspace, dirs_exist_ok=True, ignore=TEMPLATE_IGNORE)
     apply_role(recipe, setup, workspace)
     blocks = render_sources(recipe, setup, workspace)
     write_contract(workspace, setup)

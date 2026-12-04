@@ -10,4 +10,4 @@ PYTHON="${RAX_PYTHON:-$(command -v python3 || true)}"
 export PYTHONPATH="$PROJECT_ROOT"
 # The agent's own scripts run in RAX_AGENT_PYTHON, an environment without robot SDKs (a session's
 # agent_python overrides it).
-exec "$PYTHON" -m harness.claude_cli.launcher "$@"
+exec "$PYTHON" -m rax.harness.launcher "$@"

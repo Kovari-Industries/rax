@@ -4,8 +4,8 @@
 # Signs in to a SEPARATE experiment account in its own CLAUDE_CONFIG_DIR (your
 # personal ~/.claude login is never touched), issues a long-lived `claude setup-token`
 # token and stores it for the relay. Usage:
-#   bash scripts/setup_claude_experiment_login.sh [--email experiment-account@example.com]
-#   bash scripts/setup_claude_experiment_login.sh --personal   # bill your own signed-in account
+#   bash scripts/setup_claude_claude_login.sh [--email experiment-account@example.com]
+#   bash scripts/setup_claude_claude_login.sh --personal   # bill your own signed-in account
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -14,7 +14,7 @@ PYTHON="${RAX_PYTHON:-$(command -v python3 || true)}"
 [[ -x "$PYTHON" ]] || { echo "Missing Python: '$PYTHON' (set RAX_PYTHON to the robot service environment's python)" >&2; exit 2; }
 command -v claude >/dev/null || { echo "Claude Code (claude) is not installed on the host" >&2; exit 2; }
 cd "$PROJECT_ROOT"
-helper() { PYTHONPATH="$PROJECT_ROOT" "$PYTHON" -m harness.claude_cli.experiment_login "$@"; }
+helper() { PYTHONPATH="$PROJECT_ROOT" "$PYTHON" -m rax.harness.claude_login "$@"; }
 
 if [[ "${1:-}" == "--personal" ]]; then
     claude auth status --text

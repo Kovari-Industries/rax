@@ -43,8 +43,7 @@ def test_blocks_registry_and_unknown_names_fail():
 
 def test_every_template_variable_is_a_setup_fact():
     """Sources only use names Setup.context() and vocab provide (StrictUndefined renders all)."""
-    paths = [path for folder in ('auto_research_agent', 'agent_skills', 'agent_blocks')
-             for path in (ROOT/folder).rglob('*.md')]
+    paths = [path for path in (ROOT/'prompts').rglob('*.md') if 'reference_skills' not in path.parts]
     setups = [Setup(robot, cli=cli, observation_profile=profile, subagents=subagents)
               for cli, profile, robot, subagents in product(CLIS, PROFILES, ('mock', 'evo-v3'), (0, 2))]
     setups.append(TOWEL_SETUP)
@@ -78,7 +77,7 @@ def check_workspace_links(ws):
 
 @pytest.mark.parametrize('cli,profile,robot', list(product(CLIS, PROFILES, ('evo-v3', 'mock'))))
 def test_generated_workspace_links_and_cli_guidance(tmp_path, cli, profile, robot):
-    from harness.claude_cli.launcher import populate_workspace
+    from rax.harness.launcher import populate_workspace
     from services.controller.config import Configuration
     config = Configuration(root=tmp_path/'sessions/test', task='inspect', robot=robot, agent_cli=cli,
                            observation_profile=profile, subagents=2)

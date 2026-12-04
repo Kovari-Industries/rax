@@ -21,7 +21,7 @@ Human operator            --> starts/arms Evo, runs scripts/rax-operator, launch
    - When robot work is needed, hand the operator the `scripts/configure_session.py` / `scripts/start_session.sh` command so the robot-facing agent runs inside its sandboxed session.
 
 2. **Robot-facing agent sessions (launched via `scripts/start_session.sh` or `scripts/start_agent.sh`):**
-   - Confined to `<session>/agent-workspace` (using the rendered `auto_research_agent/AGENTS.md`).
+   - Confined to `<session>/agent-workspace` (using the rendered `prompts/AGENTS.md`).
    - Must sense, preview, command, and record campaign state **exclusively** through the RAX tool interface (`robot` MCP server or workspace Python via `api.runtime.Context`).
    - Must never access this RAX checkout, Evo source/runtime directories (`~/.local/evo`, `/run/evo`), systemd units, CAN/ROS interfaces, or operator credentials.
 
@@ -46,4 +46,4 @@ Use `scripts/configure_session.py` with one of the four supported harness preset
 - [Agent harnesses, sandbox confinement, and MCP setup](docs/AGENT_HARNESSES.md)
 - [Evo v3 backend and operator arming](EVO_V3.md)
 - [Real-robot adaptation guide](docs/REAL_ROBOT_ADAPTATION.md)
-- [Session workspace agent template](auto_research_agent/AGENTS.md)
+- [Session workspace agent template](prompts/AGENTS.md)

@@ -10,8 +10,8 @@ import sys
 import tempfile
 import time
 
-from harness import agent_environment as agent_env
-from harness.claude_cli import launcher
+from rax.harness import environment as agent_env
+from rax.harness import launcher
 from services.controller.config import (
     CLIS, CODEX_SERVICE_TIERS, DEFAULT_AGENT_EFFORTS, DEFAULT_AGENT_MODELS, Configuration,
 )
@@ -19,7 +19,7 @@ from services.json_io import write_private_json
 
 
 def bridge_arguments(sock):
-    return ['-I', str(launcher.PROJECT/'harness/claude_cli/mcp_bridge.py'), str(sock)]
+    return ['-I', str(launcher.PROJECT/'rax/harness/mcp_bridge.py'), str(sock)]
 
 
 def codex_runtime_dir():
