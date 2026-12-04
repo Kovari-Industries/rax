@@ -84,8 +84,19 @@ GEMINI = {
 }
 
 
+# A new backend tool needs explicit review before preview sessions can use it.
+PREVIEW_TOOLS = frozenset({
+    'status', 'mock_observe', 'evo_capabilities', 'evo_status', 'evo_action_status',
+    'evo_observe', 'evo_history', 'evo_preview', 'evo_fk', 'evo_ik', 'evo_dynamics',
+    'evo_camera_geometry', 'evo_camera_ray', 'evo_pixel_to_position', 'evo_sam_segment',
+    'evo_sam_track', 'evo_sam_result', 'evo_sam_cancel', 'rax_scene', 'rax_base_preview',
+    'rax_detect_buttons', 'rax_camera_ray',
+})
+
+
 class Frontend:
-    def __init__(self, session, backend, gemini=None, *, started_at=None):
+    def __init__(self, session, backend, gemini=None, *, started_at=None, read_only=False):
+        self.read_only = read_only
         self.s, self.backend, self.gemini = session, backend, gemini
         self.plugin = None
         self.started_at = started_at
@@ -114,6 +125,8 @@ class Frontend:
 
     def tools(self):
         plugin_tools = self.plugin.tools() if self.plugin else ()
+        if self.read_only:
+            return [STATUS, *(t for n, t in self._backend_tools.items() if n in PREVIEW_TOOLS)]
         return [STATUS, OPERATOR, *plugin_tools,
                 *self._backend_tools.values(), *([GEMINI] if self.gemini else []),
                 *([SKILL_MERGE] if self.library else [])]
@@ -158,6 +171,8 @@ class Frontend:
             try:
                 if self._closing.is_set():
                     raise RuntimeError('Frontend is closing')
+                if self.read_only and (name not in PREVIEW_TOOLS or plugin_request):
+                    raise PermissionError('This session permits observation and preview only')
                 if plugin_request:
                     failure['stage'] = 'validation'
                 if not isinstance(arguments, dict):
@@ -212,6 +227,8 @@ class Frontend:
                     if name == 'evo_capabilities':
                         # The Evo backend admits only known optional contract extensions.
                         self._backend_tools = {t['name']: t for t in self.backend.tools()}
+                        if self.read_only:
+                            value['tools'] = [t for t in value['tools'] if t['name'] in PREVIEW_TOOLS]
                     if self.plugin:
                         value, images = self.plugin.after_backend_call(name, arguments, value, images)
                         failure['stage'] = 'response'
@@ -405,6 +422,7 @@ def main():
     parser.add_argument('--gemini-provider', choices=('openrouter', 'google'), default='openrouter')
     parser.add_argument('--key-file', type=Path, help='OpenRouter key for gemini_generate (optional)')
     parser.add_argument('--started-at', type=float, help='Launch wall-clock start (epoch seconds)')
+    parser.add_argument('--read-only', action='store_true')
     args = parser.parse_args()
     config = Configuration.load(args.config)
     key = load_key(args.key_file) if args.key_file else None
@@ -416,7 +434,8 @@ def main():
         raise
     from .gemini_google import GoogleGeminiRouter
     router = GoogleGeminiRouter if args.gemini_provider == 'google' else GeminiRouter
-    frontend = Frontend(session, backend, router(key) if key else None, started_at=args.started_at)
+    frontend = Frontend(session, backend, router(key) if key else None,
+                        started_at=args.started_at, read_only=args.read_only)
     def stop(*_):
         raise SystemExit(0)
     signal.signal(signal.SIGTERM, stop)

@@ -119,6 +119,7 @@ class Campaign:
     def __init__(self, config, clock=time.time):
         self.settings = station_settings(config.towel_station)
         limits = getattr(config, 'agent_limits', None) or {}
+        self.thermal_cap = _limit_number(limits, 'thermal_trip_c', math.inf)
         self.attempt_seconds = float(_limit_number(limits, 'attempt_seconds', ATTEMPT_SECONDS, positive=True))
         self.reset_seconds = float(_limit_number(limits, 'reset_seconds', RESET_SECONDS, positive=True))
         self.query_limit = int(_limit_number(limits, 'query_limit', QUERY_LIMIT, positive=False))
@@ -428,12 +429,18 @@ class Campaign:
         now = self.clock()
         return max(0, budget - (now - row['start'] - pause_seconds(self.data, row['start'], now)))
 
+    @property
+    def thermal_limits(self):
+        # Keep the stored station settings stable. A lower trip also caps restart.
+        return {joint: (min(trip, self.thermal_cap), min(resume, self.thermal_cap))
+                for joint, (trip, resume) in self.settings['limits_c'].items()}
+
     def _thermal_snapshot(self):
         try:
             readings = self.temperatures()
         except (OSError, ValueError, KeyError, TypeError):
             return None
-        limits = self.settings['limits_c']
+        limits = self.thermal_limits
         hottest = max(readings, key=readings.get)
         limiting = min(readings, key=lambda k: limits[k][0] - readings[k])
         return dict(
@@ -537,7 +544,8 @@ class Campaign:
         now = self.clock()
         with self.lock:
             fault = (status.get('state') or {}).get('fault') or status.get('motion_blocked')
-            hot = [k for k, v in (readings or {}).items() if v >= self.settings['limits_c'][k][0]]
+            thresholds = self.thermal_limits
+            hot = [k for k, v in (readings or {}).items() if v >= thresholds[k][0]]
             if fault:
                 self.incident(str(fault), temperatures=readings, safe_park_blocked=True)
             elif hot:
@@ -546,7 +554,7 @@ class Campaign:
             if not pause or pause['stopped_at'] is None or pause.get('safe_park_action_id'):
                 return
             temperature_ready = readings is not None and all(
-                readings[joint] < limits[1] for joint, limits in self.settings['limits_c'].items())
+                readings[joint] < limits[1] for joint, limits in thresholds.items())
             if (not temperature_ready or fault or not status.get('armed')
                     or status.get('active_action') is not None
                     or status.get('feedback_fresh') is not True or not status.get('recording')):

@@ -1,7 +1,10 @@
 """Unit tests for Pixel-Code-Policy contract, generic --run-policy, safe_park, and agent_limits."""
 import json
 from pathlib import Path
+import shutil
 import socket
+import subprocess
+import sys
 from types import SimpleNamespace
 import threading
 import time
@@ -226,6 +229,7 @@ def test_session_launcher_run_policy_cli_and_env(tmp_path, monkeypatch):
 
     monkeypatch.setenv("RAX_SHIP", "0")
     monkeypatch.setattr(session_launcher, "launch", fake_launch)
+    monkeypatch.setattr(session_launcher.policy_sandbox, "which", lambda name: "/usr/bin/bwrap")
     with pytest.raises(SystemExit) as exc_info:
         session_launcher.main([
             "--config", str(cfg_path),
@@ -236,6 +240,7 @@ def test_session_launcher_run_policy_cli_and_env(tmp_path, monkeypatch):
         ])
     assert exc_info.value.code == 0
     assert captured["runtime"]["policy_bundle"] == str(bundle_dir.resolve())
+    assert captured["command"][0] == "/usr/bin/bwrap"
     assert "rax.service.policy_runner" in captured["command"]
     assert "--execute" in captured["command"]
     assert captured["command"][captured["command"].index("--episodes") + 1] == "3"
@@ -339,3 +344,101 @@ def test_towel_campaign_configurable_agent_limits(tmp_path, monkeypatch):
         assert camp.remaining() == pytest.approx(550.0)
     finally:
         camp.owner.close()
+
+
+@pytest.mark.parametrize("execute", [False, True])
+def test_managed_policy_series(tmp_path, monkeypatch, execute):
+    from rax.harness import session_launcher
+    from rax.service import operator_cli
+
+    if not shutil.which("bwrap"):
+        pytest.skip("Bubblewrap unavailable")
+    probe = subprocess.run(["bwrap", "--unshare-all", "--unshare-user", "--disable-userns",
+                            "--ro-bind", "/usr", "/usr", "--ro-bind", "/lib", "/lib",
+                            "--ro-bind-try", "/lib64", "/lib64", "/usr/bin/true"], capture_output=True)
+    if probe.returncode:
+        pytest.skip(f"User namespaces unavailable: {probe.stderr!r}")
+    monkeypatch.setenv("RAX_PYTHON", sys.executable)
+    monkeypatch.setenv("RAX_SHIP", "0")
+    source = tmp_path / "bundle"
+    marker = tmp_path / "host-only"
+    marker.touch()
+    _write_sample_policy(source, """
+from pathlib import Path
+
+def run(ctx, params, workspace):
+    assert not Path(params['marker']).exists()
+    assert Path('/proc/self/ns/net').stat().st_ino != params['host_net']
+    try:
+        (workspace / 'write-test').touch()
+    except PermissionError:
+        pass
+    except OSError as exc:
+        assert exc.errno == 30
+    else:
+        raise AssertionError('workspace is writable')
+    try:
+        ctx.value('mock_move', position=[1, 0, 0])
+    except RuntimeError as exc:
+        assert 'preview only' in str(exc)
+    assert ctx.value('mock_observe')['position'][0] == int(params['execute'])
+    return {'ok': params['revised'], 'step': 'checked'}
+""")
+    params = dict(marker=str(marker), host_net=Path('/proc/self/ns/net').stat().st_ino,
+                  execute=execute, revised=False)
+    fit_bundle(source, task="demo", entrypoint="policy.py:run", fit_fn=lambda _: (params, {}), fit_inputs=None)
+
+    def runner(cmd, *, capture_output=False):
+        if "--revision" in cmd:
+            with pytest.raises(SystemExit) as exit_info:
+                session_launcher.main(cmd[2:])
+            return SimpleNamespace(returncode=exit_info.value.code)
+        return subprocess.run(cmd, text=True, capture_output=capture_output)
+
+    def revise(config, runtime, command, seconds):
+        assert runtime["revision"] and "resume" not in command
+        workspace = config.root / "agent-workspace"
+        assert (workspace / "learn-trial-001/digest/digest.json").is_file()
+        fit_bundle(workspace / "learn-policy", task="demo", entrypoint="policy.py:run",
+                   fit_fn=lambda _: (dict(params, revised=True), {}), fit_inputs=None)
+        return 0
+
+    monkeypatch.setattr(session_launcher, "launch", revise)
+    args = operator_cli.build_parser().parse_args([
+        "learn", "demo", "--robot", "mock", "--mode", "revise-between", "--trials", "2",
+        "--policy", str(source), *(["--policy-execute"] if execute else []),
+    ])
+    result = operator_cli.cmd_learn(args, runner=runner)
+    assert [row["ok"] for row in result["trials"]] == [False, True]
+    assert not PolicyBundle.load(source).parameters["revised"]
+
+
+def test_policy_requires_sandbox(tmp_path, monkeypatch):
+    from rax.harness import policy_sandbox
+
+    monkeypatch.setattr(policy_sandbox, "which", lambda name: None)
+    with pytest.raises(RuntimeError, match="require Bubblewrap"):
+        policy_sandbox.command(tmp_path, tmp_path/"socket", tmp_path/"bundle", tmp_path/"out", 1, True)
+
+
+def test_rejected_launch_cannot_reuse_a_previous_receipt(tmp_path):
+    from rax.service import operator_cli
+
+    source = tmp_path / "bundle"
+    source.mkdir()
+    root = tmp_path / "session"
+    previous = root / "policy-runs/run-old"
+    previous.mkdir(parents=True)
+    (previous / "result.json").write_text(json.dumps({"episodes_completed": 1, "ok": True}))
+
+    def runner(cmd, *, capture_output=False):
+        if capture_output:
+            return SimpleNamespace(returncode=0, stdout=str(root / "operator-input.json"))
+        return SimpleNamespace(returncode=int("--run-policy" in cmd))
+
+    args = operator_cli.build_parser().parse_args([
+        "learn", "demo", "--robot", "mock", "--mode", "revise-between", "--trials", "1",
+        "--policy", str(source),
+    ])
+    with pytest.raises(RuntimeError, match="did not produce a unique policy run"):
+        operator_cli.cmd_learn(args, runner=runner)

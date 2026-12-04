@@ -698,8 +698,7 @@ def cooling(station):
     return guard
 
 
-PARK = dict(waypoints=[dict(targets={'left_joint1': -.2, 'left_joint2': REST['left']['left_joint2']}, duration_s=1),
-                       dict(targets={k: v for k, v in REST['left'].items() if k != 'left_joint2'}, duration_s=2)],
+PARK = dict(waypoints=[dict(targets=REST['left'], duration_s=2)],
             sag_compensation=True)
 
 
@@ -737,6 +736,7 @@ def test_monitor_allows_only_authorized_park_and_verifies_completion(cooling, le
 
 
 @pytest.mark.parametrize('tool,args', [
+    ('evo_move_body', dict(waypoints=[dict(targets={'left_joint1': -.2}, duration_s=1), *PARK['waypoints']])),
     ('evo_move_body', MOVE), ('evo_move_joints', dict(targets=dict(REST['right'], right_joint5=.502))),
     ('evo_move_body', dict(waypoints=[dict(targets={'right_joint1': .1}, duration_s=1), *PARK['waypoints']])),
     ('evo_move_body', dict(waypoints=[dict(targets={'left_finger_joint1': 0}, duration_s=1), *PARK['waypoints']])),
@@ -1315,3 +1315,24 @@ def test_operator_request_during_reset_marks_cycle_assisted(station, monkeypatch
     assert campaign.cycle["assisted"] is True
 
 
+
+@pytest.mark.parametrize('cap,trip,resume', [(70, 60, 55), (58, 58, 55), (50, 50, 50)])
+def test_operator_thermal_cap(ledger, cap, trip, resume):
+    original, now, config = ledger
+    original.owner.close()
+    config.agent_limits = {'thermal_trip_c': cap}
+    campaign = Campaign(config, lambda: now[0])
+    try:
+        status = dict(armed=True, recording=True, feedback_fresh=True, active_action=None)
+        campaign.temperatures = lambda: dict.fromkeys(JOINTS, trip)
+        assert campaign._thermal_snapshot()['trip_c'] == trip
+        campaign.refresh(status, campaign.temperatures())
+        assert campaign.pause
+        campaign.incident('verified', stopped=True)
+        campaign.refresh(status, dict.fromkeys(JOINTS, resume))
+        assert campaign.pause
+        campaign.refresh(status, dict.fromkeys(JOINTS, resume - 1))
+        assert not campaign.pause
+        assert campaign.data['station'] == original.settings
+    finally:
+        campaign.owner.close()

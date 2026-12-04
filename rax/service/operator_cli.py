@@ -18,15 +18,17 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 from typing import Any
 
+from rax.harness.launcher import start_shipper
+from rax.harness.policy_sandbox import bundle_directory
 from rax.json_io import write_private_json
 from rax.robots.evo_v3.backend import CAMERAS, DEFAULTS, EvoReader
 from rax.robots.evo_v3.wrist_captures import read_paired_wrists, validate_wrist_captures
 from rax.service.config import AGENT_HARNESS_PRESETS, DEFAULT_AGENT_PRESET
-from rax.service.safe_park import safe_park as host_safe_park
 from sdk.evo_wrist_capture import decode_evr1
 from sdk.perception import measure_background_compensated_change
 
@@ -192,7 +194,7 @@ def _revision_prompt(task: str, trial_idx: int, total_trials: int, digest_path: 
     target = str(policy_path) if policy_path else "your policy bundle"
     return (
         f"Between-trial revision after trial {trial_idx}/{total_trials} for task '{task}' "
-        f"(arms are parked at REST while motors cool). "
+        "(offline revision). "
         f"Inspect the multimodal digest at {digest_path} (and any referenced failure bundle/frames). "
         f"Diagnose the first divergence, update {target} (policy.py / fit.py / parameters), "
         f"run offline api.policy_contract.replay_policy to verify the fix without commanding the robot, "
@@ -204,7 +206,6 @@ def cmd_learn(
     args: argparse.Namespace,
     *,
     runner=_default_exec,
-    park_fn=None,
     digest_fn=None,
     project_root: Path = PROJECT_ROOT,
 ) -> dict[str, Any]:
@@ -294,14 +295,14 @@ def cmd_learn(
                 policy=args.policy,
                 policy_execute=args.policy_execute,
                 project_root=project_root,
-            ),
+            ) + ["--defer-shipping"],
             "revise_cmd_template": _build_start_cmd(
                 sample_cfg,
                 resume=True,
                 non_interactive=True,
                 exec_prompt=_revision_prompt(args.task, 1, args.trials, Path("<digest.json>"), args.policy),
                 project_root=project_root,
-            ),
+            ) + ["--revision", "--defer-shipping"],
         }
 
     proc = runner(configure_cmd, capture_output=True)
@@ -309,44 +310,64 @@ def cmd_learn(
         raise RuntimeError(f"configure_session.py failed: {proc.stderr.strip() or proc.stdout.strip()}")
     config_path = Path(proc.stdout.strip().splitlines()[-1]).resolve()
     session_root = config_path.parent
-    rest_targets = json.loads(args.rest_targets.read_text()) if args.rest_targets else None
+    park = args.rest_targets is not None and args.policy_execute
     build_digest_impl = digest_fn or build_digest
 
+    # Keep edits and evidence inside the managed workspace across policy attempts.
+    prepared = runner(_build_start_cmd(config_path, prepare_only=True, project_root=project_root),
+                      capture_output=False)
+    if prepared.returncode:
+        raise RuntimeError("Could not prepare the learning workspace")
+    workspace = session_root / "agent-workspace"
+    source = args.policy.resolve(strict=True)
+    bundle_dir = bundle_directory(source, session_root)
+    local_dir = workspace / "learn-policy"
+    if local_dir.is_relative_to(bundle_dir):
+        raise ValueError("Use a dedicated policy directory outside the new session")
+    shutil.copytree(bundle_dir, local_dir, symlinks=True)
+    policy = local_dir if source.is_dir() else local_dir / source.name
+    runs_dir = session_root / "policy-runs"
     trial_records: list[dict[str, Any]] = []
     for k in range(1, args.trials + 1):
+        if policy.resolve() != policy:
+            raise ValueError("The revised policy must stay inside its workspace")
+        previous_runs = {p for p in runs_dir.glob("run-*") if p.is_dir()}
         trial_cmd = _build_start_cmd(
             config_path,
-            policy=args.policy,
+            policy=policy,
             policy_execute=args.policy_execute,
+            resume=k > 1,
             project_root=project_root,
-        )
+        ) + ["--defer-shipping"]
+        if park:
+            trial_cmd.extend(["--park-after-policy", str(args.rest_targets.resolve())])
         run_res = runner(trial_cmd, capture_output=False)
-        trial_ok = run_res.returncode == 0
+        new_runs = {p for p in runs_dir.glob("run-*") if p.is_dir()} - previous_runs
+        if len(new_runs) != 1:
+            raise RuntimeError(f"Trial {k} did not produce a unique policy run")
+        run = new_runs.pop()
+        receipt = run / "result.json"
+        if receipt.is_symlink() or not receipt.is_file():
+            raise RuntimeError(f"Trial {k} produced no policy receipt")
+        outcome = json.loads(receipt.read_text())
+        if outcome.get("episodes_completed", 0) < 1:
+            raise RuntimeError(f"Trial {k} did not complete an episode")
+        trial_ok = run_res.returncode == 0 and outcome.get("ok") is True
 
         park_receipt = None
-        if rest_targets is not None and (park_fn is not None or args.policy_execute):
-            if park_fn is not None:
-                park_receipt = park_fn(rest_targets)
-            else:
-                from rax.robots.evo_v3.backend import EvoV3Backend
-                from rax.service.config import Configuration
+        if park:
+            park_path = run.with_suffix(".park.json")
+            if not park_path.is_file():
+                raise RuntimeError(f"Trial {k} has no verified park receipt")
+            park_receipt = json.loads(park_path.read_text())
 
-                cfg_obj = Configuration.load(config_path)
-                backend = EvoV3Backend(cfg_obj)
-                try:
-                    park_receipt = host_safe_park(backend, rest_targets, release_grippers=True)
-                finally:
-                    backend.close()
-
-        # Build aligned multimodal digest of the latest policy-run or session state
-        runs_dir = session_root / "policy-runs"
-        latest_target = session_root
-        if runs_dir.is_dir():
-            candidates = sorted(runs_dir.glob("run-*"), key=lambda p: p.stat().st_mtime)
-            if candidates:
-                latest_target = candidates[-1]
-        digest_out = session_root / "learn-digests" / f"trial-{k:03d}"
-        digest = build_digest_impl(latest_target, output_dir=digest_out)
+        # Publish each receipt and its referenced frames where the revision agent can read them.
+        evidence = workspace / f"learn-trial-{k:03d}"
+        if any(path.is_symlink() for path in run.rglob("*")):
+            raise ValueError("Policy evidence must contain regular files and directories")
+        shutil.copytree(run, evidence)
+        digest_out = evidence / "digest"
+        build_digest_impl(evidence, output_dir=digest_out)
         digest_json_path = digest_out / "digest.json"
 
         record: dict[str, Any] = {
@@ -359,15 +380,17 @@ def cmd_learn(
         }
 
         if not trial_ok and k < args.trials:
-            prompt = _revision_prompt(args.task, k, args.trials, digest_json_path, args.policy)
+            prompt = _revision_prompt(args.task, k, args.trials, digest_json_path, policy)
             revise_cmd = _build_start_cmd(
                 config_path,
                 resume=True,
                 non_interactive=True,
                 exec_prompt=prompt,
                 project_root=project_root,
-            )
+            ) + ["--revision", "--defer-shipping"]
             rev_res = runner(revise_cmd, capture_output=False)
+            if rev_res.returncode:
+                raise RuntimeError(f"Revision after trial {k} failed")
             record["revision"] = {"returncode": rev_res.returncode, "prompt": prompt}
         trial_records.append(record)
         if trial_ok and args.stop_on_success:
@@ -375,6 +398,7 @@ def cmd_learn(
 
     summary = {
         "schema": "rax.learn-series/1",
+        "policy": str(policy),
         "ok": any(r["ok"] for r in trial_records),
         "task": args.task,
         "mode": "revise-between",
@@ -385,6 +409,7 @@ def cmd_learn(
         "trials": trial_records,
     }
     write_private_json(session_root / "learn-summary.json", summary)
+    start_shipper(session_root)
     return summary
 
 
