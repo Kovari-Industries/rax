@@ -1,15 +1,14 @@
 """Claude Messages relay and launcher wiring; local fake provider, no external requests."""
+from contextlib import closing, contextmanager, ExitStack
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-import os
 import socket
-import threading
 import time
-from pathlib import Path
 
 import pytest
 
+from conftest import running_http_server
 from harness.claude_cli import messages_relay
 from harness.claude_cli.messages_relay import BUDGET_EXHAUSTED, Credential, MessagesRelay, OAUTH_BETA
 
@@ -26,14 +25,52 @@ def private(path, text):
     return path
 
 
+class ProviderHandler(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+
 @pytest.fixture
-def relay(tmp_path, request):
+def start_relay(tmp_path):
+    with ExitStack() as resources:
+        def start(handler, *, address=None, provider='claude-login', prefix='', **options):
+            upstream = resources.enter_context(running_http_server(ThreadingHTTPServer(('127.0.0.1', 0), handler)))
+            if provider == 'claude-login':
+                key = private(tmp_path/'claude-experiment.token', 'login-token')
+            else:
+                key = private(tmp_path/'key', 'host-secret')
+            router = MessagesRelay(address or tmp_path/'relay.sock', Credential(provider, key_file=key),
+                                   base_url=f'http://127.0.0.1:{upstream.server_port}{prefix}',
+                                   models=[MODEL], client_write_timeout=5, **options)
+            router.start()
+            resources.callback(router.close)
+            return router
+
+        yield start
+
+
+@contextmanager
+def unix_client(path, timeout=5):
+    with closing(http.client.HTTPConnection('localhost', timeout=timeout)) as connection:
+        connection.sock = socket.socket(socket.AF_UNIX)
+        connection.sock.settimeout(timeout)
+        connection.sock.connect(str(path))
+        yield connection
+
+
+def post_message(connection, *, stream=False, headers=None):
+    payload = {'model': MODEL, 'max_tokens': 8, 'messages': [{'role': 'user', 'content': 'hi'}]}
+    if stream:
+        payload['stream'] = True
+    connection.request('POST', '/v1/messages', json.dumps(payload),
+                       {'Content-Type': 'application/json', **(headers or {})})
+
+
+@pytest.fixture
+def relay(tmp_path, request, start_relay):
     received = []
 
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *_):
-            pass
-
+    class Handler(ProviderHandler):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             received.append((self.path, dict(self.headers), body))
@@ -51,42 +88,21 @@ def relay(tmp_path, request):
                 self.end_headers()
                 self.wfile.write(data)
 
-    upstream = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-    threading.Thread(target=upstream.serve_forever, daemon=True).start()
-    provider, credential = getattr(request, 'param', ('openrouter', None))
-    key = private(tmp_path/'key', 'host-secret')
-    if provider == 'claude-login':
-        credential = Credential('claude-login', key_file=private(tmp_path/'claude-experiment.token', 'login-token'))
-    else:
-        credential = Credential(provider, key_file=key)
-    path = tmp_path/'relay.sock'
     usage = tmp_path/'usage.jsonl'
-    router = MessagesRelay(path, credential, base_url=f'http://127.0.0.1:{upstream.server_port}/api',
-                           models=[MODEL], max_calls=2, client_write_timeout=5, usage_log=usage)
-    router.start()
+    router = start_relay(Handler, provider=getattr(request, 'param', 'openrouter'), prefix='/api',
+                         max_calls=2, usage_log=usage)
 
     def call(body=None, *, route='/v1/messages?beta=true', headers=None):
-        connection = http.client.HTTPConnection('localhost', timeout=5)
-        connection.sock = socket.socket(socket.AF_UNIX)
-        connection.sock.settimeout(5)
-        connection.sock.connect(str(path))
         payload = {'model': MODEL, 'max_tokens': 64, 'stream': True, 'messages': [{'role': 'user', 'content': 'hi'}]}
         raw = json.dumps(payload if body is None else body).encode()
         sent = {'Authorization': 'Bearer host-relay', 'X-Agent-Secret': 'do-not-forward',
                 'anthropic-version': '2023-06-01', 'anthropic-beta': 'interleaved-thinking-2025-05-14',
                 **(headers or {})}
-        try:
+        with unix_client(tmp_path/'relay.sock') as connection:
             connection.request('POST', route, raw, sent)
             response = connection.getresponse()
             return response.status, response.read()
-        finally:
-            connection.close()
-    try:
-        yield call, received, router, usage
-    finally:
-        router.close()
-        upstream.shutdown()
-        upstream.server_close()
+    return call, received, router, usage
 
 
 def test_stream_is_forwarded_with_host_credential_and_usage_logged(relay):
@@ -141,7 +157,7 @@ def test_provider_errors_keep_their_type(relay):
     assert status == 400 and json.loads(body)['error']['type'] == 'invalid_request_error'
 
 
-@pytest.mark.parametrize('relay', [('claude-login', None)], indirect=True)
+@pytest.mark.parametrize('relay', ['claude-login'], indirect=True)
 def test_claude_login_uses_the_oauth_token_and_beta(relay):
     call, received, _, _ = relay
     assert call()[0] == 200
@@ -178,13 +194,10 @@ def test_claude_login_refuses_the_personal_login(tmp_path, monkeypatch):
         'Authorization': 'Bearer sk-ant-oat01-x'}
 
 
-def test_relay_listens_on_loopback_tcp(tmp_path):
+def test_relay_listens_on_loopback_tcp(start_relay):
     hits = []
 
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *_):
-            pass
-
+    class Handler(ProviderHandler):
         def do_POST(self):
             hits.append(self.headers.get('Authorization'))
             self.rfile.read(int(self.headers['Content-Length']))
@@ -195,37 +208,22 @@ def test_relay_listens_on_loopback_tcp(tmp_path):
             self.end_headers()
             self.wfile.write(data)
 
-    upstream = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-    threading.Thread(target=upstream.serve_forever, daemon=True).start()
-    credential = Credential('claude-login', key_file=private(tmp_path/'claude-experiment.token', 'login-token'))
-    router = MessagesRelay(('127.0.0.1', 0), credential, base_url=f'http://127.0.0.1:{upstream.server_port}',
-                           models=[MODEL], client_write_timeout=5)
-    router.start()
-    try:
-        host, port = router.address
-        assert host == '127.0.0.1' and port > 0
-        connection = http.client.HTTPConnection(host, port, timeout=5)
-        connection.request('POST', '/v1/messages', json.dumps(
-            {'model': MODEL, 'max_tokens': 8, 'messages': [{'role': 'user', 'content': 'hi'}]}).encode(),
-            {'Content-Type': 'application/json', 'Authorization': 'Bearer host-relay'})
+    router = start_relay(Handler, address=('127.0.0.1', 0))
+    host, port = router.address
+    assert host == '127.0.0.1' and port > 0
+    with closing(http.client.HTTPConnection(host, port, timeout=5)) as connection:
+        post_message(connection, headers={'Authorization': 'Bearer host-relay'})
         assert connection.getresponse().status == 200
-        assert hits == ['Bearer login-token'] and router.calls == 1
-    finally:
-        router.close()
-        upstream.shutdown()
-        upstream.server_close()
+    assert hits == ['Bearer login-token'] and router.calls == 1
     with pytest.raises(ValueError, match='loopback'):
-        MessagesRelay(('0.0.0.0', 0), credential, base_url='https://api.anthropic.com', models=[MODEL])
+        MessagesRelay(('0.0.0.0', 0), router.credential, base_url='https://api.anthropic.com', models=[MODEL])
 
 
-def test_an_exhausted_usage_window_is_returned_at_once_and_remembered(tmp_path):
+def test_an_exhausted_usage_window_is_returned_at_once_and_remembered(tmp_path, start_relay):
     hits = []
     reset = time.time()+3600
 
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *_):
-            pass
-
+    class Handler(ProviderHandler):
         def do_POST(self):
             self.rfile.read(int(self.headers['Content-Length']))
             hits.append(1)
@@ -237,28 +235,13 @@ def test_an_exhausted_usage_window_is_returned_at_once_and_remembered(tmp_path):
             self.end_headers()
             self.wfile.write(data)
 
-    upstream = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-    threading.Thread(target=upstream.serve_forever, daemon=True).start()
-    credential = Credential('claude-login', key_file=private(tmp_path/'claude-experiment.token', 'login-token'))
-    router = MessagesRelay(tmp_path/'relay.sock', credential, base_url=f'http://127.0.0.1:{upstream.server_port}',
-                           models=[MODEL], client_write_timeout=5)
-    router.start()
-    try:
-        for _ in range(2):
-            connection = http.client.HTTPConnection('localhost', timeout=5)
-            connection.sock = socket.socket(socket.AF_UNIX)
-            connection.sock.connect(str(tmp_path/'relay.sock'))
-            connection.request('POST', '/v1/messages', json.dumps(
-                {'model': MODEL, 'max_tokens': 8, 'messages': [{'role': 'user', 'content': 'hi'}]}).encode(),
-                {'Content-Type': 'application/json'})
+    router = start_relay(Handler)
+    for _ in range(2):
+        with unix_client(tmp_path/'relay.sock') as connection:
+            post_message(connection)
             response = connection.getresponse()
             assert response.status == 429 and json.loads(response.read())['error']['type'] == 'rate_limit_error'
-            connection.close()
-        assert hits == [1] and int(router.limited_until) == int(reset)  # No retry window, no second upstream call.
-    finally:
-        router.close()
-        upstream.shutdown()
-        upstream.server_close()
+    assert hits == [1] and int(router.limited_until) == int(reset)
 
 
 class FakeRelay:
@@ -309,15 +292,12 @@ def test_any_model_and_refusals_with_their_reason():
     assert 'server-side MCP' in refusal({**ok, 'mcp_servers': []}, None)
 
 
-def test_provider_errors_reach_the_client_quickly_and_are_logged(tmp_path, monkeypatch):
+def test_provider_errors_reach_the_client_quickly_and_are_logged(tmp_path, monkeypatch, start_relay):
     """An overloaded provider is retried only briefly; the client then sees the error and the log records it."""
     monkeypatch.setattr(messages_relay, 'RETRY_WINDOW_SECONDS', 1.0)
     hits = []
 
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *_):
-            pass
-
+    class Handler(ProviderHandler):
         def do_POST(self):
             self.rfile.read(int(self.headers['Content-Length']))
             hits.append(1)
@@ -328,37 +308,20 @@ def test_provider_errors_reach_the_client_quickly_and_are_logged(tmp_path, monke
             self.end_headers()
             self.wfile.write(data)
 
-    upstream = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-    threading.Thread(target=upstream.serve_forever, daemon=True).start()
-    credential = Credential('claude-login', key_file=private(tmp_path/'claude-experiment.token', 'login-token'))
-    router = MessagesRelay(tmp_path/'relay.sock', credential, base_url=f'http://127.0.0.1:{upstream.server_port}',
-                           models=[MODEL], client_write_timeout=5, usage_log=tmp_path/'usage.jsonl')
-    router.start()
-    try:
-        connection = http.client.HTTPConnection('localhost', timeout=10)
-        connection.sock = socket.socket(socket.AF_UNIX)
-        connection.sock.connect(str(tmp_path/'relay.sock'))
+    start_relay(Handler, usage_log=tmp_path/'usage.jsonl')
+    with unix_client(tmp_path/'relay.sock', timeout=10) as connection:
         started = time.monotonic()
-        connection.request('POST', '/v1/messages', json.dumps(
-            {'model': MODEL, 'max_tokens': 8, 'messages': [{'role': 'user', 'content': 'hi'}]}).encode(),
-            {'Content-Type': 'application/json'})
+        post_message(connection)
         response = connection.getresponse()
         assert response.status == 529 and json.loads(response.read())['error']['type'] == 'overloaded_error'
         assert time.monotonic() - started < 3 and 2 <= len(hits) <= 6
-        row = json.loads((tmp_path/'usage.jsonl').read_text().splitlines()[-1])
-        assert row['error_status'] == 529 and row['error_type'] == 'overloaded_error' and row['attempts'] == len(hits)
-    finally:
-        router.close()
-        upstream.shutdown()
-        upstream.server_close()
+    row = json.loads((tmp_path/'usage.jsonl').read_text().splitlines()[-1])
+    assert row['error_status'] == 529 and row['error_type'] == 'overloaded_error' and row['attempts'] == len(hits)
 
 
-def _stalling_upstream(stall_before_headers, hits):
-    class Handler(BaseHTTPRequestHandler):
+def _stalling_handler(stall_before_headers, hits):
+    class Handler(ProviderHandler):
         protocol_version = 'HTTP/1.1'
-
-        def log_message(self, *_):
-            pass
 
         def do_POST(self):
             self.rfile.read(int(self.headers['Content-Length']))
@@ -377,28 +340,17 @@ def _stalling_upstream(stall_before_headers, hits):
             self.wfile.write(b'event: message_stop\ndata: {"type":"message_stop"}\n\n')
             self.close_connection = True
 
-    upstream = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-    threading.Thread(target=upstream.serve_forever, daemon=True).start()
-    return upstream
+    return Handler
 
 
 @pytest.mark.parametrize('before_headers', [True, False])
-def test_a_stalled_stream_is_given_up_quickly(tmp_path, monkeypatch, before_headers):
+def test_a_stalled_stream_is_given_up_quickly(tmp_path, monkeypatch, before_headers, start_relay):
     """Silence before the response is retried upstream; silence mid-stream resets the client connection."""
     monkeypatch.setattr(messages_relay, 'STREAM_IDLE_SECONDS', 0.5)
     hits = []
-    upstream = _stalling_upstream(before_headers, hits)
-    credential = Credential('claude-login', key_file=private(tmp_path/'claude-experiment.token', 'login-token'))
-    router = MessagesRelay(tmp_path/'relay.sock', credential, base_url=f'http://127.0.0.1:{upstream.server_port}',
-                           models=[MODEL], client_write_timeout=5, usage_log=tmp_path/'usage.jsonl')
-    router.start()
-    try:
-        connection = http.client.HTTPConnection('localhost', timeout=10)
-        connection.sock = socket.socket(socket.AF_UNIX)
-        connection.sock.connect(str(tmp_path/'relay.sock'))
-        connection.request('POST', '/v1/messages', json.dumps(
-            {'model': MODEL, 'max_tokens': 8, 'stream': True, 'messages': [{'role': 'user', 'content': 'hi'}]}).encode(),
-            {'Content-Type': 'application/json'})
+    start_relay(_stalling_handler(before_headers, hits), usage_log=tmp_path/'usage.jsonl')
+    with unix_client(tmp_path/'relay.sock', timeout=10) as connection:
+        post_message(connection, stream=True)
         started = time.monotonic()
         response = connection.getresponse()
         if before_headers:
@@ -412,10 +364,6 @@ def test_a_stalled_stream_is_given_up_quickly(tmp_path, monkeypatch, before_head
                 pass
             assert b'overloaded_error' in received and b'message_stop' not in received
         assert time.monotonic() - started < 2
-        row = json.loads((tmp_path/'usage.jsonl').read_text().splitlines()[0])
-        assert row['error_status'] == 'stalled'
-        assert row['phase'] == ('before the response' if before_headers else 'mid-stream')
-    finally:
-        router.close()
-        upstream.shutdown()
-        upstream.server_close()
+    row = json.loads((tmp_path/'usage.jsonl').read_text().splitlines()[0])
+    assert row['error_status'] == 'stalled'
+    assert row['phase'] == ('before the response' if before_headers else 'mid-stream')

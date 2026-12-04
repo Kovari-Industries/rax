@@ -107,30 +107,36 @@ def test_constructor_and_idle_close_do_not_connect(tmp_path):
         )
 
 
-@pytest.mark.parametrize(
-    "name,args",
-    [
-        ("evo_status", {"speed": 1}),
-        ("evo_towel_align", {}),
-        ("evo_drive", {"velocity": [1, 2], "duration_s": 1}),
-        ("evo_drive", {"velocity": [0, 0, 0], "duration_s": 0}),
-        ("evo_drive", {"velocity": [0, 0, 0], "duration_s": 11}),
-        ("evo_move_joints", {"targets": {"left_joint1": float("nan")}}),
-        ("evo_move_joints", {"targets": {"left_joint1": True}}),
-        ("evo_gripper", {"side": "left", "position_m": 0.1}),
-        (
-            "evo_move_eef",
-            {
-                "frame": "world",
-                "left": {"position": [0, 0, 0], "quaternion_xyzw": [0, 0, 0, 1]},
-            },
-        ),
-    ],
-)
-def test_invalid_request_never_reaches_evo(tmp_path, name, args):
+@pytest.mark.parametrize("name,args", [
+    pytest.param("evo_status", {"speed": 1}, id="unknown-status-argument"),
+    pytest.param("evo_towel_align", {}, id="unknown-tool"),
+    pytest.param("evo_drive", {"velocity": [1, 2], "duration_s": 1}, id="short-velocity"),
+    pytest.param("evo_drive", {"velocity": [0, 0, 0], "duration_s": 11}, id="long-drive"),
+    pytest.param("evo_move_joints", {"targets": {"left_joint1": float("nan")}}, id="nan-joint"),
+    pytest.param("evo_move_joints", {"targets": {"left_joint1": True}}, id="boolean-joint"),
+    pytest.param("evo_gripper", {"side": "left", "position_m": 0.1}, id="gripper-position-in-metres"),
+    pytest.param("evo_move_eef", {"frame": "world", "left": {
+        "position": [0, 0, 0], "quaternion_xyzw": [0, 0, 0, 1]}}, id="world-frame"),
+    *(pytest.param("evo_set_grip", {"side": "left", "position_rad": 0.1, "retain": value},
+                   id=f"retain-{value!r}") for value in (1, "yes")),
+    *(pytest.param("evo_sam_result", {"job_id": "j", "frame_index": value},
+                   id=f"frame-index-{value}") for value in (True, 0.5, -1, 64)),
+])
+def test_invalid_request_is_rejected_before_rpc(tmp_path, monkeypatch, name, args):
+    client = EvoV3Backend(SimpleNamespace(root=tmp_path, backend_options={}))
+
+    def unexpected_rpc(method, *args, **kwargs):
+        pytest.fail(f"Invalid {name} request sent {method} to Evo")
+
+    monkeypatch.setattr(client, "_rpc", unexpected_rpc)
+    with pytest.raises(ValueError):
+        client.call(name, args)
+
+
+def test_zero_duration_drive_sends_no_socket_request(tmp_path):
     with service(tmp_path, lambda _: {}) as (client, received):
         with pytest.raises(ValueError):
-            client.call(name, args)
+            client.call("evo_drive", {"velocity": [0, 0, 0], "duration_s": 0})
         assert not received
 
 
@@ -830,20 +836,6 @@ def test_cloth_action_fixtures_cross_the_adapter_with_session_ownership(tmp_path
             request = next(r for r in received if r["method"] == action["kind"])
             assert request["session_id"] == client.session_id
             assert request["params"] == {k: v for k, v in action.items() if k != "kind"}
-
-
-@pytest.mark.parametrize(
-    "args",
-    [
-        {"side": "left", "position_rad": 0.1, "retain": 1},
-        {"side": "left", "position_rad": 0.1, "retain": "yes"},
-    ],
-)
-def test_retained_grip_requires_boolean_intent(tmp_path, args):
-    with service(tmp_path, lambda _: {}) as (client, received):
-        with pytest.raises(ValueError):
-            client.call("evo_set_grip", args)
-        assert received == []
 
 
 def test_image_history_retrieval_saves_artifact_and_keeps_capture_identity(tmp_path):

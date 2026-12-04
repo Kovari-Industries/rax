@@ -144,6 +144,16 @@ observe → acquire both corners → carry → lay down → release → score
    └──────────── confirmed staged placement ← unfold and flatten
 ```
 
+Each autonomous reset checks the head and both wrist exposure times and the measured body pose before and after each motion preview.
+
+```text
+capture → check pose and image age → preview → check again → send motion
+                                                  ↓ refusal
+                                      discard target and observe again
+```
+
+A reset can use one extra observation to plan again. If the check fails again, the reset ends without sending that command. The reset receipt records the observation ID and the reason for each refusal.
+
 Run the calibrated practice block through the session launcher with `--fold-trial practice --fold-inputs "$fold_inputs" --cycles 2`. Development sampling is automatic. Frozen rehearsal and evaluation use geometry with model tools disabled. The optional `environment` path in the inputs selects the reviewed directory containing `pyproject.toml`, `uv.lock` and `.python-version` to freeze. The default uses the checkout's files.
 
 The metric wrist templates accept a material mark named `near_mid` for the center hem. A missing mark gives a null middle-gap measurement. The two corner gaps, observed release and withdrawal windows, settled footprint, jaw opening, and clear hands still supply the campaign score. For calibrated head edge margins, supply `station.table_bounds` as the base-frame x and y intervals corresponding to the rectified tabletop. Camera and sensor paths are station inputs.

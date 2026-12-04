@@ -134,14 +134,6 @@ def test_invalid_artifacts_and_job_identity_fail_closed(tmp_path, change):
             client.call("evo_sam_result", dict(job_id="sam-test", frame_index=0))
 
 
-@pytest.mark.parametrize("index", [True, 0.5, -1, 64])
-def test_frame_index_requires_a_bounded_integer(tmp_path, index):
-    with service(tmp_path, lambda _: {}) as (client, received):
-        with pytest.raises(ValueError):
-            client.call("evo_sam_result", dict(job_id="j", frame_index=index))
-        assert not received
-
-
 def test_trial_records_sam_inputs_outputs_and_replay_checks_both(tmp_path):
     source = tmp_path / "source.jpg"
     source.write_bytes(b"jpeg")

@@ -52,13 +52,14 @@ class TrialContext:
         self.failed = False
         self.sequence = 0
 
-    def _write(self, event):
+    def _write(self, event, *, sync=True):
         try:
             self.stream.write(
                 json.dumps({"time_ns": time.time_ns(), **event}, allow_nan=False) + "\n"
             )
-            self.stream.flush()
-            os.fsync(self.stream.fileno())
+            if sync:
+                self.stream.flush()
+                os.fsync(self.stream.fileno())
         except BaseException:
             self.failed = True
             raise
@@ -135,6 +136,15 @@ class TrialContext:
             artifact["path"] = name
             artifact["trial_sha256"] = digest
 
+    def sample_clocks(self):
+        """Record the two clocks used to compare head and wrist exposure ages."""
+        with self.lock:
+            sample = time.time_ns(), time.monotonic_ns()
+            # The next request flushes this sample before it can issue a command.
+            self._write(dict(kind="annotation", outcome="dispatch_clocks", id=self.sequence, clocks_ns=sample),
+                        sync=False)
+            return sample
+
     def annotate(self, outcome, note=""):
         with self.lock:
             self._write({"kind": "annotation", "outcome": outcome, "note": note})
@@ -180,6 +190,12 @@ class ReplayContext:
                 raise ValueError("invalid trial ordering")
             self.calls.append((request, result))
         self.index = 0
+        self._clocks = {e["id"]: e["clocks_ns"] for e in self.annotations if e["outcome"] == "dispatch_clocks"}
+
+    def sample_clocks(self):
+        """Use the clock sample recorded after this call, including preview delays."""
+        request, _ = self.calls[self.index - 1]
+        return self._clocks[request["id"]]
 
     def value(self, tool, **arguments):
         if self.index == len(self.calls):

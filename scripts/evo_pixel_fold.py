@@ -27,11 +27,6 @@ from api import towel_pixel_policy as policy
 from api import towel_fold_geometry as geometry
 from api import towel_planner, towel_reset
 
-MAX_DISPATCH_AGE_NS = 1_000_000_000
-MAX_JOINT_DRIFT_RAD = 0.02
-MAX_CARRIAGE_DRIFT_M = 0.005
-
-
 def read(path):
     return json.loads(path.read_text())
 
@@ -670,43 +665,7 @@ def replay(bundle, directory, output, *, freeze_first_vision=False):
 
 
 def check_dispatch(trial, before, wrists, *, preview_positions=None):
-    """Require current images and a measured pose that still matches the decision."""
-    status = trial.value("evo_status")
-    positions = (status.get("state") or {}).get("positions", {})
-    monotonic_ns = time.monotonic_ns()
-    ages_ns = {side: monotonic_ns - wrists[side]["capture_ns"] for side in policy.SIDES}
-    ages_ns["head"] = time.time_ns() - before["capture_us"] * 1000
-    detail = dict(
-        stage="before_preview" if preview_positions is None else "after_preview",
-        image_age_s={camera: age / 1e9 for camera, age in ages_ns.items()},
-        feedback_fresh=status.get("feedback_fresh"),
-        native_owner=status.get("owner"),
-    )
-    if not status.get("recording"):
-        return positions, detail, "recorder_inactive"
-    if status.get("feedback_fresh") is not True or status.get("active_action") is not None:
-        return positions, detail, "fresh idle robot feedback is unavailable"
-    if any(not 0 <= age <= MAX_DISPATCH_AGE_NS for age in ages_ns.values()):
-        return positions, detail, "camera exposures are stale or future-dated"
-
-    capture_positions = before["body_positions"]
-    angular_drift = 0.0
-    carriage_drift = 0.0
-    for joint, captured in capture_positions.items():
-        current = positions.get(joint)
-        if type(current) not in (int, float) or not math.isfinite(current) or not math.isfinite(captured):
-            return positions, detail, f"invalid measured position for {joint}"
-        drift = abs(current - captured)
-        if preview_positions is not None:
-            drift = max(drift, abs(current - preview_positions[joint]))
-        if joint == "carriage_joint":
-            carriage_drift = drift
-        else:
-            angular_drift = max(angular_drift, drift)
-    detail.update(pose_drift_rad=angular_drift, carriage_drift_m=carriage_drift)
-    if angular_drift > MAX_JOINT_DRIFT_RAD or carriage_drift > MAX_CARRIAGE_DRIFT_M:
-        return positions, detail, "measured pose changed since capture or preview"
-    return positions, detail, None
+    return towel_reset.check_dispatch(trial, before, wrists, preview_positions=preview_positions, clock=time)
 
 
 def cached_fk(trial, station=None):
@@ -790,7 +749,8 @@ def reset_placement(trial, args, data, *, guarded, target_xy=None, reason="betwe
             fk = cached_fk(trial)
             def measured_fk(q):
                 return fk(towel_reset.apply_wrist_model_map(q, station.get("wrist_model_map")))
-            obs, _ = sample_frame(view, args, station, measured_fk, "before")
+            obs, wrists = sample_frame(view, args, station, measured_fk, "before")
+            obs["wrists"] = {side: {"capture_ns": ref["capture_ns"]} for side, ref in wrists.items()}
         if placement_index is not None:
             obs["placement_index"] = placement_index
         if flat_reference:

@@ -4,6 +4,7 @@ Metric points and reach bounds use base_link (+X away from the front edge).
 The head outline and reference_outline use the same rectified image coordinates.
 """
 
+import math
 import time
 
 import cv2
@@ -190,16 +191,85 @@ def tracking_timeout(result):
             and result.get("physical_stop_verified") is True)
 
 
-def preview_and_execute(ctx, tool, arguments, *, scales=(1.0, 0.5, 0.25)):
+MAX_DISPATCH_AGE_NS = 1_000_000_000
+MAX_JOINT_DRIFT_RAD = 0.02
+MAX_CARRIAGE_DRIFT_M = 0.005
+
+
+def check_dispatch(trial, before, wrists, *, preview_positions=None, clock=None):
+    """Require current images and a measured pose that still matches the decision."""
+    status = trial.value("evo_status")
+    positions = (status.get("state") or {}).get("positions", {})
+    captured = before.get("body_positions")
+    if (not isinstance(captured, dict) or not captured or type(before.get("capture_us")) is not int
+            or any(type(wrists.get(side, {}).get("capture_ns")) is not int for side in SIDES)):
+        return positions, {}, "missing camera times or captured joint positions"
+    if clock is None and hasattr(trial, "sample_clocks"):
+        wall_ns, monotonic_ns = trial.sample_clocks()
+    else:
+        clock = clock or time
+        wall_ns, monotonic_ns = clock.time_ns(), clock.monotonic_ns()
+    ages_ns = {side: monotonic_ns - wrists[side]["capture_ns"] for side in SIDES}
+    ages_ns["head"] = wall_ns - before["capture_us"] * 1000
+    detail = dict(
+        stage="before_preview" if preview_positions is None else "after_preview",
+        image_age_s={camera: age / 1e9 for camera, age in ages_ns.items()},
+        feedback_fresh=status.get("feedback_fresh"),
+        native_owner=status.get("owner"),
+    )
+    if not status.get("recording"):
+        return positions, detail, "recorder_inactive"
+    if status.get("feedback_fresh") is not True or status.get("active_action") is not None:
+        return positions, detail, "fresh idle robot feedback is unavailable"
+    if any(not 0 <= age <= MAX_DISPATCH_AGE_NS for age in ages_ns.values()):
+        return positions, detail, "camera exposures are stale or future-dated"
+
+    angular_drift = 0.0
+    carriage_drift = 0.0
+    for joint, reference in captured.items():
+        current = positions.get(joint)
+        if any(type(v) not in (int, float) or not math.isfinite(v) for v in (current, reference)):
+            return positions, detail, f"invalid measured position for {joint}"
+        drift = abs(current - reference)
+        if preview_positions is not None:
+            drift = max(drift, abs(current - preview_positions[joint]))
+        if joint == "carriage_joint":
+            carriage_drift = drift
+        else:
+            angular_drift = max(angular_drift, drift)
+    detail.update(pose_drift_rad=angular_drift, carriage_drift_m=carriage_drift)
+    if angular_drift > MAX_JOINT_DRIFT_RAD or carriage_drift > MAX_CARRIAGE_DRIFT_M:
+        return positions, detail, "measured pose changed since capture or preview"
+    return positions, detail, None
+
+
+class ResetDispatchRefused(ValueError):
+    """Discard the current reset plan before taking another exposure."""
+
+
+def preview_and_execute(ctx, tool, arguments, *, scales=(1.0, 0.5, 0.25), before=None):
     """Return (completed, terminal result or refusal, reason). Never replay a timed-out move."""
     base = None
-    if "deltas_rad" in arguments or (tool == "evo_move_joints" and len(scales) > 1):
+    adjust_joints = "deltas_rad" in arguments or (tool == "evo_move_joints" and len(scales) > 1)
+
+    def checked_pose(preview_positions=None):
+        positions, _, reason = check_dispatch(ctx, before, before.get("wrists", {}),
+                                              preview_positions=preview_positions)
+        if reason:
+            raise ResetDispatchRefused(reason)
+        return dict(positions)
+
+    if adjust_joints and before is None:
         base = ctx.value("evo_status")["state"]["positions"]
     previous = None
     result = {}
     for scale in scales:
         if not 0 < scale <= 1:
             raise ValueError("Invalid preview scale")
+        if before is not None:
+            preview_positions = checked_pose()
+            if adjust_joints:
+                base = preview_positions
         request = dict(arguments)
         if base is not None:
             delta = request.pop("deltas_rad", None)
@@ -220,6 +290,8 @@ def preview_and_execute(ctx, tool, arguments, *, scales=(1.0, 0.5, 0.25)):
             result = dict(reason=str(exc))
         if result.get("valid") is not True:
             continue
+        if before is not None:
+            checked_pose(preview_positions)
         try:
             limits = getattr(ctx, "phase_budget", None)
             if limits:
@@ -248,7 +320,7 @@ class ResetEffectFailed(ValueError):
         self.after = after
 
 
-def _joint_translate(ctx, side, positions, fk, displacement, move, joint_step_fn=None):
+def _joint_translate(ctx, side, positions, fk, displacement, move, joint_step_fn=None, observe_fn=None):
     """Follow a straight palm translation at fixed orientation using measured joint feedback."""
     names = arm_joints(side)
     link = side + "_palm"
@@ -293,7 +365,11 @@ def _joint_translate(ctx, side, positions, fk, displacement, move, joint_step_fn
         ok, _, reason = move(ctx, "evo_move_joints", dict(targets=targets))
         if not ok:
             raise RuntimeError(reason)
-        positions = ctx.value("evo_status")["state"]["positions"]
+        if observe_fn is not None:
+            frame = observe_fn()
+            positions = frame.get("body_positions", frame["positions"])
+        else:
+            positions = ctx.value("evo_status")["state"]["positions"]
     raise RuntimeError("Mapped joint step budget exhausted")
 
 
@@ -376,7 +452,7 @@ def _manipulate(ctx, obs, fk, jaws, mode, delta=None, step_fn=None, observe_fn=N
         if mapped:
             start = poses[s + "_palm"]
             pad = Rotation.from_quat(start["quaternion_xyzw"]).inv().apply(tips[s] - start["position"])
-            positions = _joint_translate(ctx, s, positions, model_fk, target - tips[s], move, joint_step_fn)
+            positions = _joint_translate(ctx, s, positions, model_fk, target - tips[s], move, joint_step_fn, observe_fn)
             poses = model_fk(positions)
         else:
             command("evo_follow_path", frame="base_link", waypoints=[{s: pose, "duration_s": 3.0}])
@@ -394,8 +470,11 @@ def _manipulate(ctx, obs, fk, jaws, mode, delta=None, step_fn=None, observe_fn=N
             raise ResetEffectFailed("reset hand did not reach the requested point", frame.get("id"))
 
     def grip(s, retain):
+        nonlocal poses, tips, offsets
         command("evo_set_grip", side=s, retain=retain,
                 position_rad=jaws[s]["close" if retain else "open"])
+        if observe_fn is not None:
+            poses, tips, offsets = measure(measured([arm + "_tip" for arm in SIDES]))
 
     if mode == "iron":
         stroke = _ironing_stroke(obs, table_bounds, edge_clearance_m)
@@ -435,6 +514,8 @@ def _manipulate(ctx, obs, fk, jaws, mode, delta=None, step_fn=None, observe_fn=N
         anchor = next(s for s in SIDES if s != iron)
         for s in (anchor, iron):
             command("evo_set_grip", side=s, position_rad=jaws[s]["close"], retain=False)
+            if observe_fn is not None and s == anchor:
+                poses, tips, offsets = measure(measured([arm + "_tip" for arm in SIDES]))
         if observe_fn is not None:
             frame = measured([s + "_tip" for s in SIDES], [s + "_finger_joint1" for s in SIDES])
             if any(abs(frame["positions"][s + "_finger_joint1"] - jaws[s]["close"]) > .04 for s in SIDES):
@@ -597,19 +678,21 @@ def unfold_folded(ctx, obs, fk, *, jaws, step_fn=None, observe_fn=None, wrist_mo
     return _manipulate(ctx, obs, fk, jaws, "unfold", step_fn=step_fn, observe_fn=observe_fn, wrist_model_map=wrist_model_map)
 
 
-def nudge_towel_in_bounds(ctx, obs, fk, delta_xy, *, jaws, max_step_m=0.06, observe_fn=None, wrist_model_map=None):
+def nudge_towel_in_bounds(ctx, obs, fk, delta_xy, *, jaws, max_step_m=0.06, step_fn=None, observe_fn=None, wrist_model_map=None):
     """Sweep the trailing edge on the table, then withdraw vertically."""
     if not np.isfinite(max_step_m) or max_step_m <= 0:
         raise ValueError("Need a positive nudge limit")
     delta = _bounded(_point(delta_xy, 2), max_step_m)
     if np.linalg.norm(delta) < 1e-6:
         raise ValueError("Need a measured direction to recenter")
-    return _manipulate(ctx, obs, fk, jaws, "nudge", delta, observe_fn=observe_fn, wrist_model_map=wrist_model_map)
+    return _manipulate(ctx, obs, fk, jaws, "nudge", delta, step_fn=step_fn, observe_fn=observe_fn,
+                       wrist_model_map=wrist_model_map)
 
 
-def flatten_crumpled(ctx, obs, fk, *, jaws, observe_fn=None, wrist_model_map=None):
+def flatten_crumpled(ctx, obs, fk, *, jaws, step_fn=None, observe_fn=None, wrist_model_map=None):
     """Lift a visible point and spread it away from the center before laydown."""
-    return _manipulate(ctx, obs, fk, jaws, "flatten", observe_fn=observe_fn, wrist_model_map=wrist_model_map)
+    return _manipulate(ctx, obs, fk, jaws, "flatten", step_fn=step_fn, observe_fn=observe_fn,
+                       wrist_model_map=wrist_model_map)
 
 
 def _hands_clear(obs):
@@ -748,7 +831,7 @@ def ensure_thermal_headroom(ctx, *, max_c=58.0, resume_c=46.0, min_headroom_c=12
             return max(abs(q[n] - v) for n, v in park.items())
         if rest_error(q) <= .025:
             continue
-        q = _joint_translate(ctx, side, q, fk, np.array([0., 0., .065]), move)
+        q = _joint_translate(ctx, side, q, fk, np.array([0., 0., .065]), move, observe_fn=observe_fn)
         # Check the encoder-space park path against the measured tabletop when available.
         if clearance is not None:
             bounds, floor, tips = clearance
@@ -765,7 +848,11 @@ def ensure_thermal_headroom(ctx, *, max_c=58.0, resume_c=46.0, min_headroom_c=12
         ok, _, reason = move(ctx, "evo_move_joints", dict(targets=park))
         if not ok:
             raise RuntimeError(reason)
-        q = measured()
+        if observe_fn is not None:
+            frame = observe_fn()
+            q = frame.get("body_positions", frame["positions"])
+        else:
+            q = measured()
         if rest_error(q) > .025:
             raise RuntimeError(f"Thermal rest pose unconfirmed for {side}")
 
@@ -784,7 +871,7 @@ def ensure_thermal_headroom(ctx, *, max_c=58.0, resume_c=46.0, min_headroom_c=12
 
 
 def ensure_robot_ready(ctx, obs=None, *, trigger_margin_rad=0.03, target_margin_rad=0.12,
-                       nominal_limits=None, step_fn=None):
+                       nominal_limits=None, step_fn=None, observe_fn=None):
     """Move any arm joint resting near/past its nominal URDF limit cleanly into safe interior bounds."""
     positions = None
     if isinstance(obs, dict):
@@ -809,7 +896,7 @@ def ensure_robot_ready(ctx, obs=None, *, trigger_margin_rad=0.03, target_margin_
     move = step_fn or preview_and_execute
     moved = {}
     results = {}
-    for side in SIDES:
+    def adjustments(side, positions):
         targets = {}
         for idx in range(1, 8):
             joint = f"{side}_joint{idx}"
@@ -824,6 +911,13 @@ def ensure_robot_ready(ctx, obs=None, *, trigger_margin_rad=0.03, target_margin_
                 targets[joint] = round(lo + targ, 6)
             elif q > hi - trig:
                 targets[joint] = round(hi - targ, 6)
+        return targets
+
+    for side in SIDES:
+        targets = adjustments(side, positions)
+        if targets and moved and observe_fn is not None:
+            frame = observe_fn()
+            targets = adjustments(side, frame.get("body_positions", frame["positions"]))
         if targets:
             ok, res, reason = move(ctx, "evo_move_joints", {"targets": targets})
             if not ok:
@@ -896,8 +990,11 @@ def _reset(ctx, observe_fn, fk, jaws, reach_bounds, target_xy, max_attempts, gua
     pause_count = budget.get("pauses_completed")
     robot_checked = False
 
+    decision_frame = None
+    step_completed = False
+
     def observe():
-        nonlocal last_stamp, pause_count, budget
+        nonlocal last_stamp, pause_count, budget, decision_frame
         limits.check()
         budget = active_status(ctx, limits)
         if budget[remaining_key] <= 0:
@@ -911,19 +1008,30 @@ def _reset(ctx, observe_fn, fk, jaws, reach_bounds, target_xy, max_attempts, gua
             raise ValueError("new exposure required")
         seen.add(obs["id"])
         last_stamp = obs["capture_us"]
+        decision_frame = obs
         return obs
+
+    def move(context, tool, arguments):
+        # Bind both checks to the exposure used to plan this step.
+        nonlocal step_completed
+        if decision_frame is None:
+            raise ResetDispatchRefused("missing reset observation")
+        result = preview_and_execute(context, tool, arguments, before=decision_frame)
+        step_completed |= result[0]
+        return result
 
     # Allow a fresh confirmation after the last physical attempt (plus one startup arm adjustment).
     remaining = max_attempts + 3
     while remaining > 0:
         remaining -= 1
         intervening = False
+        step_completed = False
         try:
             limits.enter("reset")
             obs = observe()
             if thermal_rest_needed(budget.get("thermal")):
                 rest = ensure_thermal_headroom(ctx, rest_targets=rest_targets, wrist_model_map=wrist_model_map,
-                                               obs=obs, jaws=jaws, observe_fn=observe)
+                                               obs=obs, jaws=jaws, observe_fn=observe, step_fn=move)
                 if rest["cooled"]:
                     evidence.setdefault("thermal_rests", []).append(rest)
                     obs = observe()
@@ -933,7 +1041,7 @@ def _reset(ctx, observe_fn, fk, jaws, reach_bounds, target_xy, max_attempts, gua
                 if required - obs.get("points", {}).keys() or not any(k in obs["points"] for k in CORNERS):
                     raise ValueError("reset contact and support landmarks unseen")
             if placement["state"] != "absent" and not robot_checked:
-                adj = ensure_robot_ready(ctx, obs=obs)
+                adj = ensure_robot_ready(ctx, obs=obs, step_fn=move, observe_fn=observe)
                 robot_checked = True
                 if adj["adjusted"]:
                     evidence.setdefault("robot_adjustments", []).append(adj["moved_joints"])
@@ -947,20 +1055,21 @@ def _reset(ctx, observe_fn, fk, jaws, reach_bounds, target_xy, max_attempts, gua
                 evidence["reset_verdict"] = "failed"
                 evidence["reason"] = placement["reason"]
                 break
-            if (state == "flat_reachable" and target_xy is None and reach_bounds is not None
+            desired_xy = target_xy
+            if (state == "flat_reachable" and desired_xy is None and reach_bounds is not None
                     and "placement_index" in obs):
-                target_xy = staging_center(placement["corners"], reach_bounds, obs["placement_index"])
-            if state == "flat_reachable" and target_xy is not None:
+                desired_xy = staging_center(placement["corners"], reach_bounds, obs["placement_index"])
+            if state == "flat_reachable" and desired_xy is not None:
                 if placement["coordinate_frame"] != "base_link":
                     raise ValueError("metric placement needed for a target")
-                delta = _point(target_xy, 2) - placement["centroid_xy"]
+                delta = _point(desired_xy, 2) - placement["centroid_xy"]
             if state == "flat_reachable" and np.linalg.norm(delta) <= 0.006 and open_and_clear(obs, jaws):
                 limits.enter("verify_start")
                 confirm = observe()
                 checked = assess_towel(confirm, reach_bounds=reach_bounds)
                 evidence["observations"].append(dict(id=confirm["id"], state=checked["state"]))
                 if (checked["state"] == state and open_and_clear(confirm, jaws) and
-                        (target_xy is None or np.linalg.norm(np.subtract(target_xy, checked["centroid_xy"])) <= 0.006)):
+                        (desired_xy is None or np.linalg.norm(np.subtract(desired_xy, checked["centroid_xy"])) <= 0.006)):
                     budget = active_status(ctx, limits)
                     if budget[remaining_key] <= 0:
                         raise TimeoutError("active time expired")
@@ -1007,7 +1116,7 @@ def _reset(ctx, observe_fn, fk, jaws, reach_bounds, target_xy, max_attempts, gua
             previous = (state, errors, obs["id"])
             evidence["attempts"] += 1
             intervening = True
-            options = dict(jaws=jaws, observe_fn=observe)
+            options = dict(jaws=jaws, observe_fn=observe, step_fn=move)
             if wrist_model_map:
                 options["wrist_model_map"] = wrist_model_map
             if state == "folded":
@@ -1018,7 +1127,16 @@ def _reset(ctx, observe_fn, fk, jaws, reach_bounds, target_xy, max_attempts, gua
             elif state == "flat_out_of_bounds" or np.linalg.norm(delta) > 0.006:
                 nudge_towel_in_bounds(ctx, obs, fk, delta, **options)
             else:
-                _manipulate(ctx, obs, fk, jaws, "withdraw", observe_fn=observe, wrist_model_map=wrist_model_map)
+                _manipulate(ctx, obs, fk, jaws, "withdraw", observe_fn=observe, step_fn=move, wrist_model_map=wrist_model_map)
+        except ResetDispatchRefused as exc:
+            if intervening and not step_completed:
+                evidence["attempts"] -= 1  # No physical step was issued for this attempt.
+            evidence.setdefault("dispatch_refusals", []).append(dict(observation=decision_frame["id"], reason=str(exc)))
+            evidence["reason"] = str(exc)
+            previous = None
+            if limits.remaining() <= 0 or not limits.take("ambiguity"):
+                break
+            continue  # A new exposure and placement assessment precede the next preview.
         except ResetEffectFailed as exc:
             evidence["contradiction"] = dict(effect=str(exc), before=obs["id"], after=exc.after, phase="reset")
             if limits.remaining() <= 0 or not limits.take("retry"):

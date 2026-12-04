@@ -3,6 +3,7 @@
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -253,7 +254,6 @@ def test_patch_localization_checks_depth_and_ambiguity():
 
 def test_shadow_and_replay_cannot_issue_unlogged_predictions(tmp_path, monkeypatch):
     """The run and replay entry points share predict. Shadow never calls motion."""
-    from types import SimpleNamespace
     from unittest.mock import MagicMock
 
     now_ns = 2_000_000_000
@@ -713,17 +713,21 @@ class CampaignRobot:
         return {"action_id": stop["action_id"]}
 
 
-@pytest.mark.parametrize("fault", ["preview", "dispatch", "stale", "hover", "lift", "first_miss", "slip", "repeat_slip", "pause_withdraw", "withdraw_stalls", "scaled"])
-def test_campaign_recovers_and_completes_same_trial(fault, tmp_path, monkeypatch, metric_scene):
-    from types import SimpleNamespace
+def campaign_setup(tmp_path, metric_scene, fault=None):
     candidate, frame = metric_scene
     robot = CampaignRobot(candidate, frame, fault)
-    # The robot and its images are synthetic. Journal persistence has separate tests.
-    monkeypatch.setattr("api.trial.os.fsync", lambda fd: None)
     bundle = tmp_path / "bundle.json"
     runner.save(bundle, dict(schema="rax.towel-pixel-fold/1", source=runner.signature(),
                              station=dict(metric=dict(jaws=candidate.jaws)), examples=[]))
     args = SimpleNamespace(bundle=bundle, workspace=tmp_path, output=tmp_path/"journal", execute=True)
+    return robot, args
+
+
+@pytest.mark.parametrize("fault", ["preview", "dispatch", "stale", "hover", "lift", "first_miss", "slip", "repeat_slip", "pause_withdraw", "withdraw_stalls", "scaled"])
+def test_campaign_recovers_and_completes_same_trial(fault, tmp_path, monkeypatch, metric_scene):
+    robot, args = campaign_setup(tmp_path, metric_scene, fault)
+    # The robot and its images are synthetic. Journal persistence has separate tests.
+    monkeypatch.setattr("api.trial.os.fsync", lambda fd: None)
     def sample(trial, args, station, fk, when):
         obs, wrists = robot.scene()
         if fault in ("first_miss", "scaled"):
@@ -753,9 +757,9 @@ def test_campaign_recovers_and_completes_same_trial(fault, tmp_path, monkeypatch
     assert outcome["outcome"] == "folded", outcome
     assert outcome["hands_clear"] and outcome["release_verdict"] == "clear"
     assert outcome["hem_gap_m"]["mid"] is None
-    for tool, args, phase in robot.moves:
+    for tool, move_args, phase in robot.moves:
         if phase == "withdraw" and tool == "evo_move_joints":
-            assert len({name.split("_")[0] for name in args["targets"]}) == 1
+            assert len({name.split("_")[0] for name in move_args["targets"]}) == 1
     assert not any(k.startswith("towel_reset_") or k == "towel_start" for k, _ in robot.calls)
     if fault == "stale":
         assert stale and robot.clock > 1
@@ -772,7 +776,7 @@ def test_campaign_recovers_and_completes_same_trial(fault, tmp_path, monkeypatch
         monkeypatch.setattr(runner, "features", lambda folder, when, *a: json.loads(
             (folder / (when + "-features.json")).read_text()))
         output = tmp_path / "replayed.json"
-        runner.replay(bundle, tmp_path / "journal", output)
+        runner.replay(args.bundle, args.output, output)
         steps = json.loads(output.read_text())["steps"]
         if fault == "first_miss":
             assert [s["retry"] for s in steps if "retry" in s] == ["retention_unconfirmed"]
@@ -781,13 +785,13 @@ def test_campaign_recovers_and_completes_same_trial(fault, tmp_path, monkeypatch
         assert steps[-1]["proposal"]["outcome"] == "folded", steps[-1]
         if fault == "scaled":
             changed, = (step for step in steps if "issued_action" in step)
-            journal = tmp_path / "journal" / changed["step"] / "events.jsonl"
+            journal = args.output / changed["step"] / "events.jsonl"
             events = [json.loads(line) for line in journal.read_text().splitlines()]
             refused = next(e for e in events if e.get("value", {}).get("valid") is False)
             refused["value"]["valid"] = True
             journal.write_text("".join(json.dumps(e) + "\n" for e in events))
             other = tmp_path / "diverged.json"
-            runner.replay(bundle, tmp_path / "journal", other)
+            runner.replay(args.bundle, args.output, other)
             assert json.loads(other.read_text())["steps"][-1]["outcome"] == "different_issued_action"
         assert len(robot.calls) == calls
     if fault == "slip":
@@ -822,7 +826,6 @@ def test_joint_limit_projection_preserves_free_joint(monkeypatch):
             return dict(model=dict(limits={k: {"lower": -1.0, "upper": 1.0} for k in q}))
         assert tool == "evo_move_joints"
         return dict(action_id="projected")
-    from types import SimpleNamespace
     monkeypatch.setattr(runner, "check_dispatch", lambda *args, **kw: (q, {}, None))
     accepted, issued = runner.issue_proposal(SimpleNamespace(value=value, annotate=lambda *a: None), {}, {},
         dict(tool="evo_move_joints", deltas_rad=dict(left_joint1=0.08, left_joint2=0.04)), True)
@@ -832,7 +835,6 @@ def test_joint_limit_projection_preserves_free_joint(monkeypatch):
 
 
 def test_nonmetric_live_drops_interrupted_wait_and_rejoins_route(tmp_path, monkeypatch):
-    from types import SimpleNamespace
     q = dict.fromkeys(JOINTS + JAWS, 0.0)
     frame = dict(id="0", capture_us=0, outline=[[0, 10], [10, 10], [10, 0], [0, 0]],
                  positions=q.copy(), serials={}, right=[0], right_depth=[0])
@@ -990,18 +992,12 @@ def test_occluded_corner_during_withdrawal_marks_the_release_unknown():
 
 
 def test_persistent_ambiguity_ends_after_one_extra_view(metric_scene, tmp_path, monkeypatch):
-    from types import SimpleNamespace
-    candidate, frame = metric_scene
-    robot = CampaignRobot(candidate, frame, None)
+    robot, args = campaign_setup(tmp_path, metric_scene)
     def occluded(*args):
         obs, wrists = robot.scene(*args)
         del obs['points']['far_left']
         return obs, wrists
     monkeypatch.setattr(runner, 'sample_frame', occluded)
-    bundle = tmp_path/'bundle.json'
-    runner.save(bundle, dict(schema='rax.towel-pixel-fold/1', source=runner.signature(),
-                             station=dict(metric=dict(jaws=candidate.jaws)), examples=[]))
-    args = SimpleNamespace(bundle=bundle, workspace=tmp_path, output=tmp_path/'trial', execute=True)
     result = runner.live(args, robot, campaign_trial=17)
     assert result['fold_verdict'] == 'unknown' and robot.clock == 2 and not robot.moves
     assert result['phase_budget']['observe']['ambiguity'] == 1

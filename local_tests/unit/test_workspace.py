@@ -1,4 +1,5 @@
 """Workspace generation for the real-robot agent: template, skills, blocks and contract."""
+from functools import cache
 from itertools import product
 from pathlib import Path
 import re
@@ -9,18 +10,27 @@ pytestmark = pytest.mark.usefixtures('mock_uv_sync')
 
 from services.controller.config import CLIS, PROFILES
 from services.workspace import Setup, build, recipe_for, render
-from services.workspace.templates import LEFTOVERS, registry
+from services.workspace.templates import LEFTOVERS, environment, registry
 
 ROOT = Path(__file__).resolve().parents[2]
 TOWEL_SETUP = Setup('evo-v3', cli='codex', observation_profile='rgbd', subagents=0, gemini=False,
                     towel_campaign=True)
 
 
-def test_subagent_text_only_with_subagents(tmp_path):
-    build(recipe_for(), Setup(subagents=0), tmp_path/'none')
-    build(recipe_for(), Setup(subagents=2), tmp_path/'two')
-    assert 'subagents' not in (tmp_path/'none/AGENTS.md').read_text()
-    assert "CLI's subagents" in (tmp_path/'two/AGENTS.md').read_text()
+@pytest.fixture(scope='module')
+def workspace_for(tmp_path_factory):
+    """Generate each setup once for tests that only read the workspace."""
+    @cache
+    def generate(setup):
+        ws = tmp_path_factory.mktemp('workspace')
+        build(recipe_for(), setup, ws)
+        return ws
+    return generate
+
+
+def test_subagent_text_only_with_subagents(workspace_for):
+    assert 'subagents' not in (workspace_for(Setup(subagents=0))/'AGENTS.md').read_text()
+    assert "CLI's subagents" in (workspace_for(Setup(subagents=2))/'AGENTS.md').read_text()
 
 
 def test_blocks_registry_and_unknown_names_fail():
@@ -37,9 +47,13 @@ def test_every_template_variable_is_a_setup_fact():
              for path in (ROOT/folder).rglob('*.md')]
     setups = [Setup(robot, cli=cli, observation_profile=profile, subagents=subagents)
               for cli, profile, robot, subagents in product(CLIS, PROFILES, ('mock', 'evo-v3'), (0, 2))]
-    for setup in [*setups, TOWEL_SETUP]:
-        for path in paths:
-            render(path.read_text(), setup)
+    setups.append(TOWEL_SETUP)
+    for path in paths:
+        source = path.read_text()
+        has_template = any(token != 'data' for _, token, _ in environment().lex(source))
+        cases = setups if has_template else setups[:1]
+        for setup in cases:
+            render(source, setup)
 
 
 def check_workspace_links(ws):
@@ -81,10 +95,11 @@ def test_generated_workspace_links_and_cli_guidance(tmp_path, cli, profile, robo
         assert ('Codex' in instructions) == (cli == 'codex')
 
 
-def test_cloth_api_modules_are_available_in_generated_workspace(tmp_path):
-    build(recipe_for(), Setup('evo-v3'), tmp_path/'ws')
+def test_cloth_api_modules_are_available_in_generated_workspace(workspace_for):
+    ws = workspace_for(Setup('evo-v3'))
     for name in ('cloth_actions', 'cloth_vision', 'cloth_trial', 'towel_planner'):
-        assert (tmp_path/'ws'/'api'/f'{name}.py').read_bytes() == (ROOT/'auto_research_agent'/'api'/f'{name}.py').read_bytes()
+        module = Path('api')/f'{name}.py'
+        assert (ws/module).read_bytes() == (ROOT/'auto_research_agent'/module).read_bytes()
 
 
 @pytest.mark.parametrize('setup,expected_session,expected_gemini', [
@@ -93,9 +108,8 @@ def test_cloth_api_modules_are_available_in_generated_workspace(tmp_path):
     (TOWEL_SETUP, 'depth and camera calibration', None),
 ])
 def test_evo_v3_workspace_has_valid_links_no_outside_paths_and_observation_profiles(
-        tmp_path, setup, expected_session, expected_gemini):
-    ws = tmp_path/'ws'
-    build(recipe_for(), setup, ws)
+        workspace_for, setup, expected_session, expected_gemini):
+    ws = workspace_for(setup)
     check_workspace_links(ws)
     session_doc = (ws/'MCP_SESSION.md').read_text()
     assert expected_session in session_doc

@@ -1210,7 +1210,7 @@ def test_autonomous_reset_runs_robot_adjustment_on_first_observation(ledger):
         if name == "evo_capabilities":
             return {"model": {"limits": {"left_joint4": {"lower": -0.114, "upper": 1.8326}}}}
         if name == "evo_status":
-            return {"state": {"positions": dict(q)}}
+            return {"state": {"positions": dict(q)}, "feedback_fresh": True, "recording": True}
         if name == "evo_preview":
             return {"valid": True}
         if name == "evo_move_joints":
@@ -1225,7 +1225,8 @@ def test_autonomous_reset_runs_robot_adjustment_on_first_observation(ledger):
 
     def observe():
         views.append(dict(q))
-        frame = dict(reset_frame("flat_reachable"), id=str(len(views)), capture_us=len(views))
+        frame = dict(reset_frame("flat_reachable"), id=str(len(views)), capture_us=time.time_ns() // 1000,
+                     wrists={s: {"capture_ns": time.monotonic_ns()} for s in reset.SIDES})
         frame["body_positions"] = dict(q)
         return frame
 
@@ -1495,7 +1496,11 @@ def test_reset_replays_measured_travel_without_reissuing_a_motion(tmp_path, monk
             if lose_tip and moves:
                 del obs['points']['left_tip']
             captures.append(len(captures)+1)
-            return dict(obs, id=str(captures[-1]), capture_us=captures[-1])
+            return dict(obs, id=str(captures[-1]), capture_us=time.time_ns() // 1000,
+                        wrists={s: {"capture_ns": time.monotonic_ns()} for s in reset.SIDES},
+                        body_positions=dict(frame["positions"]))
+        if name == "evo_status":
+            return dict(state=dict(positions=dict(frame["positions"])), feedback_fresh=True, recording=True)
         if name == 'evo_fk':
             return dict(poses={s+'_palm': dict(position=points[s+'_tip'], quaternion_xyzw=[0, 0, 0, 1])
                                for s in reset.SIDES})
@@ -1534,6 +1539,8 @@ def test_reset_replays_measured_travel_without_reissuing_a_motion(tmp_path, monk
         assert actual['reset_verdict'] == 'confirmed' and len(moves) > 1
         assert len({v['id'] for v in actual['observations'][-2:]}) == 2
     replay = ReplayContext(directory)
+    # A replay on another day must use the clocks recorded around the preview.
+    monkeypatch.setattr(reset, "time", SimpleNamespace(monotonic=time.monotonic, sleep=time.sleep))
     assert run(replay) == actual
     assert replay.index == len(replay.calls)
 
@@ -1776,3 +1783,76 @@ def test_flattening_progress_preserves_reset_retry(monkeypatch):
     result = reset.autonomous_reset(ctx, observe, None, jaws={}, guarded=False)
     assert len(strokes) == 3 and result["reset_verdict"] == "confirmed"
     assert result["phase_budget"]["reset"]["retry"] == 0
+
+
+@pytest.mark.parametrize("change", ["head_age", "left_wrist_age", "right_wrist_age", "joint_drift",
+                                     "carriage_drift", "repeated_delay"])
+def test_reset_discards_target_if_preview_outlives_observation(tmp_path, monkeypatch, change):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "scripts"))
+    import evo_pixel_fold as runner
+
+    wall, mono = 50_000_000_000, 10_000_000_000
+    q = {"left_joint4": .1, "carriage_joint": .2}
+    captures, previews, receipts = [], [], []
+
+    def sample(*_):
+        nonlocal wall, mono
+        # The next exposure sees that the cloth has already moved into reach.
+        state = "flat_out_of_bounds" if not captures or change == "repeated_delay" else "flat_reachable"
+        obs = reset_frame(state)
+        wall += 10_000_000
+        mono += 10_000_000
+        wrists = {s: {"capture_ns": mono} for s in ("left", "right")}
+        if change in ("left_wrist_age", "right_wrist_age"):
+            wrists[change.split("_")[0]]["capture_ns"] -= 100_000_000
+        obs.update(id=f"head-{len(captures)}", capture_us=wall // 1000, body_positions=dict(q))
+        captures.append(obs)
+        return obs, wrists
+
+    def value(name, **kw):
+        nonlocal wall, mono
+        if name == "status":
+            return dict(towel_campaign=dict(cooldown=None, reset_remaining_s=600))
+        if name in ("towel_reset_start", "evo_history"):
+            return {}
+        if name == "towel_reset_finish":
+            receipts.append(kw)
+            return {}
+        if name == "evo_fk":
+            return dict(poses={s + "_palm": dict(position=captures[-1]["points"][s + "_tip"],
+                                                  quaternion_xyzw=[0, 0, 0, 1]) for s in ("left", "right")})
+        if name == "evo_status":
+            return dict(state=dict(positions=dict(q)), feedback_fresh=True, recording=True)
+        if name == "evo_preview":
+            previews.append(captures[-1]["id"])
+            if change in ("joint_drift", "carriage_drift"):
+                # Each reading is within tolerance of the exposure, but the pair is not.
+                key, drift = ("left_joint4", .03) if change == "joint_drift" else ("carriage_joint", .008)
+                q[key] += drift
+            elif change.endswith("wrist_age"):
+                mono += 950_000_000
+                wall += 950_000_000
+            else:
+                wall += 1_000_001_000
+            return {"valid": True}
+        pytest.fail(f"Dispatched a command from a rejected preview: {name}")
+
+    def sample_with_drift(*args):
+        result = sample(*args)
+        if change == "joint_drift":
+            q["left_joint4"] -= .015
+        elif change == "carriage_drift":
+            q["carriage_joint"] -= .004
+        return result
+
+    monkeypatch.setattr(runner, "sample_frame", sample_with_drift)
+    trial = SimpleNamespace(context=SimpleNamespace(value=value), value=value, directory=tmp_path,
+                            sample_clocks=lambda: (wall, mono))
+    jaws = {s: {"open": -.45, "close": -.025} for s in ("left", "right")}
+    data = dict(examples=[], station=dict(metric=dict(reach_bounds=[[.32, .8], [-.23, .23]], jaws=jaws)))
+    row = runner.reset_placement(trial, SimpleNamespace(workspace=tmp_path), data, guarded=True)
+    assert previews == (["head-0", "head-1"] if change == "repeated_delay" else ["head-0"])
+    assert row["attempts"] == 0
+    assert [item["observation"] for item in row["dispatch_refusals"]] == previews
+    assert row["outcome"] == ("operator_needed" if change == "repeated_delay" else "ready")
+    assert [r["outcome"] for r in receipts] == [row["outcome"]]
