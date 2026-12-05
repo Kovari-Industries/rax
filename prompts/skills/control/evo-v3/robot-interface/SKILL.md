@@ -98,7 +98,7 @@ Check `evo_capabilities.sam`. Use `evo_sam_segment` for one saved image or `evo_
 |---|---|
 | Plan reaches and coordinated motion | [whole-body-control](../whole-body-control/SKILL.md) |
 | Pick, carry, and place objects | [grasping](../grasping/SKILL.md) |
-| Locate targets (RGB-D back-projection, calibrated rays, or visual servoing) | [object-localization](../object-localization/SKILL.md) |
+| Locate targets (RGB-D back-projection, calibrated rays, or visual servoing) | [object-localization](../object-localization/SKILL.md), [visual-servoing](../visual-servoing/SKILL.md) |
 | Read recent state and image history | [live-stream](../live-stream/SKILL.md) |
 | Drive the base or cross a doorway | [base-navigation](../base-navigation/SKILL.md), [doorway-traversal](../doorway-traversal/SKILL.md) |
 | Press an elevator button or handle cloth | [elevator-button-pressing](../elevator-button-pressing/SKILL.md), [cloth-handling](../cloth-handling/SKILL.md) |

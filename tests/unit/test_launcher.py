@@ -50,7 +50,8 @@ def test_settings_confine_tools_to_the_workspace_and_sandbox_bash(deployed):
     permissions, sandbox = settings['permissions'], settings['sandbox']
     assert permissions['defaultMode'] == 'dontAsk'
     assert f'Edit(/{workspace}/**)' in permissions['allow'] and 'mcp__robot' in permissions['allow']
-    assert 'Agent' not in permissions['allow'] and 'WebFetch' in permissions['allow'] and 'WebSearch' in permissions['deny']
+    assert 'Agent' not in permissions['allow'] and 'WebFetch' not in permissions['allow']
+    assert 'WebFetch' in permissions['deny'] and 'WebSearch' in permissions['deny']
     assert sandbox['enabled'] and sandbox['failIfUnavailable'] and not sandbox['allowUnsandboxedCommands']
     assert sandbox['filesystem']['allowWrite'] == [workspace]
     denied = sandbox['filesystem']['denyRead']
@@ -58,8 +59,14 @@ def test_settings_confine_tools_to_the_workspace_and_sandbox_bash(deployed):
                       config.root/'model-relay.json', config.root/'mcp.jsonl'):
         assert str(protected) in denied
         assert f'Read(/{protected})' in permissions['deny']
-    assert sandbox['network'] == {'allowAllUnixSockets': True, 'allowLocalBinding': False, 'allowedDomains': ['*'],
+    assert sandbox['network'] == {'allowAllUnixSockets': True, 'allowLocalBinding': False, 'allowedDomains': [],
                                   'deniedDomains': []}
+    net_settings = launcher.settings(
+        configuration(config.root.parent, provider='anthropic', subagents=0, allow_network=True),
+        d['workspace'], d['socket'],
+    )
+    assert 'WebFetch' in net_settings['permissions']['allow'] and 'WebFetch' not in net_settings['permissions']['deny']
+    assert net_settings['sandbox']['network']['allowedDomains'] == ['*']
     for hidden in ('/run/docker.sock', '/var/run/docker.sock', f'/run/user/{launcher.UID}'):
         assert hidden in denied  # Unix sockets that would bypass the robot service.
     assert settings['env']['RAX_MCP_SOCKET'] == str(d['socket'])

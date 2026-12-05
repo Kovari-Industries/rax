@@ -31,14 +31,22 @@ or staged moves that work most reliably on this robot from live observations.
 
 ## Guidance
 
-- Read the `robot-interface`, `whole-body-control`, `object-localization`, and
-  `cloth-handling` skills.
+- Read the `robot-interface`, `whole-body-control`, `object-localization`,
+  `visual-servoing`, and `cloth-handling` skills.
 - Localize from fresh RGB-D observations and verify every intermediate fold and
-  grasp outcome visually and/or proprioceptively before continuing. If a grasp
-  slips or an edge misses, re-observe and recover rather than continuing blindly.
-- Compile repeatable routines into a zero-magic-number policy bundle
-  (`policy.py`, `fit.py`, `parameters`, `structure.json`) derived from live
-  calibration and measurements so trials run cleanly and regression-test offline.
+  grasp outcome visually and/or with `api.perception diff` before continuing.
+- **Recover autonomously from partial or crooked folds:** If a grasp slips, an
+  edge misses, or the towel ends up partially folded, dog-eared, or bunched on
+  the table, recover in place (straighten/complete the fold) or autonomously
+  flatten/unfold the cloth using the recovery strategies in `cloth-handling`.
+  Ask the operator for help if the towel leaves the table, moves out of reach,
+  or remains tangled after bounded recovery attempts. Stop and ask for help if
+  a hardware fault persists or you cannot verify that recovery is safe.
+- Compile repeatable routines into a zero-magic-number manipulation policy bundle
+  inside a dedicated subdirectory (e.g., `code/fold_towel_policy/` containing
+  `policy.json`, `policy.py`, `fit.py`, `structure.json`) derived from live
+  calibration and measurements so trials run cleanly and regression-test offline
+  with `api.policy_contract.replay_policy`.
 
 ## Result
 

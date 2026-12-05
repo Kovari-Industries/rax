@@ -1,0 +1,23 @@
+{
+  // Guard Markdown link & reference integrity across repository documentation.
+  // Cross-file targets, cross-file #anchors, and rendered workspace skills are
+  // verified by scripts/check_markdown_links.py in .github/workflows/docs-links.yml.
+  "config": {
+    "default": false,
+    "MD011": true,
+    "MD039": true,
+    "MD042": true,
+    "MD051": true,
+    "MD052": true,
+    "MD053": true
+  },
+  "globs": [
+    "**/*.md"
+  ],
+  "ignores": [
+    ".venv/**",
+    ".local-runtime/**",
+    ".pytest_cache/**",
+    "node_modules/**"
+  ]
+}

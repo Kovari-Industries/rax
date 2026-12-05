@@ -249,25 +249,48 @@ reusable tips as [experience-memory](../experience-memory/SKILL.md) describes.
 
 ## Compiled policy bundles and zero magic numbers
 
-When promoting a working script into a reusable policy (for unattended execution or
-`scripts/start_session.sh --run-policy <bundle>`), separate **structure**, **fitted
-parameters**, and **perception** using `api.policy_contract` and `api.perception`:
+When promoting a working script into a reusable manipulation policy (for unattended
+execution via `--run-policy <bundle>` or `revise-between` multi-trial learning),
+separate **structure**, **fitted parameters**, and **perception** using
+`api.policy_contract` and `api.perception`:
 
-- **No scattered magic numbers.** Fit thresholds, offsets, and gains from recorded
-  trial evidence in a `fit.py` script using `api.policy_contract.fit_bundle(...)`.
-  Save them as explicit data in `policy.json` alongside `provenance` (which trials
-  produced them), `structure` (step graph and milestones), and SHA-256 `source_hashes`.
-- **Verify offline before touching hardware.** Test policy edits against saved
+- **Dedicated bundle directory:** Place `policy.json`, `policy.py`, `fit.py`, and
+  `structure.json` inside their own subdirectory (e.g., `code/<project>_policy/`),
+  never at the root of the workspace. The policy runner mounts that directory
+  read-only inside Bubblewrap (`--run-policy`) and copies it cleanly for
+  `revise-between` sessions.
+- **No scattered magic numbers:** Fit thresholds, offsets, and gains from recorded
+  trial evidence in `fit.py` using `api.policy_contract.fit_bundle(...)`. Save
+  them as explicit data in `policy.json` alongside `provenance`, `structure`
+  (step graph and milestones), and SHA-256 `source_hashes`.
+- **Runner entrypoint and receipt.** Set the entrypoint to `policy.py:run`.
+  Define `run(ctx, parameters, *, workspace=None, execute=False, output_dir=None)`.
+  Observe and preview in both modes. Command motion only when `execute=True`.
+  Return `PolicyStepResult` with the measured result, frame paths, and observation
+  IDs. For a failed check, set `ok=False` and give the reason in `why`.
+  The policy runner uses this evidence to write a failure bundle.
+
+  ```text
+                    +-- Dry run --> Report preview result
+  Observe -> Preview
+                    +-- Live -----> Execute -> Verify -> Report outcome
+  ```
+
+  Park after live motion only when the current state and the path are safe.
+  Follow the robot's stop and recovery procedure after a fault.
+
+- **Verify offline before touching hardware:** Test every edit against saved
   observations or recorded episodes with `api.policy_contract.replay_policy(...)`
   before running live on the robot.
-- **Reuse general perception primitives and CLI.** Use `api.perception.fit_dominant_plane`,
+- **Reuse general perception primitives and CLI:** Use `api.perception.fit_dominant_plane`,
   `api.perception.backproject_depth`, and
   `api.perception.measure_background_compensated_change` in Python—or invoke the
   workspace perception CLI (`python -m api.perception observe|project|plane-fit|diff|sam|dynamics`)
   over `RAX_MCP_SOCKET` for compact typed JSON instead of re-inventing ad-hoc scripts.
-- **Structured failure bundles.** If an unattended policy run hits an unhandled
-  failure, inspect the saved `failure.json` and `frames/` offline, update code or
-  refit parameters, replay, and only then re-test live.
+- **Structured failure bundles:** If an unattended policy run hits a failure,
+  inspect its `failure.json` and any saved frames offline. For a learning trial,
+  also inspect the trial's `digest.json`. Update code or refit parameters inside
+  the bundle, run `replay_policy`, and then re-test live.
 
 ## Ordinary Python
 

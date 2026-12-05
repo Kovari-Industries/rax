@@ -1,0 +1,53 @@
+---
+name: visual-servoing
+description: Close tight-clearance approaches and verify contact, grasp, and release outcomes on Evo v3 using opposite-wrist RGB-D observation, local plane fits, and ECC visual diffing.
+---
+# Visual servoing and contact verification
+
+When global hand-eye mount calibration is approximate, the head camera lacks calibrated rays, or force estimation is uncalibrated, close the last several centimetres visually rather than burning session time on global re-calibration or blind force guards.
+
+## 1. Check live capabilities before planning contact
+
+Inspect `evo_capabilities` and `python -m api.perception dynamics --side <left|right>` once at session start:
+- **Sim/disabled subsystems:** Never command subsystems marked inactive/simulated for the station (for example fixed-carriage / fixed-neck / fixed-base setups).
+- **Force control availability:** Only use `contact_stop` or `evo_normal_slide` when the backend reports calibrated contact/ridge support (`contact_classification` / `ridge_calibrated`). If force uncertainty is large or uncalibrated, use vision-gated bounded moves instead.
+- **Do not infer contact or grasp from raw effort alone:** Gravity, acceleration, and tracking lag shift raw joint torque even in free space. Always confirm contact, grasp retention, and release visually.
+
+## 2. Opposite-wrist side-observer workflow
+
+On a bimanual Evo v3, an idle arm is your highest-precision close-up sensor ([camera-inspection](../camera-inspection/SKILL.md)):
+
+1. **Position the idle observer arm** so its wrist RGB-D view sees the support surface, the target edge/feature, and both opposing tips of the working gripper from the side. Keep the observer stationary while the working arm moves so its pixel frame stays fixed.
+2. **Measure the local support plane once** in the observer's optical frame:
+   ```bash
+   python -m api.perception plane-fit --obs <observation_id> --camera left_arm
+   ```
+   Use the plane height and scatter (`mad_m`) to gate tabletop clearance directly in the observer's frame—avoid relying on noisy global base-frame transforms when millimetre clearance matters.
+3. **Approach in two stages:**
+   - Move the working arm through verified free space to a safe hover standoff above the target using one chained `evo_move_body` (or `evo_follow_path`) move.
+   - Converge the last 2–5 cm in small relative steps, inspecting a fresh observer view before closing or contacting the surface. Verify both opposing jaw faces and the jaw housing stay clear of the support surface.
+
+## 3. Deterministic outcome verification (`api.perception diff`)
+
+Use ECC background-compensated RGB + depth change verification to distinguish real physical effects from empty moves:
+
+```bash
+python -m api.perception diff \
+  --before <before_obs_id> \
+  --after <after_obs_id> \
+  --camera left_arm \
+  --target-uv <u,v>
+```
+
+Check `ecc_ok`, `change_detected`, and `delta_p99_mm` alongside the saved RGB frames:
+- **Ridge gather / edge draw:** Confirm measurable cloth motion (`change_detected: true`) and visible edge displacement before closing the jaw.
+- **Proof lift (40–60 mm):** Confirm the target corner/object moves with the gripper rather than remaining flat on the table.
+- **Release & withdrawal:** Confirm the object stays supported on the table and does not rise with the withdrawing open hand, followed by two consecutive settled observations.
+
+## 4. Thermal pacing and safe parking
+
+- **Minimize static hover soak:** Extended high-torque hovers while debugging code or reading logs heat shoulder and elbow actuators quickly. Whenever you pause to analyze frames or edit code, park touched arms to a low-torque rest pose.
+- **Chain cleared moves:** Combine approach, pull, carry, or park segments in `evo_move_body` (`waypoints=[{targets, duration_s}, ...]`, each segment ≥ 0.5 s) rather than dispatching many tiny separate moves through free space.
+- **Safe park format:** Release grippers with `evo_set_grip(side=..., position_rad=open_rad, retain=False)` and park via a **single-waypoint** `evo_move_body` to the configured low-torque rest pose (required for guarded cooldown safe-park compatibility).
+
+See [object-localization](../object-localization/SKILL.md), [grasping](../grasping/SKILL.md), and [cloth-handling](../cloth-handling/SKILL.md).
