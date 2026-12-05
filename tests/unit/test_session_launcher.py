@@ -113,12 +113,18 @@ def test_prepared_launch_and_resume(tmp_path, monkeypatch, cli):
         assert all((workspace/name/'keep').read_text() == 'agent work' for name in ('memory', 'code', 'output', 'runtime'))
         assert (workspace/'TASK.md').read_bytes() == task
         toml = tomllib.loads((workspace/'.codex/config.toml').read_text())
-        expected_fs = {':minimal': 'read', ':workspace_roots': 'write'}
+        sock = launcher.socket_path(config.root)
+        expected_fs = {':minimal': 'read', ':workspace_roots': 'write', str(sock): 'read'}
         if session.codex_runtime_dir():
             expected_fs[str(session.codex_runtime_dir())] = 'read'
-        assert toml['default_permissions'] == 'rax' and toml['permissions']['rax'] == {
-            'filesystem': expected_fs, 'network': {'enabled': False}}
-        bridge = session.bridge_arguments(launcher.socket_path(config.root))
+        assert toml['default_permissions'] == 'rax'
+        assert toml['web_search'] == 'disabled'
+        assert toml['shell_environment_policy'] == {
+            'inherit': 'all', 'include_only': list(session.SHELL_ENV_ALLOWLIST)}
+        assert toml['permissions']['rax'] == {
+            'filesystem': expected_fs,
+            'network': {'enabled': True, 'allow_unix_sockets': [str(sock)], 'domains': {}}}
+        bridge = session.bridge_arguments(sock)
         assert toml['mcp_servers']['robot'] == {'command': sys.executable, 'args': bridge,
                                                'tool_timeout_sec': 3660, 'required': True,
                                                'default_tools_approval_mode': 'approve'}
@@ -130,6 +136,7 @@ def test_prepared_launch_and_resume(tmp_path, monkeypatch, cli):
     assert second[-1] == launcher.RESUME_PROMPT and third[-1].endswith('check the cameras')
     if cli == 'codex':
         assert first[:2] == ['codex', 'exec'] and '--model' in first
+        assert 'web_search="disabled"' in first
         assert second[:3] == ['codex', 'resume', '--last'] and '-m' in second
         assert third[:4] == ['codex', 'exec', 'resume', '--last']
     else:
@@ -298,13 +305,14 @@ def test_towel_launcher_astra_and_parent_directory_permissions(towel_inputs, mon
     fs = toml['permissions']['rax']['filesystem']
     sock = launcher.socket_path(config.root)
     expected_fs = {':minimal': 'read', ':workspace_roots': 'write',
-                   '/dev/shm/joints': 'read', str(sock.parent): 'write'}
+                   '/dev/shm/joints': 'read', str(sock): 'read'}
     if session.codex_runtime_dir():
         expected_fs[str(session.codex_runtime_dir())] = 'read'
     assert fs == expected_fs
     assert '/dev/shm/left' not in fs and '/dev/shm/right' not in fs
     assert toml['permissions']['rax']['network'] == {
         'enabled': True, 'allow_unix_sockets': [str(sock)], 'domains': {}}
+    assert toml['web_search'] == 'disabled'
     assert toml['mcp_servers']['robot']['default_tools_approval_mode'] == 'approve'
     assert {'towel_reset_start', 'towel_reset_finish'} <= set(Setup.from_config(config).tools)
 
@@ -327,6 +335,7 @@ def test_towel_launcher_supports_gemini_neon_and_allow_network(towel_inputs, mon
     toml = tomllib.loads((config.root/'agent-workspace/.codex/config.toml').read_text())
     assert toml['permissions']['rax']['network']['enabled'] is True
     assert 'domains' not in toml['permissions']['rax']['network']
+    assert 'web_search' not in toml
 
 
 @pytest.mark.parametrize('profile', [None, 'robot.yaml'])

@@ -159,12 +159,18 @@ def settings(config, workspace, socket):
     """Claude Code settings: dontAsk permissions confined to the workspace, sandboxed Bash."""
     ws = f'/{workspace}'  # Permission rules spell absolute paths //like/this.
     allow = [f'Read({ws}/**)', f'Edit({ws}/**)',  # Edit rules cover every file-editing tool.
-             'Bash', 'Glob', 'Grep', 'TodoWrite', 'WebFetch', f'mcp__{MCP_SERVER}']
+             'Bash', 'Glob', 'Grep', 'TodoWrite', f'mcp__{MCP_SERVER}']
+    if config.allow_network:
+        allow.append('WebFetch')
     if config.subagents:  # Claude Code's native subagents, every type, any model
         allow.append('Agent')
     protected = protected_paths(config)
     hosts = denied_hosts(config)
-    deny = [*DENIED_TOOLS, *(f'WebFetch(domain:{host})' for host in hosts)]
+    deny = [*DENIED_TOOLS]
+    if config.allow_network:
+        deny.extend(f'WebFetch(domain:{host})' for host in hosts)
+    else:
+        deny.append('WebFetch')
     for path in protected:
         for tool in ('Read', 'Edit'):
             deny.append(f'{tool}(/{path})')
@@ -178,9 +184,13 @@ def settings(config, workspace, socket):
             'allowUnsandboxedCommands': False,
             'filesystem': {'allowWrite': [str(workspace)],
                            'denyRead': [str(p) for p in (*protected, *HIDDEN_SOCKETS)]},
-            # Internet over the sandbox's HTTP(S) proxy; loopback (the robot bridges) stays closed.
-            'network': {'allowAllUnixSockets': True, 'allowLocalBinding': False, 'allowedDomains': ['*'],
-                        'deniedDomains': hosts},
+            # Block outbound domains unless allow_network=True; keep Unix socket access for RAX_MCP_SOCKET.
+            'network': {
+                'allowAllUnixSockets': True,
+                'allowLocalBinding': False,
+                'allowedDomains': ['*'] if config.allow_network else [],
+                'deniedDomains': hosts,
+            },
         },
         'autoUpdates': False, 'includeCoAuthoredBy': False, 'cleanupPeriodDays': 3650,
         'env': {

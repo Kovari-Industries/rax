@@ -42,32 +42,56 @@ def codex_runtime_dir():
     return directory
 
 
+SHELL_ENV_ALLOWLIST = (
+    'PATH', 'HOME', 'USER', 'SHELL', 'TMPDIR', 'LANG', 'LC_ALL', 'TERM', 'COLORTERM',
+    'RAX_MCP_SOCKET', 'PYTHONPATH', 'PYTHONDONTWRITEBYTECODE', 'RAX_TOWEL_CAMPAIGN',
+)
+
+
 def codex_settings(sock, campaign=None, *, allow_network=False):
     # Supply these trusted settings at invocation too. A fresh, non-Git workspace
     # can be untrusted in headless Codex, which skips project configuration.
     server = {'command': json.dumps(sys.executable), 'args': json.dumps(bridge_arguments(sock)),
               'tool_timeout_sec': '3660', 'required': 'true',
               'default_tools_approval_mode': '"approve"'}
-    filesystem = {'":minimal"': '"read"', '":workspace_roots"': '"write"'}
+    filesystem = {
+        '":minimal"': '"read"',
+        '":workspace_roots"': '"write"',
+        # The parent directory also contains sockets for other RAX sessions.
+        json.dumps(str(sock)): '"read"',
+    }
     runtime_dir = codex_runtime_dir()
     if runtime_dir:
         filesystem[json.dumps(str(runtime_dir))] = '"read"'
-    network = {'enabled': 'true'} if allow_network else {'enabled': 'false'}
-    settings = {'': {'default_permissions': '"rax"'},
-            'permissions.rax.filesystem': filesystem,
-            'permissions.rax.network': network, 'mcp_servers.robot': server}
+    # Always permit the session's private RAX_MCP_SOCKET so workspace Python
+    # (`api.runtime.Context`, `python -m api.perception`) works without escalation,
+    # while keeping outbound web access/search disabled unless allow_network=True.
+    # Host-side `sol_inspect` and `gemini_generate` run in rax.service.frontend outside
+    # this sandbox and keep their own API connectivity.
+    network = (
+        {'enabled': 'true', 'allow_unix_sockets': json.dumps([str(sock)])}
+        if allow_network else
+        {'enabled': 'true', 'allow_unix_sockets': json.dumps([str(sock)]), 'domains': '{}'}
+    )
+    top = {'default_permissions': '"rax"'}
+    if not allow_network:
+        top['web_search'] = '"disabled"'
+    settings = {
+        '': top,
+        'shell_environment_policy': {
+            'inherit': '"all"',
+            'include_only': json.dumps(list(SHELL_ENV_ALLOWLIST)),
+        },
+        'permissions.rax.filesystem': filesystem,
+        'permissions.rax.network': network,
+        'mcp_servers.robot': server,
+    }
     if campaign:
         station = _towel_campaign_mod().station_settings(campaign)
         # Host attaches registered wrist RGB-D and EVR1 snapshots inside the workspace;
         # never expose host /dev/shm wrist directories to the agent sandbox.
         if station.get('sensors_file'):
             settings['permissions.rax.filesystem'][json.dumps(str(Path(station['sensors_file']).parent))] = '"read"'
-        settings['permissions.rax.filesystem'][json.dumps(str(Path(sock).parent))] = '"write"'
-        settings['permissions.rax.network'] = (
-            {'enabled': 'true', 'allow_unix_sockets': json.dumps([str(sock)])}
-            if allow_network else
-            {'enabled': 'true', 'allow_unix_sockets': json.dumps([str(sock)]), 'domains': '{}'}
-        )
         settings['features'] = {'view_image': 'false', 'image_generation': 'false', 'multi_agent': 'false',
                                 'multi_agent_v2': 'false'}
     return settings
