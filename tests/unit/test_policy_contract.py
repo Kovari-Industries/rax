@@ -7,7 +7,6 @@ import subprocess
 import sys
 from types import SimpleNamespace
 import threading
-import time
 
 import pytest
 
@@ -21,7 +20,6 @@ from sdk.evo import Evo
 from sdk.policy_contract import (
     BUNDLE_SCHEMA,
     PolicyBundle,
-    PolicyStepResult,
     fit_bundle,
     load_policy,
     replay_policy,

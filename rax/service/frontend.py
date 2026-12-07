@@ -26,6 +26,7 @@ from rax.json_io import jsonable
 from .billing import reserve_cost
 from .config import Configuration
 from . import operator
+from .vision import VISION_TOOLS, VISION_TOOL_NAMES, LocalVisionService
 from .errors import public_failure
 from .gemini import GeminiRouter, MAX_REQUEST_BYTES, load_key
 from .plugins import load_task_plugin
@@ -44,9 +45,12 @@ STATUS = tool('status', 'Session task, wall-clock and Gemini budgets, and the li
 OPERATOR = tool('request_operator',
     'Ask the human operator for help or for a scene reset, and wait for the answer. kind "reset": the '
     'operator rearranges the scene (e.g. after a cube fell off the table or to start a new attempt) and '
-    'replies when done; "help": a question or a problem you cannot solve through the tools (stuck '
-    'object, unclear task, robot fault). Say exactly what you need. The robot does nothing while you wait; '
-    'observe again after the answer, because the scene may have changed.',
+    'replies when done; "help": a genuine external block you cannot solve through the tools (stuck or '
+    'unreachable object, unclear task, robot fault) — do not call help for strategy hints, grasp angles, '
+    'or optional calibration while the robot is healthy and session budget remains. Say exactly what you '
+    'need. The robot does nothing while you wait; observe again after the answer, because the scene may '
+    'have changed. If the request times out with no reply and the robot is healthy, re-observe and '
+    'continue autonomously with a different approach rather than ending the session.',
     {'kind': {'type': 'string', 'enum': ['help', 'reset']},
      'message': {'type': 'string', 'maxLength': 4000},
      'timeout_s': {'type': 'number', 'minimum': 30, 'maximum': 3600,
@@ -90,12 +94,12 @@ PREVIEW_TOOLS = frozenset({
     'evo_observe', 'evo_history', 'evo_preview', 'evo_fk', 'evo_ik', 'evo_dynamics',
     'evo_camera_geometry', 'evo_camera_ray', 'evo_pixel_to_position', 'evo_sam_segment',
     'evo_sam_track', 'evo_sam_result', 'evo_sam_cancel', 'rax_scene', 'rax_base_preview',
-    'rax_detect_buttons', 'rax_camera_ray',
+    'rax_detect_buttons', 'rax_camera_ray', *VISION_TOOL_NAMES,
 })
 
 
 class Frontend:
-    def __init__(self, session, backend, gemini=None, *, started_at=None, read_only=False):
+    def __init__(self, session, backend, gemini=None, *, started_at=None, read_only=False, vision=None):
         self.read_only = read_only
         self.s, self.backend, self.gemini = session, backend, gemini
         self.plugin = None
@@ -116,18 +120,20 @@ class Frontend:
             self.gemini = None
         plugin_tool_names = {t['name'] for t in (self.plugin.tools() if self.plugin else ())}
         reserved = {'status', 'gemini_generate', 'request_operator', 'skill_library_merge',
-                    *plugin_tool_names} & self._backend_tools.keys()
+                    *VISION_TOOL_NAMES, *plugin_tool_names} & self._backend_tools.keys()
         # The persistent skill library clone, when the launcher created one for this workspace.
         self.workspace = Path(session.config.root)/'agent-workspace'
         self.library = (self.workspace/'skill-library'/'.git').is_dir()
+        self.vision = vision if vision is not None else LocalVisionService.try_create(self.workspace)
         if reserved:
             raise ValueError(f'Backend tools may not reuse harness tool names: {sorted(reserved)}')
 
     def tools(self):
         plugin_tools = self.plugin.tools() if self.plugin else ()
+        vision_tools = VISION_TOOLS if self.vision else ()
         if self.read_only:
-            return [STATUS, *(t for n, t in self._backend_tools.items() if n in PREVIEW_TOOLS)]
-        return [STATUS, OPERATOR, *plugin_tools,
+            return [STATUS, *vision_tools, *(t for n, t in self._backend_tools.items() if n in PREVIEW_TOOLS)]
+        return [STATUS, OPERATOR, *plugin_tools, *vision_tools,
                 *self._backend_tools.values(), *([GEMINI] if self.gemini else []),
                 *([SKILL_MERGE] if self.library else [])]
 
@@ -212,6 +218,9 @@ class Frontend:
                     value, images = skill_library.merge(self.s.config, self.workspace, arguments['message']), []
                 elif name == 'gemini_generate' and self.gemini:
                     value, images = self.gemini_call(arguments, failure)
+                elif name in VISION_TOOL_NAMES and self.vision:
+                    failure['stage'] = 'vision'
+                    value, images = self.vision.call(name, arguments), []
                 elif name in self._backend_tools:
                     failure['stage'] = 'validation'
                     validate = getattr(self.backend, 'validate', None)
@@ -408,6 +417,8 @@ class Frontend:
     def close(self):
         self._closing.set()
         try:
+            if self.vision:
+                self.vision.close()
             if self.plugin:
                 self.plugin.close()
             self.backend.close()

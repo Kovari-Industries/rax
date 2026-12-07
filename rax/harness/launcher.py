@@ -160,6 +160,10 @@ def settings(config, workspace, socket):
     ws = f'/{workspace}'  # Permission rules spell absolute paths //like/this.
     allow = [f'Read({ws}/**)', f'Edit({ws}/**)',  # Edit rules cover every file-editing tool.
              'Bash', 'Glob', 'Grep', 'TodoWrite', f'mcp__{MCP_SERVER}']
+    from rax.storage_root import vision_models_dir
+    models_dir = vision_models_dir()
+    if models_dir.is_dir():
+        allow.append(f'Read(/{models_dir}/**)')
     if config.allow_network:
         allow.append('WebFetch')
     if config.subagents:  # Claude Code's native subagents, every type, any model
@@ -195,6 +199,10 @@ def settings(config, workspace, socket):
         'autoUpdates': False, 'includeCoAuthoredBy': False, 'cleanupPeriodDays': 3650,
         'env': {
             'RAX_MCP_SOCKET': str(socket),
+            **{k: os.environ[k] for k in ('CUDA_HOME', 'CUDA_VISIBLE_DEVICES', 'LD_LIBRARY_PATH') if k in os.environ},
+            **({'CUDA_HOME': str(Path('/usr/local/cuda').resolve())}
+               if 'CUDA_HOME' not in os.environ and Path('/usr/local/cuda').exists() else {}),
+            **({'RAX_VISION_MODELS_DIR': str(models_dir)} if models_dir.is_dir() else {}),
             **agent_env.shell_environment(workspace, agent_python(config)),
             'PYTHONDONTWRITEBYTECODE': '1',
             'API_TIMEOUT_MS': str(timeout_ms), 'MCP_TOOL_TIMEOUT': str(timeout_ms), 'MCP_TIMEOUT': '60000',

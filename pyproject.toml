@@ -10,14 +10,61 @@ dependencies = [
     "mcap>=1.2,<2",
     "PyYAML>=6,<7",
     "mcap-ros2-support>=0.5,<1",
+    "osqp>=1.0,<2",
+    "daqp>=0.12,<1",
+    "pydantic>=2.10,<3",
+    "ty>=1.0,<2",
+    "ruff>=0.15,<1",
 ]
 
 [dependency-groups]
-test = ["pytest==9.1.1", "Jinja2==3.1.6"]
+test = ["pytest==9.1.1", "pytest-xdist>=3.6,<4", "Jinja2==3.1.6"]
 
 [tool.uv]
 package = false
+exclude-newer = "8 days"
+# daqp 0.12.0 and ty 1.x launched in early Dec 2026; remove overrides after cooldown clears.
+exclude-newer-package = { daqp = "2026-12-06T00:00:00Z", ty = "2026-12-06T00:00:00Z" }
 
 [[tool.uv.index]]
 url = "https://pypi.org/simple"
 default = true
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+extend-exclude = [".venv", ".local-runtime", "node_modules"]
+
+[tool.ruff.lint]
+select = [
+    "F",
+    "E711",
+    "E712",
+    "E721",
+    "E722",
+    "B006",
+    "B008",
+    "B009",
+    "B010",
+    "B011",
+    "B012",
+    "B015",
+    "B018",
+    "B020",
+    "B026",
+    "B029",
+    "B030",
+    "B033",
+]
+
+[tool.ty.environment]
+python-version = "3.14"
+
+[tool.ty.src]
+exclude = [".venv", ".local-runtime", "node_modules"]
+
+[[tool.ty.overrides]]
+include = ["sdk/evo_table.py"]
+[tool.ty.overrides.rules]
+# Optional workspace-provided task_primitives modules loaded lazily at runtime.
+import-not-found = "ignore"

@@ -35,13 +35,21 @@ or staged moves that work most reliably on this robot from live observations.
   `visual-servoing`, and `cloth-handling` skills.
 - Localize from fresh RGB-D observations and verify every intermediate fold and
   grasp outcome visually and/or with `api.perception diff` before continuing.
+- **Keep iterating across pickup and folding strategies while within budget:**
+  If an approach misses or fails a proof lift, do not stop the session or call
+  `request_operator` for station calibration or grasp angles while the towel is
+  still reachable on the table and session budget remains. Switch strategy (for
+  example: draw a near hem 2–4 cm past the table lip for a clear front/under-lip
+  pinch, try a different corner/edge or wrist roll, or close gently on a gathered
+  ridge and test retention with a 20–50 mm proof lift even when the far jaw pad
+  is occluded).
 - **Recover autonomously from partial or crooked folds:** If a grasp slips, an
   edge misses, or the towel ends up partially folded, dog-eared, or bunched on
   the table, recover in place (straighten/complete the fold) or autonomously
   flatten/unfold the cloth using the recovery strategies in `cloth-handling`.
-  Ask the operator for help if the towel leaves the table, moves out of reach,
-  or remains tangled after bounded recovery attempts. Stop and ask for help if
-  a hardware fault persists or you cannot verify that recovery is safe.
+  Ask the operator for help only if the towel leaves the table, moves out of
+  reach, or remains tangled after bounded recovery attempts. Stop and ask for
+  help if a hardware fault persists or you cannot verify that recovery is safe.
 - Compile repeatable routines into a zero-magic-number manipulation policy bundle
   inside a dedicated subdirectory (e.g., `code/fold_towel_policy/` containing
   `policy.json`, `policy.py`, `fit.py`, `structure.json`) derived from live

@@ -143,3 +143,14 @@ def test_evo_v3_workspace_has_valid_links_no_outside_paths_and_observation_profi
             'api.cloth', 'api.towel_fold_geometry', 'api.towel_pad_projection',
         ):
             assert forbidden not in text, f'Out-of-sandbox or deleted reference {forbidden!r} in {md.relative_to(ws)}'
+
+
+def test_cloth_pickup_and_autonomous_persistence_guidance(workspace_for):
+    ws = workspace_for(Setup('evo-v3', cli='codex', observation_profile='rgbd'))
+    agents = (ws/'AGENTS.md').read_text()
+    cloth = (ws/'.agents/skills/cloth-handling/SKILL.md').read_text()
+    visual = (ws/'.agents/skills/visual-servoing/SKILL.md').read_text()
+    assert 'Do not give up or stop the session' in agents
+    assert 'continue autonomously with a different approach' in agents
+    assert 'occludes the far pad' in cloth and 'proof lift' in cloth
+    assert 'occludes the far pad' in visual and 'proof lift' in visual

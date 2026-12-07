@@ -16,6 +16,7 @@ Core principles:
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 import hashlib
 import importlib.util
@@ -38,7 +39,7 @@ def file_sha256(path: str | Path) -> str:
     return h.hexdigest()
 
 
-def source_manifest(paths: list[str | Path] | tuple[str | Path, ...], *, root: Path) -> dict[str, str]:
+def source_manifest(paths: Sequence[str | Path], *, root: Path) -> dict[str, str]:
     """Build a deterministic ``{relative_posix_path: sha256}`` map under ``root``."""
     base = Path(root).resolve()
     manifest: dict[str, str] = {}

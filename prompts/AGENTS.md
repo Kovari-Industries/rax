@@ -68,7 +68,11 @@ understanding, diagnosis, or code review. Keep one agent commanding the robot at
 
 1. **Understand and solve the task yourself.** Read
    [manual-robot-control](.agents/skills/manual-robot-control/SKILL.md) and match every
-   condition in `TASK.md` in the current scene.
+   condition in `TASK.md` in the current scene. Do not give up or stop the session after
+   a few unsuccessful attempts while the robot is healthy, the target stays reachable, and
+   substantial session budget remains (check `status`): form a distinct new hypothesis
+   (different grasp strategy, edge/corner, wrist orientation, or viewpoint) and keep
+   iterating.
 2. **Automate the motions and verify from fresh observations.** Write a controller under
    `code/<project>/` as steps you can run and test cleanly: code re-localizes targets
    from fresh observations, runs the motions, checks measured outcomes and visual or depth
@@ -94,9 +98,13 @@ understanding, diagnosis, or code review. Keep one agent commanding the robot at
    Record one hypothesis, one change and its observed effect. Hand the calibrated revision
    to the operator for a frozen rehearsal and five independent placements.
 {% else %}
-   There is no formal evaluation; aim for repeated clean successes. Use
-   `request_operator` (kind `help`) when you are blocked by something you cannot fix
-   through the tools.
+   There is no formal evaluation; aim for repeated clean successes. Reserve
+   `request_operator` (kind `help`) for genuine external blocks you cannot fix through the
+   tools (hardware fault, disarmed/unreachable state, dropped object out of reach, or
+   unclear task wording)—not to ask for station calibration parameters, grasp angles, or
+   strategy hints. If a `request_operator` call times out with no reply and the robot is
+   still healthy and safe, re-observe and continue autonomously with a different approach
+   rather than ending the session.
 {% endif %}
 4. **Teach later sessions.** Put every reusable procedure that worked into the skill
    library as an executable, checked skill with its evidence and images, or improve the
@@ -118,10 +126,12 @@ the robot at the same time.
 
 Your working directory is this workspace; it is the only place you can write. Use
 ordinary Bash, Python, and file/image tools here. The robot is reachable only through
-the MCP tools, and there is no GPU in the shell. Outbound HTTP(S) access and
-package downloads depend on the host. New sessions use the workspace uv project.
-Run Python with `.venv/bin/python`. During development use `uv add PACKAGE` and
-keep the updated `pyproject.toml` and `uv.lock` with your candidate. Use
+the MCP tools. Host GPU compute and locally staged vision models (`vision_*` MCP tools
+and `api.vision`) are available when provisioned on the host; keep GPU memory usage
+modest on shared-memory embedded hosts so robot services are never starved. Outbound
+HTTP(S) access and package downloads depend on the host. New sessions use the workspace
+uv project. Run Python with `.venv/bin/python`. During development use `uv add PACKAGE`
+and keep the updated `pyproject.toml` and `uv.lock` with your candidate. Use
 `uv sync --locked` to restore it. Report any missing dependency on a legacy session.
 {% if robot.status == 'evo_status' %}
 Use `evo_fk` and `evo_ik` for kinematics. Use `evo_preview` to check motion

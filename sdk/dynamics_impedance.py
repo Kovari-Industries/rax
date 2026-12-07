@@ -91,8 +91,15 @@ class ActuatorImpedanceConfig:
             kd.append(row["mit_kd"] if mit else 0.)
             ff.append(row["mit_torque_feedforward_scale"] if mit else 0.)
         # DamiaoConfig contains no friction identification or firmware stiffness measurement.
-        return cls(names, modes, kp, kd, ff, [rows[n].get("coulomb_friction_nm", 0.) for n in names],
-                   source="damiao_config")
+        return cls(
+            names,
+            tuple(modes),
+            tuple(kp),
+            tuple(kd),
+            tuple(ff),
+            tuple(rows[n].get("coulomb_friction_nm", 0.) for n in names),
+            source="damiao_config",
+        )
 
 
 jetson105_default = ActuatorImpedanceConfig.jetson105_default

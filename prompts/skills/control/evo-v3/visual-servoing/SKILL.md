@@ -25,7 +25,7 @@ On a bimanual Evo v3, an idle arm is your highest-precision close-up sensor ([ca
    Use the plane height and scatter (`mad_m`) to gate tabletop clearance directly in the observer's frame—avoid relying on noisy global base-frame transforms when millimetre clearance matters.
 3. **Approach in two stages:**
    - Move the working arm through verified free space to a safe hover standoff above the target using one chained `evo_move_body` (or `evo_follow_path`) move.
-   - Converge the last 2–5 cm in small relative steps, inspecting a fresh observer view before closing or contacting the surface. Verify both opposing jaw faces and the jaw housing stay clear of the support surface.
+   - Converge the last 2–5 cm in small relative steps, inspecting a fresh observer view before closing or contacting the surface. Verify the jaw housing and visible pad clear the support surface; for thin deformable objects like cloth, the bulky jaw body often occludes the far pad at close range—once tabletop clearance is confirmed and cloth bunches or displaces against the visible pad, close gently and test capture with a short proof lift rather than aborting solely for dual-pad line-of-sight.
 
 ## 3. Deterministic outcome verification (`api.perception diff`)
 
@@ -40,8 +40,8 @@ python -m api.perception diff \
 ```
 
 Check `ecc_ok`, `change_detected`, and `delta_p99_mm` alongside the saved RGB frames:
-- **Ridge gather / edge draw:** Confirm measurable cloth motion (`change_detected: true`) and visible edge displacement before closing the jaw.
-- **Proof lift (40–60 mm):** Confirm the target corner/object moves with the gripper rather than remaining flat on the table.
+- **Ridge gather / edge draw:** Confirm measurable cloth motion (`change_detected: true`) or a visible ridge/overhang against the pad, then close gently (`retain=True`) and run a 20–50 mm proof lift to verify capture even if the far pad is occluded in the observer view.
+- **Proof lift (20–60 mm):** Confirm the target corner/object moves with the gripper rather than remaining flat on the table.
 - **Release & withdrawal:** Confirm the object stays supported on the table and does not rise with the withdrawing open hand, followed by two consecutive settled observations.
 
 ## 4. Thermal pacing and safe parking

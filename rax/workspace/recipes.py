@@ -16,6 +16,7 @@ AGENT = Recipe('real-robot/agent', PROJECT / 'prompts', SKILL_LAYERS, vocab=VOCA
                sdk=PROJECT / 'sdk',
                omit_skills=(SkillRule('fold-towel-in-half', lambda setup: not setup.towel_campaign),
                             SkillRule('gemini', lambda setup: not setup.gemini),
+                            SkillRule('local-vision', lambda setup: not setup.local_vision),
                             SkillRule('camera-inspection', lambda setup: not ROBOT_FACTS[setup.robot]['cameras']),
                             SkillRule('live-stream', lambda setup: not ROBOT_FACTS[setup.robot]['stream'])))
 

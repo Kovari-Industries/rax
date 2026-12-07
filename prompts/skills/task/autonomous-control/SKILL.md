@@ -356,5 +356,8 @@ the real scene.
    duration, failure step and cause.
 
 Aim for several consecutive clean successes on varied layouts before calling it done.
-Use `request_operator` kind `help` when you are blocked by something outside your
-control (an object out of reach, a robot fault, unclear task wording).
+Reserve `request_operator` kind `help` for genuine external blocks outside your control
+(an object out of reach, a robot fault, unclear task wording)—not for station calibration
+shortcuts, grasp angles, or strategy hints while the robot is healthy and session budget
+remains. If a help request times out with no operator present and the scene is safe,
+re-observe and continue autonomously with a different approach rather than ending the run.

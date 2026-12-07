@@ -10,14 +10,15 @@ Evo owns motion and stops; RAX owns cloth perception and task logic. Inspect `ev
 
 Each Evo v3 hand has one actuated finger and one fixed finger with a wide jaw housing ([grasping](../grasping/SKILL.md)). Approaching a single flat cloth layer from inside the tabletop leaves only a few millimetres between pinching air and the jaw housing contacting the table. Choose the pickup strategy that fits the cloth geometry:
 
-1. **Edge-overhang draw + front/under-lip pinch (preferred near a table edge):**
-   - Gently seat the rubber tip or pad onto the cloth near the front hem and draw the flat towel 2–4 cm toward the robot so the near hem hangs slightly past the front table lip.
+1. **Edge-overhang draw + front/under-lip pinch (preferred whenever a hem lies within ~10–15 cm of a table lip):**
+   - Gently seat the rubber tip or pad onto the cloth near the near/side hem and draw the flat towel 2–4 cm past the table lip so the hem hangs slightly free.
    - Approach the overhanging hem from the front/below with open jaws so the bulky jaw housing stays completely clear of the tabletop, close with `evo_set_grip(side=..., position_rad=..., retain=True)`, and verify lift in a fresh view.
-2. **Shallow ridge gather (when cloth lies far from a table lip):**
+2. **Shallow ridge gather (when cloth lies far from a table lip or edge-overhang draw is impractical):**
    - Aim the opposite empty arm's wrist camera at the contact zone ([visual-servoing](../visual-servoing/SKILL.md)).
-   - Seat the open rubber tip onto the cloth and sweep 20–30 mm inward in a single chained `evo_move_body` move to bunch a standing ridge between the opposing faces.
-   - Verify cloth entry in the wrist view and via `api.perception diff` before closing with `retain=True` and running a short proof lift (40–60 mm).
-3. **Verify retention before carrying:** A closed jaw angle or joint torque spike never proves cloth is held. Confirm the same corner/edge rises with the hand in fresh wrist and head images (or positive `api.perception diff` at the hem) before starting a carry.
+   - Seat the open rubber tip onto the cloth and sweep 20–30 mm inward in a single chained `evo_move_body` move to bunch a standing ridge against the pad.
+   - **Close under partial occlusion and let the proof lift decide:** Once tabletop clearance is safe (open jaw housing clear of the table) and a raised cloth ridge or lip is seated against the visible pad (confirmed in the wrist view or `api.perception diff`), **do not abort closure just because the gripper housing occludes the far pad or inner gap**. Close gently with `evo_set_grip(side=..., position_rad=..., retain=True)` and run a short, low-risk **proof lift (20–50 mm)** to test actual capture. An empty close + short lift is cheap and non-destructive; refusing to close leaves the grasp untested.
+   - If the proof lift comes up empty, open the jaw, change strategy (switch to edge-overhang draw, shift grasp offset/roll, or try another corner/edge), and retry.
+3. **Verify retention before carrying:** A closed jaw angle or joint torque spike never proves cloth is held. The **proof lift** is the decisive retention gate: confirm the same corner/edge rises with the hand in fresh wrist and head images (or positive `api.perception diff` at the hem) before starting a carry.
 
 ## Bimanual folding and clean release
 
@@ -40,6 +41,6 @@ Do **not** default to requesting an operator reset when a fold stops short, prod
 **Recovery completion check & operator escalation:**
 - Treat autonomous flattening as ready when fresh head/wrist views confirm a flat, roughly rectangular footprint (near full unfolded area, e.g., ≥ ~90% of initial flat area) with all four corners inside reachable tabletop bounds.
 - Bound recovery attempts (e.g., 2–3 recovery cycles) and check joint temperatures before continuing so shoulders do not overheat.
-- Request operator help/reset (`request_operator`) only when the cloth falls off the table, moves outside fixed-base reach, or remains tangled after bounded self-recovery attempts.
+- Request operator help/reset (`request_operator`) only when the cloth falls off the table, moves outside fixed-base reach, or remains tangled after bounded self-recovery attempts. Do **not** call `request_operator` or end the session after a few missed pickup attempts while the towel is still flat/reachable on the table and session budget remains—switch grasp strategy (e.g., edge-overhang draw, different corner/edge, wrist roll, or close + short proof lift) and keep iterating.
 
 See [visual-servoing](../visual-servoing/SKILL.md), [grasping](../grasping/SKILL.md), [whole-body-control](../whole-body-control/SKILL.md), and [object-localization](../object-localization/SKILL.md).

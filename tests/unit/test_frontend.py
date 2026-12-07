@@ -294,3 +294,22 @@ def test_preview_filters_discovery_and_rejects_direct_calls(tmp_path):
 def test_thermal_cap_requires_monitor(tmp_path):
     with pytest.raises(ValueError, match='monitored towel station'):
         configuration(tmp_path, agent_limits={'thermal_trip_c': 55})
+
+
+def test_request_operator_timeout_guides_autonomous_continuation(tmp_path):
+    from rax.service import operator
+    from rax.service.frontend import OPERATOR
+    assert 'strategy hints' in OPERATOR['description']
+    assert 'continue autonomously' in OPERATOR['description']
+    req = operator.open_request(tmp_path, 'help', 'testing timeout')
+    t = [0.0]
+
+    def fake_clock():
+        return t[0]
+
+    def fake_sleep(dt):
+        t[0] += dt
+
+    res = operator.wait(tmp_path, req, 2.0, poll_s=1.0, clock=fake_clock, sleep=fake_sleep)
+    assert res['status'] == 'timeout'
+    assert 'continue autonomously' in res['note']

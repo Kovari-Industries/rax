@@ -13,7 +13,7 @@ skill, and an absent layer is skipped:
 | Layer | Contents |
 | --- | --- |
 | `task/` | `manual-robot-control`, `autonomous-control`, `experience-memory`, `continual-learning`, `in-context-action-learning` |
-| `perception/common/` | Evo `live-stream`, `camera-inspection` |
+| `perception/common/` | Evo `live-stream`, `camera-inspection`, and `local-vision` (when staged GPU models are present) |
 | `perception/depth-evo-v3/` | Evo RGB-D `object-localization` (default `rgbd` observation profile) |
 | `perception/rgb-only-evo-v3/` | Evo RGB-only `object-localization` (fallback `rgb-only` observation profile) |
 | `control/evo-v3/` | `robot-interface`, `whole-body-control`, `grasping`, `visual-servoing`, `base-navigation`, `elevator-button-pressing`, `doorway-traversal`, `cloth-handling`, `fold-towel-in-half` |

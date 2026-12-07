@@ -117,6 +117,10 @@ def test_prepared_launch_and_resume(tmp_path, monkeypatch, cli):
         expected_fs = {':minimal': 'read', ':workspace_roots': 'write', str(sock): 'read'}
         if session.codex_runtime_dir():
             expected_fs[str(session.codex_runtime_dir())] = 'read'
+        if session.python_runtime_dir(workspace):
+            expected_fs[str(session.python_runtime_dir(workspace))] = 'read'
+        for gpu_path in session.gpu_sandbox_paths():
+            expected_fs[str(gpu_path)] = 'read'
         assert toml['default_permissions'] == 'rax'
         assert toml['web_search'] == 'disabled'
         assert toml['shell_environment_policy'] == {
@@ -308,6 +312,10 @@ def test_towel_launcher_astra_and_parent_directory_permissions(towel_inputs, mon
                    '/dev/shm/joints': 'read', str(sock): 'read'}
     if session.codex_runtime_dir():
         expected_fs[str(session.codex_runtime_dir())] = 'read'
+    if session.python_runtime_dir(config.root/'agent-workspace'):
+        expected_fs[str(session.python_runtime_dir(config.root/'agent-workspace'))] = 'read'
+    for gpu_path in session.gpu_sandbox_paths():
+        expected_fs[str(gpu_path)] = 'read'
     assert fs == expected_fs
     assert '/dev/shm/left' not in fs and '/dev/shm/right' not in fs
     assert toml['permissions']['rax']['network'] == {
@@ -356,3 +364,17 @@ def test_launcher_rejects_invalid_run_policy_args(towel_inputs, capsys, args, re
         session.main(['--config', str(path), *args])
     assert invalid.value.code == 2
     assert reason in capsys.readouterr().err
+
+
+def test_codex_gpu_sandbox_and_vision_models_paths(tmp_path, monkeypatch):
+    models = tmp_path/'vision-models'
+    models.mkdir()
+    monkeypatch.setenv('RAX_VISION_MODELS_DIR', str(models))
+    paths = session.gpu_sandbox_paths()
+    assert models.resolve() in paths
+    env = session.gpu_environment()
+    assert env['RAX_VISION_MODELS_DIR'] == str(models.resolve())
+    for key in ('CUDA_HOME', 'CUDA_VISIBLE_DEVICES', 'LD_LIBRARY_PATH', 'RAX_VISION_MODELS_DIR'):
+        assert key in session.SHELL_ENV_ALLOWLIST
+    settings = session.codex_settings(tmp_path/'robot.sock')
+    assert settings['permissions.rax.filesystem'][json.dumps(str(models.resolve()))] == '"read"'

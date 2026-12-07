@@ -4,7 +4,6 @@ import json
 from pathlib import Path
 import struct
 import subprocess
-import sys
 import time
 from types import SimpleNamespace
 

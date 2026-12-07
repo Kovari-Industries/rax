@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 def artifact_root(tmp_path, monkeypatch):
     """Every test session lives under its own temporary artifact root."""
     monkeypatch.setenv('RAX_ARTIFACT_ROOT', str(tmp_path))
+    monkeypatch.delenv('RAX_VISION_MODELS_DIR', raising=False)
     return tmp_path
 
 

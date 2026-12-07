@@ -85,4 +85,4 @@ def wait(session_root, request, timeout_s, *, poll_s=1.0, clock=time.monotonic, 
         sleep(poll_s)
     _write(folder/f"{request['id']}.json", {**request, 'status': 'expired'})
     return {'status': 'timeout', 'reply': None, 'waited_s': round(clock() - started, 1),
-            'note': 'No operator answer in time. Continue on your own or ask again later.'}
+            'note': 'No operator answer in time. If the robot is healthy and safe, re-observe and continue autonomously with a different approach rather than ending the session.'}
