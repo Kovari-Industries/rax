@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import os
 from pathlib import Path
+import shutil
 import stat
 from uuid import uuid4
 
@@ -39,6 +40,19 @@ def open_image(workspace: Path, path: Path):
 
 
 @contextmanager
+def new_output_directory(workspace: Path, path: Path):
+    """Reserve a fresh artifact directory. Keep its parent open for cleanup on failure."""
+    workspace.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with _parent(workspace, path, create=True) as (parent, name):
+        os.mkdir(name, mode=0o700, dir_fd=parent)
+        try:
+            yield
+        except BaseException:
+            shutil.rmtree(name, dir_fd=parent, ignore_errors=True)
+            raise
+
+
+@contextmanager
 def write_output(workspace: Path, path: Path):
     """Publish a complete new file without following or modifying existing links."""
     with _parent(workspace, path, create=True) as (parent, name):
@@ -53,3 +67,8 @@ def write_output(workspace: Path, path: Path):
                 os.unlink(temp, dir_fd=parent)
             except FileNotFoundError:
                 pass
+
+
+def write_bytes(workspace: Path, path: Path, data: bytes):
+    with write_output(workspace, path) as output:
+        output.write(data)

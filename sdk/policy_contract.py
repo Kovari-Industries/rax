@@ -17,6 +17,7 @@ Core principles:
 from __future__ import annotations
 
 import argparse
+import ast
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 import hashlib
@@ -24,7 +25,6 @@ import importlib.util
 import inspect
 import json
 import math
-import os
 from pathlib import Path
 import shutil
 import string
@@ -340,7 +340,10 @@ def write_failure_bundle(
 
 def policy_call_arguments(fn, ctx, bundle, *, workspace, execute, output_dir) -> tuple[tuple, dict]:
     """Bind the runner's arguments without calling the policy."""
-    sig = inspect.signature(fn)
+    return _bind_policy(inspect.signature(fn), ctx, bundle, workspace=workspace, execute=execute, output_dir=output_dir)
+
+
+def _bind_policy(sig, ctx, bundle, *, workspace, execute, output_dir):
     params = sig.parameters
     accepts_kwargs = any(p.kind == p.VAR_KEYWORD for p in params.values())
     options = dict(workspace=workspace, execute=execute, output_dir=output_dir, bundle=bundle)
@@ -355,36 +358,106 @@ def policy_call_arguments(fn, ctx, bundle, *, workspace, execute, output_dir) ->
     return args, kwargs
 
 
-def _inspect_entrypoint(manifest):
-    # This runs in a short-lived interpreter. A module can execute code at import time.
-    def restrict_import(event, args):
-        if event.startswith(("socket.__new__", "subprocess.", "os.exec", "os.spawn", "os.posix_spawn", "os.system")):
-            raise PermissionError("Policy imports cannot open connections or launch commands during pre-flight")
-    sys.addaudithook(restrict_import)
-    # The managed policy runner also exposes the bundle root for sibling helper imports.
-    sys.path.insert(1, str(Path(manifest).parent))
-    bundle, fn = load_policy(manifest, verify_hashes=False)
-    policy_call_arguments(fn, None, bundle, workspace=Path.cwd(), execute=False, output_dir=Path.cwd())
+def _declared_signature(node):
+    """Build a signature from syntax. Annotations and default expressions stay unevaluated."""
+    args = node.args
+    parameter = inspect.Parameter
+    params = []
+    required = len(args.posonlyargs) + len(args.args) - len(args.defaults)
+    for i, arg in enumerate(args.posonlyargs + args.args):
+        kind = parameter.POSITIONAL_ONLY if i < len(args.posonlyargs) else parameter.POSITIONAL_OR_KEYWORD
+        params.append(parameter(arg.arg, kind, default=parameter.empty if i < required else None))
+    if args.vararg:
+        params.append(parameter(args.vararg.arg, parameter.VAR_POSITIONAL))
+    for arg, default in zip(args.kwonlyargs, args.kw_defaults):
+        params.append(parameter(arg.arg, parameter.KEYWORD_ONLY, default=parameter.empty if default is None else None))
+    if args.kwarg:
+        params.append(parameter(args.kwarg.arg, parameter.VAR_KEYWORD))
+    return inspect.Signature(params)
 
 
-def _check_import(manifest):
-    package = __package__ or Path(__file__).parent.name
-    code = (
-        "import sys\n"
-        "sys.path.insert(0, sys.argv[1])\n"
-        f"from {package}.policy_contract import _inspect_entrypoint\n"
-        "_inspect_entrypoint(sys.argv[2])\n"
-        "print('RAX_SIGNATURE_OK')"
-    )
-    env = os.environ.copy()
-    env.pop("RAX_MCP_SOCKET", None)
-    proc = subprocess.run(
-        [sys.executable, "-I", "-B", "-c", code, str(Path(__file__).resolve().parents[1]), str(manifest)],
-        capture_output=True, text=True, env=env, timeout=10,
-    )
-    if proc.returncode or proc.stdout.splitlines()[-1:] != ["RAX_SIGNATURE_OK"]:
-        reason = proc.stderr.strip().splitlines()[-1:] or ["entrypoint inspection did not finish"]
-        raise ValueError(reason[0])
+def _module_name(root, path):
+    parts = path.relative_to(root).with_suffix("").parts
+    return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
+
+
+def _source_imports(node, package):
+    """Yield the module, optional imported name and local binding for each import."""
+    if isinstance(node, ast.Import):
+        for alias in node.names:
+            yield alias.name, None, alias.asname or alias.name.split(".")[0]
+    elif isinstance(node, ast.ImportFrom):
+        module = node.module or ""
+        if node.level:
+            module = importlib.util.resolve_name("." * node.level + module, package)
+        for alias in node.names:
+            yield module, alias.name, alias.asname or alias.name
+
+
+def _source_bindings(tree, package):
+    bindings = {}
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef):
+            bindings[node.name] = node
+        elif isinstance(node, (ast.ClassDef, ast.AsyncFunctionDef)):
+            bindings.pop(node.name, None)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.Delete)):
+            for target in ast.walk(node):
+                if isinstance(target, ast.Name) and isinstance(target.ctx, (ast.Store, ast.Del)):
+                    bindings.pop(target.id, None)
+        else:
+            for target_module, name, local in _source_imports(node, package):
+                bindings[local] = (target_module, name)
+    return bindings
+
+
+def _entrypoint_signature(bundle, verify_hashes):
+    """Read the local import graph and resolve the declared entrypoint without importing it."""
+    root = bundle.bundle_dir
+    path, name = bundle.entrypoint_path()
+    # Python prefers a package over a same-named .py file.
+    paths = sorted(root.rglob("*.py"), key=lambda p: p.name == "__init__.py")
+    modules = {_module_name(root, p): p for p in paths}
+    local_roots = {key.split(".")[0] for key in modules}
+    definitions = {}
+    pending = [path]
+    while pending:
+        source = pending.pop()
+        module = _module_name(root, source)
+        if module in definitions:
+            continue
+        if verify_hashes and source.relative_to(root).as_posix() not in bundle.source_hashes:
+            raise ValueError(f"Policy helper {source.relative_to(root)!s} is missing from source_hashes")
+        tree = ast.parse(source.read_text(), filename=str(source))
+        # Parsing alone accepts some invalid Python, for example a module-level return.
+        compile(tree, str(source), "exec", dont_inherit=True)
+        package = module if source.name == "__init__.py" else module.rpartition(".")[0]
+        definitions[module] = _source_bindings(tree, package)
+        top_level = set(tree.body)
+        for node in ast.walk(tree):
+            for target, attr, _ in _source_imports(node, package):
+                parts = target.split(".")
+                # An import can load parent packages and the named submodule.
+                names = [".".join(parts[:i]) for i in range(1, len(parts) + 1)]
+                if attr:
+                    names.append(f"{target}.{attr}")
+                pending.extend(modules[key] for key in names if key in modules and key not in definitions)
+                if node in top_level and parts[0] not in local_roots and importlib.util.find_spec(parts[0]) is None:
+                    raise ValueError(f"ModuleNotFoundError: {target}")
+
+    module = _module_name(root, path)
+    visited = set()
+    while (module, name) not in visited:
+        visited.add((module, name))
+        binding = definitions.get(module, {}).get(name)
+        if isinstance(binding, ast.FunctionDef):
+            if binding.decorator_list:
+                raise ValueError(f"Cannot verify decorated entrypoint {name!r} statically")
+            return _declared_signature(binding)
+        if not binding:
+            raise ValueError(f"Entrypoint {name!r} is not callable or has no statically verifiable definition")
+        module, name = binding
+    raise ValueError(f"Cyclic entrypoint import for {name!r}")
 
 
 def _number(value):
@@ -463,16 +536,23 @@ def _check_parameters(parameters, caps, summary, errors, warnings):
             q = [value.get(axis) for axis in "xyzw"] if isinstance(value, dict) and len(value) == 4 else value
             if not _vector(q, 4) or abs(math.hypot(*q) - 1) > 1e-3:
                 errors.append(f"{path}: expected a unit XYZW quaternion")
-        if key in ("rotation", "R", "transform") or key.startswith("T_"):
+        if key in ("rotation", "R", "transform", "t_cam_from_world") or key.startswith("T_"):
             size = 3 if key in ("rotation", "R") else 4
             if not _rigid_matrix(value, size):
                 errors.append(f"{path}: invalid rigid {size}x{size} matrix")
-        if key in limits and not isinstance(value, (dict, list)) and not _number(value):
+        if key in limits and not _number(value):
             errors.append(f"{path}: expected a finite joint position")
         if key in limits and _number(value):
             lo, hi = limits[key]
             margin = min(value - lo, hi - value)
-            if summary["min_joint_margin_rad"] is None or margin < summary["min_joint_margin_rad"]:
+            if not math.isfinite(margin):
+                raise ValueError(f"{path}: joint margin exceeds numeric range")
+            # The Evo carriage is prismatic. Its clearance is measured in metres.
+            if key == "carriage_joint":
+                previous = summary.get("min_joint_margin_m")
+                if previous is None or margin < previous:
+                    summary["min_joint_margin_m"] = margin
+            elif summary["min_joint_margin_rad"] is None or margin < summary["min_joint_margin_rad"]:
                 summary.update(min_joint_margin_rad=margin, tightest_joint=key)
             if margin < 0:
                 errors.append(f"{path}: {value} outside joint bounds [{lo}, {hi}]")
@@ -482,6 +562,8 @@ def _check_parameters(parameters, caps, summary, errors, warnings):
             else:
                 for axis, v, (lo, hi) in zip("xyz", value, box):
                     margin = min(v - lo, hi - v)
+                    if not math.isfinite(margin):
+                        raise ValueError(f"{path}.{axis}: workspace margin exceeds numeric range")
                     previous = summary["min_workspace_margin_m"]
                     if previous is None or margin < previous:
                         summary["min_workspace_margin_m"] = margin
@@ -507,7 +589,7 @@ def _check_lint(root, report):
             report["checks"].append({"name": tool, "status": "skipped"})
             report["warnings"].append(f"{tool} is not installed")
             continue
-        options = ["--no-fix", "--no-cache"] if tool == "ruff" else []
+        options = ["--no-fix", "--no-cache"] if tool == "ruff" else ["--python", sys.executable]
         proc = subprocess.run([binary, "check", *options, *files], cwd=root,
                               capture_output=True, text=True, timeout=30)
         report["checks"].append({"name": tool, "status": "failed" if proc.returncode else "passed",
@@ -527,7 +609,7 @@ def check_policy_bundle(bundle_path, *, capabilities=None, verify_hashes=True, r
     stage = "manifest"
     try:
         path = Path(bundle_path).absolute()
-        if path.is_symlink() or (path.is_file() and path.parent.is_symlink()):
+        if any(part.is_symlink() for part in (path, *path.parents)):
             raise ValueError("Symlink in bundle path")
         manifest = _bundle_file(path.resolve(), "policy.json") if path.is_dir() else _bundle_file(path.parent, path.name)
         raw = json.loads(manifest.read_text())
@@ -563,14 +645,15 @@ def check_policy_bundle(bundle_path, *, capabilities=None, verify_hashes=True, r
             report["errors"].append("Manifest has a non-finite value outside parameters")
         if report["bundle_hash"]:
             stage = "entrypoint"
-            _check_import(manifest.resolve())
+            signature = _entrypoint_signature(bundle, verify_hashes)
+            _bind_policy(signature, None, bundle, workspace=root, execute=False, output_dir=root)
             report["checks"].append({"name": stage, "status": "passed"})
         if run_lint:
             stage = "lint"
             _check_lint(root, report)
-    except (OSError, ValueError, AttributeError, TypeError, OverflowError, subprocess.SubprocessError) as exc:
+    except (OSError, ValueError, AttributeError, TypeError, OverflowError, SyntaxError, ImportError, subprocess.SubprocessError) as exc:
         report["checks"].append({"name": stage, "status": "failed"})
-        report["errors"].append(f"{stage}: {exc}")
+        report["errors"].append(f"{stage}: {type(exc).__name__}: {exc}")
     report["ok"] = not report["errors"]
     return report
 

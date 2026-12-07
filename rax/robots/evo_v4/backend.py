@@ -8,13 +8,13 @@ import copy
 import hashlib
 import json
 import math
-import os
 from pathlib import Path
 import socket
-import shutil
 import threading
 import time
 import uuid
+
+from rax.service.vision_files import new_output_directory, write_bytes
 
 TOOLS = json.loads(Path(__file__).with_name("tools.json").read_text())
 ELEVATOR_TOOLS = json.loads(Path(__file__).with_name("elevator_tools.json").read_text())
@@ -48,28 +48,31 @@ MAX_RESPONSE = 40 * 1024 * 1024
 
 def validate_value(value, schema):
     """Validate the restricted, checked-in tool schema without a runtime dependency."""
-    if "oneOf" in schema:
+    for keyword in ("oneOf", "anyOf"):
+        if keyword not in schema:
+            continue
         matches = 0
-        for choice in schema["oneOf"]:
+        for choice in schema[keyword]:
             try:
                 validate_value(value, choice)
                 matches += 1
             except ValueError:
                 pass
-        if matches != 1:
+        if keyword == "oneOf" and matches != 1:
             raise ValueError("arguments must match exactly one action schema")
-        return
+        if keyword == "anyOf" and not matches:
+            raise ValueError("arguments must match at least one alternative")
     if "const" in schema and value != schema["const"]:
         raise ValueError("invalid action kind")
     if "enum" in schema and value not in schema["enum"]:
         raise ValueError("value is not an allowed choice")
     kind = schema.get("type")
+    if isinstance(value, dict) and set(schema.get("required", ())) - value.keys():
+        raise ValueError("missing required arguments")
     if kind == "object":
         if not isinstance(value, dict):
             raise ValueError("expected an object")
         properties = schema.get("properties", {})
-        if set(schema.get("required", ())) - value.keys():
-            raise ValueError("missing required arguments")
         extra = schema.get("additionalProperties", True)
         if extra is False and value.keys() - properties.keys():
             raise ValueError("unknown arguments")
@@ -293,9 +296,8 @@ class EvoV4Backend(EvoReader):
         value = copy.deepcopy(value)
         workspace = self.config.root / "agent-workspace"
         root = workspace / "runtime" / "frames" / uuid.uuid4().hex
-        root.mkdir(parents=True, exist_ok=False)
         images = []
-        try:
+        with new_output_directory(workspace, root):
             for camera, metadata in value.get("cameras", {}).items():
                 if camera not in CAMERAS or not isinstance(metadata, dict):
                     raise ValueError("invalid camera identity")
@@ -308,11 +310,9 @@ class EvoV4Backend(EvoReader):
                 ):
                     raise ValueError("invalid camera JPEG")
                 target = root / (camera + ".jpg")
-                temporary = target.with_suffix(".tmp")
-                temporary.write_bytes(jpeg)
-                os.replace(temporary, target)
+                write_bytes(workspace, target, jpeg)
                 metadata["path"] = str(
-                    target.relative_to(self.config.root / "agent-workspace")
+                    target.relative_to(workspace)
                 )
                 images.append({"type": "image", "mimeType": "image/jpeg", "data": encoded})
                 if "depth_png" in metadata:
@@ -336,11 +336,9 @@ class EvoV4Backend(EvoReader):
                         ):
                             raise ValueError("camera depth PNG format or dimensions mismatch")
                         depth_target = root / (camera + "_depth.png")
-                        depth_tmp = depth_target.with_suffix(".tmp")
-                        depth_tmp.write_bytes(depth_png)
-                        os.replace(depth_tmp, depth_target)
+                        write_bytes(workspace, depth_target, depth_png)
                         metadata["depth_path"] = str(
-                            depth_target.relative_to(self.config.root / "agent-workspace")
+                            depth_target.relative_to(workspace)
                         )
             value["frame_id"] = root.name
             if attach_live_wrists and self._wrist_captures and "base" in value.get("cameras", {}):
@@ -373,13 +371,8 @@ class EvoV4Backend(EvoReader):
                         if self._wrist_captures["required"]:
                             raise
                         value.setdefault("errors", {})["wrist_captures"] = str(exc)
-            temporary = root / "meta.tmp"
-            temporary.write_text(json.dumps(value, allow_nan=False, indent=2))
-            os.replace(temporary, root / "meta.json")
+            write_bytes(workspace, root / "meta.json", json.dumps(value, allow_nan=False, indent=2).encode())
             return value, images
-        except BaseException:
-            shutil.rmtree(root, ignore_errors=True)
-            raise
 
     def _save_sam(self, value):
         """Persist bounded PNG data. Never use server-provided file names."""
@@ -389,11 +382,9 @@ class EvoV4Backend(EvoReader):
             return value, []
         if value.get("state") != "succeeded" or not isinstance(frame, dict):
             raise ValueError("invalid SAM result frame")
-        root = (
-            self.config.root / "agent-workspace" / "runtime" / "sam" / uuid.uuid4().hex
-        )
-        root.mkdir(parents=True, exist_ok=False)
-        try:
+        workspace = self.config.root / "agent-workspace"
+        root = workspace / "runtime" / "sam" / uuid.uuid4().hex
+        with new_output_directory(workspace, root):
             images = []
             objects = frame.get("objects")
             if not isinstance(objects, list) or len(objects) > 16:
@@ -421,9 +412,9 @@ class EvoV4Backend(EvoReader):
                         "SAM artifact dimensions differ from pixel mapping"
                     )
                 target = root / (name + ".png")
-                target.write_bytes(data)
+                write_bytes(workspace, target, data)
                 artifact["path"] = str(
-                    target.relative_to(self.config.root / "agent-workspace")
+                    target.relative_to(workspace)
                 )
                 if name == "overlay":
                     images.append(
@@ -433,13 +424,8 @@ class EvoV4Backend(EvoReader):
                             "data": base64.b64encode(data).decode(),
                         }
                     )
-            (root / "meta.json").write_text(
-                json.dumps(value, allow_nan=False, indent=2)
-            )
+            write_bytes(workspace, root / "meta.json", json.dumps(value, allow_nan=False, indent=2).encode())
             return value, images
-        except BaseException:
-            shutil.rmtree(root)
-            raise
 
     def _idle_after_timeout(self, request_id, last_id, before_us):
         try:

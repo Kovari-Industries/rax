@@ -388,12 +388,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dir', type=Path, default=vision_models_dir(),
                         help='Target staging directory (default: RAX_VISION_MODELS_DIR or ~/.local/share/rax/vision-models)')
-    parser.add_argument('--models', nargs='+', choices=tuple(MODEL_SOURCES))
+    parser.add_argument('--models', nargs='+', choices=(*MODEL_SOURCES, 'dinov2'))
     parser.add_argument('--skip-download', action='store_true')
     parser.add_argument('--skip-build', action='store_true')
     parser.add_argument('--benchmark-only', action='store_true', help='Refresh host metrics for staged engines')
     parser.add_argument('--force', action='store_true', help='Re-download and/or rebuild existing engines')
     args = parser.parse_args(argv)
+    if args.models and 'dinov2' in args.models and not args.benchmark_only:
+        parser.error('Legacy dinov2 engines support --benchmark-only')
 
     root = args.dir.expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True)
@@ -413,6 +415,8 @@ def _stage(root, args, parser):
     if not manifest.is_file():
         parser.error('--benchmark-only requires a staged manifest')
     data = json.loads(manifest.read_text())
+    if args.benchmark_only and not args.models:
+        selected = [*MODEL_SOURCES, 'dinov2']
     if args.models and args.benchmark_only and set(selected) - data['models'].keys():
         parser.error('Requested model is missing from the staged manifest')
     staged = [key for key in selected if key in data['models']]

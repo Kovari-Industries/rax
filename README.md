@@ -89,7 +89,9 @@ Geometry uses metres. Supply `t_cam_from_world` for world coordinates.
 For a saved observation, use `--obs <id> --camera <camera>` in place of `--image`.
 Set `"frame": "optical"` in the geometry JSON for camera coordinates or
 `"frame": "base_link"` for robot coordinates. Add `--links left_palm right_palm`
-to draw FK frames. The result gives the joint source, projected vertices, and visibility counts.
+to draw FK frames. For saved observations, the overlay uses the joint sample
+from the selected camera capture, or the recorded observation state for older
+files. The result gives the joint source, projected vertices, and visibility counts.
 
 An operator can run `python3 scripts/stage_vision_models.py --benchmark-only` on the staging host.
 This refreshes warm inference times and engine sizes in the staged manifest.
@@ -107,7 +109,11 @@ Prepare a new session if an older workspace manifest lacks `python_base`.
 In the workspace, run `python -m api.policy_contract check <bundle_dir>` for a
 pre-flight report. Use `--capabilities caps.json` to check joint and workspace
 margins against saved limits. Use `--live` to read limits from the managed session.
-Add `--lint` to include Ruff and ty results.
+The checker reads Python source without importing the policy. Use a module-level
+function for the entrypoint. A bundle module can also re-export that function
+from a helper recorded in `source_hashes`. The checker reports an error when
+it cannot determine the signature from source. Add `--lint` to include Ruff
+and ty results. A missing lint tool appears as skipped.
 
 The frontend permits observation and preview by default for compiled policies.
 Use `--policy-execute` to permit motion under the usual operator and campaign checks.

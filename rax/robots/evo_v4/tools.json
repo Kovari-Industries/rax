@@ -541,8 +541,7 @@
                       "speed_scale": {
                         "type": "number",
                         "exclusiveMinimum": 0,
-                        "maximum": 1,
-                        "default": 1
+                        "maximum": 1
                       },
                       "left": {
                         "type": "object",
@@ -608,8 +607,29 @@
                         "maxItems": 2
                       }
                     },
-                    "required": [],
-                    "additionalProperties": false
+                    "additionalProperties": false,
+                    "anyOf": [
+                      {
+                        "required": [
+                          "left"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "right"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "carriage_position_m"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "neck_yaw_pitch_rad"
+                        ]
+                      }
+                    ]
                   },
                   "minItems": 1,
                   "maxItems": 32
@@ -653,8 +673,7 @@
                       "speed_scale": {
                         "type": "number",
                         "exclusiveMinimum": 0,
-                        "maximum": 1,
-                        "default": 1
+                        "maximum": 1
                       },
                       "midpoint": {
                         "type": "array",
@@ -1166,8 +1185,7 @@
               "speed_scale": {
                 "type": "number",
                 "exclusiveMinimum": 0,
-                "maximum": 1,
-                "default": 1
+                "maximum": 1
               },
               "left": {
                 "type": "object",
@@ -1233,8 +1251,29 @@
                 "maxItems": 2
               }
             },
-            "required": [],
-            "additionalProperties": false
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "required": [
+                  "left"
+                ]
+              },
+              {
+                "required": [
+                  "right"
+                ]
+              },
+              {
+                "required": [
+                  "carriage_position_m"
+                ]
+              },
+              {
+                "required": [
+                  "neck_yaw_pitch_rad"
+                ]
+              }
+            ]
           },
           "minItems": 1,
           "maxItems": 32
@@ -1278,8 +1317,7 @@
               "speed_scale": {
                 "type": "number",
                 "exclusiveMinimum": 0,
-                "maximum": 1,
-                "default": 1
+                "maximum": 1
               },
               "midpoint": {
                 "type": "array",

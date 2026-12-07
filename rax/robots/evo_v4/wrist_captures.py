@@ -10,13 +10,14 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import math
+import os
 from pathlib import Path
-import tempfile
 import time
 from typing import Any
 
-from rax.json_io import write_private_json
+from rax.service.vision_files import write_bytes, write_output
 from sdk.evo_wrist_capture import decode_evr1, parse_evr1_header
 
 WRIST_SIDES = ("left", "right")
@@ -148,66 +149,60 @@ def attach_wrist_frames(
     """Decode and atomically write wrist RGB JPEGs, 16-bit depth PNGs, and EVR1 snapshots."""
     import cv2
 
-    if include_evr_snapshot:
-        handoff = handoff_dir or (workspace / "runtime" / "wrist-snapshots")
-        handoff.mkdir(mode=0o700, parents=True, exist_ok=True)
-    else:
-        handoff = None
+    handoff = handoff_dir or (workspace / "runtime" / "wrist-snapshots")
+    staged_files: list[tuple[Path, bytes]] = []
+    cameras = {}
+    new_images = []
+    for name, (_, stamp, raw) in wrists.items():
+        decoded_meta, bgr, depth_u16 = decode_evr1(raw)
+        ok, jpeg_buf = cv2.imencode(".jpg", bgr)
+        if not ok:
+            raise ValueError(f"Cannot encode {name} wrist RGB")
+        jpeg_bytes = bytes(jpeg_buf)
+        rgb_target = frame_dir / f"{name}.jpg"
+        staged_files.append((rgb_target, jpeg_bytes))
 
-    with tempfile.TemporaryDirectory(dir=frame_dir) as staging:
-        staged_files: list[tuple[Path, Path]] = []
-        for name, (meta, stamp, raw) in wrists.items():
-            decoded_meta, bgr, depth_u16 = decode_evr1(raw)
-            ok, jpeg_buf = cv2.imencode(".jpg", bgr)
-            if not ok:
-                raise ValueError(f"Cannot encode {name} wrist RGB")
-            jpeg_bytes = bytes(jpeg_buf)
-            rgb_target = frame_dir / f"{name}.jpg"
-            rgb_stage = Path(staging) / rgb_target.name
-            rgb_stage.write_bytes(jpeg_bytes)
-            staged_files.append((rgb_stage, rgb_target))
+        cam_entry: dict[str, Any] = {
+            "width": decoded_meta["width"],
+            "height": decoded_meta["height"],
+            "capture_us": stamp,
+            "serial": decoded_meta["serial"],
+            "registered": bool(decoded_meta.get("registered", False)),
+            "path": str(rgb_target.relative_to(workspace)),
+        }
+        for optional_key in ("depth_scale_m", "k", "distortion", "sequence"):
+            if optional_key in decoded_meta:
+                cam_entry[optional_key] = decoded_meta[optional_key]
 
-            cam_entry: dict[str, Any] = {
-                "width": decoded_meta["width"],
-                "height": decoded_meta["height"],
-                "capture_us": stamp,
-                "serial": decoded_meta["serial"],
-                "registered": bool(decoded_meta.get("registered", False)),
-                "path": str(rgb_target.relative_to(workspace)),
+        if include_depth_png:
+            ok_d, depth_buf = cv2.imencode(".png", depth_u16)
+            if not ok_d:
+                raise ValueError(f"Cannot encode {name} wrist depth PNG")
+            depth_target = frame_dir / f"{name}_depth.png"
+            staged_files.append((depth_target, bytes(depth_buf)))
+            cam_entry["depth_path"] = str(depth_target.relative_to(workspace))
+
+        if include_evr_snapshot:
+            raw_path = handoff / f"{name}.evr"
+            staged_files.append((raw_path, raw))
+            cam_entry["evr_snapshot_path"] = str(raw_path.relative_to(workspace))
+            cam_entry["evr_sha256"] = hashlib.sha256(raw).hexdigest()
+
+        cameras[name] = cam_entry
+        new_images.append(
+            {
+                "type": "image",
+                "mimeType": "image/jpeg",
+                "data": base64.b64encode(jpeg_bytes).decode("ascii"),
             }
-            for optional_key in ("depth_scale_m", "k", "distortion", "sequence"):
-                if optional_key in decoded_meta:
-                    cam_entry[optional_key] = decoded_meta[optional_key]
+        )
 
-            if include_depth_png:
-                ok_d, depth_buf = cv2.imencode(".png", depth_u16)
-                if not ok_d:
-                    raise ValueError(f"Cannot encode {name} wrist depth PNG")
-                depth_target = frame_dir / f"{name}_depth.png"
-                depth_stage = Path(staging) / depth_target.name
-                depth_stage.write_bytes(bytes(depth_buf))
-                staged_files.append((depth_stage, depth_target))
-                cam_entry["depth_path"] = str(depth_target.relative_to(workspace))
-
-            if handoff is not None:
-                raw_path = handoff / f"{name}.evr"
-                raw_stage = Path(staging) / raw_path.name
-                raw_stage.write_bytes(raw)
-                raw_stage.replace(raw_path)
-                cam_entry["evr_snapshot_path"] = str(raw_path.relative_to(workspace))
-                cam_entry["evr_sha256"] = hashlib.sha256(raw).hexdigest()
-
-            observation.setdefault("cameras", {})[name] = cam_entry
-            images.append(
-                {
-                    "type": "image",
-                    "mimeType": "image/jpeg",
-                    "data": base64.b64encode(jpeg_bytes).decode("ascii"),
-                }
-            )
-
-        for src, dst in staged_files:
-            src.replace(dst)
-
+    for path, data in staged_files:
+        write_bytes(workspace, path, data)
+    observation.setdefault("cameras", {}).update(cameras)
+    images.extend(new_images)
     if write_meta:
-        write_private_json(frame_dir / "meta.json", observation)
+        with write_output(workspace, frame_dir / "meta.json") as stream:
+            stream.write((json.dumps(observation, indent=2, sort_keys=True) + "\n").encode())
+            stream.flush()
+            os.fsync(stream.fileno())

@@ -73,9 +73,10 @@ class TowelGuard:
         self.neck_simulated = settings['neck']['mode'] != 'real'
         self.carriage_simulated = settings['carriage']['mode'] != 'real'
         self.drivetrain_simulated = settings['drivetrain']['mode'] != 'real'
+        return settings
 
     def physical(self):
-        self._refresh_profile()
+        settings = self._refresh_profile()
         try:
             caps = self.backend.read('capabilities')
         except Exception as exc:
@@ -84,6 +85,10 @@ class TowelGuard:
         if (caps.get('robot') != 'evo-v4' or caps.get('simulated') is not False or
                 caps.get('control') != 'exclusive_agent'):
             raise ValueError('Physical exclusive Evo v4 required')
+        modes = caps.get('actuator_modes') or {}
+        for group in ('left_arm', 'right_arm', 'left_gripper', 'right_gripper', 'hip', 'neck', 'carriage', 'drivetrain'):
+            if settings.get(group, {}).get('mode') == 'real' and modes.get(group) != 'real':
+                raise ValueError(f'Towel profile requires physical {group}, live Evo reports {modes.get(group)!r}')
 
     def check_neck(self, name, arguments):
         """Block motion commands targeting any simulated/inactive body subsystem (hip, neck, carriage, base)."""

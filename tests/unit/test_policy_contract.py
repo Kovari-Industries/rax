@@ -547,7 +547,48 @@ def test_preflight_checks_import_and_signature(tmp_path, source, message):
     assert not report["ok"] and message in report["errors"][0]
 
 
-def test_preflight_cli_live_reads_once_and_drops_socket_during_import(tmp_path, monkeypatch, capsys):
+def test_preflight_inspects_source_without_executing_module_or_defaults(tmp_path):
+    _preflight_manifest(tmp_path, source=(
+        "raise AssertionError('module executed')\n"
+        "def run(ctx, parameters, *, execute=1/0): raise AssertionError('entrypoint called')\n"))
+    assert check_policy_bundle(tmp_path)["ok"]
+
+
+def test_preflight_checks_carriage_in_metres_and_rejects_malformed_targets(tmp_path):
+    caps = {"model": {"limits": {"hip_pitch_joint": [0, 1.5708], "carriage_joint": [0, .3634]}}}
+    _preflight_manifest(tmp_path, parameters={"carriage_joint": .4, "hip_pitch_joint": .2})
+    report = check_policy_bundle(tmp_path, capabilities=caps)
+    assert not report["ok"] and report["summary"]["min_joint_margin_m"] == pytest.approx(-.0366)
+    assert report["summary"]["min_joint_margin_rad"] == .2
+    _preflight_manifest(tmp_path, parameters={"hip_pitch_joint": [], "t_cam_from_world": [[1]]})
+    errors = check_policy_bundle(tmp_path, capabilities=caps)["errors"]
+    assert any("hip_pitch_joint" in e for e in errors) and any("t_cam_from_world" in e for e in errors)
+
+
+def test_preflight_rejects_symlink_ancestor(tmp_path):
+    root = tmp_path / "real" / "bundles" / "trial"
+    _preflight_manifest(root)
+    (tmp_path / "alias").symlink_to(tmp_path / "real", target_is_directory=True)
+    assert not check_policy_bundle(tmp_path / "alias/bundles/trial/policy.json")["ok"]
+
+
+def test_preflight_hashes_nested_helper_imports_without_executing_them(tmp_path):
+    package = tmp_path / "helpers"
+    package.mkdir()
+    init = package / "__init__.py"
+    init.write_text("from .policy import run\n")
+    helper = package / "policy.py"
+    helper.write_text("raise AssertionError('helper executed')\ndef run(ctx, params): pass\n")
+    manifest = _preflight_manifest(tmp_path, source="from helpers import run\n")
+    manifest["source_hashes"]["helpers/__init__.py"] = file_sha256(init)
+    (tmp_path / "policy.json").write_text(json.dumps(manifest))
+    assert "helpers/policy.py is missing from source_hashes" in check_policy_bundle(tmp_path)["errors"][0]
+    manifest["source_hashes"]["helpers/policy.py"] = file_sha256(helper)
+    (tmp_path / "policy.json").write_text(json.dumps(manifest))
+    assert check_policy_bundle(tmp_path)["ok"]
+
+
+def test_preflight_cli_live_reads_once_without_importing_bundle(tmp_path, monkeypatch, capsys):
     from contextlib import nullcontext
     from sdk import runtime
 

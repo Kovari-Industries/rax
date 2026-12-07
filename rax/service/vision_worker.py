@@ -230,7 +230,7 @@ class LocalVisionEngine:
         self._dino_cache: OrderedDict[tuple[int, int, int, int], tuple[tuple[int, int], np.ndarray]] = OrderedDict()
         self._labels: dict[int, str] = {}
         try:
-            self._load_all()
+            self._load_all(benchmark=selected is not None)
             self._measurements = self._warmup(warmup, iterations)
         except Exception:
             self.close()
@@ -288,7 +288,7 @@ class LocalVisionEngine:
             measurements[key] = stats
         return measurements
 
-    def _load_all(self):
+    def _load_all(self, *, benchmark=False):
         models = self.manifest.get('models', {})
         if 'rfdetr' in models:
             spec = models['rfdetr']
@@ -303,8 +303,9 @@ class LocalVisionEngine:
                 eng = self.models_dir / spec['engine']
                 if eng.is_file():
                     self._runners[dino_key] = TrtRunner(eng, self._trt, self._cudart, self._runtime)
-                    self._dino_key = dino_key
-                    break
+                    self._dino_key = self._dino_key or dino_key
+                    if not benchmark:
+                        break
         if 'sam' in models:
             spec = models['sam']
             enc = self.models_dir / spec['encoder_engine']

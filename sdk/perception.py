@@ -35,10 +35,35 @@ import numpy as np
 
 
 def _as_intrinsics(k: Any) -> np.ndarray:
-    arr = np.asarray(k, dtype=float).reshape(3, 3)
+    arr = np.asarray(k, dtype=float)
+    if arr.shape not in ((9,), (3, 3)):
+        raise ValueError("Expected a 3x3 camera matrix")
+    arr = arr.reshape(3, 3)
+    if arr[0, 1] != 0 or arr[1, 0] != 0 or not np.array_equal(arr[2], [0, 0, 1]):
+        raise ValueError("Unsupported pinhole camera matrix")
     if not np.isfinite(arr).all() or min(float(arr[0, 0]), float(arr[1, 1])) <= 0:
         raise ValueError("Invalid camera intrinsics matrix k")
     return arr
+
+
+_NEAR_M = 1e-6
+
+
+def _camera_points(points_3d, t_cam_from_world):
+    xyz = np.asarray(points_3d, dtype=np.float64)
+    if xyz.shape == (0,):
+        xyz = xyz.reshape(0, 3)
+    if xyz.ndim != 2 or xyz.shape[1] != 3 or not np.isfinite(xyz).all():
+        raise ValueError("points_3d must contain finite (N, 3) coordinates")
+    if t_cam_from_world is not None:
+        t = np.asarray(t_cam_from_world, dtype=np.float64)
+        if t.shape != (4, 4) or not np.isfinite(t).all() or not np.allclose(t[3], [0, 0, 0, 1], atol=1e-8, rtol=0):
+            raise ValueError("Expected a finite homogeneous 4x4 t_cam_from_world")
+        rot = t[:3, :3]
+        if not (np.linalg.norm(rot.T @ rot - np.eye(3)) <= 1e-5 and np.linalg.det(rot) > 0):
+            raise ValueError("t_cam_from_world must contain a proper rotation")
+        xyz = xyz @ rot.T + t[:3, 3]
+    return xyz
 
 
 def project_points_to_image(
@@ -48,25 +73,13 @@ def project_points_to_image(
 
     Without image dimensions, in_bounds means a finite projection in front of the camera.
     """
-    xyz = np.asarray(points_3d, dtype=np.float64)
-    if xyz.shape == (0,):
-        xyz = xyz.reshape(0, 3)
-    if xyz.ndim != 2 or xyz.shape[1] != 3 or not np.isfinite(xyz).all():
-        raise ValueError("points_3d must contain finite (N, 3) coordinates")
+    xyz = _camera_points(points_3d, t_cam_from_world)
     k_mat = _as_intrinsics(k)
     dist = np.asarray(distortion, dtype=np.float64).reshape(-1)
     if dist.size not in (0, 4, 5, 8, 12, 14) or not np.isfinite(dist).all():
         raise ValueError("Invalid OpenCV distortion coefficients")
-    if t_cam_from_world is not None:
-        t = np.asarray(t_cam_from_world, dtype=np.float64)
-        if t.shape != (4, 4) or not np.isfinite(t).all() or not np.allclose(t[3], [0, 0, 0, 1], atol=1e-8, rtol=0):
-            raise ValueError("Expected a finite homogeneous 4x4 t_cam_from_world")
-        rot = t[:3, :3]
-        if not (np.linalg.norm(rot.T @ rot - np.eye(3)) <= 1e-5 and np.linalg.det(rot) > 0):
-            raise ValueError("t_cam_from_world must contain a proper rotation")
-        xyz = xyz @ rot.T + t[:3, 3]
     depth = xyz[:, 2]
-    front = depth > 1e-6
+    front = depth > _NEAR_M
     uv = np.full((len(xyz), 2), np.nan)
     if front.any():
         zero = np.zeros(3)
@@ -86,6 +99,13 @@ def _positive_length(value):
     return value
 
 
+def _xyz(value):
+    vector = np.asarray(value, dtype=float)
+    if vector.shape != (3,) or not np.isfinite(vector).all():
+        raise ValueError("Expected a finite XYZ vector")
+    return vector
+
+
 def _pose_rotation(quaternion):
     q = np.asarray(quaternion, dtype=float)
     if q.shape != (4,) or not np.isfinite(q).all() or abs(np.linalg.norm(q) - 1) > 1e-3:
@@ -96,8 +116,8 @@ def _pose_rotation(quaternion):
 
 
 def _plane_grid(plane):
-    origin = np.asarray(plane["origin"], dtype=float)
-    normal = np.asarray(plane["normal"], dtype=float)
+    origin = _xyz(plane["origin"])
+    normal = _xyz(plane["normal"])
     normal = normal / _positive_length(np.linalg.norm(normal))
     half = _positive_length(plane.get("extent_m", 0.1)) / 2
     steps = plane.get("grid_steps", 4)
@@ -113,6 +133,36 @@ def _plane_grid(plane):
             centre = origin + offset * across
             vertices.extend((centre - half * along, centre + half * along))
     return vertices
+
+
+def _optical_field(k, distortion, width, height):
+    """Bound the optical rays that reach the image, before lens distortion."""
+    u = np.linspace(-1, width, 33)
+    v = np.linspace(-1, height, 33)
+    border = np.vstack([np.column_stack((u, np.full_like(u, y))) for y in (-1, height)] +
+                       [np.column_stack((np.full_like(v, x), v)) for x in (-1, width)])
+    rays = cv2.undistortPoints(border[:, None], k, distortion).reshape(-1, 2)
+    return rays.min(axis=0), rays.max(axis=0)
+
+
+def _clip_optical_segment(a, b, field):
+    """Clip in camera coordinates before division by Z or conversion to pixel integers."""
+    lo, hi = field
+    def distances(point):
+        xy, depth = point[:2], point[2]
+        return (depth - _NEAR_M, *(xy - lo * depth), *(hi * depth - xy))
+
+    enter, leave = 0.0, 1.0
+    for da, db in zip(distances(a), distances(b)):
+        if da < 0 and db < 0:
+            return None
+        if da < 0:
+            enter = max(enter, da / (da - db))
+        elif db < 0:
+            leave = min(leave, da / (da - db))
+    if enter > leave:
+        return None
+    return np.array([a + enter * (b - a), b + (1 - leave) * (a - b)])
 
 
 def render_geometry_overlay(
@@ -156,24 +206,39 @@ def render_geometry_overlay(
         edges.extend((i, i + 1, item.get("color_bgr", default_color), i == first)
                      for i in range(first, len(vertices), 2))
     for item in frames or ():
-        origin = np.asarray(item["position"], dtype=float)
+        origin = _xyz(item["position"])
         axes = _pose_rotation(item["quaternion_xyzw"]).T * _positive_length(item.get("axis_length_m", 0.05))
         first = add("frame", item, [origin, *(origin + axes)])
         for offset, color in enumerate(((0, 0, 255), (0, 255, 0), (255, 0, 0)), start=1):
             edges.append((first, first + offset, color, True))
 
-    proj = project_points_to_image(vertices, k, distortion=distortion, t_cam_from_world=t_cam_from_world,
-                                   image_hw=(h, w))
+    xyz = _camera_points(vertices, t_cam_from_world)
+    proj = project_points_to_image(xyz, k, distortion=distortion, image_hw=(h, w))
     uv, front, visible = proj["uv_px"], proj["in_front"], proj["in_bounds"]
-    # OpenCV takes signed 32-bit drawing coordinates. Skip singular projections before casting.
-    drawable = np.isfinite(uv).all(axis=1) & (abs(uv) < 2**30).all(axis=1)
-    px = np.rint(np.where(drawable[:, None], uv, 0)).astype(np.int32).tolist()
-    for a, b, color, arrow in edges:
-        if drawable[a] and drawable[b]:
-            crosses, p0, p1 = cv2.clipLine((0, 0, w, h), px[a], px[b])
-            if crosses:
-                draw = cv2.arrowedLine if arrow and visible[b] else cv2.line
-                draw(image, p0, p1, color, 1, cv2.LINE_AA)
+    px = np.rint(np.where(visible[:, None], uv, 0)).astype(np.int32).tolist()
+    if edges:
+        k_mat = _as_intrinsics(k)
+        dist = np.asarray(distortion, dtype=float).reshape(-1)
+        field = _optical_field(k_mat, dist, w, h)
+        for a, b, color, arrow in edges:
+            if not (front[a] or front[b]):
+                continue
+            segment = _clip_optical_segment(xyz[a], xyz[b], field)
+            if segment is None:
+                continue
+            # Distortion curves straight lines. Sample in ray coordinates after clipping.
+            rays = segment / segment[:, 2:3]
+            samples = np.linspace(rays[0], rays[1], 17) if dist.any() else rays
+            line = cv2.projectPoints(samples, np.zeros(3), np.zeros(3), k_mat, dist)[0].reshape(-1, 2)
+            for i, (start_px, end_px) in enumerate(zip(line, line[1:]), 2):
+                pair = np.array([start_px, end_px])
+                if not np.isfinite(pair).all() or np.max(np.abs(pair)) >= 2**30:
+                    continue
+                p0, p1 = np.rint(pair).astype(np.int32).tolist()
+                crosses, p0, p1 = cv2.clipLine((0, 0, w, h), p0, p1)
+                if crosses:
+                    draw = cv2.arrowedLine if arrow and visible[b] and i == len(line) else cv2.line
+                    draw(image, p0, p1, color, 1, cv2.LINE_AA)
     pixels = [p if finite else None for p, finite in zip(uv.tolist(), np.isfinite(uv).all(axis=1))]
     projected = []
     for kind, label, first, end, color in objects:
@@ -796,6 +861,8 @@ def _calibration_fields(data):
         data = {**data, "k": intrinsics}
     if data.get("k") is None and all(key in data for key in ("fx", "fy", "cx", "cy")):
         data = {**data, "k": [[data["fx"], 0, data["cx"]], [0, data["fy"], data["cy"]], [0, 0, 1]]}
+    if data.get("d") is not None and "distortion" not in data:
+        data = {**data, "distortion": data["d"]}
     return data
 
 
@@ -809,7 +876,7 @@ def _camera_transform(calibration):
     r = _pose_rotation(pose["quaternion_xyzw"]).T
     t = np.eye(4)
     t[:3, :3] = r
-    t[:3, 3] = -r @ np.asarray(pose["position"], dtype=float)
+    t[:3, 3] = -r @ _xyz(pose["position"])
     return t
 
 
@@ -845,7 +912,7 @@ def cli_overlay(args, context_factory):
             if observation is None:
                 observation = session().value("evo_history", observation_id=args.obs)
             cam = observation["cameras"][args.camera]
-            calibration = {**cam, **calibration}
+            calibration = {**_calibration_fields(cam), **_calibration_fields(calibration)}
             image_path = _workspace_file(ws, cam["path"])
         else:
             image_path = _workspace_file(ws, args.image)
@@ -854,14 +921,32 @@ def cli_overlay(args, context_factory):
             raise ValueError(f"Cannot read image: {image_path}")
         wants_base = bool(args.links) or frame == "base_link"
         calibration = _calibration_fields(calibration)
-        if args.obs and (calibration.get("k") is None or (wants_base and _camera_transform(calibration) is None)):
+        need_intrinsics = calibration.get("k") is None
+        need_pose = wants_base and _camera_transform(calibration) is None
+        if args.obs and (need_intrinsics or need_pose):
             live = session().value("evo_camera_geometry", camera=args.camera, capture_us=cam["capture_us"],
                                    width=image.shape[1], height=image.shape[0])
-            calibration.update(_calibration_fields(live))
+            live = _calibration_fields(live)
+            if need_intrinsics:
+                for key in ("k", "distortion", "distortion_model"):
+                    if key in live:
+                        calibration[key] = live[key]
+            if need_pose:
+                for key in ("camera_to_base", "t_cam_from_world", "geometry_validated"):
+                    if key in live:
+                        calibration[key] = live[key]
+            if not calibration.get("capture_time_state") and live.get("capture_time_state"):
+                calibration["capture_time_state"] = live["capture_time_state"]
         if calibration.get("k") is None:
             raise ValueError("Missing camera intrinsics. Supply --calibration with k and optional distortion")
-        if calibration.get("distortion_model") == "equidistant":
-            raise ValueError("Equidistant distortion is incompatible with the pinhole projector")
+        model = calibration.get("distortion_model")
+        if model is not None:
+            sizes = {"plumb_bob": (4, 5), "rational_polynomial": (8, 12, 14), "none": (0,)}
+            if len(calibration.get("distortion", ())) not in sizes.get(model, ()):
+                raise ValueError(f"Unsupported pinhole distortion model or coefficients: {model}")
+        for key, size in (("width", image.shape[1]), ("height", image.shape[0])):
+            if key in calibration and calibration[key] != size:
+                raise ValueError(f"Image {key} differs from calibration")
         transform = None if frame == "optical" else _camera_transform(calibration)
         if wants_base and transform is None:
             raise ValueError("Base-link geometry and FK links require a calibrated base-to-camera transform")
@@ -869,9 +954,12 @@ def cli_overlay(args, context_factory):
             raise ValueError("Camera-to-base geometry is not validated")
         fk_source = None
         if args.links:
-            joints = observation.get("state", {}).get("positions")
+            state = calibration.get("capture_time_state", observation.get("state"))
+            joints = (state or {}).get("positions")
+            if args.obs and not joints:
+                raise ValueError("FK overlay requires recorded joint positions for this observation")
             poses = session().value("evo_fk", links=args.links, **({"joints": joints} if joints else {}))["poses"]
-            fk_source = "observation" if joints else "current"
+            fk_source = ("capture" if calibration.get("capture_time_state") else "observation") if joints else "current"
             geometry.setdefault("frames", []).extend({**poses[name], "label": name} for name in args.links)
         annotated, summary = render_geometry_overlay(
             image, calibration["k"], distortion=calibration.get("distortion", ()),

@@ -102,9 +102,11 @@ For an idle, powered robot, call `Evo(ctx).initialize_hold()` to hold the measur
 
 Before dispatch, run `python -m api.perception overlay` to project FK palms,
 jaw tips, the measured support plane and planned waypoints onto brightened,
-calibrated frames. Measure pixel residuals in two views. Preserve calibration
-when a single image suggests a new scale. Single-view rescaling can introduce
-error into an accurate estimate. [Agentic Geometric Perception, arXiv:2612.06322](https://arxiv.org/abs/2612.06322)
+calibrated frames. Keep the camera extrinsics, depth offset and metric scale fixed
+when one image suggests a change. Before changing calibration, confirm the error
+with measured reprojection residuals from independent views or with a measured
+physical reference. A better visual fit in one image can degrade metric accuracy.
+[Agentic Geometric Perception, arXiv:2612.06322, Appendix D and Figure S9](https://arxiv.org/html/2612.06322#A4)
 
 Use `python -m api.policy_contract check <bundle_dir> --capabilities caps.json`
 before a compiled policy moves hardware. For cloth, verify retention by observing

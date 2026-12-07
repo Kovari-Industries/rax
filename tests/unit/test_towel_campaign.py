@@ -235,7 +235,9 @@ def station(ledger, monkeypatch):
     config.towel_profile.write_text(json.dumps({**profile(), 'neck': {'mode': 'sim'}}))
     config.backend_options = {}
     backend = EvoV4Backend(config)
-    backend.read = Mock(return_value=dict(robot='evo-v4', simulated=False, control='exclusive_agent'))
+    modes = {name: spec['mode'] for name, spec in profile().items() if name != 'evo_agent_backend'}
+    backend.read = Mock(return_value=dict(robot='evo-v4', simulated=False, control='exclusive_agent',
+                                          actuator_modes={**modes, 'neck': 'sim'}))
     backend.status = Mock(return_value=dict(armed=True, recording=True, feedback_fresh=True, active_action=None,
                                            state=dict(positions={'left_joint1': 0., 'carriage_joint': .1})))
     backend.call = Mock()
@@ -505,7 +507,7 @@ def timeout(ident, **fields):
 @pytest.mark.parametrize(('name', 'arguments'), [
     ('evo_move_neck', dict(yaw_rad=0., pitch_rad=0.)),
     ('evo_move_joints', dict(targets={'neck_yaw_joint': 0.})),
-    ('evo_follow_path', dict(frame='base_link', waypoints=[{'duration_s': 1},
+    ('evo_follow_path', dict(frame='base_link', waypoints=[{'duration_s': 1, 'neck_yaw_pitch_rad': [0.1, 0.]},
                               {'duration_s': 1, 'neck_yaw_pitch_rad': [0., 0.]}])),
 ])
 def test_simulated_neck_refuses_dispatch_and_preview(station, name, arguments):
@@ -528,6 +530,14 @@ def test_inactive_joint_in_body_target(station, joint, subsystem):
     for name, args in [('evo_preview', dict(action=dict(kind='move_body', **move))),
                        ('evo_move_body', move)]:
         assert subsystem + ' is simulated/inactive' in refusal(station, name, args)['reason']
+    station.backend.call.assert_not_called()
+
+
+@pytest.mark.parametrize('group', ['hip', 'left_arm', 'right_gripper'])
+def test_towel_profile_must_match_live_physical_actuators(station, group):
+    station.backend.read.return_value['actuator_modes'][group] = 'sim'
+    with pytest.raises(ValueError, match=f'physical {group}'):
+        station.plugin.guard.dispatch('evo_move_hip', {'pitch_rad': 0.1})
     station.backend.call.assert_not_called()
 
 

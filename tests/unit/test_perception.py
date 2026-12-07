@@ -187,20 +187,31 @@ def test_overlay_pixels_visibility_grid_and_rotated_frame():
     assert grid["uv_px"][0] != grid["uv_px"][1]
 
 
-def test_overlay_skips_hidden_edges_clips_offscreen_lines_and_counts_vertices():
+def test_overlay_clips_crossing_edges_without_joining_across_hidden_vertices():
     image = _textured_image()
     k = _synthetic_intrinsics()
-    same, report = render_geometry_overlay(
+    overlay, report = render_geometry_overlay(
         image, k, brighten_alpha=1, brighten_beta=0,
         polylines=[{"points": [[0, 0, 1], [0, 0, -1], [.25, 0, 1]]}],
         points=[{"xyz": [1e15, 0, 1]}, {"xyz": [0, 0, 0]}],
     )
-    np.testing.assert_array_equal(image, same)
+    np.testing.assert_array_equal(image[:, 84:115], overlay[:, 84:115])
+    assert np.all(image[60, 125:, 2] != overlay[60, 125:, 2])
     assert [report[k] for k in ("visible", "behind_camera", "out_of_bounds")] == [2, 2, 1]
     assert report["projected"][-1]["uv_px"][1] is None
     json.dumps(report, allow_nan=False)
     clipped, _ = render_geometry_overlay(image, k, polylines=[{"points": [[-2, 0, 1], [2, 0, 1]]}])
     assert clipped[60, :, 2].min() > 180
+
+
+def test_overlay_plane_and_frame_with_hidden_origins():
+    image = np.zeros((120, 160, 3), np.uint8)
+    plane = {"origin": [.01, 0, -.05], "normal": [0, 0, 1], "extent_m": .4}
+    frame = {"position": [.01, 0, -.05], "quaternion_xyzw": [0, 0, 0, 1], "axis_length_m": .2}
+    for geometry, channel in (({"planes": [plane]}, 2), ({"frames": [frame]}, 0)):
+        overlay, report = render_geometry_overlay(image, _synthetic_intrinsics(), **geometry)
+        assert overlay[60, 110, channel] > 150
+        assert report["behind_camera"] and report["projected"][0]["uv_px"][0] is None
 
 
 @pytest.mark.parametrize("kind,item", [
@@ -240,7 +251,10 @@ def test_overlay_saved_frame_capture_calibration_and_fk(tmp_path, capsys):
     directory = tmp_path / "runtime/frames/frame-4"
     directory.mkdir(parents=True)
     assert cv2.imwrite(str(directory / "base.jpg"), _textured_image())
-    cam = {"path": "runtime/frames/frame-4/base.jpg", "capture_us": 321, "k": _synthetic_intrinsics().tolist()}
+    cam = {"path": "runtime/frames/frame-4/base.jpg", "capture_us": 321,
+           "capture_time_state": {"positions": {"joint1": .2}},
+           "intrinsics": {"k": _synthetic_intrinsics().tolist(), "d": [.4, 0, 0, 0, 0],
+                          "distortion_model": "plumb_bob"}}
     (directory / "meta.json").write_text(json.dumps({"observation_id": "obs-1", "cameras": {"base": cam},
                                                      "state": {"positions": {"joint1": .1}}}))
     pose = {"position": [1, 0, 0], "quaternion_xyzw": [0, 0, 0, 1]}
@@ -249,16 +263,18 @@ def test_overlay_saved_frame_capture_calibration_and_fk(tmp_path, capsys):
             if tool == "evo_camera_geometry":
                 assert kwargs == {"camera": "base", "capture_us": 321, "width": 160, "height": 120}
                 return {"camera_to_base": pose}
-            assert tool == "evo_fk" and kwargs == {"links": ["palm"], "joints": {"joint1": .1}}
+            assert tool == "evo_fk" and kwargs == {"links": ["palm"], "joints": {"joint1": .2}}
             return {"poses": {"palm": {**pose, "position": [1, 0, 1]}}}
 
     args = ["overlay", "--workspace", str(tmp_path), "--obs", "obs-1", "--camera", "base",
             "--geometry", "{}", "--output", "out.png"]
-    assert main(args, context_factory=lambda: pytest.fail("cached camera opened a socket")) == 0
-    capsys.readouterr()
+    assert main([*args, "--geometry", '{"points":[{"xyz":[0.4,0,1]}]}'],
+                context_factory=lambda: pytest.fail("cached camera opened a socket")) == 0
+    uv = json.loads(capsys.readouterr().out)["projected"][0]["uv_px"][0]
+    assert uv == pytest.approx([80 + 160 * .4 * (1 + .4 * .4**2), 60])
     assert main([*args, "--links", "palm"], context_factory=lambda: nullcontext(Session())) == 0
     result = json.loads(capsys.readouterr().out)
-    assert result["fk_joints"] == "observation"
+    assert result["fk_joints"] == "capture"
     assert result["projected"][0]["label"] == "palm" and result["projected"][0]["uv_px"][0] == [80, 60]
     assert main([*args, "--obs", "../../outside"], context_factory=lambda: pytest.fail("invalid observation")) == 1
     assert "observation ID" in json.loads(capsys.readouterr().out)["error"]

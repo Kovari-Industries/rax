@@ -313,6 +313,24 @@ def test_menu_tolerates_missing_malformed_and_old_manifests(tmp_path):
     legacy, sam = staged_vision_menu(tmp_path)
     assert legacy["engine_mb"] is None and legacy["latency_ms"] is None
     assert sam["engine_mb"] == 2.0 and sam["latency_ms"] is None
+    manifest.write_text(json.dumps({"models": {"rfdetr": {"input_hw": 512, "engine": [],
+                                                         "warm_median_ms": 10**400}}}))
+    row, = staged_vision_menu(tmp_path)
+    assert row["latency_ms"] is None and row["input_hw"] is None
+    assert not staged_models_ready(tmp_path)
+
+
+def test_benchmark_only_selects_legacy_dino(tmp_path, monkeypatch):
+    from scripts import stage_vision_models as stage
+
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps({"models": {"dinov2": {"name": "legacy"}}}))
+    def benchmark(root, selected):
+        assert root == tmp_path and selected == ["dinov2"]
+        return {"host": {"gpu_name": "fixture"}, "models": {"dinov2": {"warm_median_ms": 3}}}
+    monkeypatch.setattr(stage, "benchmark_staged_engines", benchmark)
+    assert stage.main(["--dir", str(tmp_path), "--benchmark-only"]) == 0
+    assert json.loads(manifest.read_text())["models"]["dinov2"]["warm_median_ms"] == 3
 
 
 def test_host_benchmark_uses_selected_engines_excludes_cold_runs_and_closes(tmp_path, monkeypatch):
@@ -343,7 +361,8 @@ def test_host_benchmark_uses_selected_engines_excludes_cold_runs_and_closes(tmp_
         def close(self):
             states.append("close")
 
-    def load(engine):
+    def load(engine, *, benchmark):
+        assert benchmark
         assert list(engine.manifest["models"]) == ["rfdetr"]
         engine._runners["rfdetr"] = Runner()
 

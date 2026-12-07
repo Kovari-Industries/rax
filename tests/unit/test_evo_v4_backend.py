@@ -108,6 +108,22 @@ def test_constructor_and_idle_close_do_not_connect(tmp_path):
         )
 
 
+@pytest.mark.parametrize("store", ["frames", "sam"])
+def test_artifact_store_requires_a_real_workspace_directory(tmp_path, store):
+    client = EvoV4Backend(SimpleNamespace(root=tmp_path, backend_options={}))
+    runtime = tmp_path / "agent-workspace/runtime"
+    runtime.mkdir(parents=True)
+    other = runtime / "other"
+    other.mkdir()
+    (runtime / store).symlink_to(other, target_is_directory=True)
+    with pytest.raises(OSError):
+        if store == "frames":
+            client._save_observation({"cameras": {}})
+        else:
+            client._save_sam({"state": "succeeded", "frame": {}})
+    assert not list(other.iterdir())
+
+
 @pytest.mark.parametrize("name,args", [
     pytest.param("evo_status", {"speed": 1}, id="unknown-status-argument"),
     pytest.param("evo_towel_align", {}, id="unknown-tool"),
@@ -134,6 +150,25 @@ def test_invalid_request_is_rejected_before_rpc(tmp_path, monkeypatch, name, arg
     monkeypatch.setattr(client, "_rpc", unexpected_rpc)
     with pytest.raises(ValueError):
         client.call(name, args)
+
+
+@pytest.mark.parametrize("name", ["evo_follow_path", "evo_preview"])
+def test_follow_path_requires_a_target_in_every_waypoint(tmp_path, name):
+    client = EvoV4Backend(SimpleNamespace(root=tmp_path, backend_options={}))
+    client._rpc = Mock(side_effect=AssertionError("unexpected RPC"))
+    pose = {"position": [0.2, 0.1, 0.3], "quaternion_xyzw": [0, 0, 0, 1]}
+
+    def arguments(*waypoints):
+        path = {"frame": "base_link", "waypoints": list(waypoints)}
+        return {"action": {"kind": "follow_path", **path}} if name == "evo_preview" else path
+
+    for waypoint in ({}, {"duration_s": 1.0}, {"speed_scale": 0.5}, {"carriage_position_m": "bad"}):
+        with pytest.raises(ValueError):
+            client.call(name, arguments({"carriage_position_m": 0.1}, waypoint))
+    client._rpc.assert_not_called()
+    for waypoint in ({"left": pose}, {"right": pose}, {"carriage_position_m": 0},
+                     {"neck_yaw_pitch_rad": [0, 0]}, {"left": pose, "right": pose, "duration_s": 1.0}):
+        client.validate(name, arguments(waypoint))
 
 
 def test_zero_duration_drive_sends_no_socket_request(tmp_path):
