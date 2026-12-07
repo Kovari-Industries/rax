@@ -1,4 +1,7 @@
 """Unit tests for general RGB-D perception and ECC change detection in sdk.perception."""
+from contextlib import nullcontext
+import json
+
 import cv2
 import numpy as np
 import pytest
@@ -9,6 +12,9 @@ from sdk.perception import (
     height_above_plane,
     measure_background_compensated_change,
     register_static_background,
+    project_points_to_image,
+    render_geometry_overlay,
+    main,
 )
 
 
@@ -131,3 +137,128 @@ def test_background_compensated_change_invalid_inputs_return_valid_false():
     )
     assert bad["valid"] is False
     assert "Mismatched" in bad["reason"]
+
+
+def test_forward_projection_round_trip_distortion_transform_and_masks():
+    k = _synthetic_intrinsics()
+    distortion = [0.12, -0.025, 0.001, -0.002, 0.03]
+    depth = np.ones((120, 160))
+    optical, pixels, _ = backproject_depth(depth, k, distortion=distortion, stride=17)
+    t = np.array([[0, -1, 0, 0.1], [1, 0, 0, -0.2], [0, 0, 1, 0.4], [0, 0, 0, 1]])
+    world = (optical - t[:3, 3]) @ t[:3, :3]
+    result = project_points_to_image(world, k, distortion=distortion, t_cam_from_world=t)
+    np.testing.assert_allclose(result["uv_px"], pixels, atol=1e-4)
+    np.testing.assert_allclose(result["depth_m"], 1.0)
+    assert result["uv_px"].dtype == result["depth_m"].dtype == np.float64
+    result = project_points_to_image([[0, 0, -1], [0, 0, 1e-6], [0, 0, 1], [0.5, 0, 1]], k, image_hw=(120, 160))
+    np.testing.assert_array_equal(result["in_front"], [False, False, True, True])
+    np.testing.assert_array_equal(result["in_bounds"], [False, False, True, False])
+    assert project_points_to_image([], k)["uv_px"].shape == (0, 2)
+
+
+@pytest.mark.parametrize("transform", [
+    np.eye(3), np.diag([1, 1, -1, 1]), np.diag([1.01, 1, 1, 1]),
+    np.diag([1, 1, 1, 0]), np.diag([1, 1, 1, np.inf]),
+])
+def test_projection_rejects_invalid_transforms(transform):
+    with pytest.raises(ValueError):
+        project_points_to_image([[0, 0, 1]], _synthetic_intrinsics(), t_cam_from_world=transform)
+
+
+def test_overlay_pixels_visibility_grid_and_rotated_frame():
+    image = np.zeros((120, 160, 3), np.uint8)
+    point = {"xyz": [0.25, -0.25, 1], "label": "tip", "color_bgr": [115, 30, 90]}
+    plane = {"origin": [-0.25, 0, 1], "normal": [0, 1, 1], "extent_m": 0.2, "grid_steps": 2}
+    frame = {"position": [0, 0, 1], "quaternion_xyzw": [0, 0, 2**-0.5, 2**-0.5], "axis_length_m": 0.2}
+    scene, report = render_geometry_overlay(
+        image, _synthetic_intrinsics(), points=[point], planes=[plane], frames=[frame],
+        polylines=[{"points": [[-.2, -.2, 1], [-.1, -.25, 1], [.15, -.2, 1]], "closed": True}],
+    )
+    assert not image.any() and scene[0, 0].tolist() == [12, 12, 12]
+    assert scene[20, 120].tolist() == point["color_bgr"]
+    assert report["behind_camera"] == report["out_of_bounds"] == 0
+    assert report["visible"] == 1 + 3 + 14 + 4 and report["render_ms"] > 0
+    dot, line, grid, axes = report["projected"]
+    assert dot == {"kind": "point", "label": "tip", "uv_px": [[120, 20]]}
+    assert scene[28, 78, 2] > 100  # Closing edge of the triangle.
+    assert scene[60, 40, 2] > 100  # Projected tangent wireframe.
+    np.testing.assert_allclose(axes["uv_px"], [[80, 60], [80, 92], [48, 60], [80, 60]])
+    assert scene[76, 80, 2] > 100 and scene[60, 64, 1] > 100
+    assert grid["uv_px"][0] != grid["uv_px"][1]
+
+
+def test_overlay_skips_hidden_edges_clips_offscreen_lines_and_counts_vertices():
+    image = _textured_image()
+    k = _synthetic_intrinsics()
+    same, report = render_geometry_overlay(
+        image, k, brighten_alpha=1, brighten_beta=0,
+        polylines=[{"points": [[0, 0, 1], [0, 0, -1], [.25, 0, 1]]}],
+        points=[{"xyz": [1e15, 0, 1]}, {"xyz": [0, 0, 0]}],
+    )
+    np.testing.assert_array_equal(image, same)
+    assert [report[k] for k in ("visible", "behind_camera", "out_of_bounds")] == [2, 2, 1]
+    assert report["projected"][-1]["uv_px"][1] is None
+    json.dumps(report, allow_nan=False)
+    clipped, _ = render_geometry_overlay(image, k, polylines=[{"points": [[-2, 0, 1], [2, 0, 1]]}])
+    assert clipped[60, :, 2].min() > 180
+
+
+@pytest.mark.parametrize("kind,item", [
+    ("frames", {"position": [0, 0, 1], "quaternion_xyzw": [0, 0, 0, 0]}),
+    ("planes", {"origin": [0, 0, 1], "normal": [0, 0, 0]}),
+    ("planes", {"origin": [0, 0, 1], "normal": [0, 0, 1], "grid_steps": 0}),
+])
+def test_overlay_rejects_invalid_geometry(kind, item):
+    with pytest.raises(ValueError):
+        render_geometry_overlay(_textured_image(), _synthetic_intrinsics(), **{kind: [item]})
+
+
+def test_overlay_cli_offline_and_confined_paths(tmp_path, capsys):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    assert cv2.imwrite(str(ws / "image.png"), _textured_image())
+    (ws / "cal.json").write_text(json.dumps({"k": _synthetic_intrinsics().tolist()}))
+    (ws / "geom.json").write_text('{"points":[{"xyz":[0,0,1],"label":"origin"}]}')
+    args = ["overlay", "--workspace", str(ws), "--image", "image.png", "--calibration", "cal.json",
+            "--geometry", "geom.json", "--brighten", "1", "--output", "views/image.png"]
+    def offline():
+        pytest.fail("offline image opened a context")
+    assert main(args, context_factory=offline) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["visible"] == 1 and result["projected"][0]["uv_px"] == [[80, 60]]
+    assert cv2.imread(result["output"])[0, 0].tolist() == _textured_image()[0, 0].tolist()
+    (ws / "outside").symlink_to(tmp_path)
+    for flag, path in [("--image", "../a.png"), ("--calibration", "outside/cal.json"),
+                       ("--geometry", "../geo.json"), ("--output", "outside/a.png")]:
+        altered = args.copy()
+        altered[args.index(flag) + 1] = path
+        assert main(altered, context_factory=offline) == 1
+        assert "outside workspace" in json.loads(capsys.readouterr().out)["error"]
+
+
+def test_overlay_saved_frame_capture_calibration_and_fk(tmp_path, capsys):
+    directory = tmp_path / "runtime/frames/frame-4"
+    directory.mkdir(parents=True)
+    assert cv2.imwrite(str(directory / "base.jpg"), _textured_image())
+    cam = {"path": "runtime/frames/frame-4/base.jpg", "capture_us": 321, "k": _synthetic_intrinsics().tolist()}
+    (directory / "meta.json").write_text(json.dumps({"observation_id": "obs-1", "cameras": {"base": cam},
+                                                     "state": {"positions": {"joint1": .1}}}))
+    pose = {"position": [1, 0, 0], "quaternion_xyzw": [0, 0, 0, 1]}
+    class Session:
+        def value(self, tool, **kwargs):
+            if tool == "evo_camera_geometry":
+                assert kwargs == {"camera": "base", "capture_us": 321, "width": 160, "height": 120}
+                return {"camera_to_base": pose}
+            assert tool == "evo_fk" and kwargs == {"links": ["palm"], "joints": {"joint1": .1}}
+            return {"poses": {"palm": {**pose, "position": [1, 0, 1]}}}
+
+    args = ["overlay", "--workspace", str(tmp_path), "--obs", "obs-1", "--camera", "base",
+            "--geometry", "{}", "--output", "out.png"]
+    assert main(args, context_factory=lambda: pytest.fail("cached camera opened a socket")) == 0
+    capsys.readouterr()
+    assert main([*args, "--links", "palm"], context_factory=lambda: nullcontext(Session())) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["fk_joints"] == "observation"
+    assert result["projected"][0]["label"] == "palm" and result["projected"][0]["uv_px"][0] == [80, 60]
+    assert main([*args, "--obs", "../../outside"], context_factory=lambda: pytest.fail("invalid observation")) == 1
+    assert "observation ID" in json.loads(capsys.readouterr().out)["error"]

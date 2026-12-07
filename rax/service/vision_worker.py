@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections import OrderedDict
 import ctypes
 import os
+import platform
 import socket
 import json
 from pathlib import Path
@@ -115,6 +116,11 @@ class TrtRunner:
             else:
                 self.outputs.append(name)
 
+    @property
+    def io_buffer_bytes(self):
+        """Bytes reserved on the device for tensor inputs and outputs."""
+        return sum(buffer.capacity for buffer in self._buffers.values())
+
     def infer(self, feed: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
         for name in self.inputs:
             if name not in feed:
@@ -204,7 +210,7 @@ def _sigmoid(x: np.ndarray) -> np.ndarray:
 class LocalVisionEngine:
     """Warm GPU TensorRT host engine serving RF-DETR, DINOv3, and SAM 2.1."""
 
-    def __init__(self, models_dir: Path, workspace: Path):
+    def __init__(self, models_dir: Path, workspace: Path, *, selected=None, warmup=1, iterations=None):
         import tensorrt as trt
         self.workspace = workspace
         self.models_dir = Path(models_dir).resolve()
@@ -212,6 +218,8 @@ class LocalVisionEngine:
         if not manifest_path.is_file():
             raise FileNotFoundError(f'Missing vision manifest: {manifest_path}')
         self.manifest = json.loads(manifest_path.read_text())
+        if selected is not None:
+            self.manifest['models'] = {k: self.manifest['models'][k] for k in selected}
         self._trt = trt
         self._cudart = _load_cudart()
         self._logger = trt.Logger(trt.Logger.ERROR)
@@ -221,28 +229,64 @@ class LocalVisionEngine:
         self._sam_cache: OrderedDict[tuple[int, int, int, int], tuple[tuple[int, int], dict[str, np.ndarray]]] = OrderedDict()
         self._dino_cache: OrderedDict[tuple[int, int, int, int], tuple[tuple[int, int], np.ndarray]] = OrderedDict()
         self._labels: dict[int, str] = {}
-        self._load_all()
-        self._warmup()
+        try:
+            self._load_all()
+            self._measurements = self._warmup(warmup, iterations)
+        except Exception:
+            self.close()
+            raise
 
-    def _warmup(self):
-        """Prime CUDA kernels once at worker startup so the first session call is already warm."""
-        if 'rfdetr' in self._runners:
-            h, w = self.manifest['models']['rfdetr'].get('input_hw', [512, 512])
-            self._runners['rfdetr'].infer({'pixel_values': np.zeros((1, 3, h, w), dtype=np.float32)})
-        if self._dino_key and self._dino_key in self._runners:
-            h, w = self.manifest['models'][self._dino_key].get('input_hw', [576, 576])
-            self._runners[self._dino_key].infer({'pixel_values': np.zeros((1, 3, h, w), dtype=np.float32)})
-        if 'sam_encoder' in self._runners and 'sam_decoder' in self._runners:
-            h, w = self.manifest['models']['sam'].get('input_hw', [1024, 1024])
-            emb = self._runners['sam_encoder'].infer({'pixel_values': np.zeros((1, 3, h, w), dtype=np.float32)})
-            self._runners['sam_decoder'].infer({
+    def _warmup(self, warmup=1, iterations=None):
+        """Time synchronized inference with a fixed input. Exclude allocation and cold runs."""
+        if warmup < 1 or (iterations is not None and iterations < 1):
+            raise ValueError("warmup and iterations must be positive")
+        measurements = {}
+        for key, spec in self.manifest['models'].items():
+            names = ('sam_encoder', 'sam_decoder') if key == 'sam' else (key,)
+            if not all(name in self._runners for name in names):
+                continue
+            runners = [self._runners[name] for name in names]
+            default_size = {'rfdetr': 512, 'sam': 1024}.get(key, 576)
+            h, w = spec.get('input_hw', (default_size, default_size))
+            feed = {'pixel_values': np.zeros((1, 3, h, w), dtype=np.float32)}
+            prompt = {
                 'input_points': np.zeros((1, 1, 1, 2), dtype=np.float32),
                 'input_labels': np.ones((1, 1, 1), dtype=np.int64),
                 'input_boxes': np.zeros((1, 0, 4), dtype=np.float32),
-                'image_embeddings.0': emb['image_embeddings.0'],
-                'image_embeddings.1': emb['image_embeddings.1'],
-                'image_embeddings.2': emb['image_embeddings.2'],
-            })
+            } if key == 'sam' else None
+            required = ['warm_median_ms', 'warm_p95_ms']
+            if prompt is not None:
+                required += ['encoder_median_ms', 'decoder_median_ms']
+            samples = iterations
+            if samples is None:
+                staged = [spec.get(k) for k in required]
+                complete = all(type(v) in (int, float) and np.isfinite(v) and v >= 0 for v in staged)
+                samples = 0 if complete else 3
+            totals, encoder, decoder = [], [], []
+            for i in range(warmup + samples):
+                start = time.perf_counter()
+                out = runners[0].infer(feed)
+                split = time.perf_counter()
+                if prompt is not None:
+                    runners[1].infer({**prompt, **out})
+                end = time.perf_counter() if prompt is not None else split
+                if i >= warmup:
+                    totals.append((end - start) * 1000)
+                    if prompt is not None:
+                        encoder.append((split - start) * 1000)
+                        decoder.append((end - split) * 1000)
+            stats = {
+                'engine_mb': sum(r.path.stat().st_size for r in runners) / 1e6,
+                'device_io_mb': sum(r.io_buffer_bytes for r in runners) / 1e6,
+            }
+            if totals:
+                stats.update(warm_median_ms=round(float(np.median(totals)), 3),
+                             warm_p95_ms=round(float(np.percentile(totals, 95)), 3))
+                if encoder:
+                    stats.update(encoder_median_ms=round(float(np.median(encoder)), 3),
+                                 decoder_median_ms=round(float(np.median(decoder)), 3))
+            measurements[key] = stats
+        return measurements
 
     def _load_all(self):
         models = self.manifest.get('models', {})
@@ -274,8 +318,9 @@ class LocalVisionEngine:
             'models_dir': str(self.models_dir),
             'tensorrt_version': self._trt.__version__,
             'loaded': sorted(self._runners.keys()),
+            **({'host': self.manifest['host']} if 'host' in self.manifest else {}),
             'models': {
-                name: {k: v for k, v in spec.items() if k != 'id2label'}
+                name: {**{k: v for k, v in spec.items() if k != 'id2label'}, **self._measurements.get(name, {})}
                 for name, spec in self.manifest.get('models', {}).items()
             },
             'sam_cache_entries': len(self._sam_cache),
@@ -619,7 +664,35 @@ def _serve(models_dir, workspace, stream):
         engine.close()
 
 
+def benchmark_models(root, selected, warmup, iterations):
+    engine = LocalVisionEngine(root, root, selected=selected, warmup=warmup, iterations=iterations)
+    try:
+        missing = set(selected) - engine._measurements.keys()
+        if missing:
+            raise FileNotFoundError(f"Missing engines for {sorted(missing)}")
+        # The CUDA driver returns the active device name on discrete and integrated GPUs.
+        gpu_name = None
+        try:
+            driver = ctypes.CDLL('libcuda.so.1')
+            name = ctypes.create_string_buffer(256)
+            device = ctypes.c_int()
+            if driver.cuCtxGetDevice(ctypes.byref(device)) == 0 and driver.cuDeviceGetName(name, len(name), device) == 0:
+                gpu_name = name.value.decode()
+        except (AttributeError, OSError):
+            pass
+        host = {'platform': platform.system(), 'machine': platform.machine(), 'gpu_name': gpu_name,
+                'memory_gib': round(os.sysconf('SC_PHYS_PAGES') * os.sysconf('SC_PAGE_SIZE') / 2**30, 2),
+                'tensorrt_version': engine._trt.__version__}
+        return {'host': host, 'models': engine._measurements}
+    finally:
+        engine.close()
+
+
 if __name__ == '__main__':
+    if sys.argv[1:2] == ['--benchmark']:
+        result = benchmark_models(Path(sys.argv[2]), sys.argv[5:], int(sys.argv[3]), int(sys.argv[4]))
+        print(json.dumps(result, allow_nan=False))
+        raise SystemExit(0)
     if len(sys.argv) != 4:
         raise SystemExit('usage: python -m rax.service.vision_worker <models_dir> <workspace> <control_fd>')
     with socket.socket(fileno=int(sys.argv[3])) as sock, sock.makefile('rw', encoding='utf-8') as stream:

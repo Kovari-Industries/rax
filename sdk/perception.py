@@ -11,9 +11,10 @@ and inside generated agent workspaces (``api.perception``):
   relative to a static background region (for grasp gather, slip, contact, or motion
   verification without task-specific magic numbers).
 
-Agent-facing CLI (strictly over ``RAX_MCP_SOCKET``, emitting compact typed JSON):
+Workspace CLI (saved files and read-only RAX tools, emitting typed JSON):
     python -m api.perception observe [--cameras base left_arm right_arm]
     python -m api.perception project --obs <id> --camera <cam> --pixels u,v ...
+    python -m api.perception overlay --image frame.jpg --calibration cam.json --geometry scene.json --output view.png
     python -m api.perception plane-fit --obs <id> --camera <cam>
     python -m api.perception diff --before <obs1> --after <obs2> --camera <cam>
     python -m api.perception sam --obs <id> --camera <cam> --prompt "..."
@@ -22,9 +23,12 @@ Agent-facing CLI (strictly over ``RAX_MCP_SOCKET``, emitting compact typed JSON)
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 import json
 import math
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+from time import perf_counter
 from typing import Any
 
 import cv2
@@ -36,6 +40,153 @@ def _as_intrinsics(k: Any) -> np.ndarray:
     if not np.isfinite(arr).all() or min(float(arr[0, 0]), float(arr[1, 1])) <= 0:
         raise ValueError("Invalid camera intrinsics matrix k")
     return arr
+
+
+def project_points_to_image(
+    points_3d, k, *, distortion=(), t_cam_from_world=None, image_hw=None,
+) -> dict:
+    """Project metric points into the captured image. Hidden points have NaN pixels.
+
+    Without image dimensions, in_bounds means a finite projection in front of the camera.
+    """
+    xyz = np.asarray(points_3d, dtype=np.float64)
+    if xyz.shape == (0,):
+        xyz = xyz.reshape(0, 3)
+    if xyz.ndim != 2 or xyz.shape[1] != 3 or not np.isfinite(xyz).all():
+        raise ValueError("points_3d must contain finite (N, 3) coordinates")
+    k_mat = _as_intrinsics(k)
+    dist = np.asarray(distortion, dtype=np.float64).reshape(-1)
+    if dist.size not in (0, 4, 5, 8, 12, 14) or not np.isfinite(dist).all():
+        raise ValueError("Invalid OpenCV distortion coefficients")
+    if t_cam_from_world is not None:
+        t = np.asarray(t_cam_from_world, dtype=np.float64)
+        if t.shape != (4, 4) or not np.isfinite(t).all() or not np.allclose(t[3], [0, 0, 0, 1], atol=1e-8, rtol=0):
+            raise ValueError("Expected a finite homogeneous 4x4 t_cam_from_world")
+        rot = t[:3, :3]
+        if not (np.linalg.norm(rot.T @ rot - np.eye(3)) <= 1e-5 and np.linalg.det(rot) > 0):
+            raise ValueError("t_cam_from_world must contain a proper rotation")
+        xyz = xyz @ rot.T + t[:3, 3]
+    depth = xyz[:, 2]
+    front = depth > 1e-6
+    uv = np.full((len(xyz), 2), np.nan)
+    if front.any():
+        zero = np.zeros(3)
+        uv[front] = cv2.projectPoints(xyz[front], zero, zero, k_mat, dist)[0].reshape(-1, 2)
+    bounds = np.isfinite(uv).all(axis=1)
+    if image_hw is not None:
+        h, w = image_hw
+        if not all(isinstance(d, (int, np.integer)) and d > 0 for d in (h, w)):
+            raise ValueError("image_hw must contain positive dimensions")
+        bounds &= (uv[:, 0] >= 0) & (uv[:, 0] < w) & (uv[:, 1] >= 0) & (uv[:, 1] < h)
+    return {"uv_px": uv, "depth_m": depth, "in_front": front, "in_bounds": bounds}
+
+
+def _positive_length(value):
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError("Geometry length must be finite and positive")
+    return value
+
+
+def _pose_rotation(quaternion):
+    q = np.asarray(quaternion, dtype=float)
+    if q.shape != (4,) or not np.isfinite(q).all() or abs(np.linalg.norm(q) - 1) > 1e-3:
+        raise ValueError("Expected a unit quaternion_xyzw")
+    axis = q[:3]
+    length = np.linalg.norm(axis)
+    return cv2.Rodrigues(axis * (2 * math.atan2(length, q[3]) / length))[0] if length else np.eye(3)
+
+
+def _plane_grid(plane):
+    origin = np.asarray(plane["origin"], dtype=float)
+    normal = np.asarray(plane["normal"], dtype=float)
+    normal = normal / _positive_length(np.linalg.norm(normal))
+    half = _positive_length(plane.get("extent_m", 0.1)) / 2
+    steps = plane.get("grid_steps", 4)
+    if not isinstance(steps, int) or steps < 1:
+        raise ValueError("grid_steps must be a positive integer")
+    # Choose the coordinate axis least parallel to the normal.
+    u = np.cross(normal, np.eye(3)[np.argmin(abs(normal))])
+    u /= np.linalg.norm(u)
+    v = np.cross(normal, u)
+    vertices = [origin, origin + half * normal]
+    for offset in np.linspace(-half, half, steps + 1):
+        for along, across in ((u, v), (v, u)):
+            centre = origin + offset * across
+            vertices.extend((centre - half * along, centre + half * along))
+    return vertices
+
+
+def render_geometry_overlay(
+    image_bgr, k, *, distortion=(), t_cam_from_world=None, points=None, polylines=None,
+    planes=None, frames=None, brighten_alpha=1.15, brighten_beta=12.0,
+) -> tuple[np.ndarray, dict]:
+    """Draw calibrated geometry on a BGR copy. Counts refer to projected vertices.
+
+    Plane extent is the full width of the square. Frame X/Y/Z colors are red/green/blue.
+    Each projected entry retains input order and label. Undefined pixels are JSON null.
+    """
+    start = perf_counter()
+    if image_bgr.ndim != 3 or image_bgr.shape[2] != 3 or image_bgr.dtype != np.uint8:
+        raise ValueError("image_bgr must be an 8-bit BGR image")
+    if not np.isfinite([brighten_alpha, brighten_beta]).all():
+        raise ValueError("Brightness must be finite")
+    image = cv2.addWeighted(image_bgr, brighten_alpha, image_bgr, 0, brighten_beta)
+    h, w = image.shape[:2]
+    vertices = []
+    objects = []
+    edges = []
+    default_color = (0, 215, 255)
+
+    def add(kind, item, xyz):
+        first = len(vertices)
+        vertices.extend(xyz)
+        objects.append((kind, item.get("label", ""), first, len(vertices), item.get("color_bgr", default_color)))
+        return first
+
+    for item in points or ():
+        add("point", item, [item["xyz"]])
+    for item in polylines or ():
+        xyz = item["points"]
+        first = add("polyline", item, xyz)
+        color = item.get("color_bgr", default_color)
+        edges.extend((i, i + 1, color, False) for i in range(first, first + len(xyz) - 1))
+        if item.get("closed") and len(xyz) > 2:
+            edges.append((len(vertices) - 1, first, color, False))
+    for item in planes or ():
+        first = add("plane", item, _plane_grid(item))
+        edges.extend((i, i + 1, item.get("color_bgr", default_color), i == first)
+                     for i in range(first, len(vertices), 2))
+    for item in frames or ():
+        origin = np.asarray(item["position"], dtype=float)
+        axes = _pose_rotation(item["quaternion_xyzw"]).T * _positive_length(item.get("axis_length_m", 0.05))
+        first = add("frame", item, [origin, *(origin + axes)])
+        for offset, color in enumerate(((0, 0, 255), (0, 255, 0), (255, 0, 0)), start=1):
+            edges.append((first, first + offset, color, True))
+
+    proj = project_points_to_image(vertices, k, distortion=distortion, t_cam_from_world=t_cam_from_world,
+                                   image_hw=(h, w))
+    uv, front, visible = proj["uv_px"], proj["in_front"], proj["in_bounds"]
+    # OpenCV takes signed 32-bit drawing coordinates. Skip singular projections before casting.
+    drawable = np.isfinite(uv).all(axis=1) & (abs(uv) < 2**30).all(axis=1)
+    px = np.rint(np.where(drawable[:, None], uv, 0)).astype(np.int32).tolist()
+    for a, b, color, arrow in edges:
+        if drawable[a] and drawable[b]:
+            crosses, p0, p1 = cv2.clipLine((0, 0, w, h), px[a], px[b])
+            if crosses:
+                draw = cv2.arrowedLine if arrow and visible[b] else cv2.line
+                draw(image, p0, p1, color, 1, cv2.LINE_AA)
+    pixels = [p if finite else None for p, finite in zip(uv.tolist(), np.isfinite(uv).all(axis=1))]
+    projected = []
+    for kind, label, first, end, color in objects:
+        projected.append({"kind": kind, "label": label, "uv_px": pixels[first:end]})
+        if first < end and visible[first]:
+            if kind == "point":
+                cv2.circle(image, px[first], 3, color, -1, cv2.LINE_AA)
+            if label:
+                x, y = px[first]
+                cv2.putText(image, label, (x + 4, y - 3), cv2.FONT_HERSHEY_SIMPLEX, 0.4, color, 1, cv2.LINE_AA)
+    return image, {"projected": projected, "visible": int(visible.sum()), "behind_camera": int((~front).sum()),
+                   "out_of_bounds": int((front & ~visible).sum()), "render_ms": (perf_counter() - start) * 1000}
 
 
 def backproject_depth(
@@ -460,15 +611,26 @@ def _parse_box(token: str) -> list[float]:
     return vals
 
 
+def _workspace_file(workspace: Path, path: str | Path) -> Path:
+    root = workspace.resolve()
+    target = (root / path).resolve()
+    if not target.is_relative_to(root):
+        raise ValueError(f"Path outside workspace: {path!r}")
+    return target
+
+
 def _find_saved_observation(workspace: Path, obs_id: str) -> dict[str, Any] | None:
     """Locate an already-saved observation's ``meta.json`` under ``workspace/runtime/frames``."""
-    frames_root = Path(workspace).resolve() / "runtime" / "frames"
+    if not obs_id or Path(obs_id).name != obs_id or obs_id in (".", ".."):
+        raise ValueError("Expected a single observation ID")
+    frames_root = _workspace_file(workspace, "runtime/frames")
     if not frames_root.is_dir():
         return None
-    direct = frames_root / obs_id / "meta.json"
+    direct = _workspace_file(workspace, frames_root / obs_id / "meta.json")
     if direct.is_file():
         return json.loads(direct.read_text())
-    for meta_path in sorted(frames_root.glob("*/meta.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+    for meta_path in sorted((_workspace_file(workspace, p) for p in frames_root.glob("*/meta.json")),
+                            key=lambda p: p.stat().st_mtime, reverse=True):
         try:
             meta = json.loads(meta_path.read_text())
         except (OSError, ValueError):
@@ -616,6 +778,120 @@ def cli_project(
         "frame": frame,
         "rays": rays,
     }
+
+
+def _json_object(workspace, value):
+    raw = value if value.lstrip().startswith("{") else _workspace_file(workspace, value).read_text()
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise ValueError("Expected a JSON object")
+    return data
+
+
+def _calibration_fields(data):
+    """Normalize saved intrinsics and the pinhole fields supplied by camera_geometry."""
+    intrinsics = data.get("intrinsics")
+    if isinstance(intrinsics, dict):
+        data = {**intrinsics, **data}
+    elif intrinsics is not None and data.get("k") is None:
+        data = {**data, "k": intrinsics}
+    if data.get("k") is None and all(key in data for key in ("fx", "fy", "cx", "cy")):
+        data = {**data, "k": [[data["fx"], 0, data["cx"]], [0, data["fy"], data["cy"]], [0, 0, 1]]}
+    return data
+
+
+def _camera_transform(calibration):
+    if calibration.get("t_cam_from_world") is not None:
+        return calibration["t_cam_from_world"]
+    pose = calibration.get("camera_to_base")
+    if pose is None:
+        return None
+    # Evo reports the optical frame pose in base_link. Projection needs its inverse.
+    r = _pose_rotation(pose["quaternion_xyzw"]).T
+    t = np.eye(4)
+    t[:3, :3] = r
+    t[:3, 3] = -r @ np.asarray(pose["position"], dtype=float)
+    return t
+
+
+def cli_overlay(args, context_factory):
+    """Load calibration and geometry locally. Open a session only for missing data or FK."""
+    ws = args.workspace.resolve()
+    if __package__ == "api":
+        ws = _workspace_file(Path(__file__).resolve().parents[1], ws)
+    geometry = _json_object(ws, args.geometry)
+    calibration = _json_object(ws, args.calibration) if args.calibration else {}
+    output = _workspace_file(ws, args.output)
+    if output.suffix.lower() not in (".png", ".jpg", ".jpeg"):
+        raise ValueError("Overlay output must be PNG or JPEG")
+    frame = geometry.pop("frame", None)
+    if frame not in (None, "optical", "base_link"):
+        raise ValueError("Geometry frame must be optical or base_link")
+    if args.links and frame == "optical":
+        raise ValueError("--links requires geometry in base_link")
+    with ExitStack() as stack:
+        ctx = None
+
+        def session():
+            nonlocal ctx
+            if ctx is None:
+                ctx = stack.enter_context(context_factory())
+            return ctx
+
+        observation = {}
+        if args.obs:
+            if not args.camera:
+                raise ValueError("--obs requires --camera")
+            observation = _find_saved_observation(ws, args.obs)
+            if observation is None:
+                observation = session().value("evo_history", observation_id=args.obs)
+            cam = observation["cameras"][args.camera]
+            calibration = {**cam, **calibration}
+            image_path = _workspace_file(ws, cam["path"])
+        else:
+            image_path = _workspace_file(ws, args.image)
+        image = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
+        if image is None:
+            raise ValueError(f"Cannot read image: {image_path}")
+        wants_base = bool(args.links) or frame == "base_link"
+        calibration = _calibration_fields(calibration)
+        if args.obs and (calibration.get("k") is None or (wants_base and _camera_transform(calibration) is None)):
+            live = session().value("evo_camera_geometry", camera=args.camera, capture_us=cam["capture_us"],
+                                   width=image.shape[1], height=image.shape[0])
+            calibration.update(_calibration_fields(live))
+        if calibration.get("k") is None:
+            raise ValueError("Missing camera intrinsics. Supply --calibration with k and optional distortion")
+        if calibration.get("distortion_model") == "equidistant":
+            raise ValueError("Equidistant distortion is incompatible with the pinhole projector")
+        transform = None if frame == "optical" else _camera_transform(calibration)
+        if wants_base and transform is None:
+            raise ValueError("Base-link geometry and FK links require a calibrated base-to-camera transform")
+        if transform is not None and calibration.get("geometry_validated") is False:
+            raise ValueError("Camera-to-base geometry is not validated")
+        fk_source = None
+        if args.links:
+            joints = observation.get("state", {}).get("positions")
+            poses = session().value("evo_fk", links=args.links, **({"joints": joints} if joints else {}))["poses"]
+            fk_source = "observation" if joints else "current"
+            geometry.setdefault("frames", []).extend({**poses[name], "label": name} for name in args.links)
+        annotated, summary = render_geometry_overlay(
+            image, calibration["k"], distortion=calibration.get("distortion", ()),
+            t_cam_from_world=transform, brighten_alpha=args.brighten,
+            brighten_beta=0 if args.brighten == 1 else 12, **geometry,
+        )
+    encoded, data = cv2.imencode(output.suffix.lower(), annotated)
+    if not encoded:
+        raise OSError(f"Could not encode overlay for {output}")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=output.parent, delete=False) as temp:
+        temp_path = Path(temp.name)
+        try:
+            temp.write(data)
+            temp.flush()
+            temp_path.replace(output)
+        finally:
+            temp_path.unlink(missing_ok=True)
+    return {"ok": True, "output": str(output), **({"fk_joints": fk_source} if args.links else {}), **summary}
 
 
 def cli_plane_fit(
@@ -821,6 +1097,18 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_proj.add_argument("--radius", type=int, default=3, help="Depth patch radius in pixels (default 3)")
     p_proj.add_argument("--ray-only", action="store_true", help="Always query calibrated camera_ray")
 
+    overlay = sub.add_parser("overlay", help="Draw geometry on a calibrated workspace image.")
+    source = overlay.add_mutually_exclusive_group(required=True)
+    source.add_argument("--image", help="Workspace image path")
+    source.add_argument("--obs", help="Saved observation ID")
+    overlay.add_argument("--camera", choices=_KNOWN_CAMERAS)
+    overlay.add_argument("--workspace", type=Path, default=Path.cwd())
+    overlay.add_argument("--calibration", help="File or inline JSON with k, distortion, optional t_cam_from_world")
+    overlay.add_argument("--geometry", required=True, help="File or inline JSON with points, polylines, planes, frames")
+    overlay.add_argument("--links", nargs="+", help="Add FK frames in base_link")
+    overlay.add_argument("--brighten", type=float, default=1.15, help="Brightness gain (1 disables brightening)")
+    overlay.add_argument("--output", required=True, help="Workspace PNG or JPEG output path")
+
     p_plane = sub.add_parser("plane-fit", help="Fit dominant 3D support plane from a saved RGB-D observation.")
     p_plane.add_argument("--obs", required=True, help="Observation ID or frame_id")
     p_plane.add_argument("--camera", required=True, choices=_KNOWN_CAMERAS)
@@ -870,7 +1158,12 @@ def main(argv: list[str] | None = None, *, context_factory: Any | None = None) -
             with context_factory() as ctx:
                 return fn(ctx)
 
-    if cmd == "plane-fit":
+    if cmd == "overlay":
+        try:
+            result = cli_overlay(args, context_factory)
+        except (KeyError, OSError, RuntimeError, TypeError, ValueError, cv2.error) as exc:
+            result = {"ok": False, "error": str(exc)}
+    elif cmd == "plane-fit":
         result = _run_with_optional_ctx(
             lambda ctx: cli_plane_fit(
                 ctx,

@@ -1,6 +1,6 @@
 ---
 name: local-vision
-description: Run locally staged GPU TensorRT vision models (RF-DETR detection, SAM 2.1 segmentation, DINOv3 dense correspondence) over RAX MCP or api.vision with sub-100 ms warm latency and zero downloads.
+description: Run locally staged GPU TensorRT vision models (RF-DETR detection, SAM 2.1 segmentation, DINOv3 dense correspondence) over RAX MCP or api.vision without network access.
 ---
 # Local GPU vision models
 
@@ -15,6 +15,19 @@ RAX frontend keeps them warm on the host GPU and exposes four read-only MCP tool
 | **DINOv3** | `vision_dino_match` | `python -m api.vision match <ref> <live> --points u,v` | Dense sub-patch pixel correspondence across viewpoints/poses (corners, hems, pad tips) |
 | **Status** | `vision_status` | `python -m api.vision status` | Check loaded engines, input sizes, and cache counts |
 
+{% if vision_menu %}
+## Host measurements
+
+| Tool | Model | Input (H × W) | Warm inference and engine file size |
+|---|---|---|---|
+{% for row in vision_menu %}
+| `{{ row.tool }}` | {{ row.model }} | {{ row.input_hw | join(' × ') if row.input_hw else 'unknown' }} | {{ row.summary }} |
+{% endfor %}
+
+Times are medians for one uncached image. SAM includes the encoder and decoder.
+DINO runs once per uncached image in a pair. `vision_status` also gives the 95th percentile.
+
+{% endif %}
 ## Usage patterns
 
 - **Eliminate hardcoded pixel crops and ROIs:** Instead of freezing static bounding
@@ -25,7 +38,7 @@ RAX frontend keeps them warm on the host GPU and exposes four read-only MCP tool
 - **Reuse cached embeddings:** Both `vision_segment` (SAM 2.1 encoder) and
   `vision_dino_match` (DINOv3 feature grid) cache recent image embeddings on the
   host. Issue multiple point/box prompts against the same saved frame path to pay
-  only decoder/matching latency (~5–15 ms).
+  only decoder or matching time.
 - **Combine with registered depth:** Load the returned binary PNG `mask_path`
   (saved inside your workspace under `runtime/vision/` or `output/`) and pass the
   masked pixels into `api.perception.backproject_depth` / `fit_dominant_plane` for

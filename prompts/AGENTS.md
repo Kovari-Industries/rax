@@ -64,6 +64,16 @@ understanding, diagnosis, or code review. Keep one agent commanding the robot at
 {% endif %}
 {% endif %}
 
+{% if local_vision %}
+## Local vision
+
+{% for row in vision_menu %}
+- `{{ row.tool }}` · {{ row.model }} {{ row.summary }}
+{% else %}
+Use `vision_status` to read the loaded engines and their measured costs.
+{% endfor %}
+
+{% endif %}
 ## Workflow
 
 1. **Understand and solve the task yourself.** Read

@@ -96,6 +96,7 @@ RAX enforces a strict split between the **sandboxed agent perception CLI** and t
    - Runs strictly inside `<session>/agent-workspace` over `RAX_MCP_SOCKET` (plus workspace-local cached `runtime/frames/`), emitting compact typed JSON:
      - `observe [--cameras base left_arm right_arm]` — capture a fresh observation and return compact camera metadata.
      - `project --obs <id> --camera <cam> --pixels u,v ...` — wrap `evo_pixel_to_position` with automatic fallback to `evo_camera_ray`.
+     - `overlay --image <path> --calibration <json> --geometry <json> --output <path>` draws projected vertices, paths, plane grids, and pose axes. Use `--obs <id> --camera <cam> --links <links...>` for FK frames.
      - `plane-fit --obs <id> --camera <cam>` — RANSAC + SVD surface normal, height-to-surface, and MAD scatter.
      - `diff --before <obs1> --after <obs2> --camera <cam>` — ECC background-compensated RGB + depth change verification.
      - `sam --obs <id> --camera <cam> --prompt "..."` — synchronous wrapper over `evo_sam_segment` + `evo_sam_result`.

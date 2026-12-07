@@ -9,14 +9,13 @@ bundle on unhandled failure or ``ok=False`` for offline coding-agent diagnosis.
 from __future__ import annotations
 
 import argparse
-import inspect
 import json
 from pathlib import Path
 import traceback
 from typing import Any
 
 from rax.json_io import write_private_json
-from sdk.policy_contract import PolicyStepResult, load_policy, write_failure_bundle
+from sdk.policy_contract import PolicyStepResult, load_policy, policy_call_arguments, write_failure_bundle
 from sdk.runtime import Context
 
 
@@ -29,27 +28,8 @@ def _invoke_policy(
     execute: bool,
     output_dir: Path,
 ) -> Any:
-    sig = inspect.signature(fn)
-    params = sig.parameters
-    accepts_kwargs = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
-    kwargs: dict[str, Any] = {}
-    if accepts_kwargs or "workspace" in params:
-        kwargs["workspace"] = workspace
-    if accepts_kwargs or "execute" in params:
-        kwargs["execute"] = execute
-    if accepts_kwargs or "output_dir" in params:
-        kwargs["output_dir"] = output_dir
-    if accepts_kwargs or "bundle" in params:
-        kwargs["bundle"] = bundle
-
-    positional = [
-        p for p in params.values()
-        if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
-    ]
-    if len(positional) >= 2 and positional[1].name == "bundle":
-        kwargs.pop("bundle", None)
-        return fn(ctx, bundle, **kwargs)
-    return fn(ctx, bundle.parameters, **kwargs)
+    args, kwargs = policy_call_arguments(fn, ctx, bundle, workspace=workspace, execute=execute, output_dir=output_dir)
+    return fn(*args, **kwargs)
 
 
 def run_policy_bundle(

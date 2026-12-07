@@ -69,8 +69,31 @@ bash scripts/start_session.sh --config "$session_config"
 
 Inside a launched session workspace, the sandboxed agent accesses perception and
 dynamics strictly over `RAX_MCP_SOCKET` via `python -m api.perception`
-(`observe`, `project`, `plane-fit`, `diff`, `sam`, `dynamics`). See
+(`observe`, `project`, `overlay`, `plane-fit`, `diff`, `sam`, `dynamics`). See
 [Architecture](docs/ARCHITECTURE.md#strict-two-cli-separation-agent-vs-host-operator).
+
+To inspect geometry on a saved frame, run the overlay command in the workspace.
+
+```bash
+python -m api.perception overlay --image frame.jpg --calibration camera.json \
+  --geometry scene.json --output output/overlay.png
+```
+
+```text
+3-D vertices → optional world-to-camera transform → calibrated pixels → annotated image
+```
+
+Supply `k` in the calibration JSON. Add `distortion` for a distorted pinhole image.
+Geometry uses metres. Supply `t_cam_from_world` for world coordinates.
+For a saved observation, use `--obs <id> --camera <camera>` in place of `--image`.
+Set `"frame": "optical"` in the geometry JSON for camera coordinates or
+`"frame": "base_link"` for robot coordinates. Add `--links left_palm right_palm`
+to draw FK frames. The result gives the joint source, projected vertices, and visibility counts.
+
+An operator can run `python3 scripts/stage_vision_models.py --benchmark-only` on the staging host.
+This refreshes warm inference times and engine sizes in the staged manifest.
+The workspace tool menu shows median inference time per image. `vision_status`
+also reports the 95th percentile and the device I/O buffer size at warm-up.
 
 ### Compiled policies and repeated trials
 
@@ -79,6 +102,11 @@ Bubblewrap gives the policy read access to that directory and the session worksp
 It gives write access to the run output directory and private temporary storage.
 The policy connects to the session MCP socket. The host must permit user namespaces.
 Prepare a new session if an older workspace manifest lacks `python_base`.
+
+In the workspace, run `python -m api.policy_contract check <bundle_dir>` for a
+pre-flight report. Use `--capabilities caps.json` to check joint and workspace
+margins against saved limits. Use `--live` to read limits from the managed session.
+Add `--lint` to include Ruff and ty results.
 
 The frontend permits observation and preview by default for compiled policies.
 Use `--policy-execute` to permit motion under the usual operator and campaign checks.

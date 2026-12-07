@@ -154,3 +154,64 @@ def test_cloth_pickup_and_autonomous_persistence_guidance(workspace_for):
     assert 'continue autonomously with a different approach' in agents
     assert 'occludes the far pad' in cloth and 'proof lift' in cloth
     assert 'occludes the far pad' in visual and 'proof lift' in visual
+
+
+def test_measured_vision_menu_in_generated_agent_and_skill(tmp_path, monkeypatch):
+    import json
+    from rax.workspace import setup as setup_module
+
+    models = tmp_path / 'models'
+    models.mkdir()
+    monkeypatch.setenv('RAX_VISION_MODELS_DIR', str(models))
+    manifest = {'models': {'dinov3': {'name': 'dinov3_vits16', 'input_hw': [576, 576],
+                                      'warm_median_ms': 13.75, 'engine_mb': 42.5}}}
+    (models / 'manifest.json').write_text(json.dumps(manifest))
+    ws = tmp_path / 'workspace'
+    enabled = Setup(local_vision=True)
+    assert enabled.context()['vision_menu'][0]['tool'] == 'vision_dino_match'
+    build(recipe_for(), enabled, ws)
+    for path in ['AGENTS.md', '.agents/skills/local-vision/SKILL.md']:
+        doc = (ws / path).read_text()
+        assert 'vision_dino_match' in doc and 'dinov3_vits16' in doc
+        assert '[~13.75 ms warm, 42.5 MB engine, offline]' in doc
+    assert '576 × 576' in (ws / '.agents/skills/local-vision/SKILL.md').read_text()
+
+    monkeypatch.setattr(setup_module, 'staged_vision_menu', lambda: pytest.fail('menu read when disabled'))
+    disabled = Setup(local_vision=False)
+    assert disabled.context()['vision_menu'] == []
+    source = (ROOT / 'prompts/AGENTS.md').read_text()
+    assert '## Local vision' not in render(source, disabled)
+
+
+def test_offline_clis_in_generated_api(tmp_path, monkeypatch):
+    import json
+    import subprocess
+    import sys
+
+    import cv2
+    import numpy as np
+    from sdk.policy_contract import file_sha256, PolicyBundle
+
+    build(recipe_for(), Setup(local_vision=False), tmp_path)
+    monkeypatch.delenv('RAX_MCP_SOCKET', raising=False)
+
+    def run(module, *args):
+        proc = subprocess.run([sys.executable, '-m', 'api.' + module, *args], cwd=tmp_path,
+                              text=True, capture_output=True)
+        assert proc.returncode == 0, proc.stderr + proc.stdout
+        return json.loads(proc.stdout)
+
+    bundle = tmp_path / 'code' / 'bundle'
+    bundle.mkdir(parents=True)
+    entry = bundle / 'policy.py'
+    helper = bundle / 'bundle_helper.py'
+    entry.write_text('from bundle_helper import run\n')
+    helper.write_text('from api.runtime import Context\ndef run(ctx: Context, parameters): raise AssertionError\n')
+    hashes = {p.name: file_sha256(p) for p in (entry, helper)}
+    PolicyBundle(task='inspect', entrypoint='policy.py:run', source_hashes=hashes, parameters={}).save(bundle)
+    assert run('policy_contract', 'check', 'code/bundle')['ok']
+
+    assert cv2.imwrite(str(tmp_path / 'frame.png'), np.zeros((16, 16, 3), dtype=np.uint8))
+    overlay = run('perception', 'overlay', '--image', 'frame.png', '--calibration', '{"k":[16,0,8,0,16,8,0,0,1]}',
+                  '--geometry', '{"points":[{"xyz":[0,0,1]}]}', '--output', 'view.png')
+    assert overlay['visible'] == 1 and (tmp_path / 'view.png').is_file()

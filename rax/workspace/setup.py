@@ -1,7 +1,8 @@
 """The facts a workspace is generated from; roles live in recipes, not here."""
 from dataclasses import dataclass
+from functools import cached_property
 from rax.service.config import CLIS
-from rax.service.vision import VISION_TOOL_NAMES, staged_models_ready
+from rax.service.vision import VISION_TOOL_NAMES, staged_models_ready, staged_vision_menu
 from rax.robots.evo_v3.backend import CAMERAS, CLIENT_TOOLS as EVO_TOOLS
 
 # Words shared sources use for the robot instead of branching on it. Tool names are the
@@ -74,6 +75,11 @@ class Setup:
         """Which skill layers a workspace takes: the robot it controls and how it perceives."""
         return {'robot': self.robot, 'perception': 'depth' if self.camera_geometry else 'rgb-only'}
 
+    @cached_property
+    def vision_menu(self):
+        """Use the same manifest snapshot for all templates in this workspace."""
+        return staged_vision_menu() if self.local_vision else []
+
     def context(self):
         """Template variables: facts only, named for readability in the sources."""
         return {
@@ -85,5 +91,6 @@ class Setup:
             'gemini': self.gemini,
             'towel_campaign': self.towel_campaign,
             'local_vision': self.local_vision,
+            'vision_menu': self.vision_menu,
             'robot': ROBOT_FACTS[self.robot],
         }

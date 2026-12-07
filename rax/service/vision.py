@@ -8,6 +8,7 @@ workspace-confined MCP tools (`vision_status`, `vision_detect`, `vision_segment`
 from __future__ import annotations
 
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -44,7 +45,7 @@ VISION_TOOLS = (
     ),
     _tool(
         'vision_detect',
-        'Run local GPU RF-DETR object detection on a saved workspace image (<100 ms warm). '
+        'Run local GPU RF-DETR object detection on a saved workspace image. '
         'Returns pixel bounding boxes, COCO class labels, scores, and latency.',
         {
             'image_path': {'type': 'string', 'description': 'Workspace-relative or absolute path inside the workspace.'},
@@ -57,7 +58,7 @@ VISION_TOOLS = (
     _tool(
         'vision_segment',
         'Run local GPU SAM 2.1 segmentation on a saved workspace image using point and/or box prompts. '
-        'Caches the image embedding across prompts on the same frame so repeat prompts take <15 ms. '
+        'Caches the image embedding across prompts on the same frame. '
         'Writes a binary PNG mask inside the workspace and returns mask geometry and IoU scores.',
         {
             'image_path': {'type': 'string', 'description': 'Workspace-relative or absolute path inside the workspace.'},
@@ -90,7 +91,7 @@ VISION_TOOLS = (
     _tool(
         'vision_dino_match',
         'Run local GPU DINOv3 dense patch correspondence between a source workspace image and a '
-        'target workspace image (<100 ms warm; embeddings cached across calls). Maps reference '
+        'target workspace image (embeddings cached across calls). Maps reference '
         'pixels (e.g. towel corners, hems, pad tips) to sub-patch pixel matches in a new frame.',
         {
             'source_image_path': {'type': 'string', 'description': 'Reference image path inside the workspace.'},
@@ -139,18 +140,46 @@ def find_tensorrt_python() -> str | None:
     return None
 
 
+def _manifest_models(directory: Path) -> dict:
+    try:
+        models = json.loads((directory / 'manifest.json').read_text())['models']
+    except (OSError, ValueError, TypeError, KeyError):
+        return {}
+    return models if isinstance(models, dict) else {}
+
+
+def staged_vision_menu(models_dir: Path | None = None) -> list[dict]:
+    """Read tool costs from disk without loading a model or starting a worker."""
+    directory = Path(models_dir) if models_dir is not None else vision_models_dir()
+    models = _manifest_models(directory)
+
+    def measured(value):
+        return type(value) in (int, float) and math.isfinite(value) and value >= 0
+
+    rows = []
+    dino = 'dinov3' if 'dinov3' in models else 'dinov2'
+    for key, tool in (('rfdetr', 'vision_detect'), (dino, 'vision_dino_match'), ('sam', 'vision_segment')):
+        spec = models.get(key)
+        if not isinstance(spec, dict):
+            continue
+        latency = spec.get('warm_median_ms')
+        size = spec.get('engine_mb')
+        if not measured(size):
+            keys = ('encoder_bytes', 'decoder_bytes') if key == 'sam' else ('engine_bytes',)
+            sizes = [spec.get(k) for k in keys]
+            size = sum(sizes) / 1e6 if all(measured(n) for n in sizes) else None
+        latency = latency if measured(latency) else None
+        timing = f'~{latency:g} ms warm' if latency is not None else 'warm latency unmeasured'
+        footprint = f'{size:g} MB engine' if size is not None else 'engine size unknown'
+        rows.append({'tool': tool, 'model': spec.get('name', key), 'input_hw': spec.get('input_hw'),
+                     'latency_ms': latency, 'engine_mb': size, 'summary': f'[{timing}, {footprint}, offline]'})
+    return rows
+
+
 def staged_models_ready(models_dir: Path | None = None) -> bool:
     """True when a staged manifest and at least one compiled TensorRT engine exist on disk."""
     directory = Path(models_dir) if models_dir is not None else vision_models_dir()
-    manifest_path = directory / 'manifest.json'
-    if not manifest_path.is_file():
-        return False
-    try:
-        manifest = json.loads(manifest_path.read_text())
-    except (OSError, ValueError):
-        return False
-    models = manifest.get('models') or {}
-    for spec in models.values():
+    for spec in _manifest_models(directory).values():
         if not isinstance(spec, dict):
             continue
         for key in ('engine', 'encoder_engine'):

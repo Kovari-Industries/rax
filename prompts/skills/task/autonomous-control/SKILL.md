@@ -279,14 +279,23 @@ separate **structure**, **fitted parameters**, and **perception** using
   Park after live motion only when the current state and the path are safe.
   Follow the robot's stop and recovery procedure after a fault.
 
+- Run `python -m api.policy_contract check <bundle_dir> --capabilities caps.json`
+  to check source hashes, the call signature, rotations, and physical margins.
+  Read `errors` for the parameter paths that failed. Use `--live` to read current
+  limits through the managed session.
 - **Verify offline before touching hardware:** Test every edit against saved
   observations or recorded episodes with `api.policy_contract.replay_policy(...)`
   before running live on the robot.
 - **Reuse general perception primitives and CLI:** Use `api.perception.fit_dominant_plane`,
   `api.perception.backproject_depth`, and
   `api.perception.measure_background_compensated_change` in Python—or invoke the
-  workspace perception CLI (`python -m api.perception observe|project|plane-fit|diff|sam|dynamics`)
+  workspace perception CLI (`python -m api.perception observe|project|overlay|plane-fit|diff|sam|dynamics`)
   over `RAX_MCP_SOCKET` for compact typed JSON instead of re-inventing ad-hoc scripts.
+- Draw a pose or path on a saved image to check its projection.
+  Use `python -m api.perception overlay --image frame.jpg --calibration cam.json --geometry scene.json --output overlay.png`.
+  Supply `k` and optional `distortion` and `t_cam_from_world` in `cam.json`.
+  For example, `{"points":[{"xyz":[0,0,0.4],"label":"target"}]}` draws one point.
+  Select `"frame":"optical"` or `"frame":"base_link"` when using `--obs <id> --camera <camera>`.
 - **Structured failure bundles:** If an unattended policy run hits a failure,
   inspect its `failure.json` and any saved frames offline. For a learning trial,
   also inspect the trial's `digest.json`. Update code or refit parameters inside
