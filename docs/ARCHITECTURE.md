@@ -2,6 +2,12 @@
 
 This document codifies the architecture, module boundaries, Evo-decoupling contract, and repository layout of **RAX**. Structural boundaries are enforced in CI by `tests/unit/test_repo_layout.py`.
 
+The `evo-v4` adapter serves Kovari Evo v4.3 on `jetson-112` (Jetson Thor).
+Its three Waveshare cameras supply the default `rgb-only` workspace. The
+`rgbd` workspace uses registered depth when available. The adapter checks
+the robot identity at session open and routes hip motion through the same
+lease as arm and carriage motion. See the [hardware and contract](EVO_V4.md).
+
 ## Core architectural principles
 
 1. **Mandatory RAX paradigm (strict tool-interface boundary):**
@@ -12,7 +18,7 @@ This document codifies the architecture, module boundaries, Evo-decoupling contr
 2. **Iterate on RAX without modifying Evo:**
    - Evo (`evo_agent_backend` on `agent.sock`) is slow to compile and is treated as a **stable, capability-negotiated hardware boundary** discovered via `evo_capabilities` and tested against `protocol_fixtures.json`.
    - New perception (RGB-D plane fitting, ECC visual change verification), task logic, host-side wrist RGB-D unification, Pixel-Code-Policy bundles, and host-side safe-park/watchdog hooks iterate purely in RAX Python with **zero Evo recompiles**.
-   - Optional Evo RPC extensions are discovered dynamically at runtime with clean RAX-side fallbacks.
+   - The adapter validates requests against its packaged schemas. Live capabilities report which station sensors and optional services are available.
    - **Never couple RAX code, tests, or agent sessions to `/home/benson/evo_ws/src/evo` paths, binaries, or Bazel targets.** Everything communicates strictly over `RAX_MCP_SOCKET` (agent) or read-only `agent.sock` + host wrist captures (operator). If Evo's pure-NumPy `evo_vision` library is ever reused in RAX later, package and consume it as a standalone Python wheel.
 
 3. **AMP1 thin harness + Pixel Code Policy compiled bundles:**
@@ -22,7 +28,7 @@ This document codifies the architecture, module boundaries, Evo-decoupling contr
      - **Execute mode (Pixel-Code-Policy-style, `--run-policy`):** Runs a compiled, zero-magic-number policy bundle (`policy.py` + `fit.py` + `parameters.{json,npz}` + `structure.json` + offline `replay`) over `RAX_MCP_SOCKET` at CPU speed with no per-step LLM latency or motor thermal soak.
 
 4. **Modern operational flexibility (no artificial paper-era caps):**
-   - **Host memory:** No artificial 16 GB RAM ceiling; policies and tools may use available host memory.
+   - **Host memory:** Jetson Thor on `jetson-112` has 122 GiB of unified memory shared by the CPU and GPU.
    - **Configurable network access:** Sandbox network access is configurable per session (`allow_network`), allowing online documentation/research lookup when permitted by the operator while keeping private host sockets, Evo internals, and credentials strictly isolated.
    - **Configurable agent-in-the-loop limits:** Time, model-call, pause, thermal, and trial/cycle budgets are operator/campaign-configurable rather than hardcoded in core launcher logic.
    - **Latest frontier models supported across tasks & campaigns:**
@@ -43,17 +49,16 @@ rax/
 ├── rax/                            # Core task-agnostic host platform
 │   ├── harness/                    # Unified launcher (launcher, session_launcher, mcp_bridge, environment, claude_relay, claude_login)
 │   ├── service/                    # Trusted MCP frontend, config, arming, billing, operator, operator_cli, plugins, policy_runner, safe_park
-│   ├── robots/                     # Robot backend adapters (registry, mock, evo_v3/ with host-side wrist_captures RGB-D)
+│   ├── robots/                     # Robot backend adapters (registry, mock, evo_v4/ with host-side wrist_captures RGB-D)
 │   ├── workspace/                  # Workspace builder, Jinja prompt renderer, recipes, skill_library
 │   └── dashboard/                  # Operator web UI and telemetry
 │
 ├── sdk/                            # Thin, task-agnostic agent workspace SDK (deployed as workspace/api/)
 │   ├── runtime.py                  # Context / RAX_MCP_SOCKET client
-│   ├── evo.py                      # Motion, preview, safe_park, FK/IK, dynamics, impedance client
+│   ├── evo.py                      # Hip and body motion, preview, safe_park
 │   ├── geometry.py                 # Frames and SE(3) transforms
 │   ├── evo_kinematics.py           # Client-side FK/IK helpers (including tool orientation constraints)
 │   ├── evo_wrist_capture.py        # EVR1 wrist snapshot decoding and trial journaling
-│   ├── dynamics_impedance.py       # Gravity, stiffness, and offline dynamics audit helpers
 │   ├── perception.py               # General RGB-D back-projection, RANSAC plane fit, ECC visual change verification
 │   ├── policy_contract.py          # Pixel-Code-Policy bundle contract (PolicyBundle, load_policy, fit_bundle, replay_policy, failure bundles)
 │   └── trial.py / base.py / sam.py / evo_table.py
@@ -100,14 +105,13 @@ RAX enforces a strict split between the **sandboxed agent perception CLI** and t
      - `plane-fit --obs <id> --camera <cam>` — RANSAC + SVD surface normal, height-to-surface, and MAD scatter.
      - `diff --before <obs1> --after <obs2> --camera <cam>` — ECC background-compensated RGB + depth change verification.
      - `sam --obs <id> --camera <cam> --prompt "..."` — synchronous wrapper over `evo_sam_segment` + `evo_sam_result`.
-     - `dynamics --side left|right` — concise gravity, wrench, `micro_dynamics` normal-force, stiffness, and sag summary from `evo_dynamics` (with FK finite-difference fallback).
 
 2. **Host operator CLI (`scripts/rax`, backed by `rax/service/operator_cli.py`, human-only on host):**
-   - Composes `configure_session.py`, `start_session.sh`, `evo_health_check.py`, `evo_trial_views.py`, `evo_dynamics_audit.py`, `rax-operator`, and `run_dashboard.sh`:
+   - Composes `configure_session.py`, `start_session.sh`, `evo_health_check.py`, `evo_trial_views.py`, `rax-operator`, and `run_dashboard.sh`:
      - `scripts/rax run <task> [--preset sol|astra|neon|opus] [--policy <bundle>] [--allow-network] [--resume <cfg>]` — single task run in interactive AMP mode (default `sol`) or zero-LLM-latency compiled Pixel-Code-Policy mode (`--policy`).
      - `scripts/rax learn <task> --trials N [--mode explore|revise-between] [--reset-mode auto|operator] [--preset ...] [--allow-network] [--max-trial-min M] [--thermal-trip-c C]` — bounded learning trial series; in `revise-between` mode runs trial -> safe-park to REST -> multimodal digest -> wakes coding agent between trials while motors cool to revise `policy.py`/`fit.py` and run offline `replay_policy`.
      - `scripts/rax capture <task> --name <label> [--cameras base left_arm right_arm]` — read-only host capture saved directly to `tasks/<task>/references/<label>.jpg` (+ `.meta.json`).
-     - `scripts/rax digest <trial-or-session>` — unified offline multimodal review/failure digest combining synchronized head+wrist RGB-D frames, ECC diff, preview strip, and joint/torque/force telemetry.
+     - `scripts/rax digest <trial-or-session>` — unified offline multimodal review/failure digest combining head and wrist frames, a preview strip, and recorded joint telemetry. Registered depth enables the ECC change check.
      - `scripts/rax health`, `scripts/rax arm|disarm|status|requests|reply|ship`, `scripts/rax dashboard`.
 
 ## Module dependency rules (enforced by CI)
@@ -120,7 +124,7 @@ flowchart TD
     Rax --> Prompts["prompts/ (Single-Source Skills)"]
     Rax --> Sdk
     Sdk -. "RAX_MCP_SOCKET only" .-> Rax
-    Rax -. "agent.sock + evo_capabilities" .-> Evo["Evo v3 (External)"]
+    Rax -. "agent.sock + evo_capabilities" .-> Evo["Evo v4 (External)"]
 ```
 
 - `rax/` **must not** import from `tasks/` or `experiments/`.

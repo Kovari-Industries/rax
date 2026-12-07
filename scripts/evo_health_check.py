@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the Evo v3 connection, measured state, cameras and calibrated geometry."""
+"""Check the Evo v4 connection, measured state, cameras and calibrated geometry."""
 import argparse
 import base64
 from io import BytesIO
@@ -15,7 +15,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from rax.service.config import Configuration
-from rax.robots.evo_v3.backend import BY_NAME, CAMERAS, DEFAULTS, EvoReader, EvoV3Backend
+from rax.robots.evo_v4.backend import BY_NAME, CAMERAS, DEFAULTS, EvoReader, EvoV4Backend
 from rax.storage_root import artifact_root
 
 
@@ -84,7 +84,7 @@ def check_camera(client, name, cam, ident, depth_expected, save_dir):
 
 def inspect(client, save_dir=None):
     caps = client.read('capabilities')
-    require(caps['robot'] == 'evo-v3' and caps['control'] == 'exclusive_agent', 'unexpected robot or control mode')
+    require(caps['robot'] == 'evo-v4' and caps['control'] == 'exclusive_agent', 'unexpected robot or control mode')
     depth = caps['depth_cameras']
     require(isinstance(depth, list) and set(depth) <= set(CAMERAS) and len(depth) == len(set(depth))
             and caps['depth'] is bool(depth), 'invalid depth capabilities')
@@ -131,7 +131,7 @@ def supervised_hold(options):
     sessions.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='health-', dir=sessions) as directory:
         config = Configuration(root=Path(directory), task='health_check', backend_options=options)
-        backend = EvoV3Backend(config)
+        backend = EvoV4Backend(config)
         try:
             status = backend.status()
             require(status['armed'] is True and status['active_action'] is None, 'hold requires an armed, idle Evo')

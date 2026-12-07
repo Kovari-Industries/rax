@@ -1,4 +1,4 @@
-"""Unit tests for host-side unified wrist RGB-D captures in EvoV3Backend."""
+"""Unit tests for host-side unified wrist RGB-D captures in EvoV4Backend."""
 import base64
 import json
 from pathlib import Path
@@ -10,8 +10,8 @@ import cv2
 import numpy as np
 import pytest
 
-from rax.robots.evo_v3.backend import EvoV3Backend
-from rax.robots.evo_v3.wrist_captures import validate_wrist_captures
+from rax.robots.evo_v4.backend import EvoV4Backend
+from rax.robots.evo_v4.wrist_captures import validate_wrist_captures
 
 
 def _write_evr1(path: Path, *, serial: str, capture_ns: int, width: int = 8, height: int = 6,
@@ -65,7 +65,7 @@ def test_validate_wrist_captures_rules(tmp_path):
         validate_wrist_captures({"left": {"file": str(tmp_path / "l.evr"), "serial": "SN-L"}, "bogus": 1})
 
 
-def test_evo_v3_backend_attaches_unified_wrist_rgbd_on_live_observe(tmp_path):
+def test_evo_v4_backend_attaches_unified_wrist_rgbd_on_live_observe(tmp_path):
     left_file = tmp_path / "host_shm" / "left.evr"
     right_file = tmp_path / "host_shm" / "right.evr"
     left_file.parent.mkdir(parents=True)
@@ -75,7 +75,7 @@ def test_evo_v3_backend_attaches_unified_wrist_rgbd_on_live_observe(tmp_path):
     _write_evr1(right_file, serial="SN-R", capture_ns=now_mono - 4_000_000, depth_mm=345)
 
     session_root = tmp_path / "session"
-    backend = EvoV3Backend(SimpleNamespace(
+    backend = EvoV4Backend(SimpleNamespace(
         root=session_root,
         backend_options={
             "wrist_captures": {
@@ -121,9 +121,9 @@ def test_evo_v3_backend_attaches_unified_wrist_rgbd_on_live_observe(tmp_path):
     assert set(hist_obs["cameras"]) == {"base"} and len(hist_images) == 1
 
 
-def test_evo_v3_backend_optional_wrist_captures_records_error_instead_of_raising(tmp_path):
+def test_evo_v4_backend_optional_wrist_captures_records_error_instead_of_raising(tmp_path):
     session_root = tmp_path / "session_opt"
-    backend = EvoV3Backend(SimpleNamespace(
+    backend = EvoV4Backend(SimpleNamespace(
         root=session_root,
         backend_options={
             "wrist_captures": {

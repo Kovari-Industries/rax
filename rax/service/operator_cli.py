@@ -26,9 +26,9 @@ from typing import Any
 from rax.harness.launcher import start_shipper
 from rax.harness.policy_sandbox import bundle_directory
 from rax.json_io import write_private_json
-from rax.robots.evo_v3.backend import CAMERAS, DEFAULTS, EvoReader
-from rax.robots.evo_v3.wrist_captures import read_paired_wrists, validate_wrist_captures
-from rax.service.config import AGENT_HARNESS_PRESETS, DEFAULT_AGENT_PRESET
+from rax.robots.evo_v4.backend import CAMERAS, DEFAULTS, EvoReader
+from rax.robots.evo_v4.wrist_captures import read_paired_wrists, validate_wrist_captures
+from rax.service.config import AGENT_HARNESS_PRESETS, DEFAULT_AGENT_PRESET, PROFILES, default_observation_profile
 from sdk.evo_wrist_capture import decode_evr1
 from sdk.perception import measure_background_compensated_change
 
@@ -47,7 +47,7 @@ def _build_configure_cmd(
     preset: str = DEFAULT_AGENT_PRESET,
     task_file: Path | None = None,
     task_text: str | None = None,
-    robot: str = "evo-v3",
+    robot: str = "evo-v4",
     allow_network: bool = False,
     agent_limits: dict[str, Any] | None = None,
     control_socket: Path | None = None,
@@ -92,8 +92,7 @@ def _build_configure_cmd(
         cmd.extend(["--towel-profile", str(towel_profile)])
     if task_plugin:
         cmd.extend(["--task-plugin", task_plugin])
-    if observation_profile:
-        cmd.extend(["--observation-profile", observation_profile])
+    cmd.extend(["--observation-profile", observation_profile or default_observation_profile(robot)])
     if session_hours is not None:
         cmd.extend(["--session-hours", str(session_hours)])
     return cmd
@@ -574,7 +573,6 @@ def build_digest(
     *,
     output_dir: Path | None = None,
     camera: str | None = None,
-    mcap_path: Path | None = None,
 ) -> dict[str, Any]:
     """Build a unified offline multimodal review/failure digest from a trial or session."""
     import cv2
@@ -663,26 +661,11 @@ def build_digest(
         for p in sorted(target.glob("**/result.json"))
     ]
 
-    # Collect telemetry (sensors.jsonl and optional closed .mcap audit)
+    # Collect telemetry from the session sensor log.
     telemetry: dict[str, Any] = {}
     sensor_files = sorted(target.glob("**/sensors.jsonl"))
     if sensor_files:
         telemetry["sensors"] = _summarize_sensors_jsonl(sensor_files[-1])
-
-    mcap_target = Path(mcap_path).resolve() if mcap_path else None
-    if mcap_target is None:
-        mcaps = sorted(target.glob("**/*.mcap"))
-        if mcaps:
-            mcap_target = mcaps[-1]
-    if mcap_target is not None and mcap_target.is_file():
-        import importlib.util
-
-        audit_script = PROJECT_ROOT / "scripts" / "evo_dynamics_audit.py"
-        spec = importlib.util.spec_from_file_location("_evo_dynamics_audit", audit_script)
-        if spec and spec.loader:
-            mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mod)
-            telemetry["mcap_audit"] = mod.audit(mcap_target)
 
     payload = {
         "schema": "rax.multimodal-digest/1",
@@ -745,13 +728,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--resume", type=Path, help="Existing operator-input.json to resume")
     p_run.add_argument("--task-file", type=Path)
     p_run.add_argument("--task-text")
-    p_run.add_argument("--robot", default="evo-v3")
+    p_run.add_argument("--robot", default="evo-v4")
     p_run.add_argument("--control-socket", type=Path)
     p_run.add_argument("--backend-options", type=Path)
     p_run.add_argument("--towel-station", type=Path)
     p_run.add_argument("--towel-profile", type=Path)
     p_run.add_argument("--task-plugin")
-    p_run.add_argument("--observation-profile")
+    p_run.add_argument("--observation-profile", choices=PROFILES, help="Evo v4 defaults to rgb-only")
     p_run.add_argument("--session-hours", type=float)
     p_run.add_argument("--non-interactive", action="store_true")
     p_run.add_argument("--prepare-only", action="store_true")
@@ -774,13 +757,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_learn.add_argument("--stop-on-success", action="store_true")
     p_learn.add_argument("--task-file", type=Path)
     p_learn.add_argument("--task-text")
-    p_learn.add_argument("--robot", default="evo-v3")
+    p_learn.add_argument("--robot", default="evo-v4")
     p_learn.add_argument("--control-socket", type=Path)
     p_learn.add_argument("--backend-options", type=Path)
     p_learn.add_argument("--towel-station", type=Path)
     p_learn.add_argument("--towel-profile", type=Path)
     p_learn.add_argument("--task-plugin")
-    p_learn.add_argument("--observation-profile")
+    p_learn.add_argument("--observation-profile", choices=PROFILES, help="Evo v4 defaults to rgb-only")
     p_learn.add_argument("--session-hours", type=float)
     p_learn.add_argument("--non-interactive", action="store_true")
     p_learn.add_argument("--dry-run", action="store_true")
@@ -800,7 +783,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_dig.add_argument("target", type=Path, help="Trial, policy-run, or session directory")
     p_dig.add_argument("--output", type=Path, help="Output directory (default <target>/digest)")
     p_dig.add_argument("--camera", choices=CAMERAS, help="Preferred camera for ECC diff")
-    p_dig.add_argument("--mcap", type=Path, help="Optional closed MCAP file for dynamics audit")
     p_dig.add_argument("--json", action="store_true", help="Print full digest JSON")
 
     # 5. health
@@ -842,7 +824,7 @@ def main(argv: list[str] | None = None, *, runner=_default_exec, project_root: P
         return 0
 
     if cmd == "digest":
-        result = build_digest(args.target, output_dir=args.output, camera=args.camera, mcap_path=args.mcap)
+        result = build_digest(args.target, output_dir=args.output, camera=args.camera)
         if args.json:
             print(json.dumps(result, indent=2, sort_keys=True, default=str))
         else:

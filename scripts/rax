@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Unified host-only RAX operator CLI.
-#   scripts/rax run <task> [--preset sol|astra|neon|opus] [--policy <bundle>] [--allow-network] [--resume <cfg>]
+#   scripts/rax run <task> [--preset sol|astra|neon|opus] [--observation-profile rgb-only|rgbd] [--policy <bundle>] [--allow-network] [--resume <cfg>]
 #   scripts/rax learn <task> --trials N [--mode explore|revise-between] [--reset-mode auto|operator] ...
 #   scripts/rax capture <task> --name <label> [--cameras base left_arm right_arm]
 #   scripts/rax digest <trial-or-session> [--output <dir>] [--json]

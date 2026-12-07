@@ -13,7 +13,7 @@ import pytest
 from sdk.trial import TrialContext, ReplayContext
 from sdk.runtime import Context
 from sdk.sam import Sam
-from test_evo_v3_backend import frontend_socket, service
+from test_evo_v4_backend import frontend_socket, service
 
 
 def result():
@@ -188,8 +188,8 @@ def test_wait_timeout_cancels_job():
 
 
 def test_shared_sam_protocol_requests():
-    fixtures = json.loads(Path("rax/robots/evo_v3/protocol_fixtures.json").read_text())
-    from rax.robots.evo_v3.backend import BY_NAME, validate_value
+    fixtures = json.loads(Path("rax/robots/evo_v4/protocol_fixtures.json").read_text())
+    from rax.robots.evo_v4.backend import BY_NAME, validate_value
 
     for request in fixtures["sam_requests"]:
         params = {k: v for k, v in request.items() if k not in ("operation", "frames")}

@@ -21,8 +21,8 @@ def configured_robot(session_root):
 
 
 def arm_evo_session(session_root, *, minutes=None, by=None):
-    if configured_robot(session_root) != 'evo-v3':
-        raise PermissionError('Only a configured Evo v3 session can be armed')
+    if configured_robot(session_root) != 'evo-v4':
+        raise PermissionError('Only a configured Evo v4 session can be armed')
     write(session_root, True, minutes=minutes, by=by)
 
 
@@ -51,7 +51,7 @@ def arm_file(session_root):
     binding = operator/'evo-run.json'
     if not binding.exists():
         for config in (root/'configuration.json', root/'operator-input.json'):
-            if config.exists() and _read_object(config).get('robot', 'evo-v3') == 'evo-v3':
+            if config.exists() and _read_object(config).get('robot', 'evo-v4') == 'evo-v4':
                 raise FileNotFoundError('Awaiting a connection to the Evo motion run')
         return operator/'armed.json'
     value = _read_object(binding)

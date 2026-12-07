@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Download and compile local TensorRT vision models (RF-DETR, DINOv3, SAM 2.1).
 
-Run once on the robot host (e.g. Jetson Orin) so agent sessions use warm GPU
+Run once on the robot host (e.g. Jetson Thor) so agent sessions use warm GPU
 TensorRT engines with zero downloads during runs:
 
     .venv/bin/python scripts/stage_vision_models.py

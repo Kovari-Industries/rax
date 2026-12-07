@@ -3,7 +3,7 @@ import os
 import threading
 from pathlib import Path
 
-from rax.robots.evo_v3.backend import BY_NAME, EvoRefused, validate_value
+from rax.robots.evo_v4.backend import BY_NAME, EvoRefused, validate_value
 from rax.service import operator
 from .campaign import ARM_JOINTS, Campaign, JOINTS
 
@@ -13,9 +13,7 @@ SOFT_SENSOR_REASONS = (
     'stale or unsynchronized motor effort',
     'motor effort unavailable',
     'healthy arm feedback unavailable for force control',
-    'normal force outside range_n',
     'normal force outside model or calibration support',
-    'normal force uncertainty exceeds max_uncertainty_n',
     'normal force unobservable or unavailable',
     'missing new force sample',
 )
@@ -71,6 +69,7 @@ class TowelGuard:
 
     def _refresh_profile(self):
         settings = physical_profile(self.profile)
+        self.hip_simulated = settings.get('hip', {}).get('mode') != 'real'
         self.neck_simulated = settings['neck']['mode'] != 'real'
         self.carriage_simulated = settings['carriage']['mode'] != 'real'
         self.drivetrain_simulated = settings['drivetrain']['mode'] != 'real'
@@ -82,13 +81,15 @@ class TowelGuard:
         except Exception as exc:
             self.incident(str(exc))
             raise
-        if (caps.get('robot') != 'evo-v3' or caps.get('simulated') is not False or
+        if (caps.get('robot') != 'evo-v4' or caps.get('simulated') is not False or
                 caps.get('control') != 'exclusive_agent'):
-            raise ValueError('Physical exclusive Evo v3 required')
+            raise ValueError('Physical exclusive Evo v4 required')
 
     def check_neck(self, name, arguments):
-        """Block motion commands targeting any simulated/inactive body subsystem (neck, carriage, base)."""
+        """Block motion commands targeting any simulated/inactive body subsystem (hip, neck, carriage, base)."""
         targets = _joint_targets(name, arguments)
+        if self.hip_simulated and (name == 'evo_move_hip' or 'hip_pitch_joint' in targets):
+            raise ValueError('Hip is simulated/inactive on this station; do not command hip motion')
         if self.neck_simulated and (
                 name == 'evo_move_neck' or NECK_JOINTS.intersection(targets) or
                 (name in ('evo_follow_path', 'evo_move_pair') and any(p.get('neck_yaw_pitch_rad') is not None
@@ -431,6 +432,8 @@ class TowelGuard:
                 joints = _joint_targets(name, arguments).keys() - CARRIAGE_JOINTS
             elif name in ('evo_gripper', 'evo_set_grip'):
                 joints = {arguments['side'] + '_finger_joint1'}
+            elif name == 'evo_move_hip':
+                joints = {'hip_pitch_joint'}
             elif name == 'evo_move_neck':
                 joints = NECK_JOINTS
             elif any(p.get('neck_yaw_pitch_rad') is not None for p in arguments.get('waypoints', [])):
@@ -439,9 +442,6 @@ class TowelGuard:
             before = {k: positions[k] for k in joints & positions.keys()}
             try:
                 value, images = self.backend.call(name, arguments)
-                # A synchronous gain update has no physical action receipt to poll.
-                if name == 'evo_set_impedance' and 'action_id' not in value and value.get('state') != 'accepted':
-                    return value, images
                 ident = value.get('action_id')
                 if not isinstance(ident, str) or not ident:
                     raise RuntimeError('Missing Evo action ID after dispatch')

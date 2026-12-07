@@ -28,13 +28,13 @@ def test_tools_are_status_plus_backend_tools(tmp_path):
 def test_legacy_config_without_towel_station(tmp_path):
     from types import SimpleNamespace
     from rax.service.frontend import Frontend
-    from rax.robots.evo_v3.backend import EvoV3Backend
+    from rax.robots.evo_v4.backend import EvoV4Backend
     from rax.workspace.setup import Setup
 
-    config = SimpleNamespace(root=tmp_path, robot='evo-v3', task='inspect', agent_cli='codex',
+    config = SimpleNamespace(root=tmp_path, robot='evo-v4', task='inspect', agent_cli='codex',
                              backend_options={}, observation_profile='rgbd', subagents=0)
     setup = Setup.from_config(config)
-    frontend = Frontend(SimpleNamespace(config=config, close=lambda: None), EvoV3Backend(config))
+    frontend = Frontend(SimpleNamespace(config=config, close=lambda: None), EvoV4Backend(config))
     try:
         assert frontend.plugin is None and not setup.towel_campaign
         assert 'towel_reset_start' not in {t['name'] for t in frontend.tools()}

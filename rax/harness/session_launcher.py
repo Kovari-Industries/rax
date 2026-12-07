@@ -66,7 +66,7 @@ GPU_LIBRARY_DIRS = (
     Path('/usr/local/cuda'),
 )
 GPU_DEVICE_PATTERNS = (
-    # Jetson Orin / Tegra GPU & accelerator nodes
+    # Jetson GPU and accelerator nodes
     '/dev/nvmap',
     '/dev/nvhost-gpu',
     '/dev/nvhost-ctrl-gpu',

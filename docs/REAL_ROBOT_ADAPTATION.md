@@ -1,6 +1,6 @@
-# Bring RAX up on Evo v3
+# Bring RAX up on Evo v4
 
-Use this procedure when you connect RAX to a new Evo v3 installation or change
+Use this procedure when you connect RAX to a new Evo v4 installation or change
 the controller, camera calibration, or tool geometry. Start with the robot at
 rest. Record the RAX revision, Evo revision, active profile, and calibration
 used for each physical trial.
@@ -17,6 +17,11 @@ flowchart LR
     RAX --> Journal[Session images and trial journal]
 ```
 
+On `jetson-112`, use the exclusive v4.3 profile for Jetson Thor. It enables
+both hybrid arms, OpenArm grippers, hip, carriage, swerve base and neck.
+The three Waveshare cameras supply RGB. The four Orbbec cameras and three
+ME450 LiDARs await backend integration. Check the [hardware table](EVO_V4.md#station-hardware).
+
 ## Set up the host
 
 1. Install the matching RAX adapter and Evo backend. Use the exclusive Evo
@@ -31,7 +36,7 @@ flowchart LR
    `scripts/configure_session.py` a JSON file with `--backend-options` and
    set `control_socket` to its absolute path. Use a separate socket and
    session root for the Evo simulator.
-4. Configure the session with `--robot evo-v3` (defaults to `--observation-profile rgbd`; pass `--observation-profile rgb-only` when running without depth cameras).
+4. Configure the session with `--robot evo-v4` and the default `rgb-only` profile. Select `--observation-profile rgbd` for a station with registered depth.
    Keep the operator directory, native socket, and Evo workspace outside the
    agent sandbox. Use the host and session commands in the [README](../README.md).
 
@@ -67,12 +72,12 @@ with Context() as ctx:
     print(ctx.value("evo_history").get("recording"))
 ```
 
-- Check that the robot is `evo-v3`, control is `exclusive_agent`, and
+- Check that the robot is `evo-v4`, control is `exclusive_agent`, and
   `simulated` matches the intended target. Before motion, check feedback
   freshness, recorder readiness, the owner, and any active action. Resolve an
   unexpected owner or action with the operator.
 - Open the `base`, `left_arm`, and `right_arm` images (and verify registered
-  wrist `depth_path` PNGs under the default `rgbd` profile). With a visible
+  `depth_path` PNGs for depth-enabled cameras under the optional `rgbd` profile). With a visible
   target in the scene, confirm camera identity, orientation, capture time, and
   wrist side. Retrieve the same `observation_id` with `evo_history` and compare
   its timestamps. The dashboard previews the latest complete RGB capture,
@@ -87,20 +92,25 @@ with Context() as ctx:
   before using it for motion. A suspended cloth corner requires its own
   position estimate.
 
+Before a compiled policy runs on hardware, run `python -m api.policy_contract check <bundle_dir> --capabilities caps.json`.
+Use `python -m api.perception overlay` to project the planned waypoints and measured
+palm and jaw geometry onto a calibrated capture. Check the pixel errors in a second view.
+
 ## Enable motion and verify a stop
 
 On an ordinary startup, read `evo_status` so RAX can identify the native run.
 Clear the arm workspace and base path. With a person at the emergency stop,
 use the dashboard to select the intended session. Alternatively,
-`scripts/rax-operator arm` selects the most recently configured Evo v3
+`scripts/rax-operator arm` selects the most recently configured Evo v4
 session. Confirm the printed session ID. A supervised startup can supply the
 initial permission. Each session on the same backend run shares that
 permission. A backend restart creates a new run.
 
 | Step | What to check |
 |---|---|
-| Specify the target | Use named joints. Arm, neck, and gripper angles are in radians. Carriage travel is in metres. For palm poses, specify `base_link` or `carriage_link` and a unit quaternion in `[x, y, z, w]` order. |
+| Specify the target | Use named joints. Arm, hip, neck, and gripper angles are in radians. Carriage travel is in metres. For palm poses, specify `base_link` or `carriage_link` and a unit quaternion in `[x, y, z, w]` order. |
 | Preview the path (optional) | Evo runs the same robot-model checks on dispatch; call `evo_preview` (or `Evo(ctx).execute(..., preview=True)`) before moving when you want to inspect the planned trajectory or check reachability first. Inspect scene clearance along the entire arm path separately—model preview checks only the robot model and configured bounds. |
+| Hip motion | Use `evo_move_hip` alone or `hip_pitch_joint` in `evo_move_body`. Check stationary joint feedback and base odometry. Positive pitch leans the upper body forward. Recheck clearance and capture geometry. |
 | Execute and measure | Send one action and retain its `action_id`. Poll `evo_action_status` until a terminal result. For successful motion, require `succeeded`, `physical_stop_verified`, and final measured state within the task tolerance. |
 | Stop or recover | Use `evo_cancel` with the action ID, or `evo_hold`. A separate Python `Context` can request a stop while another call is pending. Verify the terminal stop result. If a motion response is lost, keep the robot under operator control, inspect the state, and obtain a fresh lease before further motion. Never repeat an action whose outcome is unknown. |
 
@@ -118,7 +128,7 @@ task will use. Record the following results with their units.
 | Check | What to record |
 |---|---|
 | Camera geometry | Camera and observation IDs, capture skew (ms), target error (mm), and reference measurement |
-| Arm and carriage tracking | Requested and measured positions (rad or m), repeatability at the same target, and settling time (s) |
+| Arm, hip and carriage tracking | Requested and measured positions (rad or m), repeatability at the same target, and settling time (s) |
 | Base travel and stop | Requested and measured displacement (m) or yaw (rad), time from stop request to rest (s), and travel after the request (m or rad) |
 | Grasp and release | Gripper angle (rad), fresh views of retention after a lift, layer capture, and support before release |
 
@@ -131,4 +141,4 @@ its physical trials establish.
 
 For local base control and elevator work, check the optional `scene`
 capabilities and complete the [elevator qualification plan](evo/ELEVATOR_ROBOT_TEST_PLAN.md).
-The [Evo backend guide](EVO_V3.md) lists tools, limits, and simulation results.
+The [Evo backend guide](EVO_V4.md) lists tools, limits, and simulation checks.

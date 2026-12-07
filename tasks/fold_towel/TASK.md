@@ -33,8 +33,8 @@ or staged moves that work most reliably on this robot from live observations.
 
 - Read the `robot-interface`, `whole-body-control`, `object-localization`,
   `visual-servoing`, and `cloth-handling` skills.
-- Localize from fresh RGB-D observations and verify every intermediate fold and
-  grasp outcome visually and/or with `api.perception diff` before continuing.
+- Localize from fresh head and wrist RGB views and verify every intermediate fold and
+  grasp outcome visually (use `api.perception diff` when registered depth is available) before continuing.
 - **Keep iterating across pickup and folding strategies while within budget:**
   If an approach misses or fails a proof lift, do not stop the session or call
   `request_operator` for station calibration or grasp angles while the towel is

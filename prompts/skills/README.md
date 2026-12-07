@@ -14,12 +14,14 @@ skill, and an absent layer is skipped:
 | --- | --- |
 | `task/` | `manual-robot-control`, `autonomous-control`, `experience-memory`, `continual-learning`, `in-context-action-learning` |
 | `perception/common/` | Evo `live-stream`, `camera-inspection`, and `local-vision` (when staged GPU models are present) |
-| `perception/depth-evo-v3/` | Evo RGB-D `object-localization` (default `rgbd` observation profile) |
-| `perception/rgb-only-evo-v3/` | Evo RGB-only `object-localization` (fallback `rgb-only` observation profile) |
-| `control/evo-v3/` | `robot-interface`, `whole-body-control`, `grasping`, `visual-servoing`, `base-navigation`, `elevator-button-pressing`, `doorway-traversal`, `cloth-handling`, `fold-towel-in-half` |
+| `perception/depth-evo-v4/` | Evo RGB-D `object-localization` (optional `rgbd` observation profile) |
+| `perception/rgb-only-evo-v4/` | Evo RGB-only `object-localization` (default `rgb-only` observation profile) |
+| `control/evo-v4/` | `robot-interface`, `whole-body-control`, `grasping`, `visual-servoing`, `base-navigation`, `elevator-button-pressing`, `doorway-traversal`, `cloth-handling`, `fold-towel-in-half` |
 | `auto-research/` | `gemini` when enabled |
 
-Evo sessions default to the `rgbd` observation profile (`evo_observe` delivers RGB JPEGs plus registered 16-bit millimetre depth PNGs for configured RGB-D cameras, and `evo_pixel_to_position` back-projects pixels into `base_link`; `--observation-profile rgb-only` remains available for sessions or cameras without depth). The workspace builder selects its
+Evo v4 sessions default to `rgb-only` for the three Waveshare cameras on
+`jetson-112`. Use `--observation-profile rgbd` when the station supplies
+registered depth. The workspace builder selects its
 perception and control layers and puts the skills in `.agents/skills/`. Task
 skills link to stable names such as `robot-interface` and `object-localization`.
 

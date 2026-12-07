@@ -178,10 +178,7 @@ def test_agent_perception_cli_plane_fit_and_diff_offline(tmp_path, capsys):
     assert diff["delta_p99_mm"] >= 6.0
 
 
-def test_agent_perception_cli_sam_and_dynamics(capsys):
-    jac = np.zeros((6, 7), dtype=float)
-    jac[:3, :3] = np.eye(3) * 0.4
-    jac[3:, 3:6] = np.eye(3) * 0.5
+def test_agent_perception_cli_sam(capsys):
     ctx = _FakeCtx({
         "evo_sam_segment": {"job_id": "sam-1"},
         "evo_sam_result": lambda kw: (
@@ -196,27 +193,12 @@ def test_agent_perception_cli_sam_and_dynamics(capsys):
                 },
             }
         ),
-        "evo_capabilities": {"tools": [{"name": "evo_dynamics", "inputSchema": {"properties": {"side": {}}}}]},
-        "evo_dynamics": {
-            "frame": "base_link",
-            "jacobian_6x7": jac.tolist(),
-            "gravity_nm": [0.5, 1.2, 0.3, 0.8, 0.1, 0.05, 0.02],
-            "wrench_base": [0.1, -0.2, -3.5, 0.0, 0.0, 0.0],
-            "normal_force_n": 3.5,
-        },
     })
 
     rc = perception.main(["sam", "--obs", "obs-1", "--camera", "base", "--prompt", "towel"], context_factory=lambda: ctx)
     assert rc == 0
     sam_out = json.loads(capsys.readouterr().out)
     assert sam_out["ok"] is True and sam_out["frames"][0]["object_count"] == 1
-
-    rc = perception.main(["dynamics", "--side", "left"], context_factory=lambda: ctx)
-    assert rc == 0
-    dyn_out = json.loads(capsys.readouterr().out)
-    assert dyn_out["ok"] is True and dyn_out["source"] == "evo_dynamics"
-    assert dyn_out["normal_force_n"] == pytest.approx(3.5)
-    assert len(dyn_out["stiffness_n_m"]) == 3 and len(dyn_out["sag_mm"]) == 3
 
 
 # ---------------------------------------------------------------------------
@@ -390,7 +372,7 @@ def test_rax_cli_digest_health_and_passthroughs(tmp_path, capsys):
         "ok": True,
         "errors": [],
         "status": {"armed": False, "feedback_fresh": True, "recording": True, "joint_count": 16},
-        "capabilities": {"robot": "evo-v3", "simulated": False},
+        "capabilities": {"robot": "evo-v4", "simulated": False},
         "capture_skew_ms": 4.2,
         "cameras": {
             "base": {"geometry_validated": True, "depth_available": False, "capture_us": 100},

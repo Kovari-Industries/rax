@@ -188,7 +188,7 @@ def test_launch_lock_and_protected_roots(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match='outside the RAX checkout'):
         session.main(['--config', str(path), '--prepare-only'])
     monkeypatch.setattr(launcher, 'PROJECT', tmp_path/'repo')
-    evo = replace(config, robot='evo-v3', backend_options={'control_socket': str(tmp_path/'agent/agent.sock')})
+    evo = replace(config, robot='evo-v4', backend_options={'control_socket': str(tmp_path/'agent/agent.sock')})
     with pytest.raises(ValueError, match='private Evo runtime'):
         launcher.protected_paths(evo)
     assert not (config.root/'agent-lifecycle.json').exists()
@@ -290,7 +290,7 @@ def towel_inputs(tmp_path):
     station.write_text(json.dumps(dict(campaign_id='launch', wrists=wrists, sensors_file='/dev/shm/joints/live.jsonl',
         temperature_file=str(tmp_path/'temperature.json'), limits_c={k: [55, 50] for k in JOINTS},
         practice=[f'p{i}' for i in range(20)], evaluation=[f'e{i}' for i in range(5)])))
-    config = replace(config, robot='evo-v3', towel_station=str(station), towel_profile=str(tmp_path/'robot.yaml'),
+    config = replace(config, robot='evo-v4', towel_station=str(station), towel_profile=str(tmp_path/'robot.yaml'),
                      agent_model='gpt-6.2-astra')
     path.write_text(json.dumps(config.to_dict()))
     return config, path

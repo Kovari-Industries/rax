@@ -91,7 +91,7 @@ GEMINI = {
 # A new backend tool needs explicit review before preview sessions can use it.
 PREVIEW_TOOLS = frozenset({
     'status', 'mock_observe', 'evo_capabilities', 'evo_status', 'evo_action_status',
-    'evo_observe', 'evo_history', 'evo_preview', 'evo_fk', 'evo_ik', 'evo_dynamics',
+    'evo_observe', 'evo_history', 'evo_preview', 'evo_fk', 'evo_ik',
     'evo_camera_geometry', 'evo_camera_ray', 'evo_pixel_to_position', 'evo_sam_segment',
     'evo_sam_track', 'evo_sam_result', 'evo_sam_cancel', 'rax_scene', 'rax_base_preview',
     'rax_detect_buttons', 'rax_camera_ray', *VISION_TOOL_NAMES,

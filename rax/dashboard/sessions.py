@@ -22,7 +22,7 @@ from rax.service import operator
 from rax.service.config import (
     CODEX_SERVICE_TIERS, DEFAULT_AGENT_CLI, DEFAULT_AGENT_EFFORTS, DEFAULT_AGENT_MODELS, Configuration,
 )
-from rax.robots.evo_v3.backend import CAMERAS
+from rax.robots.evo_v4.backend import CAMERAS
 from rax.storage_root import PROJECT, artifact_root
 
 SESSION_ID = re.compile(r'[A-Za-z0-9_-]+')
@@ -248,8 +248,9 @@ class Sessions:
                    '--cli', cli, '--agent-effort', effort,
                    '--agent-provider', str(form.get('provider') or 'claude-login'),
                    '--session-hours', str(float(form.get('session_hours') or 4)),
-                   '--observation-profile', str(form.get('observation_profile') or 'rgbd'),
                    '--subagents', str(int(form['subagents']) if form.get('subagents') not in (None, '') else 2)]
+        if form.get('observation_profile'):
+            command += ['--observation-profile', str(form['observation_profile'])]
         if form.get('control_socket'):
             command += ['--control-socket', str(form['control_socket']).strip()]
         if form.get('model'):

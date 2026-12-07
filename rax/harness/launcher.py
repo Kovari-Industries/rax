@@ -117,8 +117,8 @@ def protected_paths(config):
         raise ValueError('RAX sessions must be outside the RAX checkout')
     private = [Path.home()/'.local/evo', Path('/run/evo')]
     evo_paths = []
-    if getattr(config, 'robot', None) == 'evo-v3':
-        from rax.robots.evo_v3.backend import DEFAULTS
+    if getattr(config, 'robot', None) == 'evo-v4':
+        from rax.robots.evo_v4.backend import DEFAULTS
         evo_socket = Path(config.backend_options.get('control_socket', DEFAULTS['control_socket']))
         runtime = evo_socket.parent.parent if evo_socket.parent.name == 'agent' else evo_socket.parent
         private.append(runtime)
@@ -136,7 +136,7 @@ def protected_paths(config):
 
 def denied_hosts(config):
     """Keep the Evo agent from reaching local services through the sandbox proxy."""
-    if config.robot != 'evo-v3':
+    if config.robot != 'evo-v4':
         return []
     hostname = socket.gethostname()
     hosts = {'localhost', '127.0.0.1', '::1', hostname}

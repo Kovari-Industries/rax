@@ -29,7 +29,11 @@ AGENT_HARNESS_PRESETS = {
 }
 DEFAULT_AGENT_PRESET = 'sol'
 PROVIDERS = ('claude-login', 'openrouter', 'anthropic')
-PROFILES = ('rgbd', 'rgb-only')
+PROFILES = ('rgb-only', 'rgbd')
+
+
+def default_observation_profile(robot: str) -> str:
+    return 'rgb-only' if robot == 'evo-v4' else 'rgbd'
 
 
 @dataclass(frozen=True)
@@ -37,12 +41,12 @@ class Configuration:
     root: Path                      # session directory under the artifact root
     task: str                       # short task id, e.g. "stack_cups"
     task_description: str = ''      # TASK.md body written by the operator
-    robot: str = 'evo-v3'             # rax.robots.registry registry key
+    robot: str = 'evo-v4'             # rax.robots.registry registry key
     # Backend-specific operator settings (bridge URLs, cameras, workspace box, ...).
     backend_options: dict = field(default_factory=dict)
     # Interpreter for the agent's own scripts (a venv without robot SDKs); None: the launcher's.
     agent_python: str | None = None
-    observation_profile: str = 'rgbd'
+    observation_profile: str | None = None
     agent_provider: str = 'claude-login'
     agent_effort: str | None = None  # Defaults per CLI (xhigh for codex/claude, high for agy).
     agent_model: str | None = None  # Launcher or provider default when unset.
@@ -59,10 +63,11 @@ class Configuration:
     towel_profile: str | None = None  # Native robot-active.yaml used to start this Evo run.
 
     def __post_init__(self):
-        if self.towel_station and (self.robot != 'evo-v3'
-                                   or self.observation_profile != 'rgbd'
+        if self.observation_profile is None:
+            object.__setattr__(self, 'observation_profile', default_observation_profile(self.robot))
+        if self.towel_station and (self.robot != 'evo-v4'
                                    or not Path(self.towel_station).is_absolute()):
-            raise ValueError('Towel campaigns require physical Evo RGB-D and an absolute station file')
+            raise ValueError('Towel campaigns require physical Evo and an absolute station file')
         if self.towel_station and (not isinstance(self.towel_profile, (str, Path))
                                    or not Path(self.towel_profile).is_absolute()):
             raise ValueError('Towel campaigns require an absolute towel_profile path')

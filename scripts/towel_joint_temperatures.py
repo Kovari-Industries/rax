@@ -1,4 +1,7 @@
-"""Publish passive Evo v3 arm and gripper CAN feedback for the host campaign guard."""
+"""Publish temperatures for legacy single-bus, all-Damiao towel stations only.
+
+The hybrid arms on jetson-112 require a station-specific telemetry source.
+"""
 import argparse
 import json
 import os
@@ -8,7 +11,7 @@ import struct
 import threading
 import uuid
 
-# Evo v3 DaMiao send IDs 1..8 and 9..16, feedback at send ID + 0x10.
+# Legacy DaMiao send IDs 1..8 and 9..16, feedback at send ID + 0x10.
 JOINTS = {0x11 + offset + i: side + ('_finger_joint1' if i == 7 else f'_joint{i+1}')
           for side, offset in [('left', 0), ('right', 8)] for i in range(8)}
 

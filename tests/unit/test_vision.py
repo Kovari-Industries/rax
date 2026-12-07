@@ -99,13 +99,13 @@ def test_frontend_exposes_and_dispatches_vision_tools_when_present(tmp_path):
 
 def test_workspace_includes_local_vision_skill_and_sdk_when_enabled(tmp_path):
     ws_off = tmp_path / 'ws_off'
-    build(recipe_for(), Setup('evo-v3', local_vision=False), ws_off)
+    build(recipe_for(), Setup('evo-v4', local_vision=False), ws_off)
     assert not (ws_off / '.agents/skills/local-vision/SKILL.md').exists()
     assert (ws_off / 'api/vision.py').is_file()
     assert 'vision_detect' not in (ws_off / 'MCP_SESSION.md').read_text()
 
     ws_on = tmp_path / 'ws_on'
-    build(recipe_for(), Setup('evo-v3', local_vision=True), ws_on)
+    build(recipe_for(), Setup('evo-v4', local_vision=True), ws_on)
     assert (ws_on / '.agents/skills/local-vision/SKILL.md').is_file()
     assert 'vision_detect' in (ws_on / 'MCP_SESSION.md').read_text()
     assert 'vision_segment' in (ws_on / 'MCP_SESSION.md').read_text()

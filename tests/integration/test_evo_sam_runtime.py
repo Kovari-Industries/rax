@@ -20,7 +20,7 @@ from rax.service import arming
 from rax.service.config import Configuration
 from rax.service.frontend import Frontend
 from rax.service.session import Session
-from rax.robots.evo_v3.backend import EvoV3Backend
+from rax.robots.evo_v4.backend import EvoV4Backend
 
 pytestmark = pytest.mark.skipif(
     not os.environ.get("EVO_SAM_TEST_STATE"),
@@ -45,10 +45,10 @@ def test_sam_socket_and_stops_while_gpu_is_blocked(monkeypatch):
     config = Configuration(
         root=directory,
         task="sam_check",
-        robot="evo-v3",
+        robot="evo-v4",
         backend_options={"control_socket": os.environ["EVO_AGENT_TEST_SOCKET"]},
     )
-    backend = EvoV3Backend(config)
+    backend = EvoV4Backend(config)
     frontend = Frontend(Session(config), backend)
     listener = socket.socket(socket.AF_UNIX)
     listener.bind(str(directory / "mcp.sock"))

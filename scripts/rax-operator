@@ -28,7 +28,7 @@ sessions = sorted((p.parent for p in (artifact_root()/'sessions').glob('*/operat
                   key=lambda p: (p/'operator-input.json').stat().st_mtime)
 action = sys.argv[1] if len(sys.argv) > 1 else 'status'
 if action != 'disarm':
-    sessions = [root for root in sessions if arming.configured_robot(root) == 'evo-v3']
+    sessions = [root for root in sessions if arming.configured_robot(root) == 'evo-v4']
 
 def ask(prompt):
     """Prompt on the terminal: this script's own stdin is the program text."""
@@ -62,7 +62,7 @@ if action == 'disarm':
     print('All sessions disarmed. Confirm the stop on Evo.')
 elif action == 'arm':
     if not sessions:
-        sys.exit('no Evo v3 sessions')
+        sys.exit('no Evo v4 sessions')
     root = sessions[-1]
     minutes = float(sys.argv[2]) if len(sys.argv) > 2 else None
     print(f'session: {root.name}')

@@ -1,28 +1,28 @@
 """The facts a workspace is generated from; roles live in recipes, not here."""
 from dataclasses import dataclass
 from functools import cached_property
-from rax.service.config import CLIS
+from rax.service.config import CLIS, PROFILES, default_observation_profile
 from rax.service.vision import VISION_TOOL_NAMES, staged_models_ready, staged_vision_menu
-from rax.robots.evo_v3.backend import CAMERAS, CLIENT_TOOLS as EVO_TOOLS
+from rax.robots.evo_v4.backend import CAMERAS, CLIENT_TOOLS as EVO_TOOLS
 
 # Words shared sources use for the robot instead of branching on it. Tool names are the
 # backend's MCP tools (services/backends.py); keep them in sync with the backend.
 ROBOT_FACTS = {
-    'evo-v3': {'name': 'Kovari Evo v3', 'status': 'evo_status', 'observe': 'evo_observe',
+    'evo-v4': {'name': 'Kovari Evo v4', 'status': 'evo_status', 'observe': 'evo_observe',
              'move': 'evo_follow_path', 'gripper': 'evo_set_grip',
              'pixel': 'evo_pixel_to_position', 'ray': 'evo_camera_ray',
              'calibrated_rays': True,
              'tools': tuple(t['name'] for t in EVO_TOOLS),
              'overview_camera': 'base', 'overview': 'head camera (`base`)',
              'cameras': CAMERAS,
-             'body': 'mobile two-arm robot with carriage and neck', 'move_joints': 'evo_move_joints',
+             'body': 'mobile two-arm robot with hip pitch, carriage, swerve base, and neck', 'move_joints': 'evo_move_joints',
              'neutral': 'read measured joints; no automatic home command',
              'motion_example': 'Evo(ctx).execute("evo_follow_path", frame="base_link", waypoints=[...])',
              'grasp_example': 'Evo(ctx).execute("evo_set_grip", side="left", position_rad=close_rad, retain=True)',
-             'stream': 'evo_history', 'look_around': 'Use bounded neck moves (neck_yaw_joint and neck_pitch_joint) or a wrist camera on an empty arm. Inspect fresh observations.',
+             'stream': 'evo_history', 'look_around': 'Use the torso camera and a wrist camera on an empty arm. Inspect fresh observations.',
              'safety': ('Evo owns motion. A supervised Evo start authorizes the run. Check live permission and the client lease. A stop request is not proof of physical stop.',),
-             'first_reads': (('robot-interface', 'tools, frames, action results and model limits'), ('whole-body-control', 'carriage, arms, neck, motion-tool selection and reach planning')),
-             'read_tools': ('evo_capabilities', 'evo_status', 'evo_observe', 'evo_history', 'evo_fk', 'evo_ik', 'evo_preview', 'evo_camera_ray', 'evo_pixel_to_position', 'evo_camera_geometry', 'rax_scene', 'rax_base_preview', 'rax_camera_ray', 'rax_detect_buttons', 'evo_sam_segment', 'evo_sam_track', 'evo_sam_result', 'evo_sam_cancel')},
+             'first_reads': (('robot-interface', 'tools, frames, action results and model limits'), ('whole-body-control', 'hip pitch, carriage, arms, neck, base and reach planning')),
+             'read_tools': ('evo_capabilities', 'evo_status', 'evo_observe', 'evo_history', 'evo_fk', 'evo_ik', 'evo_preview', 'evo_action_status', 'evo_camera_ray', 'evo_pixel_to_position', 'evo_camera_geometry', 'rax_scene', 'rax_base_preview', 'rax_camera_ray', 'rax_detect_buttons', 'evo_sam_segment', 'evo_sam_track', 'evo_sam_result', 'evo_sam_cancel')},
     'mock': {'name': 'mock robot', 'status': 'status', 'observe': 'mock_observe', 'move': 'mock_move',
              'gripper': 'mock_move', 'pixel': 'mock_observe', 'ray': None, 'calibrated_rays': False, 'tools': ('mock_observe', 'mock_move'),
              'overview_camera': 'none', 'overview': 'no camera', 'cameras': (),
@@ -34,10 +34,10 @@ ROBOT_FACTS = {
 
 @dataclass(frozen=True)
 class Setup:
-    robot: str = 'evo-v3'
+    robot: str = 'evo-v4'
     task: str | None = None
     cli: str = 'codex'
-    observation_profile: str = 'rgbd'
+    observation_profile: str | None = None
     subagents: int = 0
     gemini: bool = True
     towel_campaign: bool = False
@@ -48,7 +48,9 @@ class Setup:
             raise ValueError(f'Unknown robot {self.robot!r}')
         if self.cli not in CLIS:
             raise ValueError('Unknown agent CLI')
-        if self.observation_profile not in ('rgbd', 'rgb-only'):
+        if self.observation_profile is None:
+            object.__setattr__(self, 'observation_profile', default_observation_profile(self.robot))
+        if self.observation_profile not in PROFILES:
             raise ValueError('Unknown observation profile')
 
     @classmethod

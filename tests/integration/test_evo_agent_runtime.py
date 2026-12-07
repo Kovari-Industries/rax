@@ -23,7 +23,7 @@ from rax.service import arming
 from rax.service.config import Configuration
 from rax.service.frontend import Frontend
 from rax.service.session import Session
-from rax.robots.evo_v3.backend import EvoV3Backend
+from rax.robots.evo_v4.backend import EvoV4Backend
 
 pytestmark = pytest.mark.skipif(
     not os.environ.get("EVO_AGENT_TEST_SOCKET"),
@@ -39,13 +39,13 @@ def test_all_actuators_and_stop_paths(monkeypatch):
     config = Configuration(
         root=directory,
         task="backend_check",
-        robot="evo-v3",
+        robot="evo-v4",
         backend_options={
             "control_socket": os.environ["EVO_AGENT_TEST_SOCKET"],
             "socket_timeout_s": 30.0,
         },
     )
-    backend = EvoV3Backend(config)
+    backend = EvoV4Backend(config)
     frontend = Frontend(Session(config), backend)
     results = []
 
@@ -118,6 +118,7 @@ def test_all_actuators_and_stop_paths(monkeypatch):
             execute(
                 "evo_gripper", side=side, position_rad=q[side + "_finger_joint1"] - 0.02
             )
+        execute("evo_move_hip", pitch_rad=q["hip_pitch_joint"] + 0.01)
         execute("evo_move_carriage", position_m=q["carriage_joint"] + 0.01)
         execute(
             "evo_move_neck",
@@ -426,10 +427,10 @@ def test_recorder_failure_stops_action(monkeypatch):
     config = Configuration(
         root=directory,
         task="recorder_check",
-        robot="evo-v3",
+        robot="evo-v4",
         backend_options={"control_socket": os.environ["EVO_AGENT_TEST_SOCKET"]},
     )
-    backend = EvoV3Backend(config)
+    backend = EvoV4Backend(config)
     frontend = Frontend(Session(config), backend)
 
     class ToolContext:
@@ -559,10 +560,10 @@ def test_shutdown_stops_active_action(monkeypatch):
     config = Configuration(
         root=directory,
         task="shutdown_check",
-        robot="evo-v3",
+        robot="evo-v4",
         backend_options={"control_socket": os.environ["EVO_AGENT_TEST_SOCKET"]},
     )
-    frontend = Frontend(Session(config), EvoV3Backend(config))
+    frontend = Frontend(Session(config), EvoV4Backend(config))
     try:
         response = frontend.call("evo_capabilities", {})
         assert json.loads(response["content"][0]["text"])["simulated"] is True

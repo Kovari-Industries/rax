@@ -18,48 +18,17 @@ def _finite(value):
     return type(value) in (int, float) and abs(value) <= sys.float_info.max
 
 
-def _vector(value, length):
-    return isinstance(value, (list, tuple)) and len(value) == length and all(map(_finite, value))
-
-
-def _validate_contact_stop(stop):
-    fields = {"side", "normal_base", "max_normal_n", "min_z_score", "debounce_ticks"}
-    if not isinstance(stop, dict) or stop.keys() != fields:
-        raise ValueError(f"contact_stop requires {', '.join(sorted(fields))}")
-    if stop["side"] not in ("left", "right"):
-        raise ValueError("contact_stop side must be left or right")
-    if not _vector(stop["normal_base"], 3) or not any(stop["normal_base"]):
-        raise ValueError("contact_stop normal_base must be a finite nonzero 3-vector")
-    for field, lo, hi in (("max_normal_n", 0.5, 25), ("min_z_score", 1, 20)):
-        if not _finite(stop[field]) or not lo <= stop[field] <= hi:
-            raise ValueError(f"contact_stop {field} must be in [{lo}, {hi}]")
-    ticks = stop["debounce_ticks"]
-    if type(ticks) is not int or not 1 <= ticks <= 10:
-        raise ValueError("contact_stop debounce_ticks must be an integer from 1 to 10")
-
-
-def _validate_force_source(source):
-    if not isinstance(source, dict) or source.get("kind") not in ("linear_calibration", "micro_dynamics"):
-        raise ValueError("force_source requires kind linear_calibration or micro_dynamics")
-    if source["kind"] == "linear_calibration":
-        if len(source) != 1:
-            raise ValueError("linear_calibration force_source accepts only kind")
-        return
-    fields = {"kind", "range_n", "max_uncertainty_n", "on_n", "off_n"}
-    if source.keys() != fields or not _vector(source["range_n"], 2):
-        raise ValueError("micro_dynamics force_source requires range_n [lo, hi], max_uncertainty_n, on_n and off_n")
-    if not all(_finite(source[k]) for k in ("max_uncertainty_n", "on_n", "off_n")):
-        raise ValueError("force_source thresholds and uncertainty must be finite")
-    lo, hi = source["range_n"]
-    if source["max_uncertainty_n"] <= 0 or not lo <= source["off_n"] < source["on_n"] <= hi:
-        raise ValueError("force_source requires positive uncertainty and lo <= off_n < on_n <= hi")
-
-
-def _add_sag(params, enabled):
-    if enabled is not None and type(enabled) is not bool:
-        raise ValueError("sag_compensation must be a boolean or None")
-    if enabled:
-        params["sag_compensation"] = True
+def _timing(duration_s=None, speed_scale=None):
+    args = {}
+    if duration_s is not None:
+        if not _finite(duration_s) or not 0.1 <= duration_s <= 29.9:
+            raise ValueError("duration_s must be between 0.1 and 29.9 seconds")
+        args["duration_s"] = duration_s
+    if speed_scale is not None:
+        if not _finite(speed_scale) or not 0 < speed_scale <= 1:
+            raise ValueError("speed_scale must be in (0, 1]")
+        args["speed_scale"] = speed_scale
+    return args
 
 
 class Evo:
@@ -141,6 +110,7 @@ class Evo:
             "evo_follow_path",
             "evo_move_pair",
             "evo_move_carriage",
+            "evo_move_hip",
             "evo_move_neck",
             "evo_drive",
         }
@@ -171,44 +141,51 @@ class Evo:
         if (not isinstance(targets, dict) or not 1 <= len(targets) <= 64
                 or any(not isinstance(k, str) or not _finite(v) for k, v in targets.items())):
             raise ValueError("targets must contain 1 to 64 named finite joint values")
-        args = {"targets": targets}
-        if duration_s is not None:
-            if not _finite(duration_s) or not 0.1 <= duration_s <= 29.9:
-                raise ValueError("duration_s must be between 0.1 and 29.9 seconds")
-            args["duration_s"] = duration_s
-        if speed_scale is not None:
-            if not _finite(speed_scale) or not 0 < speed_scale <= 1:
-                raise ValueError("speed_scale must be in (0, 1]")
-            args["speed_scale"] = speed_scale
-        return self.execute("evo_move_body", **args, preview=preview, wait_timeout_s=wait_timeout_s,
-                            cancelled=cancelled)
+        return self.execute("evo_move_body", targets=targets, **_timing(duration_s, speed_scale),
+                            preview=preview, wait_timeout_s=wait_timeout_s, cancelled=cancelled)
 
-    def follow_path(self, frame, waypoints, *, sag_compensation=False, contact_stop=None, **kw):
-        _add_sag(kw, sag_compensation)
-        if contact_stop is not None:
-            _validate_contact_stop(contact_stop)
-            kw["contact_stop"] = contact_stop
-        return self.execute("evo_follow_path", frame=frame, waypoints=waypoints, **kw)
+    def move_hip(self, pitch_rad, *, duration_s=None, speed_scale=None, preview=False,
+                 wait_timeout_s=40, cancelled=None):
+        """Move hip pitch from a stationary start. Positive pitch leans forward."""
+        return self.execute("evo_move_hip", pitch_rad=pitch_rad, **_timing(duration_s, speed_scale),
+                            preview=preview, wait_timeout_s=wait_timeout_s, cancelled=cancelled)
 
-    def move_eef(self, frame, left=None, right=None, *, sag_compensation=False, **kw):
-        _add_sag(kw, sag_compensation)
-        if left is not None:
-            kw["left"] = left
-        if right is not None:
-            kw["right"] = right
-        return self.execute("evo_move_eef", frame=frame, **kw)
+    def move_carriage(self, position_m, *, duration_s=None, speed_scale=None, preview=False,
+                      wait_timeout_s=40, cancelled=None):
+        return self.execute("evo_move_carriage", position_m=position_m, **_timing(duration_s, speed_scale),
+                            preview=preview, wait_timeout_s=wait_timeout_s, cancelled=cancelled)
 
-    def move_pair(self, frame, waypoints, *, sag_compensation=False, **kw):
-        _add_sag(kw, sag_compensation)
-        return self.execute("evo_move_pair", frame=frame, waypoints=waypoints, **kw)
+    def move_neck(self, yaw_rad, pitch_rad, *, duration_s=None, speed_scale=None, preview=False,
+                  wait_timeout_s=40, cancelled=None):
+        return self.execute("evo_move_neck", yaw_rad=yaw_rad, pitch_rad=pitch_rad, **_timing(duration_s, speed_scale),
+                            preview=preview, wait_timeout_s=wait_timeout_s, cancelled=cancelled)
+
+    def move_joints(self, targets, *, duration_s=None, speed_scale=None, preview=False,
+                    wait_timeout_s=40, cancelled=None):
+        return self.execute("evo_move_joints", targets=targets, **_timing(duration_s, speed_scale),
+                            preview=preview, wait_timeout_s=wait_timeout_s, cancelled=cancelled)
+
+    def move_eef(self, frame, left=None, right=None, *, duration_s=None, speed_scale=None,
+                 preview=False, wait_timeout_s=40, cancelled=None):
+        poses = {side: pose for side, pose in (("left", left), ("right", right)) if pose is not None}
+        return self.execute("evo_move_eef", frame=frame, **poses, **_timing(duration_s, speed_scale),
+                            preview=preview, wait_timeout_s=wait_timeout_s, cancelled=cancelled)
+
+    def follow_path(self, frame, waypoints, *, speed_scale=None, preview=False, wait_timeout_s=40, cancelled=None):
+        """Set duration_s and optional speed_scale on individual waypoints."""
+        return self.execute("evo_follow_path", frame=frame, waypoints=waypoints, **_timing(speed_scale=speed_scale),
+                            preview=preview, wait_timeout_s=wait_timeout_s, cancelled=cancelled)
+
+    def move_pair(self, frame, waypoints, *, speed_scale=None, preview=False, wait_timeout_s=40, cancelled=None):
+        """Move both palms with one duration per waypoint."""
+        return self.execute("evo_move_pair", frame=frame, waypoints=waypoints, **_timing(speed_scale=speed_scale),
+                            preview=preview, wait_timeout_s=wait_timeout_s, cancelled=cancelled)
 
     def normal_slide(self, side, setup, inward_base, travel_m, duration_s, target_n, *,
-                     force_source=None, **kw):
-        if force_source is not None:
-            _validate_force_source(force_source)
-            kw["force_source"] = force_source
+                     preview=False, wait_timeout_s=40, cancelled=None):
         return self.execute("evo_normal_slide", side=side, setup=setup, inward_base=inward_base,
-                            travel_m=travel_m, duration_s=duration_s, target_n=target_n, **kw)
+                            travel_m=travel_m, duration_s=duration_s, target_n=target_n,
+                            preview=preview, wait_timeout_s=wait_timeout_s, cancelled=cancelled)
 
     def safe_park(self, rest_targets, *, release_grippers=False, gripper_sides=("left", "right"),
                   open_position_rad=-0.52, duration_s=4.0, preview=True, wait_timeout_s=30):

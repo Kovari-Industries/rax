@@ -30,7 +30,7 @@ def main():
     parser.add_argument('--task', required=True, help='Short task id, e.g. stack_cups')
     parser.add_argument('--task-file', type=Path, help='Markdown task description (TASK.md body)')
     parser.add_argument('--task-text', help='Task description text, instead of --task-file')
-    parser.add_argument('--robot', choices=BACKENDS, default='evo-v3')
+    parser.add_argument('--robot', choices=BACKENDS, default='evo-v4')
     parser.add_argument('--preset', choices=tuple(AGENT_HARNESS_PRESETS),
                         help='Named harness preset (default: sol = codex/gpt-6.2-sol/xhigh/ultrafast)')
     parser.add_argument('--cli', choices=CLIS, default=None,
@@ -38,7 +38,7 @@ def main():
     parser.add_argument('--control-socket', type=Path, help='Absolute Evo agent socket path')
     parser.add_argument('--backend-options', type=Path, help='JSON file of backend settings')
     parser.add_argument('--agent-python', help="Python for the agent's own scripts (a venv without robot SDKs)")
-    parser.add_argument('--observation-profile', choices=PROFILES, default='rgbd')
+    parser.add_argument('--observation-profile', choices=PROFILES, help="Evo v4 defaults to rgb-only")
     parser.add_argument('--agent-provider', choices=PROVIDERS, default='claude-login')
     parser.add_argument('--agent-effort', choices=AGENT_EFFORTS, default=None,
                         help='Reasoning effort (defaults to xhigh for codex/claude, high for agy)')
@@ -78,8 +78,8 @@ def main():
         limit_path = Path(args.agent_limits)
         agent_limits = json.loads(limit_path.read_text()) if limit_path.is_file() else json.loads(args.agent_limits)
     if args.control_socket:
-        if args.robot != 'evo-v3' or not args.control_socket.is_absolute():
-            parser.error('--control-socket requires evo-v3 and an absolute path')
+        if args.robot != 'evo-v4' or not args.control_socket.is_absolute():
+            parser.error('--control-socket requires evo-v4 and an absolute path')
         options['control_socket'] = str(args.control_socket)
     if args.towel_station:
         from tasks.fold_towel.campaign import station_settings

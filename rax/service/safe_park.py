@@ -1,4 +1,4 @@
-"""Host-side guarded safe-park helper for Evo v3 backends.
+"""Host-side guarded safe-park helper for Evo v4 backends.
 
 Built strictly on Evo's existing public RPCs (``evo_status``, ``evo_hold``,
 ``evo_set_grip``, ``evo_preview``, ``evo_move_body``, ``evo_action_status``) so

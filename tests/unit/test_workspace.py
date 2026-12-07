@@ -13,7 +13,7 @@ from rax.workspace import Setup, build, recipe_for, render
 from rax.workspace.templates import LEFTOVERS, environment, registry
 
 ROOT = Path(__file__).resolve().parents[2]
-TOWEL_SETUP = Setup('evo-v3', cli='codex', observation_profile='rgbd', subagents=0, gemini=False,
+TOWEL_SETUP = Setup('evo-v4', cli='codex', observation_profile='rgbd', subagents=0, gemini=False,
                     towel_campaign=True)
 
 
@@ -45,7 +45,7 @@ def test_every_template_variable_is_a_setup_fact():
     """Sources only use names Setup.context() and vocab provide (StrictUndefined renders all)."""
     paths = list((ROOT/'prompts').rglob('*.md'))
     setups = [Setup(robot, cli=cli, observation_profile=profile, subagents=subagents)
-              for cli, profile, robot, subagents in product(CLIS, PROFILES, ('mock', 'evo-v3'), (0, 2))]
+              for cli, profile, robot, subagents in product(CLIS, PROFILES, ('mock', 'evo-v4'), (0, 2))]
     setups.append(TOWEL_SETUP)
     for path in paths:
         source = path.read_text()
@@ -75,7 +75,7 @@ def check_workspace_links(ws):
             assert resolved.is_relative_to(ws) and resolved.exists(), (md, target)
 
 
-@pytest.mark.parametrize('cli,profile,robot', list(product(CLIS, PROFILES, ('evo-v3', 'mock'))))
+@pytest.mark.parametrize('cli,profile,robot', list(product(CLIS, PROFILES, ('evo-v4', 'mock'))))
 def test_generated_workspace_links_and_cli_guidance(tmp_path, cli, profile, robot):
     from rax.harness.launcher import populate_workspace
     from rax.service.config import Configuration
@@ -87,8 +87,8 @@ def test_generated_workspace_links_and_cli_guidance(tmp_path, cli, profile, robo
     check_workspace_links(ws)
     assert not list(ws.rglob('robot-model'))
     assert (ws/'.agents/skills/in-context-action-learning/SKILL.md').is_file()
-    assert (ws/'.agents/skills/camera-inspection/SKILL.md').is_file() == (robot == 'evo-v3')
-    assert (ws/'.agents/skills/visual-servoing/SKILL.md').is_file() == (robot == 'evo-v3')
+    assert (ws/'.agents/skills/camera-inspection/SKILL.md').is_file() == (robot == 'evo-v4')
+    assert (ws/'.agents/skills/visual-servoing/SKILL.md').is_file() == (robot == 'evo-v4')
     assert 'cloth-handling' not in dict(setup.context()['robot']['first_reads'])
     for path in ('AGENTS.md', '.agents/skills/autonomous-control/SKILL.md'):
         instructions = (ws/path).read_text()
@@ -98,8 +98,8 @@ def test_generated_workspace_links_and_cli_guidance(tmp_path, cli, profile, robo
 
 
 def test_thin_sdk_modules_are_available_in_generated_workspace(workspace_for):
-    ws = workspace_for(Setup('evo-v3'))
-    for name in ('runtime', 'evo', 'geometry', 'evo_kinematics', 'dynamics_impedance',
+    ws = workspace_for(Setup('evo-v4'))
+    for name in ('runtime', 'evo', 'geometry', 'evo_kinematics',
                  'base', 'evo_table', 'evo_wrist_capture', 'sam', 'trial'):
         assert (ws/'api'/f'{name}.py').read_bytes() == (ROOT/'sdk'/f'{name}.py').read_bytes()
     # Task-specific helpers must not bloat generic agent workspaces.
@@ -108,16 +108,16 @@ def test_thin_sdk_modules_are_available_in_generated_workspace(workspace_for):
 
 
 def test_task_references_are_copied_into_workspace(workspace_for):
-    ws = workspace_for(Setup('evo-v3', task='fold_towel'))
+    ws = workspace_for(Setup('evo-v4', task='fold_towel'))
     assert (ws/'references/goal_ideal.jpg').is_file()
 
 
 @pytest.mark.parametrize('setup,expected_session,expected_gemini', [
-    (Setup('evo-v3', observation_profile='rgbd'), 'depth and camera calibration', 'evo_pixel_to_position'),
-    (Setup('evo-v3', observation_profile='rgb-only'), 'calibrated camera rays', 'evo_camera_ray'),
+    (Setup('evo-v4', observation_profile='rgbd'), 'depth and camera calibration', 'evo_pixel_to_position'),
+    (Setup('evo-v4', observation_profile='rgb-only'), 'calibrated camera rays', 'evo_camera_ray'),
     (TOWEL_SETUP, 'depth and camera calibration', None),
 ])
-def test_evo_v3_workspace_has_valid_links_no_outside_paths_and_observation_profiles(
+def test_evo_v4_workspace_has_valid_links_no_outside_paths_and_observation_profiles(
         workspace_for, setup, expected_session, expected_gemini):
     ws = workspace_for(setup)
     check_workspace_links(ws)
@@ -139,14 +139,14 @@ def test_evo_v3_workspace_has_valid_links_no_outside_paths_and_observation_profi
     for md in ws.rglob('*.md'):
         text = md.read_text()
         for forbidden in (
-            'docs/', 'EVO_V3.md', 'scripts/evo_trial_views.py', 'evaluate_trial_geometry', 'CLOTH_PRIMITIVES',
+            'docs/', 'EVO_V4.md', 'scripts/evo_trial_views.py', 'evaluate_trial_geometry', 'CLOTH_PRIMITIVES',
             'api.cloth', 'api.towel_fold_geometry', 'api.towel_pad_projection',
         ):
             assert forbidden not in text, f'Out-of-sandbox or deleted reference {forbidden!r} in {md.relative_to(ws)}'
 
 
 def test_cloth_pickup_and_autonomous_persistence_guidance(workspace_for):
-    ws = workspace_for(Setup('evo-v3', cli='codex', observation_profile='rgbd'))
+    ws = workspace_for(Setup('evo-v4', cli='codex', observation_profile='rgbd'))
     agents = (ws/'AGENTS.md').read_text()
     cloth = (ws/'.agents/skills/cloth-handling/SKILL.md').read_text()
     visual = (ws/'.agents/skills/visual-servoing/SKILL.md').read_text()

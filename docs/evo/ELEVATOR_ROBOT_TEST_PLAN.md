@@ -1,5 +1,9 @@
 # Elevator robot test plan
 
+On `jetson-112`, the current Evo v4.3 agent profile supplies three RGB cameras.
+The ME450 LiDARs await backend integration. The lidar-dependent procedures below
+require a station that advertises a configured scene and supplies fresh point clouds.
+
 Status: planned. This document does not record physical test completion or
 qualified operating limits. Start with a lab button panel and mock doorway,
 then use an elevator reserved for supervised testing. Select the robot and site

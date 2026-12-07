@@ -18,7 +18,6 @@ Workspace CLI (saved files and read-only RAX tools, emitting typed JSON):
     python -m api.perception plane-fit --obs <id> --camera <cam>
     python -m api.perception diff --before <obs1> --after <obs2> --camera <cam>
     python -m api.perception sam --obs <id> --camera <cam> --prompt "..."
-    python -m api.perception dynamics --side left|right
 """
 from __future__ import annotations
 
@@ -1015,75 +1014,10 @@ def cli_sam(
     }
 
 
-def cli_dynamics(
-    ctx: Any,
-    *,
-    side: str,
-    action_id: str | None = None,
-    link: str | None = None,
-) -> dict[str, Any]:
-    from .dynamics_impedance import compute_task_impedance, jetson105_default, predict_gravity_sag
-    from .evo_kinematics import arm_joints, finite_difference_jacobian
-
-    if side not in ("left", "right"):
-        raise ValueError("side must be 'left' or 'right'")
-    config = jetson105_default(side)
-    caps = ctx.value("evo_capabilities")
-    raw_tools = caps.get("tools", ())
-    tool_names = {t["name"] if isinstance(t, dict) else t for t in raw_tools}
-
-    summary: dict[str, Any] = {"ok": True, "side": side, "frame": "base_link"}
-    if "evo_dynamics" in tool_names:
-        args: dict[str, Any] = {"side": side}
-        if action_id:
-            args["action_id"] = action_id
-        if link:
-            args["link"] = link
-        dyn = dict(ctx.value("evo_dynamics", **args))
-        summary["source"] = "evo_dynamics"
-        if dyn.get("frame"):
-            summary["frame"] = dyn["frame"]
-        raw_tau = dyn.get("gravity_nm") if dyn.get("gravity_nm") is not None else dyn.get("tau_gravity")
-        if raw_tau is not None:
-            summary["gravity_nm"] = [round(float(v), 4) for v in raw_tau]
-        if "wrench_base" in dyn:
-            summary["wrench_base"] = [round(float(v), 4) for v in dyn["wrench_base"]]
-        for extra_key in ("micro_dynamics", "normal_force_n", "force_uncertainty_n", "contact_detected"):
-            if extra_key in dyn:
-                summary[extra_key] = dyn[extra_key]
-        if "jacobian_6x7" in dyn:
-            jac = np.asarray(dyn["jacobian_6x7"], dtype=float)
-            imp = compute_task_impedance(jac, config)
-            summary["stiffness_n_m"] = [round(float(v), 2) for v in np.diag(imp["K_trans"])]
-            if raw_tau is not None:
-                sag = predict_gravity_sag(jac, np.asarray(raw_tau, dtype=float), config)
-                summary["sag_mm"] = [round(float(v), 3) for v in sag["sag_mm"]]
-        return summary
-
-    # Fallback when native evo_dynamics is not advertised: FK finite-difference Jacobian.
-    status = ctx.value("evo_status")
-    positions = status["state"]["positions"]
-    target_link = link or f"{side}_palm"
-
-    def _fk(q: dict[str, float]) -> dict[str, Any]:
-        return ctx.value("evo_fk", joints=q, links=[target_link])["poses"]
-
-    jac = finite_difference_jacobian(_fk, positions, side)
-    imp = compute_task_impedance(jac, config)
-    summary.update(
-        source="finite_difference_fk",
-        joint_names=list(arm_joints(side)),
-        stiffness_n_m=[round(float(v), 2) for v in np.diag(imp["K_trans"])],
-        gravity_nm=None,
-        sag_mm=None,
-    )
-    return summary
-
-
 def build_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m api.perception",
-        description="Agent-facing multimodal perception & dynamics CLI over RAX_MCP_SOCKET.",
+        description="Agent-facing multimodal perception CLI over RAX_MCP_SOCKET.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -1134,10 +1068,6 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_sam.add_argument("--space", choices=("captured", "rectified"))
     p_sam.add_argument("--timeout", type=float, default=125.0)
 
-    p_dyn = sub.add_parser("dynamics", help="Concise gravity, stiffness, wrench, and sag summary for an arm.")
-    p_dyn.add_argument("--side", required=True, choices=("left", "right"))
-    p_dyn.add_argument("--action-id", help="Optional action ID for action-scoped dynamics")
-    p_dyn.add_argument("--link", help="Optional link name")
     return parser
 
 
@@ -1216,8 +1146,6 @@ def main(argv: list[str] | None = None, *, context_factory: Any | None = None) -
                     space=args.space,
                     timeout_s=args.timeout,
                 )
-            elif cmd == "dynamics":
-                result = cli_dynamics(ctx, side=args.side, action_id=args.action_id, link=args.link)
             else:
                 parser.error(f"Unknown command: {cmd}")
     print(json.dumps(result, indent=2, sort_keys=True, allow_nan=False))

@@ -29,6 +29,14 @@ Human operator            --> starts/arms Evo, runs scripts/rax-operator, launch
    - Physical Evo bring-up, `scripts/rax` (`run`, `learn`, `capture`, `digest`, `health`, `arm|disarm|status|requests|reply|ship`, `dashboard`), launching/resuming sessions via `scripts/start_session.sh`, and host maintenance stay separate from the coding interface.
    - Never couple RAX code, tests, or agent sessions to `/home/benson/evo_ws/src/evo` binaries or Bazel targets.
 
+## Station profile
+
+Use backend `evo-v4` for Kovari Evo v4.3 on `jetson-112` (Jetson Thor).
+Use the default `rgb-only` workspace for its three Waveshare cameras.
+Select `rgbd` when the station supplies registered depth.
+For a contract update, copy the static JSON schemas and fixtures and test offline.
+See the [station hardware and motion limits](docs/EVO_V4.md#station-hardware).
+
 ## Coding agent harness models
 
 Use `scripts/configure_session.py` with one of the four supported harness presets (**`sol` is the default**):
@@ -45,6 +53,6 @@ Use `scripts/configure_session.py` with one of the four supported harness preset
 - [Architecture & intended repository layout](docs/ARCHITECTURE.md)
 - [RAX overview and session launch](README.md)
 - [Agent harnesses, sandbox confinement, and MCP setup](docs/AGENT_HARNESSES.md)
-- [Evo v3 backend and operator arming](docs/EVO_V3.md)
+- [Evo v4 backend and operator arming](docs/EVO_V4.md)
 - [Real-robot adaptation guide](docs/REAL_ROBOT_ADAPTATION.md)
 - [Session workspace agent template](prompts/AGENTS.md)
