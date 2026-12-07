@@ -1,10 +1,12 @@
 """Workspace generation for the real-robot agent: template, skills, blocks and contract."""
 from functools import cache
 from itertools import product
+import json
 from pathlib import Path
 import re
 
 import pytest
+import yaml
 
 pytestmark = pytest.mark.usefixtures('mock_uv_sync')
 
@@ -154,3 +156,107 @@ def test_cloth_pickup_and_autonomous_persistence_guidance(workspace_for):
     assert 'continue autonomously with a different approach' in agents
     assert 'occludes the far pad' in cloth and 'proof lift' in cloth
     assert 'occludes the far pad' in visual and 'proof lift' in visual
+
+
+def test_every_skill_source_is_mounted_and_documented(workspace_for):
+    """Every SKILL.md under prompts/skills/ must be installed by at least one Setup and listed in README."""
+    skill_sources = sorted((ROOT/'prompts/skills').rglob('SKILL.md'))
+    assert skill_sources
+    source_names = {p.parent.name for p in skill_sources}
+    setups = (
+        Setup('evo-v3', cli='codex', observation_profile='rgbd', gemini=True, local_vision=True),
+        Setup('evo-v3', cli='codex', observation_profile='rgb-only', gemini=True),
+        TOWEL_SETUP,
+        Setup('mock', cli='codex', observation_profile='rgb-only', gemini=False),
+    )
+    installed = set()
+    for setup in setups:
+        ws = workspace_for(setup)
+        installed.update(p.parent.name for p in (ws/'.agents/skills').glob('*/SKILL.md'))
+    assert source_names <= installed, f'Unmounted orphan skills: {sorted(source_names - installed)}'
+
+    omit_names = {rule.skill for rule in recipe_for().omit_skills}
+    assert omit_names <= source_names, f'omit_skills references unknown skill(s): {sorted(omit_names - source_names)}'
+
+    readme = (ROOT/'prompts/skills/README.md').read_text()
+    missing_docs = sorted(name for name in source_names if f'`{name}`' not in readme)
+    assert not missing_docs, f'Skills missing from prompts/skills/README.md: {missing_docs}'
+
+
+def test_every_skill_has_valid_frontmatter():
+    """Every SKILL.md must carry valid YAML frontmatter with matching name and non-empty description."""
+    by_name: dict[str, list[Path]] = {}
+    for skill_md in sorted((ROOT/'prompts/skills').rglob('SKILL.md')):
+        rel = skill_md.relative_to(ROOT)
+        match = re.match(r'^---\n(.*?)\n---\n', skill_md.read_text(), re.S)
+        assert match, f'Missing YAML frontmatter in {rel}'
+        fm = yaml.safe_load(match.group(1))
+        assert isinstance(fm, dict), f'Frontmatter must be a mapping in {rel}'
+        assert fm.get('name') == skill_md.parent.name, f'Frontmatter name mismatch in {rel}: {fm.get("name")!r}'
+        desc = fm.get('description')
+        assert isinstance(desc, str) and desc.strip(), f'Missing/empty description in {rel}'
+        by_name.setdefault(skill_md.parent.name, []).append(rel)
+
+    allowed_profile_overrides = {'object-localization'}
+    unexpected_dups = {
+        name: [str(p) for p in paths]
+        for name, paths in by_name.items()
+        if len(paths) > 1 and name not in allowed_profile_overrides
+    }
+    assert not unexpected_dups, f'Unexpected duplicate skill names across layers: {unexpected_dups}'
+
+
+@pytest.mark.parametrize('setup', [
+    Setup('evo-v3', cli='codex', observation_profile='rgbd', gemini=True, local_vision=True),
+    Setup('evo-v3', cli='codex', observation_profile='rgb-only', gemini=True),
+    TOWEL_SETUP,
+])
+def test_rendered_skills_reference_valid_contract_tools_and_sdk_modules(workspace_for, setup):
+    """Catch stale/renamed evo_*/towel_* tool names and api.<module> references in rendered workspaces."""
+    ws = workspace_for(setup)
+    contract_tools = set(json.loads((ws/'MCP_CONTRACT.json').read_text())['tools'])
+    elevator_tools = {t['name'] for t in json.loads((ROOT/'rax/robots/evo_v3/elevator_tools.json').read_text())}
+    known_tools = contract_tools | elevator_tools | {'evo_agent_backend'}
+
+    sdk_modules = {p.stem for p in (ROOT/'sdk').glob('*.py') if p.stem != '__init__'}
+    known_api_modules = sdk_modules | {'elevator'}
+
+    unknown_tools: dict[str, list[str]] = {}
+    unknown_modules: dict[str, list[str]] = {}
+    for md in sorted(ws.rglob('*.md')):
+        if md.relative_to(ws).parts[0] == '.venv':
+            continue
+        text = md.read_text()
+        rel = str(md.relative_to(ws))
+        bad_tools = sorted({tok for tok in re.findall(r'`((?:evo|towel)_[a-z0-9_]+)`', text) if tok not in known_tools})
+        if bad_tools:
+            unknown_tools[rel] = bad_tools
+        bad_mods = sorted({
+            mod
+            for mod in re.findall(r'(?<![/\w])api\.([a-zA-Z_][a-zA-Z0-9_]*)(?!\.md\b)', text)
+            if mod not in known_api_modules
+        })
+        if bad_mods:
+            unknown_modules[rel] = bad_mods
+    assert not unknown_tools, f'Unknown evo_*/towel_* tool references: {unknown_tools}'
+    assert not unknown_modules, f'Unknown api.<module> references: {unknown_modules}'
+
+
+@pytest.mark.parametrize('cli', CLIS)
+def test_cli_skill_discovery_paths_are_wired(tmp_path, cli):
+    """Each supported CLI must have its expected skill discovery directory wired to .agents/skills."""
+    from rax.harness.launcher import populate_workspace
+    from rax.service.config import Configuration
+
+    config = Configuration(root=tmp_path/'sessions/test', task='fold_towel', robot='evo-v3', agent_cli=cli,
+                           observation_profile='rgbd', subagents=2)
+    ws = config.root/'agent-workspace'
+    populate_workspace(config, ws)
+
+    skills_dir = ws/'.agents/skills'
+    assert skills_dir.is_dir() and list(skills_dir.glob('*/SKILL.md'))
+    assert '.agents/skills/' in (ws/'AGENTS.md').read_text()
+    if cli == 'claude':
+        claude_skills = ws/'.claude/skills'
+        assert claude_skills.is_symlink() and claude_skills.resolve() == skills_dir.resolve()
+        assert (ws/'CLAUDE.md').is_file()
