@@ -154,10 +154,9 @@ def test_all_actuators_and_stop_paths(monkeypatch):
         current = call("evo_status")["state"]["positions"]
         execute(
             "evo_move_body",
-            waypoints=[
-                {"targets": {"carriage_joint": current["carriage_joint"] + 0.005}, "duration_s": 1.0},
-                {"targets": {"neck_yaw_joint": current["neck_yaw_joint"] + 0.01}, "duration_s": 1.0},
-            ],
+            targets={"carriage_joint": current["carriage_joint"] + 0.005,
+                     "neck_yaw_joint": current["neck_yaw_joint"] + 0.01},
+            speed_scale=0.5,
         )
         assert call("evo_status")["retained_grips"][
             "left_finger_joint1"

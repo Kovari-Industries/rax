@@ -93,7 +93,7 @@ Prepare workspace → Run policy → Save receipt and evidence
 
 The optional `--thermal-trip-c` limit requires a monitored towel station.
 It can lower each joint's trip and restart thresholds. During a cooldown,
-send one waypoint for a return to the configured rest pose.
+send one `evo_move_body` request with the configured rest targets.
 
 For another Evo socket, add `--control-socket /absolute/path/to/agent.sock`.
 Use `--observation-profile rgb-only` for an RGB-only session.

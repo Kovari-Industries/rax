@@ -9,7 +9,8 @@ from __future__ import annotations
 
 from collections import OrderedDict
 import ctypes
-import hashlib
+import os
+import socket
 import json
 from pathlib import Path
 import sys
@@ -17,6 +18,8 @@ import time
 
 import cv2
 import numpy as np
+
+from rax.service.vision_files import open_image, write_output
 
 CUDA_MEMCPY_HOST_TO_DEVICE = 1
 CUDA_MEMCPY_DEVICE_TO_HOST = 2
@@ -172,15 +175,15 @@ class TrtRunner:
             self._stream = ctypes.c_void_p(0)
 
 
-def _file_key(path: Path) -> tuple[str, int, int]:
-    st = path.stat()
-    return (str(path), st.st_mtime_ns, st.st_size)
+def _file_key(image):
+    st = os.fstat(image.fileno())
+    return (st.st_dev, st.st_ino, st.st_ctime_ns, st.st_size)
 
 
-def _read_rgb(path: Path) -> np.ndarray:
-    bgr = cv2.imread(str(path), cv2.IMREAD_COLOR)
+def _read_rgb(image) -> np.ndarray:
+    bgr = cv2.imdecode(np.frombuffer(image.read(), dtype=np.uint8), cv2.IMREAD_COLOR)
     if bgr is None:
-        raise ValueError(f'Unable to read image: {path}')
+        raise ValueError('Unable to decode image')
     return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
 
 
@@ -201,8 +204,9 @@ def _sigmoid(x: np.ndarray) -> np.ndarray:
 class LocalVisionEngine:
     """Warm GPU TensorRT host engine serving RF-DETR, DINOv3, and SAM 2.1."""
 
-    def __init__(self, models_dir: Path):
+    def __init__(self, models_dir: Path, workspace: Path):
         import tensorrt as trt
+        self.workspace = workspace
         self.models_dir = Path(models_dir).resolve()
         manifest_path = self.models_dir / 'manifest.json'
         if not manifest_path.is_file():
@@ -214,8 +218,8 @@ class LocalVisionEngine:
         self._runtime = trt.Runtime(self._logger)
         self._runners: dict[str, TrtRunner] = {}
         self._dino_key: str | None = None
-        self._sam_cache: OrderedDict[tuple[str, int, int], tuple[tuple[int, int], dict[str, np.ndarray]]] = OrderedDict()
-        self._dino_cache: OrderedDict[tuple[str, int, int], tuple[tuple[int, int], np.ndarray]] = OrderedDict()
+        self._sam_cache: OrderedDict[tuple[int, int, int, int], tuple[tuple[int, int], dict[str, np.ndarray]]] = OrderedDict()
+        self._dino_cache: OrderedDict[tuple[int, int, int, int], tuple[tuple[int, int], np.ndarray]] = OrderedDict()
         self._labels: dict[int, str] = {}
         self._load_all()
         self._warmup()
@@ -292,7 +296,8 @@ class LocalVisionEngine:
         spec = self.manifest['models']['rfdetr']
         size_hw = tuple(spec.get('input_hw', [512, 512]))
         normalize = bool(spec.get('normalize', True))
-        rgb = _read_rgb(Path(image_path))
+        with open_image(self.workspace, Path(image_path)) as image:
+            rgb = _read_rgb(image)
         orig_h, orig_w = rgb.shape[:2]
         inp = _preprocess_rgb(rgb, size_hw, normalize=normalize)
         t_inf = time.perf_counter()
@@ -338,16 +343,17 @@ class LocalVisionEngine:
 
     def _dino_grid(self, path: Path) -> tuple[tuple[int, int], np.ndarray, bool, float]:
         assert self._dino_key is not None
-        key = _file_key(path)
-        if key in self._dino_cache:
-            self._dino_cache.move_to_end(key)
-            hw, grid = self._dino_cache[key]
-            return hw, grid, True, 0.0
-        spec = self.manifest['models'][self._dino_key]
-        size_hw = tuple(spec.get('input_hw', [576, 576]))
-        patch = int(spec.get('patch_size', 16))
-        n_reg = int(spec.get('num_register_tokens', 4))
-        rgb = _read_rgb(path)
+        with open_image(self.workspace, path) as image:
+            key = _file_key(image)
+            if key in self._dino_cache:
+                self._dino_cache.move_to_end(key)
+                hw, grid = self._dino_cache[key]
+                return hw, grid, True, 0.0
+            spec = self.manifest['models'][self._dino_key]
+            size_hw = tuple(spec.get('input_hw', [576, 576]))
+            patch = int(spec.get('patch_size', 16))
+            n_reg = int(spec.get('num_register_tokens', 4))
+            rgb = _read_rgb(image)
         orig_hw = (rgb.shape[0], rgb.shape[1])
         inp = _preprocess_rgb(rgb, size_hw, normalize=True)
         t_inf = time.perf_counter()
@@ -383,15 +389,16 @@ class LocalVisionEngine:
         gh, gw, dim = src_grid.shape
 
         roi_mask = np.ones((gh, gw), dtype=bool)
+        x_min, y_min, x_max, y_max = 0., 0., float(tgt_w), float(tgt_h)
         if target_box_xyxy_px is not None:
-            x1, y1, x2, y2 = [float(v) for v in target_box_xyxy_px]
-            c0 = max(0, int(np.floor(x1 / tgt_w * gw)))
-            c1 = min(gw, int(np.ceil(x2 / tgt_w * gw)))
-            r0 = max(0, int(np.floor(y1 / tgt_h * gh)))
-            r1 = min(gh, int(np.ceil(y2 / tgt_h * gh)))
-            if c1 > c0 and r1 > r0:
-                roi_mask[:] = False
-                roi_mask[r0:r1, c0:c1] = True
+            x_min, y_min, x_max, y_max = map(float, target_box_xyxy_px)
+            if not np.isfinite([x_min, y_min, x_max, y_max]).all() or x_min >= x_max or y_min >= y_max:
+                raise ValueError('Expected a finite target box with positive area')
+            xs = (np.arange(gw) + 0.5) * tgt_w / gw
+            ys = (np.arange(gh) + 0.5) * tgt_h / gh
+            roi_mask = ((ys >= y_min) & (ys <= y_max))[:, None] & ((xs >= x_min) & (xs <= x_max))
+            if not roi_mask.any():
+                raise ValueError('Target box contains no target patch centers')
 
         matches = []
         for pt in points_px:
@@ -409,13 +416,13 @@ class LocalVisionEngine:
             )
             feat = feat / max(float(np.linalg.norm(feat)), 1e-8)
             sim = np.tensordot(tgt_grid, feat, axes=([-1], [0]))  # (gh, gw)
-            masked = np.where(roi_mask, sim, -2.0)
+            masked = np.where(roi_mask, sim, -np.inf)
             flat_idx = int(np.argmax(masked))
             br, bc = divmod(flat_idx, gw)
             # 3x3 temperature-weighted sub-patch refinement
             r_lo, r_hi = max(0, br - 1), min(gh, br + 2)
             c_lo, c_hi = max(0, bc - 1), min(gw, bc + 2)
-            patch_sim = sim[r_lo:r_hi, c_lo:c_hi]
+            patch_sim = masked[r_lo:r_hi, c_lo:c_hi]
             weights = np.exp((patch_sim - float(patch_sim.max())) * 20.0)
             weights /= float(weights.sum())
             rs = np.arange(r_lo, r_hi, dtype=np.float32)[:, None]
@@ -426,7 +433,7 @@ class LocalVisionEngine:
             tv = (ref_r + 0.5) * tgt_h / gh
             matches.append({
                 'source_px': [round(u, 2), round(v, 2)],
-                'target_px': [round(tu, 2), round(tv, 2)],
+                'target_px': [max(x_min, min(x_max, round(tu, 2))), max(y_min, min(y_max, round(tv, 2)))],
                 'similarity': round(float(sim[br, bc]), 4),
                 'grid_rc': [br, bc],
             })
@@ -434,12 +441,11 @@ class LocalVisionEngine:
         saved_npz = None
         if output_npz_path:
             out_p = Path(output_npz_path)
-            out_p.parent.mkdir(parents=True, exist_ok=True)
-            np.savez_compressed(
-                out_p,
-                target_features=tgt_grid.astype(np.float16),
-                target_hw=np.array([tgt_h, tgt_w], dtype=np.int32),
-            )
+            with write_output(self.workspace, out_p) as output:
+                np.savez_compressed(
+                    output, target_features=tgt_grid.astype(np.float16),
+                    target_hw=np.array([tgt_h, tgt_w], dtype=np.int32),
+                )
             saved_npz = str(out_p)
 
         total_ms = (time.perf_counter() - t0) * 1000.0
@@ -456,14 +462,15 @@ class LocalVisionEngine:
         }
 
     def _sam_embed(self, path: Path) -> tuple[tuple[int, int], dict[str, np.ndarray], bool, float]:
-        key = _file_key(path)
-        if key in self._sam_cache:
-            self._sam_cache.move_to_end(key)
-            hw, embeds = self._sam_cache[key]
-            return hw, embeds, True, 0.0
-        spec = self.manifest['models']['sam']
-        size_hw = tuple(spec.get('input_hw', [1024, 1024]))
-        rgb = _read_rgb(path)
+        with open_image(self.workspace, path) as image:
+            key = _file_key(image)
+            if key in self._sam_cache:
+                self._sam_cache.move_to_end(key)
+                hw, embeds = self._sam_cache[key]
+                return hw, embeds, True, 0.0
+            spec = self.manifest['models']['sam']
+            size_hw = tuple(spec.get('input_hw', [1024, 1024]))
+            rgb = _read_rgb(image)
         orig_hw = (rgb.shape[0], rgb.shape[1])
         inp = _preprocess_rgb(rgb, size_hw, normalize=True)
         t_inf = time.perf_counter()
@@ -482,7 +489,6 @@ class LocalVisionEngine:
         point_labels: list[int] | None = None,
         box_xyxy_px: list[float] | None = None,
         output_mask_path: str | None = None,
-        mask_dir: str | None = None,
     ) -> dict:
         if 'sam_encoder' not in self._runners or 'sam_decoder' not in self._runners:
             raise RuntimeError('SAM engines are not loaded')
@@ -546,16 +552,11 @@ class LocalVisionEngine:
         mask_path = None
         if output_mask_path:
             dest = Path(output_mask_path)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            cv2.imwrite(str(dest), binary)
-            mask_path = str(dest)
-        elif mask_dir:
-            digest = hashlib.sha256(
-                f'{path}:{points_px}:{point_labels}:{box_xyxy_px}:{time.time_ns()}'.encode()
-            ).hexdigest()[:16]
-            dest = Path(mask_dir) / f'sam_{digest}.png'
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            cv2.imwrite(str(dest), binary)
+            ok, encoded = cv2.imencode('.png', binary)
+            if not ok:
+                raise ValueError('Unable to encode mask')
+            with write_output(self.workspace, dest) as output:
+                output.write(encoded.tobytes())
             mask_path = str(dest)
 
         total_ms = (time.perf_counter() - t0) * 1000.0
@@ -583,12 +584,12 @@ class LocalVisionEngine:
         self._runners.clear()
 
 
-def _serve_stdio(models_dir: Path):
-    engine = LocalVisionEngine(models_dir)
-    sys.stdout.write(json.dumps({'ready': True, 'status': engine.status()}) + '\n')
-    sys.stdout.flush()
+def _serve(models_dir, workspace, stream):
+    engine = LocalVisionEngine(models_dir, workspace)
+    stream.write(json.dumps({'ready': True, 'status': engine.status()}) + '\n')
+    stream.flush()
     try:
-        for line in sys.stdin:
+        for line in stream:
             line = line.strip()
             if not line:
                 continue
@@ -605,20 +606,21 @@ def _serve_stdio(models_dir: Path):
                 elif op == 'dino_match':
                     res = engine.dino_match(**args)
                 elif op == 'shutdown':
-                    sys.stdout.write(json.dumps({'ok': True, 'result': {'stopped': True}}) + '\n')
-                    sys.stdout.flush()
+                    stream.write(json.dumps({'ok': True, 'result': {'stopped': True}}) + '\n')
+                    stream.flush()
                     break
                 else:
                     raise ValueError(f'Unknown vision op: {op!r}')
-                sys.stdout.write(json.dumps({'ok': True, 'result': res}) + '\n')
+                stream.write(json.dumps({'ok': True, 'result': res}) + '\n')
             except Exception as exc:
-                sys.stdout.write(json.dumps({'ok': False, 'error': f'{type(exc).__name__}: {exc}'}) + '\n')
-            sys.stdout.flush()
+                stream.write(json.dumps({'ok': False, 'error': f'{type(exc).__name__}: {exc}'}) + '\n')
+            stream.flush()
     finally:
         engine.close()
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 2:
-        raise SystemExit('usage: python -m rax.service.vision_worker <models_dir>')
-    _serve_stdio(Path(sys.argv[1]))
+    if len(sys.argv) != 4:
+        raise SystemExit('usage: python -m rax.service.vision_worker <models_dir> <workspace> <control_fd>')
+    with socket.socket(fileno=int(sys.argv[3])) as sock, sock.makefile('rw', encoding='utf-8') as stream:
+        _serve(Path(sys.argv[1]), Path(sys.argv[2]), stream)

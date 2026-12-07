@@ -38,11 +38,11 @@ Harness tools (`status`, `request_operator`, `skill_library_merge`, and optional
 
 | Intent | Tool | Notes |
 |---|---|---|
-| Straight approach or withdrawal | `evo_follow_path` | Linear palm translation + shortest quaternion rotation; each waypoint stops at rest. |
-| Reach an endpoint in open space | `evo_move_eef` | Endpoint IK + joint-space Ruckig path; palm path can curve. |
-| Move two hands around a common midpoint | `evo_move_pair` | `separation` is left minus right (nonzero). Opposite directions need an intermediate waypoint. |
-| Coordinate arms, carriage, and neck | `evo_move_body` | Supply `waypoints: [{targets, duration_s}, ...]` with 1–32 segments of 0.1–29.9 s each. C² blending lets a joint continue through an interior waypoint. Omitted joints hold their previous target. |
-| Move arm joints | `evo_move_joints` | Arm joints only (`left_joint1..7`, `right_joint1..7`), Ruckig trajectory. |
+| Straight approach or withdrawal | `evo_follow_path` | Linear palm translation and shortest quaternion rotation. Interior waypoints can blend. |
+| Reach an endpoint in open space | `evo_move_eef` | Endpoint IK and a joint-space trajectory. The palm path can curve. |
+| Move two hands around a common midpoint | `evo_move_pair` | `separation` is left minus right (nonzero). Interior waypoints can blend. Opposite directions need an intermediate waypoint. |
+| Coordinate arms, carriage, and neck | `evo_move_body` | Send one top-level `targets` map. Omit `duration_s` for automatic timing. Use optional `speed_scale` to reduce speed. |
+| Move arm joints | `evo_move_joints` | Arm joints only (`left_joint1..7`, `right_joint1..7`). |
 | Change work height | `evo_move_carriage` | Moves both shoulders and the head camera together. |
 | Look around | `evo_move_neck` | `+yaw` left, `+pitch` down (`0` = level). |
 | Drive the swerve base | `evo_drive` | Bounded open-loop `[vx, vy, yaw_rate]` velocity in `base_link`. |

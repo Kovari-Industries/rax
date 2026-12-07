@@ -15,15 +15,15 @@ Each Evo v3 hand has one actuated finger and one fixed finger with a wide jaw ho
    - Approach the overhanging hem from the front/below with open jaws so the bulky jaw housing stays completely clear of the tabletop, close with `evo_set_grip(side=..., position_rad=..., retain=True)`, and verify lift in a fresh view.
 2. **Shallow ridge gather (when cloth lies far from a table lip or edge-overhang draw is impractical):**
    - Aim the opposite empty arm's wrist camera at the contact zone ([visual-servoing](../visual-servoing/SKILL.md)).
-   - Seat the open rubber tip onto the cloth and sweep 20–30 mm inward in a single chained `evo_move_body` move to bunch a standing ridge against the pad.
+   - Seat the open rubber tip onto the cloth and sweep 20–30 mm inward along a verified Cartesian `evo_follow_path` to bunch a standing ridge against the pad.
    - **Close under partial occlusion and let the proof lift decide:** Once tabletop clearance is safe (open jaw housing clear of the table) and a raised cloth ridge or lip is seated against the visible pad (confirmed in the wrist view or `api.perception diff`), **do not abort closure just because the gripper housing occludes the far pad or inner gap**. Close gently with `evo_set_grip(side=..., position_rad=..., retain=True)` and run a short, low-risk **proof lift (20–50 mm)** to test actual capture. An empty close + short lift is cheap and non-destructive; refusing to close leaves the grasp untested.
    - If the proof lift comes up empty, open the jaw, change strategy (switch to edge-overhang draw, shift grasp offset/roll, or try another corner/edge), and retry.
 3. **Verify retention before carrying:** A closed jaw angle or joint torque spike never proves cloth is held. The **proof lift** is the decisive retention gate: confirm the same corner/edge rises with the hand in fresh wrist and head images (or positive `api.perception diff` at the hem) before starting a carry.
 
 ## Bimanual folding and clean release
 
-- **Use both arms for straight folds:** Carrying only one corner of a flat towel drags a diagonal flap and leaves the far side unfolded. Grasp both near corners (or anchor one edge while moving the opposite corner) and move synchronously with `evo_move_pair` or coordinated `evo_move_body` waypoints.
-- **Chain smooth trajectories:** Use `Evo(ctx).move_body(waypoints=[...])` (segments ≥ 0.5 s) across verified free space to reduce stop-start overhead and shoulder heating. Pause only at decision boundaries (grasp, proof lift, lay-down, release).
+- **Use both arms for straight folds:** Carrying only one corner of a flat towel drags a diagonal flap and leaves the far side unfolded. Grasp both near corners (or anchor one edge while moving the opposite corner) and move synchronously with `evo_move_pair` or one coordinated `evo_move_body(targets=...)` endpoint.
+- Use `evo_follow_path` or `evo_move_pair` for cleared intermediate waypoints. End the action and check the stop at each decision that requires a stationary pose (grasp, proof lift, lay-down, or release).
 - **Asymmetric-jaw release:** Because one finger is fixed, opening the jaw with the fixed toe pointing upward leaves cloth draped over the finger. Keep the folded cloth supported on the table, rotate the open fixed toe downward toward the tabletop, withdraw along the direction opposite the toe, and confirm the cloth remains settled in two consecutive post-withdrawal observations.
 - **Stage multi-fold targets (e.g., quarter-fold):** Verify fold #1 lies flat, aligned (~50% of unfolded area), and cleanly released before starting perpendicular fold #2 (~25% of unfolded area). Folded double-layer cloth is thicker and easier to grasp at a folded crease or drawn over the table lip.
 

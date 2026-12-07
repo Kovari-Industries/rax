@@ -484,7 +484,7 @@ def test_sol_cli_failure_reports_stderr_and_retains_reservation(station, saved_c
     assert station.plugin.guard.campaign.status()['weighted_tokens'] == QUERY_ALLOWANCE
 
 
-MOVE = dict(waypoints=[dict(targets={'left_joint1': .1}, duration_s=1)])
+MOVE = dict(targets={'left_joint1': .1}, duration_s=1)
 
 
 def dispatch(guard, ident):
@@ -518,28 +518,26 @@ def test_simulated_neck_refuses_dispatch_and_preview(station, name, arguments):
 
 @pytest.mark.parametrize('joint,subsystem', [('neck_yaw_joint', 'Neck'), ('neck_pitch_joint', 'Neck'),
                                               ('carriage_joint', 'Carriage')])
-@pytest.mark.parametrize('index', [0, 1, 2])
-def test_inactive_joint_in_any_body_waypoint(station, joint, subsystem, index):
+def test_inactive_joint_in_body_target(station, joint, subsystem):
     guard = station.plugin.guard
     path = Path(guard.profile)
     path.write_text(json.dumps({**json.loads(path.read_text()), 'carriage': {'mode': 'sim'}}))
     guard._refresh_profile()
     start_observed(guard)
-    points = MOVE['waypoints'] * 3
-    points[index] = dict(targets={joint: .1}, duration_s=1)
-    for name, args in [('evo_preview', dict(action=dict(kind='move_body', waypoints=points))),
-                       ('evo_move_body', dict(waypoints=points))]:
+    move = dict(targets={**MOVE['targets'], joint: .1})
+    for name, args in [('evo_preview', dict(action=dict(kind='move_body', **move))),
+                       ('evo_move_body', move)]:
         assert subsystem + ' is simulated/inactive' in refusal(station, name, args)['reason']
     station.backend.call.assert_not_called()
 
 
-def test_body_records_before_positions_from_all_segments(station):
+def test_body_records_before_positions_for_all_target_joints(station):
     guard = station.plugin.guard
     start_observed(guard)
     station.backend.status.return_value['state']['positions'].update(right_joint2=.4, right_joint3=.5)
     station.backend.call.return_value = (dict(action_id='move', state='accepted'), [])
-    guard.dispatch('evo_move_body', dict(waypoints=[*MOVE['waypoints'],
-                        dict(targets={'right_joint2': .3, 'carriage_joint': .2}, duration_s=1)]))
+    guard.dispatch('evo_move_body', dict(targets={**MOVE['targets'], 'right_joint2': .3,
+                                                  'carriage_joint': .2}, duration_s=1))
     assert guard.campaign.data['before_positions'] == {'left_joint1': 0., 'right_joint2': .4}
 
 
@@ -695,8 +693,7 @@ def cooling(station):
     return guard
 
 
-PARK = dict(waypoints=[dict(targets=REST['left'], duration_s=2)],
-            sag_compensation=True)
+PARK = dict(targets=REST['left'], duration_s=2)
 
 
 @pytest.mark.parametrize('tool,args', [
@@ -733,11 +730,11 @@ def test_monitor_allows_only_authorized_park_and_verifies_completion(cooling, le
 
 
 @pytest.mark.parametrize('tool,args', [
-    ('evo_move_body', dict(waypoints=[dict(targets={'left_joint1': -.2}, duration_s=1), *PARK['waypoints']])),
+    ('evo_move_body', dict(waypoints=[dict(targets={'left_joint1': -.2}, duration_s=1), PARK])),
     ('evo_move_body', MOVE), ('evo_move_joints', dict(targets=dict(REST['right'], right_joint5=.502))),
-    ('evo_move_body', dict(waypoints=[dict(targets={'right_joint1': .1}, duration_s=1), *PARK['waypoints']])),
-    ('evo_move_body', dict(waypoints=[dict(targets={'left_finger_joint1': 0}, duration_s=1), *PARK['waypoints']])),
-    ('evo_move_body', dict(waypoints=[dict(targets={'carriage_joint': .2}, duration_s=1), *PARK['waypoints']])),
+    ('evo_move_body', dict(targets={**PARK['targets'], 'right_joint1': .1})),
+    ('evo_move_body', dict(targets={**PARK['targets'], 'left_finger_joint1': 0})),
+    ('evo_move_body', dict(targets={**PARK['targets'], 'carriage_joint': .2})),
     ('evo_move_body', dict(PARK, contact_stop=dict(side='left', normal_base=[0, 0, -1], min_z_score=2,
                                                    max_normal_n=3, debounce_ticks=2))),
     ('evo_set_grip', dict(side='left', position_rad=0, retain=True)), ('evo_drive', dict(velocity=[0, .1, 0])),
@@ -1162,7 +1159,7 @@ def test_towel_guard_allows_sim_carriage_and_drivetrain_and_blocks_their_motion(
 
     for tool, args in [
         ("evo_move_carriage", {"position_m": 0.25}),
-        ("evo_move_body", {"waypoints": [{"targets": {"carriage_joint": 0.25}, "duration_s": 1}]}),
+        ("evo_move_body", {"targets": {"carriage_joint": 0.25}, "duration_s": 1}),
         ("evo_move_joints", {"targets": {"carriage_joint": 0.25}}),
         ("evo_follow_path", {"waypoints": [{"carriage_position_m": 0.25, "duration_s": 2.0}]}),
         ("evo_drive", {"velocity": [0.01, 0.0, 0.0], "duration_s": 1.0}),

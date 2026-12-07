@@ -248,6 +248,12 @@
             "quaternion_xyzw"
           ],
           "additionalProperties": false
+        },
+        "joint_margin_rad": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 0.25,
+          "description": "Optional inward joint-limit safety margin in radians (defaults to the configured arm soft margin; may not be smaller than it)."
         }
       },
       "required": [
@@ -334,7 +340,7 @@
   },
   {
     "name": "evo_preview",
-    "description": "Prepare and check the same robot-model trajectory used for execution. Does not check the scene.",
+    "description": "Prepare and check the same robot-model trajectory used for execution, returning duration_s, min_duration_s, and min_limit_margin_rad/tightest_joint. Does not check the scene.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -530,89 +536,33 @@
             {
               "type": "object",
               "properties": {
-                "waypoints": {
-                  "type": "array",
-                  "minItems": 1,
-                  "maxItems": 32,
-                  "items": {
-                    "type": "object",
-                    "properties": {
-                      "targets": {
-                        "type": "object",
-                        "minProperties": 1,
-                        "maxProperties": 64,
-                        "additionalProperties": {
-                          "type": "number"
-                        }
-                      },
-                      "duration_s": {
-                        "type": "number",
-                        "minimum": 0.1,
-                        "maximum": 29.9
-                      }
-                    },
-                    "required": [
-                      "targets",
-                      "duration_s"
-                    ],
-                    "additionalProperties": false
+                "targets": {
+                  "type": "object",
+                  "minProperties": 1,
+                  "maxProperties": 64,
+                  "additionalProperties": {
+                    "type": "number"
                   }
+                },
+                "duration_s": {
+                  "type": "number",
+                  "minimum": 0.1,
+                  "maximum": 29.9
+                },
+                "speed_scale": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "maximum": 1,
+                  "default": 1
                 },
                 "kind": {
                   "const": "move_body"
-                },
-                "sag_compensation": {
-                  "type": "boolean",
-                  "default": false
-                },
-                "contact_stop": {
-                  "type": "object",
-                  "properties": {
-                    "side": {
-                      "enum": [
-                        "left",
-                        "right"
-                      ]
-                    },
-                    "normal_base": {
-                      "type": "array",
-                      "items": {
-                        "type": "number"
-                      },
-                      "minItems": 3,
-                      "maxItems": 3
-                    },
-                    "max_normal_n": {
-                      "type": "number",
-                      "minimum": 0.5,
-                      "maximum": 25
-                    },
-                    "min_z_score": {
-                      "type": "number",
-                      "minimum": 1,
-                      "maximum": 20
-                    },
-                    "debounce_ticks": {
-                      "type": "integer",
-                      "minimum": 1,
-                      "maximum": 10
-                    }
-                  },
-                  "required": [
-                    "side",
-                    "normal_base",
-                    "max_normal_n",
-                    "min_z_score",
-                    "debounce_ticks"
-                  ],
-                  "additionalProperties": false
                 }
               },
               "required": [
                 "kind",
-                "waypoints"
+                "targets"
               ],
-              "description": "Follow a continuous joint path for the arms, carriage, and neck. Each waypoint sets targets and a segment duration. Joints that continue in the same direction pass through the waypoint without a stop. Omitted joints hold their previous target. Fingers retain their owned grip.",
               "additionalProperties": false
             },
             {
@@ -633,6 +583,12 @@
                         "type": "number",
                         "minimum": 0.1,
                         "maximum": 29.9
+                      },
+                      "speed_scale": {
+                        "type": "number",
+                        "exclusiveMinimum": 0,
+                        "maximum": 1,
+                        "default": 1
                       },
                       "left": {
                         "type": "object",
@@ -698,9 +654,7 @@
                         "maxItems": 2
                       }
                     },
-                    "required": [
-                      "duration_s"
-                    ],
+                    "required": [],
                     "additionalProperties": false
                   },
                   "minItems": 1,
@@ -712,6 +666,12 @@
                 "sag_compensation": {
                   "type": "boolean",
                   "default": false
+                },
+                "speed_scale": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "maximum": 1,
+                  "default": 1
                 },
                 "contact_stop": {
                   "type": "object",
@@ -782,6 +742,12 @@
                         "minimum": 0.1,
                         "maximum": 29.9
                       },
+                      "speed_scale": {
+                        "type": "number",
+                        "exclusiveMinimum": 0,
+                        "maximum": 1,
+                        "default": 1
+                      },
                       "midpoint": {
                         "type": "array",
                         "items": {
@@ -827,7 +793,6 @@
                       }
                     },
                     "required": [
-                      "duration_s",
                       "midpoint",
                       "separation",
                       "left_quaternion_xyzw",
@@ -844,6 +809,12 @@
                 "sag_compensation": {
                   "type": "boolean",
                   "default": false
+                },
+                "speed_scale": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "maximum": 1,
+                  "default": 1
                 }
               },
               "required": [
@@ -1219,94 +1190,39 @@
   },
   {
     "name": "evo_move_body",
-    "description": "Follow a continuous joint path for the arms, carriage, and neck. Each waypoint sets targets and a segment duration. Joints that continue in the same direction pass through the waypoint without a stop. Omitted joints hold their previous target. Fingers retain their owned grip.",
+    "description": "Start a synchronized flat-cruise joint path for arms, carriage and neck. Fingers retain their owned grip. Omit duration_s to auto-time from joint limits and optional speed_scale in (0, 1]; explicit durations that are too short report the limiting joint and min_duration_s.",
     "inputSchema": {
       "type": "object",
       "properties": {
-        "waypoints": {
-          "type": "array",
-          "minItems": 1,
-          "maxItems": 32,
-          "items": {
-            "type": "object",
-            "properties": {
-              "targets": {
-                "type": "object",
-                "minProperties": 1,
-                "maxProperties": 64,
-                "additionalProperties": {
-                  "type": "number"
-                }
-              },
-              "duration_s": {
-                "type": "number",
-                "minimum": 0.1,
-                "maximum": 29.9
-              }
-            },
-            "required": [
-              "targets",
-              "duration_s"
-            ],
-            "additionalProperties": false
+        "targets": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 64,
+          "additionalProperties": {
+            "type": "number"
           }
         },
-        "sag_compensation": {
-          "type": "boolean",
-          "default": false
+        "duration_s": {
+          "type": "number",
+          "minimum": 0.1,
+          "maximum": 29.9
         },
-        "contact_stop": {
-          "type": "object",
-          "properties": {
-            "side": {
-              "enum": [
-                "left",
-                "right"
-              ]
-            },
-            "normal_base": {
-              "type": "array",
-              "items": {
-                "type": "number"
-              },
-              "minItems": 3,
-              "maxItems": 3
-            },
-            "max_normal_n": {
-              "type": "number",
-              "minimum": 0.5,
-              "maximum": 25
-            },
-            "min_z_score": {
-              "type": "number",
-              "minimum": 1,
-              "maximum": 20
-            },
-            "debounce_ticks": {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 10
-            }
-          },
-          "required": [
-            "side",
-            "normal_base",
-            "max_normal_n",
-            "min_z_score",
-            "debounce_ticks"
-          ],
-          "additionalProperties": false
+        "speed_scale": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "default": 1
         }
       },
       "required": [
-        "waypoints"
+        "targets"
       ],
       "additionalProperties": false
     }
   },
   {
     "name": "evo_follow_path",
-    "description": "Start a checked Cartesian path. Each segment uses linear palm translation, shortest quaternion rotation, and shared smooth progress. Each waypoint must name the same components. Duration includes no scene or cloth guarantee.",
+    "description": "Start a checked Cartesian path using unified C2 flat-cruise LSPB smoothing with smooth via-point blending across 1..=32 waypoints. Omit duration_s on any waypoint to auto-time from joint limits and optional speed_scale in (0, 1]. Each waypoint must name the same components. Duration includes no scene or cloth guarantee.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1325,6 +1241,12 @@
                 "type": "number",
                 "minimum": 0.1,
                 "maximum": 29.9
+              },
+              "speed_scale": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "maximum": 1,
+                "default": 1
               },
               "left": {
                 "type": "object",
@@ -1390,9 +1312,7 @@
                 "maxItems": 2
               }
             },
-            "required": [
-              "duration_s"
-            ],
+            "required": [],
             "additionalProperties": false
           },
           "minItems": 1,
@@ -1401,6 +1321,12 @@
         "sag_compensation": {
           "type": "boolean",
           "default": false
+        },
+        "speed_scale": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "default": 1
         },
         "contact_stop": {
           "type": "object",
@@ -1454,7 +1380,7 @@
   },
   {
     "name": "evo_move_pair",
-    "description": "Move both palms with shared timing. Interpolate midpoint and span; rotate the separation direction on a spherical arc. Separation is left minus right in metres. Opposite directions need an intermediate waypoint. Stop at every waypoint. Robot-model checks do not check scene objects.",
+    "description": "Move both palms with shared flat-cruise timing and smooth via-point blending. Interpolate midpoint and span; rotate the separation direction on a spherical arc. Separation is left minus right in metres. Omit duration_s to auto-time with optional speed_scale in (0, 1]. Robot-model checks do not check scene objects.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1473,6 +1399,12 @@
                 "type": "number",
                 "minimum": 0.1,
                 "maximum": 29.9
+              },
+              "speed_scale": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "maximum": 1,
+                "default": 1
               },
               "midpoint": {
                 "type": "array",
@@ -1519,7 +1451,6 @@
               }
             },
             "required": [
-              "duration_s",
               "midpoint",
               "separation",
               "left_quaternion_xyzw",
@@ -1533,6 +1464,12 @@
         "sag_compensation": {
           "type": "boolean",
           "default": false
+        },
+        "speed_scale": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "default": 1
         }
       },
       "required": [

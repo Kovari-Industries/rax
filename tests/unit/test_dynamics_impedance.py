@@ -176,64 +176,61 @@ def test_finite_difference_base_axes_and_runtime_fallback():
 CONTACT_STOP = dict(side="left", normal_base=[0, 0, -1], max_normal_n=3., min_z_score=2., debounce_ticks=3)
 
 
-@pytest.mark.parametrize("options, forwarded", [
-    ({}, {}),
-    (dict(sag_compensation=False, contact_stop=None), {}),
-    (dict(sag_compensation=True), dict(sag_compensation=True)),
-    (dict(contact_stop=CONTACT_STOP), dict(contact_stop=CONTACT_STOP)),
-    (dict(sag_compensation=True, contact_stop=CONTACT_STOP), dict(sag_compensation=True, contact_stop=CONTACT_STOP)),
-])
-def test_move_body_preview_and_dispatch(tmp_path, monkeypatch, options, forwarded):
+@pytest.mark.parametrize("options", [{}, {"speed_scale": 0.4}, {"duration_s": 2.0}])
+def test_move_body_preview_and_dispatch(tmp_path, monkeypatch, options):
     backend = EvoV3Backend(SimpleNamespace(root=tmp_path, backend_options={}))
     monkeypatch.setattr(backend, "_ensure_session", Mock())
     status = dict(state="succeeded", physical_stop_verified=True)
-    if "contact_stop" in forwarded:
-        status["reason"] = "contact_detected"
     responses = {"preview": {"valid": True}, "move_body": {"state": "accepted", "action_id": "offline"},
                  "action_status": status}
     rpc = Mock(side_effect=lambda method, args, **kw: responses[method])
     monkeypatch.setattr(backend, "_rpc", rpc)
     evo = Evo(SimpleNamespace(value=lambda tool, **args: backend.call(tool, args)[0]))
-    points = [dict(targets={"left_joint3": .15}, duration_s=.1),
-              dict(targets={"right_joint2": -.2}, duration_s=29.9)]
-    payload = dict(waypoints=points, **forwarded)
-    assert evo.move_body(waypoints=points, preview=True, **options) == status
+    payload = dict(targets={"left_joint3": .15}, **options)
+    assert evo.move_body(preview=True, **payload) == status
     assert rpc.call_args_list == [
         call("preview", {"action": dict(kind="move_body", **payload)}, timeout=20.0),
         call("move_body", payload, request_id=ANY, timeout=20.0),
         call("action_status", {"action_id": "offline"}),
     ]
-    if "contact_stop" in forwarded:
-        status["physical_stop_verified"] = False
-        with pytest.raises(EvoActionFailed, match="contact_detected"):
-            evo.move_body(waypoints=points, **options)
+    status["physical_stop_verified"] = False
+    with pytest.raises(EvoActionFailed):
+        evo.move_body(**payload)
 
 
-@pytest.mark.parametrize("option, value", [
-    ("sag_compensation", 1),
-    ("contact_stop", {}),
+@pytest.mark.parametrize("options", [
+    {}, {"sag_compensation": True}, {"contact_stop": CONTACT_STOP},
+    {"sag_compensation": True, "contact_stop": CONTACT_STOP},
+])
+def test_follow_path_contact_and_sag_options_reach_the_action(options):
+    evo = Evo(Mock())
+    evo.execute = Mock()
+    evo.follow_path("base_link", [], **options)
+    evo.execute.assert_called_once_with("evo_follow_path", frame="base_link", waypoints=[], **options)
+
+
+@pytest.mark.parametrize("option,value", [
+    ("sag_compensation", 1), ("contact_stop", {}),
     ("contact_stop", CONTACT_STOP | {"normal_base": [0, 0, 0]}),
     ("contact_stop", CONTACT_STOP | {"debounce_ticks": 0}),
 ])
-def test_move_body_rejects_invalid_options_before_preview(option, value):
+def test_follow_path_validates_contact_and_sag_before_preview(option, value):
     ctx = Mock()
     with pytest.raises(ValueError, match=option):
-        Evo(ctx).move_body([dict(targets={"left_joint3": .15}, duration_s=2.)], preview=True, **{option: value})
+        Evo(ctx).follow_path("base_link", [], preview=True, **{option: value})
     ctx.value.assert_not_called()
 
 
-@pytest.mark.parametrize("waypoints", [
-    None, {}, [], [{}], [None], [dict(targets={"left_joint1": 0})],
-    [dict(targets={}, duration_s=1)], [dict(targets={"left_joint1": True}, duration_s=1)],
-    [dict(targets={1: 0}, duration_s=1)], [dict(targets={"left_joint1": float("inf")}, duration_s=1)],
-    [dict(targets={"left_joint1": 10**400}, duration_s=1)],
-    [dict(targets={"left_joint1": 0}, duration_s=1, extra=True)],
-    [dict(targets={"left_joint1": 0}, duration_s=1)] * 33,
+@pytest.mark.parametrize("args", [
+    {"targets": {}}, {"targets": {"left_joint1": True}}, {"targets": {"left_joint1": float("inf")}},
+    {"targets": {"left_joint1": 10**400}}, {"targets": {1: 0}}, {"targets": {"left_joint1": 0}, "speed_scale": 0},
+    {"targets": {"left_joint1": 0}, "duration_s": 30}, {"waypoints": [{"targets": {"left_joint1": 0}}]},
+    {"targets": {"left_joint1": 0}, "contact_stop": CONTACT_STOP}, {"targets": {"left_joint1": 0}, "sag_compensation": True},
 ])
-def test_move_body_rejects_invalid_waypoints_before_rpc(waypoints):
+def test_move_body_rejects_invalid_requests_before_preview(args):
     ctx = Mock()
-    with pytest.raises(ValueError, match="waypoints"):
-        Evo(ctx).move_body(waypoints, preview=True)
+    with pytest.raises((ValueError, TypeError)):
+        Evo(ctx).move_body(preview=True, **args)
     ctx.value.assert_not_called()
 
 

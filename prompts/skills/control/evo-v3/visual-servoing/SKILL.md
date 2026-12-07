@@ -24,7 +24,7 @@ On a bimanual Evo v3, an idle arm is your highest-precision close-up sensor ([ca
    ```
    Use the plane height and scatter (`mad_m`) to gate tabletop clearance directly in the observer's frame—avoid relying on noisy global base-frame transforms when millimetre clearance matters.
 3. **Approach in two stages:**
-   - Move the working arm through verified free space to a safe hover standoff above the target using one chained `evo_move_body` (or `evo_follow_path`) move.
+   - Move the working arm through verified free space to a safe hover standoff above the target using one `evo_move_body` endpoint or a Cartesian `evo_follow_path`.
    - Converge the last 2–5 cm in small relative steps, inspecting a fresh observer view before closing or contacting the surface. Verify the jaw housing and visible pad clear the support surface; for thin deformable objects like cloth, the bulky jaw body often occludes the far pad at close range—once tabletop clearance is confirmed and cloth bunches or displaces against the visible pad, close gently and test capture with a short proof lift rather than aborting solely for dual-pad line-of-sight.
 
 ## 3. Deterministic outcome verification (`api.perception diff`)
@@ -47,7 +47,7 @@ Check `ecc_ok`, `change_detected`, and `delta_p99_mm` alongside the saved RGB fr
 ## 4. Thermal pacing and safe parking
 
 - **Minimize static hover soak:** Extended high-torque hovers while debugging code or reading logs heat shoulder and elbow actuators quickly. Whenever you pause to analyze frames or edit code, park touched arms to a low-torque rest pose.
-- **Chain cleared moves:** Combine approach, pull, carry, or park segments in `evo_move_body` (`waypoints=[{targets, duration_s}, ...]`, each segment ≥ 0.5 s) rather than dispatching many tiny separate moves through free space.
-- **Safe park format:** Release grippers with `evo_set_grip(side=..., position_rad=open_rad, retain=False)` and park via a **single-waypoint** `evo_move_body` to the configured low-torque rest pose (required for guarded cooldown safe-park compatibility).
+- Use `evo_follow_path` or `evo_move_pair` for cleared Cartesian segments. Both tools can blend through interior waypoints. End the action and check the stop before a visual decision.
+- **Safe park format:** Release grippers with `evo_set_grip(side=..., position_rad=open_rad, retain=False)` and park via one `evo_move_body(targets=rest_targets)` request to the configured low-torque rest pose (required for guarded cooldown safe-park compatibility).
 
 See [object-localization](../object-localization/SKILL.md), [grasping](../grasping/SKILL.md), and [cloth-handling](../cloth-handling/SKILL.md).

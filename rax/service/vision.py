@@ -11,9 +11,12 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import threading
+import time
+from uuid import uuid4
 
 from rax.storage_root import PROJECT, vision_models_dir
 
@@ -104,7 +107,7 @@ VISION_TOOLS = (
                 'items': {'type': 'number'},
                 'minItems': 4,
                 'maxItems': 4,
-                'description': 'Optional search ROI [x1, y1, x2, y2] in target_image_path pixels.',
+                'description': 'Optional pixel box [x1, y1, x2, y2]. It must contain at least one target patch center.',
             },
             'output_npz_path': {
                 'type': 'string',
@@ -170,6 +173,30 @@ def _workspace_path(workspace: Path, raw: str, *, must_exist: bool) -> Path:
     return resolved
 
 
+STARTUP_TIMEOUT = 60.0
+REQUEST_TIMEOUT = 20.0
+MAX_REPLY_BYTES = 1 << 20
+
+
+def _reply(sock, deadline):
+    data = bytearray()
+    while len(data) < MAX_REPLY_BYTES:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError('reply deadline expired')
+        sock.settimeout(remaining)
+        chunk = sock.recv(min(65536, MAX_REPLY_BYTES - len(data)))
+        if not chunk:
+            raise EOFError('worker closed its control socket')
+        data.extend(chunk)
+        if b'\n' in chunk:
+            message = json.loads(data)
+            if not isinstance(message, dict):
+                raise ValueError('expected an object in worker reply')
+            return message
+    raise ValueError('worker reply too large')
+
+
 class LocalVisionService:
     """Thread-safe host proxy to the warm TensorRT worker subprocess."""
 
@@ -181,6 +208,8 @@ class LocalVisionService:
             raise RuntimeError('No host Python with tensorrt, numpy, and cv2 is available')
         self._lock = threading.Lock()
         self._proc: subprocess.Popen | None = None
+        self._sock: socket.socket | None = None
+        self._closed = False
 
     @classmethod
     def try_create(cls, workspace: Path, models_dir: Path | None = None) -> 'LocalVisionService | None':
@@ -193,51 +222,44 @@ class LocalVisionService:
         return cls(workspace, directory, worker_python=py)
 
     def _ensure_worker(self):
+        if self._closed:
+            raise RuntimeError('Local vision service is closed')
         if self._proc is not None and self._proc.poll() is None:
             return
+        self._discard_worker()
+        self._sock, child = socket.socketpair()
         env = {**os.environ, 'PYTHONPATH': str(PROJECT), 'PYTHONDONTWRITEBYTECODE': '1'}
-        proc = subprocess.Popen(
-            [self._worker_python, '-m', 'rax.service.vision_worker', str(self.models_dir)],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            cwd=str(PROJECT),
-            env=env,
-        )
-        ready_line = proc.stdout.readline() if proc.stdout else ''
-        if not ready_line:
-            err = proc.stderr.read().strip() if proc.stderr else 'worker exited during startup'
-            proc.wait(timeout=5)
-            raise RuntimeError(f'Local vision worker failed to start: {err}')
-        ready = json.loads(ready_line)
-        if not ready.get('ready'):
-            raise RuntimeError(f'Local vision worker startup error: {ready}')
-        self._proc = proc
+        with child:
+            self._proc = subprocess.Popen(
+                [self._worker_python, '-m', 'rax.service.vision_worker',
+                 str(self.models_dir), str(self.workspace), str(child.fileno())],
+                pass_fds=(child.fileno(),), stdin=subprocess.DEVNULL, stdout=2,
+                cwd=str(PROJECT), env=env,
+            )
+        if not _reply(self._sock, time.monotonic() + STARTUP_TIMEOUT).get('ready'):
+            raise ValueError('worker did not report ready')
 
     def _request(self, op: str, args: dict | None = None) -> dict:
+        payload = (json.dumps({'op': op, 'args': args or {}}) + '\n').encode()
         with self._lock:
-            self._ensure_worker()
-            assert self._proc is not None and self._proc.stdin is not None and self._proc.stdout is not None
-            self._proc.stdin.write(json.dumps({'op': op, 'args': args or {}}) + '\n')
-            self._proc.stdin.flush()
-            line = self._proc.stdout.readline()
-            if not line:
-                err = self._proc.stderr.read().strip() if self._proc.stderr else 'worker closed stdout'
-                self.close()
-                raise RuntimeError(f'Local vision worker died during {op}: {err}')
-            reply = json.loads(line)
-            if not reply.get('ok'):
-                raise RuntimeError(reply.get('error') or f'vision {op} failed')
-            return reply['result']
+            try:
+                self._ensure_worker()
+                assert self._sock is not None
+                deadline = time.monotonic() + REQUEST_TIMEOUT
+                self._sock.settimeout(REQUEST_TIMEOUT)
+                self._sock.sendall(payload)
+                reply = _reply(self._sock, deadline)
+                if reply.get('ok') is True and isinstance(reply.get('result'), dict):
+                    return reply['result']
+                if reply.get('ok') is not False:
+                    raise ValueError('invalid worker result')
+            except (OSError, EOFError, ValueError) as exc:
+                self._discard_worker()
+                raise RuntimeError(f'Local vision worker failed during {op}: {exc}') from exc
+            raise RuntimeError(reply.get('error') or f'vision {op} failed')
 
-    def _rel(self, path: str | None) -> str | None:
-        if not path:
-            return None
-        p = Path(path).resolve()
-        if p.is_relative_to(self.workspace):
-            return str(p.relative_to(self.workspace))
-        return str(p)
+    def _rel(self, path: str) -> str:
+        return str(Path(path).relative_to(self.workspace))
 
     def call(self, name: str, arguments: dict) -> dict:
         if name == 'vision_status':
@@ -262,14 +284,14 @@ class LocalVisionService:
             out_mask = None
             if arguments.get('output_mask_path'):
                 out_mask = str(_workspace_path(self.workspace, arguments['output_mask_path'], must_exist=False))
-            mask_dir = str(self.workspace / 'runtime' / 'vision')
+            if out_mask is None:
+                out_mask = str(self.workspace / 'runtime' / 'vision' / f'sam_{uuid4().hex}.png')
             payload = {
                 'image_path': str(img),
                 'points_px': arguments.get('points_px'),
                 'point_labels': arguments.get('point_labels'),
                 'box_xyxy_px': arguments.get('box_xyxy_px'),
                 'output_mask_path': out_mask,
-                'mask_dir': mask_dir,
             }
             res = self._request('segment', payload)
             if 'mask_path' in res:
@@ -299,22 +321,21 @@ class LocalVisionService:
             return res
         raise KeyError(f'Unknown vision tool: {name!r}')
 
-    def close(self):
-        proc = self._proc
-        self._proc = None
-        if proc is None:
-            return
-        try:
-            if proc.poll() is None and proc.stdin is not None:
-                proc.stdin.write(json.dumps({'op': 'shutdown'}) + '\n')
-                proc.stdin.flush()
-                proc.wait(timeout=3)
-        except Exception:
-            pass
-        if proc.poll() is None:
-            proc.terminate()
+    def _discard_worker(self):
+        if self._sock is not None:
+            self._sock.close()
+            self._sock = None
+        proc, self._proc = self._proc, None
+        if proc is not None:
+            if proc.poll() is None:
+                proc.terminate()
             try:
-                proc.wait(timeout=3)
+                proc.wait(timeout=2)
             except subprocess.TimeoutExpired:
                 proc.kill()
-                proc.wait(timeout=3)
+                proc.wait(timeout=2)
+
+    def close(self):
+        with self._lock:
+            self._closed = True
+            self._discard_worker()

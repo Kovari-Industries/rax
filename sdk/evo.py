@@ -165,26 +165,23 @@ class Evo:
             raise EvoActionFailed(result)
         return result
 
-    def move_body(self, waypoints, *, sag_compensation=False, contact_stop=None, **kw):
-        if "targets" in kw or "duration_s" in kw:
-            raise ValueError("Put targets and duration_s inside waypoints")
-        if not isinstance(waypoints, (list, tuple)) or not 1 <= len(waypoints) <= 32:
-            raise ValueError("waypoints must contain 1 to 32 joint targets with durations")
-        for i, point in enumerate(waypoints):
-            if not isinstance(point, dict) or point.keys() != {"targets", "duration_s"}:
-                raise ValueError(f"waypoints[{i}] requires exactly targets and duration_s")
-            targets = point["targets"]
-            if (not isinstance(targets, dict) or not 1 <= len(targets) <= 64
-                    or any(not isinstance(k, str) or not _finite(v) for k, v in targets.items())):
-                raise ValueError(f"waypoints[{i}].targets requires 1 to 64 named finite joint values")
-            duration = point["duration_s"]
-            if not _finite(duration) or not 0.1 <= duration <= 29.9:
-                raise ValueError(f"waypoints[{i}].duration_s must be between 0.1 and 29.9 seconds")
-        _add_sag(kw, sag_compensation)
-        if contact_stop is not None:
-            _validate_contact_stop(contact_stop)
-            kw["contact_stop"] = contact_stop
-        return self.execute("evo_move_body", waypoints=waypoints, **kw)
+    def move_body(self, targets, *, duration_s=None, speed_scale=None, preview=False,
+                  wait_timeout_s=40, cancelled=None):
+        """Move named joints to one endpoint. Evo selects the duration when omitted."""
+        if (not isinstance(targets, dict) or not 1 <= len(targets) <= 64
+                or any(not isinstance(k, str) or not _finite(v) for k, v in targets.items())):
+            raise ValueError("targets must contain 1 to 64 named finite joint values")
+        args = {"targets": targets}
+        if duration_s is not None:
+            if not _finite(duration_s) or not 0.1 <= duration_s <= 29.9:
+                raise ValueError("duration_s must be between 0.1 and 29.9 seconds")
+            args["duration_s"] = duration_s
+        if speed_scale is not None:
+            if not _finite(speed_scale) or not 0 < speed_scale <= 1:
+                raise ValueError("speed_scale must be in (0, 1]")
+            args["speed_scale"] = speed_scale
+        return self.execute("evo_move_body", **args, preview=preview, wait_timeout_s=wait_timeout_s,
+                            cancelled=cancelled)
 
     def follow_path(self, frame, waypoints, *, sag_compensation=False, contact_stop=None, **kw):
         _add_sag(kw, sag_compensation)
@@ -236,7 +233,7 @@ class Evo:
                 self.execute("evo_set_grip", side=side, position_rad=float(open_position_rad),
                              retain=False, wait_timeout_s=min(10, wait_timeout_s))
                 released.append(side)
-        action = self.move_body([{"targets": flat, "duration_s": float(duration_s)}],
+        action = self.move_body(flat, duration_s=float(duration_s),
                                 preview=preview, wait_timeout_s=max(wait_timeout_s, duration_s + 5))
         return {"ok": True, "parked": True, "released_grippers": released, "action": action, "targets": flat}
 

@@ -111,3 +111,87 @@ def test_workspace_includes_local_vision_skill_and_sdk_when_enabled(tmp_path):
     assert 'vision_segment' in (ws_on / 'MCP_SESSION.md').read_text()
     assert 'vision_dino_match' in (ws_on / 'MCP_SESSION.md').read_text()
     assert LocalVisionService.try_create(ws_on, tmp_path / 'empty_models') is None
+
+
+def test_vision_output_is_atomic_and_nested(tmp_path):
+    from rax.service.vision_files import open_image, write_output
+
+    dest = tmp_path / 'runtime' / 'vision' / 'test.png'
+    with write_output(tmp_path, dest) as f:
+        f.write(b'first')
+    with pytest.raises(ValueError, match='encoding'):
+        with write_output(tmp_path, dest) as f:
+            f.write(b'partial')
+            raise ValueError('encoding failed')
+    with open_image(tmp_path, dest) as f:
+        assert f.read() == b'first'
+    assert list(dest.parent.iterdir()) == [dest]
+    with pytest.raises(ValueError):
+        with write_output(tmp_path, tmp_path.parent / 'invalid.png'):
+            pytest.fail('outside output opened')
+
+
+def test_dino_restricts_refinement_and_feature_output(tmp_path):
+    import numpy as np
+    from rax.service.vision_worker import LocalVisionEngine
+
+    engine = LocalVisionEngine.__new__(LocalVisionEngine)
+    engine.workspace = tmp_path
+    engine._dino_key = 'dinov3'
+    engine.manifest = {'models': {'dinov3': {}}}
+    engine._runners = {'dinov3': object()}
+    grid = np.ones((4, 4, 1), dtype=np.float32)
+    engine._dino_grid = lambda path: ((40, 40), grid, True, 0.)
+    def match(box, **kw):
+        return engine.dino_match('source', 'target', [[5, 5]], target_box_xyxy_px=box, **kw)
+    dest = tmp_path / 'out' / 'grid.npz'
+    result = match([0, 0, 8, 8], output_npz_path=str(dest))
+    assert result['matches'][0]['target_px'] == [5., 5.]
+    with np.load(result['features_npz']) as data:
+        np.testing.assert_array_equal(data['target_features'], grid)
+    for box in ([45, 45, 50, 50], [1, 1, 2, 2], [5, 5, 0, 0]):
+        with pytest.raises(ValueError, match='box'):
+            match(box)
+
+
+@pytest.mark.parametrize('stall', ['startup', 'reply'])
+def test_vision_stalled_worker_is_reaped_and_next_call_restarts(tmp_path, monkeypatch, stall):
+    import subprocess
+    import sys
+    from rax.service import vision
+
+    popen = subprocess.Popen
+    procs = []
+    def spawn(argv, **kwargs):
+        mode = stall if not procs else 'healthy'
+        program = """
+import os, socket, sys, time
+sock = socket.socket(fileno=int(sys.argv[1]))
+os.write(1, b'worker diagnostic\\n')
+if sys.argv[2] == 'startup':
+    sock.sendall(b'{')
+    time.sleep(30)
+sock.sendall(b'{"ready":true}\\n')
+sock.recv(1024)
+if sys.argv[2] == 'reply':
+    sock.sendall(b'{')
+    time.sleep(30)
+sock.sendall(b'{"ok":true,"result":{"healthy":true}}\\n')
+"""
+        proc = popen([sys.executable, '-c', program, argv[-1], mode], **kwargs)
+        procs.append(proc)
+        return proc
+
+    monkeypatch.setattr(vision.subprocess, 'Popen', spawn)
+    monkeypatch.setattr(vision, 'STARTUP_TIMEOUT', 0.4 if stall == 'startup' else 5)
+    monkeypatch.setattr(vision, 'REQUEST_TIMEOUT', 0.4)
+    service = LocalVisionService(tmp_path, tmp_path, worker_python=sys.executable)
+    try:
+        with pytest.raises(RuntimeError, match='worker failed'):
+            service.call('vision_status', {})
+        assert procs[0].poll() is not None
+        monkeypatch.setattr(vision, 'STARTUP_TIMEOUT', 5)
+        assert service.call('vision_status', {}) == {'healthy': True}
+    finally:
+        service.close()
+    assert all(p.poll() is not None for p in procs)

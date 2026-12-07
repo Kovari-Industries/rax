@@ -22,11 +22,10 @@ Package reusable towel controllers as compiled `api.policy_contract` bundles (`p
 Each autonomous cycle records the fold before reset. The next attempt starts from the confirmed placement. The execution loop makes zero model calls. Rehearsal and evaluation use the geometric verifier.
 
 Run observation, pickup, transfer, release, scoring and reset in one Python
-process. Reuse the session context. Chain cleared approach, pull, carry or
-park segments in `evo_move_body` with `waypoints: [{targets, duration_s}, ...]`.
-Use 1–32 segments. C² blending carries motion through interior waypoints in
-the same direction. Use at least 0.5 s for small segments and increase the
-time if rate checks require it. Stop at decisions that need a new view.
+process. Reuse the session context. Use `evo_follow_path` or `evo_move_pair` for
+cleared Cartesian segments. Both can blend through interior waypoints.
+For a joint-space return to rest, send one `evo_move_body` request with
+the configured arm `targets`. Verify the stop before a decision that needs a new view.
 On a ridge-calibrated setup, use one approach with `contact_stop`. Check the
 contact and measured stop before one bounded `evo_normal_slide`.
 

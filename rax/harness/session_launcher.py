@@ -44,19 +44,19 @@ def codex_runtime_dir():
 
 
 def python_runtime_dir(workspace=None):
-    """Base directory of a non-system Python (e.g. uv-managed CPython) so :minimal can exec .venv."""
-    candidates = []
+    """Use the install location recorded before the session workspace was writable."""
+    base = Path(sys.executable).resolve().parents[1]
     if workspace is not None:
-        candidates.append(Path(workspace)/'.venv/bin/python')
-    candidates.append(Path(sys.executable))
-    for candidate in candidates:
-        if not candidate.exists():
-            continue
-        base = candidate.resolve().parents[1]
-        if any(base.is_relative_to(root) for root in (Path('/usr'), Path('/bin'), Path('/lib'))):
-            continue
-        return base
-    return None
+        manifest = Path(workspace).parent / 'workspace-manifest.json'
+        if manifest.is_file():
+            recorded = json.loads(manifest.read_text()).get('python_base')
+            if recorded:
+                base = Path(recorded)
+    if not base.is_absolute() or base == Path('/') or not base.is_dir():
+        return None
+    if any(base.is_relative_to(root) for root in (Path('/usr'), Path('/bin'), Path('/lib'))):
+        return None
+    return base
 
 
 GPU_LIBRARY_DIRS = (

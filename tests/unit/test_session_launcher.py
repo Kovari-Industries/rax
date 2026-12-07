@@ -378,3 +378,12 @@ def test_codex_gpu_sandbox_and_vision_models_paths(tmp_path, monkeypatch):
         assert key in session.SHELL_ENV_ALLOWLIST
     settings = session.codex_settings(tmp_path/'robot.sock')
     assert settings['permissions.rax.filesystem'][json.dumps(str(models.resolve()))] == '"read"'
+
+
+def test_python_sandbox_grant_uses_the_session_manifest(tmp_path):
+    workspace = tmp_path / 'agent-workspace'
+    workspace.mkdir()
+    base = tmp_path / 'host-runtime'
+    base.mkdir()
+    (tmp_path / 'workspace-manifest.json').write_text(json.dumps({'python_base': str(base)}))
+    assert session.python_runtime_dir(workspace) == base

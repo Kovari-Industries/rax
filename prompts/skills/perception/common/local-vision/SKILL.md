@@ -21,6 +21,7 @@ RAX frontend keeps them warm on the host GPU and exposes four read-only MCP tool
   boxes in policy code, pair `vision_detect` or `vision_dino_match` (matching a
   reference anchor frame to a fresh observation) with `vision_segment` to locate
   tabletop patches, cloth edges/corners, and gripper pads dynamically.
+- A DINO search box must contain at least one target patch center. A box with no eligible center returns an error.
 - **Reuse cached embeddings:** Both `vision_segment` (SAM 2.1 encoder) and
   `vision_dino_match` (DINOv3 feature grid) cache recent image embeddings on the
   host. Issue multiple point/box prompts against the same saved frame path to pay
