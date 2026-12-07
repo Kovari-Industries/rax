@@ -145,12 +145,12 @@ def test_zero_duration_drive_sends_no_socket_request(tmp_path):
     [
         (
             "evo_preview",
-            {"action": {"kind": "move_body", "waypoints": [{"targets": {"left_joint1": 0}, "duration_s": 10}]}},
+            {"action": {"kind": "move_body", "targets": {"left_joint1": 0}, "duration_s": 10}},
             {"timeout": 20.0},
         ),
         (
             "evo_move_body",
-            {"waypoints": [{"targets": {"left_joint1": 0}, "duration_s": 10}]},
+            {"targets": {"left_joint1": 0}, "duration_s": 10},
             {"timeout": 20.0},
         ),
         ("evo_move_neck", {"yaw_rad": 0.1, "pitch_rad": 0}, {"timeout": 20.0}),
@@ -176,7 +176,7 @@ def test_tool_rpc_timeout(tmp_path, monkeypatch, name, args, rpc_kwargs):
 def test_motion_timeout_verified_idle(tmp_path, last):
     client = EvoV3Backend(SimpleNamespace(root=tmp_path, backend_options={}))
     client.session_id = "test-session"
-    args = {"waypoints": [{"targets": {"left_joint1": 0}, "duration_s": 10}]}
+    args = {"targets": {"left_joint1": 0}, "duration_s": 10}
     client._rpc = Mock(return_value={"state": "accepted", "action_id": "prior"})
     if last and last["action_id"] == "prior":
         client.call("evo_move_body", args)
@@ -210,7 +210,7 @@ def test_motion_timeout_unknown_or_fault_latches(tmp_path, prior_id, change):
     probe = status | change if isinstance(change, dict) else change
     client._rpc = Mock(side_effect=[TimeoutError("motion timed out"), probe])
     with pytest.raises(TimeoutError, match="motion timed out"):
-        client.call("evo_move_body", {"waypoints": [{"targets": {"left_joint1": 0}, "duration_s": 10}]})
+        client.call("evo_move_body", {"targets": {"left_joint1": 0}, "duration_s": 10})
     assert client._rpc.call_count == 2
     assert client._failure and client._stop.is_set()
 
@@ -219,7 +219,7 @@ def test_motion_timeout_unknown_or_fault_latches(tmp_path, prior_id, change):
     ("evo_hold", {}, True),
     ("evo_cancel", {"action_id": "a"}, True),
     ("evo_preview",
-     {"action": {"kind": "move_body", "waypoints": [{"targets": {"left_joint1": 0}, "duration_s": 10}]}}, False),
+     {"action": {"kind": "move_body", "targets": {"left_joint1": 0}, "duration_s": 10}}, False),
 ])
 def test_timeout_probe_is_only_for_motion(tmp_path, name, params, latches):
     client = EvoV3Backend(SimpleNamespace(root=tmp_path, backend_options={}))
@@ -833,11 +833,13 @@ def test_cloth_action_fixtures_cross_the_adapter_with_session_ownership(tmp_path
     ):
         for action in fixtures["cloth_actions"]:
             args = {k: v for k, v in action.items() if k != "kind"}
+            client.call("evo_preview", {"action": action})
             client.call("evo_" + action["kind"], args)
         for action in fixtures["cloth_actions"]:
-            request = next(r for r in received if r["method"] == action["kind"])
-            assert request["session_id"] == client.session_id
-            assert request["params"] == {k: v for k, v in action.items() if k != "kind"}
+            args = {k: v for k, v in action.items() if k != "kind"}
+            assert any(r["method"] == "preview" and r["params"] == {"action": action} for r in received)
+            assert any(r["method"] == action["kind"] and r["params"] == args
+                       and r["session_id"] == client.session_id for r in received)
 
 
 def test_image_history_retrieval_saves_artifact_and_keeps_capture_identity(tmp_path):
@@ -966,3 +968,12 @@ def test_heartbeat_recovers_from_single_timeout_when_evo_confirms_lease(monkeypa
     backend._heartbeat()
     assert calls == [1, 2]
     assert backend._failure is None
+
+
+def test_ik_forwards_requested_joint_clearance(tmp_path):
+    args = {"frame": "base_link", "left": {"position": [0.2, 0.2, 0.4],
+            "quaternion_xyzw": [0, 0, 0, 1]}, "joint_margin_rad": 0.03}
+    with service(tmp_path, lambda _: {"joints": {}}) as (client, received):
+        client.call("evo_ik", args)
+        assert received[-1]["method"] == "ik"
+        assert received[-1]["params"] == args

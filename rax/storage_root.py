@@ -7,6 +7,7 @@ from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parents[1]
 ENVIRONMENT = "RAX_ARTIFACT_ROOT"
+VISION_MODELS_ENV = "RAX_VISION_MODELS_DIR"
 
 
 def artifact_root() -> Path:
@@ -14,6 +15,14 @@ def artifact_root() -> Path:
     if configured:
         return Path(configured).resolve()
     return (Path.home() / ".local/share/rax").resolve()
+
+
+def vision_models_dir() -> Path:
+    """Directory of locally staged TensorRT/ONNX vision models (never downloaded mid-run)."""
+    configured = os.environ.get(VISION_MODELS_ENV)
+    if configured:
+        return Path(configured).expanduser().resolve()
+    return (artifact_root() / "vision-models").resolve()
 
 
 def require_artifact_path(path, what="Session artifacts") -> Path:

@@ -1,6 +1,7 @@
 """The facts a workspace is generated from; roles live in recipes, not here."""
 from dataclasses import dataclass
 from rax.service.config import CLIS
+from rax.service.vision import VISION_TOOL_NAMES, staged_models_ready
 from rax.robots.evo_v3.backend import CAMERAS, CLIENT_TOOLS as EVO_TOOLS
 
 # Words shared sources use for the robot instead of branching on it. Tool names are the
@@ -39,6 +40,7 @@ class Setup:
     subagents: int = 0
     gemini: bool = True
     towel_campaign: bool = False
+    local_vision: bool = False
 
     def __post_init__(self):
         if self.robot not in ROBOT_FACTS:
@@ -49,10 +51,11 @@ class Setup:
             raise ValueError('Unknown observation profile')
 
     @classmethod
-    def from_config(cls, config, *, gemini=True):
+    def from_config(cls, config, *, gemini=True, local_vision=None):
         campaign = bool(getattr(config, 'towel_station', None))
+        has_vision = staged_models_ready() if local_vision is None else bool(local_vision)
         return cls(config.robot, config.task, config.agent_cli, config.observation_profile,
-                   config.subagents, gemini and not campaign, campaign)
+                   config.subagents, gemini and not campaign, campaign, has_vision)
 
     @property
     def camera_geometry(self):
@@ -64,6 +67,7 @@ class Setup:
         return tuple(sorted({'status', 'request_operator', 'skill_library_merge', *ROBOT_FACTS[self.robot]['tools'],
                              *(('towel_cycle_start', 'towel_cycle_finish', 'towel_start', 'towel_finish', 'towel_checkpoint',
                                 'towel_reset_start', 'towel_reset_finish') if self.towel_campaign else ()),
+                             *(VISION_TOOL_NAMES if self.local_vision else ()),
                              *(('gemini_generate',) if self.gemini else ())}))
 
     def axes(self):
@@ -80,5 +84,6 @@ class Setup:
             'subagent_cap': self.subagents,
             'gemini': self.gemini,
             'towel_campaign': self.towel_campaign,
+            'local_vision': self.local_vision,
             'robot': ROBOT_FACTS[self.robot],
         }

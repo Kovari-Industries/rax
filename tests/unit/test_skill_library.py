@@ -1,6 +1,5 @@
 """The persistent skill library: checkout, format and evidence checks, merges, and the sandbox boundary."""
 import json
-import os
 from pathlib import Path
 import subprocess
 from types import SimpleNamespace

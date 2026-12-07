@@ -113,12 +113,22 @@ def test_prepared_launch_and_resume(tmp_path, monkeypatch, cli):
         assert all((workspace/name/'keep').read_text() == 'agent work' for name in ('memory', 'code', 'output', 'runtime'))
         assert (workspace/'TASK.md').read_bytes() == task
         toml = tomllib.loads((workspace/'.codex/config.toml').read_text())
-        expected_fs = {':minimal': 'read', ':workspace_roots': 'write'}
+        sock = launcher.socket_path(config.root)
+        expected_fs = {':minimal': 'read', ':workspace_roots': 'write', str(sock): 'read'}
         if session.codex_runtime_dir():
             expected_fs[str(session.codex_runtime_dir())] = 'read'
-        assert toml['default_permissions'] == 'rax' and toml['permissions']['rax'] == {
-            'filesystem': expected_fs, 'network': {'enabled': False}}
-        bridge = session.bridge_arguments(launcher.socket_path(config.root))
+        if session.python_runtime_dir(workspace):
+            expected_fs[str(session.python_runtime_dir(workspace))] = 'read'
+        for gpu_path in session.gpu_sandbox_paths():
+            expected_fs[str(gpu_path)] = 'read'
+        assert toml['default_permissions'] == 'rax'
+        assert toml['web_search'] == 'disabled'
+        assert toml['shell_environment_policy'] == {
+            'inherit': 'all', 'include_only': list(session.SHELL_ENV_ALLOWLIST)}
+        assert toml['permissions']['rax'] == {
+            'filesystem': expected_fs,
+            'network': {'enabled': True, 'allow_unix_sockets': [str(sock)], 'domains': {}}}
+        bridge = session.bridge_arguments(sock)
         assert toml['mcp_servers']['robot'] == {'command': sys.executable, 'args': bridge,
                                                'tool_timeout_sec': 3660, 'required': True,
                                                'default_tools_approval_mode': 'approve'}
@@ -130,6 +140,7 @@ def test_prepared_launch_and_resume(tmp_path, monkeypatch, cli):
     assert second[-1] == launcher.RESUME_PROMPT and third[-1].endswith('check the cameras')
     if cli == 'codex':
         assert first[:2] == ['codex', 'exec'] and '--model' in first
+        assert 'web_search="disabled"' in first
         assert second[:3] == ['codex', 'resume', '--last'] and '-m' in second
         assert third[:4] == ['codex', 'exec', 'resume', '--last']
     else:
@@ -298,13 +309,18 @@ def test_towel_launcher_astra_and_parent_directory_permissions(towel_inputs, mon
     fs = toml['permissions']['rax']['filesystem']
     sock = launcher.socket_path(config.root)
     expected_fs = {':minimal': 'read', ':workspace_roots': 'write',
-                   '/dev/shm/joints': 'read', str(sock.parent): 'write'}
+                   '/dev/shm/joints': 'read', str(sock): 'read'}
     if session.codex_runtime_dir():
         expected_fs[str(session.codex_runtime_dir())] = 'read'
+    if session.python_runtime_dir(config.root/'agent-workspace'):
+        expected_fs[str(session.python_runtime_dir(config.root/'agent-workspace'))] = 'read'
+    for gpu_path in session.gpu_sandbox_paths():
+        expected_fs[str(gpu_path)] = 'read'
     assert fs == expected_fs
     assert '/dev/shm/left' not in fs and '/dev/shm/right' not in fs
     assert toml['permissions']['rax']['network'] == {
         'enabled': True, 'allow_unix_sockets': [str(sock)], 'domains': {}}
+    assert toml['web_search'] == 'disabled'
     assert toml['mcp_servers']['robot']['default_tools_approval_mode'] == 'approve'
     assert {'towel_reset_start', 'towel_reset_finish'} <= set(Setup.from_config(config).tools)
 
@@ -327,6 +343,7 @@ def test_towel_launcher_supports_gemini_neon_and_allow_network(towel_inputs, mon
     toml = tomllib.loads((config.root/'agent-workspace/.codex/config.toml').read_text())
     assert toml['permissions']['rax']['network']['enabled'] is True
     assert 'domains' not in toml['permissions']['rax']['network']
+    assert 'web_search' not in toml
 
 
 @pytest.mark.parametrize('profile', [None, 'robot.yaml'])
@@ -347,3 +364,26 @@ def test_launcher_rejects_invalid_run_policy_args(towel_inputs, capsys, args, re
         session.main(['--config', str(path), *args])
     assert invalid.value.code == 2
     assert reason in capsys.readouterr().err
+
+
+def test_codex_gpu_sandbox_and_vision_models_paths(tmp_path, monkeypatch):
+    models = tmp_path/'vision-models'
+    models.mkdir()
+    monkeypatch.setenv('RAX_VISION_MODELS_DIR', str(models))
+    paths = session.gpu_sandbox_paths()
+    assert models.resolve() in paths
+    env = session.gpu_environment()
+    assert env['RAX_VISION_MODELS_DIR'] == str(models.resolve())
+    for key in ('CUDA_HOME', 'CUDA_VISIBLE_DEVICES', 'LD_LIBRARY_PATH', 'RAX_VISION_MODELS_DIR'):
+        assert key in session.SHELL_ENV_ALLOWLIST
+    settings = session.codex_settings(tmp_path/'robot.sock')
+    assert settings['permissions.rax.filesystem'][json.dumps(str(models.resolve()))] == '"read"'
+
+
+def test_python_sandbox_grant_uses_the_session_manifest(tmp_path):
+    workspace = tmp_path / 'agent-workspace'
+    workspace.mkdir()
+    base = tmp_path / 'host-runtime'
+    base.mkdir()
+    (tmp_path / 'workspace-manifest.json').write_text(json.dumps({'python_base': str(base)}))
+    assert session.python_runtime_dir(workspace) == base

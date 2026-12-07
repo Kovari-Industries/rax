@@ -17,6 +17,7 @@ from rax.service.config import (
     AGENT_HARNESS_PRESETS, CLIS, CODEX_SERVICE_TIERS, DEFAULT_AGENT_EFFORTS, DEFAULT_AGENT_MODELS, Configuration,
 )
 from rax.json_io import write_private_json
+from rax.storage_root import vision_models_dir
 
 APPROVED_CAMPAIGN_MODELS = frozenset({
     *(preset['model'] for preset in AGENT_HARNESS_PRESETS.values()),
@@ -42,32 +43,146 @@ def codex_runtime_dir():
     return directory
 
 
-def codex_settings(sock, campaign=None, *, allow_network=False):
+def python_runtime_dir(workspace=None):
+    """Use the install location recorded before the session workspace was writable."""
+    base = Path(sys.executable).resolve().parents[1]
+    if workspace is not None:
+        manifest = Path(workspace).parent / 'workspace-manifest.json'
+        if manifest.is_file():
+            recorded = json.loads(manifest.read_text()).get('python_base')
+            if recorded:
+                base = Path(recorded)
+    if not base.is_absolute() or base == Path('/') or not base.is_dir():
+        return None
+    if any(base.is_relative_to(root) for root in (Path('/usr'), Path('/bin'), Path('/lib'))):
+        return None
+    return base
+
+
+GPU_LIBRARY_DIRS = (
+    Path('/opt/nvidia'),
+    Path('/usr/lib/aarch64-linux-gnu/nvidia'),
+    Path('/usr/lib/aarch64-linux-gnu/tegra'),
+    Path('/usr/local/cuda'),
+)
+GPU_DEVICE_PATTERNS = (
+    # Jetson Orin / Tegra GPU & accelerator nodes
+    '/dev/nvmap',
+    '/dev/nvhost-gpu',
+    '/dev/nvhost-ctrl-gpu',
+    '/dev/nvhost-as-gpu',
+    '/dev/nvhost-tsg-gpu',
+    '/dev/nvhost-nvsched-gpu',
+    '/dev/nvhost-nvsched_ctrl_fifo-gpu',
+    '/dev/nvhost-power-gpu',
+    '/dev/nvhost-gsp_vm_sched-gpu',
+    '/dev/nvhost-ctrl-nvdla0',
+    '/dev/nvhost-ctrl-nvdla1',
+    '/dev/nvhost-ctrl-pva0',
+    # Desktop / discrete NVIDIA GPU nodes
+    '/dev/nvidiactl',
+    '/dev/nvidia-uvm',
+    '/dev/nvidia-uvm-tools',
+    '/dev/nvidia-modeset',
+    *(f'/dev/nvidia{i}' for i in range(8)),
+)
+
+
+def gpu_sandbox_paths():
+    """Host GPU runtime directories, device nodes, and staged vision models readable by the sandbox."""
+    paths = []
+    seen = set()
+
+    def add(path):
+        resolved = path.resolve() if path.is_dir() else path
+        key = str(resolved)
+        if key not in seen and resolved.exists():
+            seen.add(key)
+            paths.append(resolved)
+
+    for directory in GPU_LIBRARY_DIRS:
+        if directory.exists():
+            add(directory)
+    for device in GPU_DEVICE_PATTERNS:
+        dev_path = Path(device)
+        if dev_path.exists():
+            add(dev_path)
+    models = vision_models_dir()
+    if models.is_dir():
+        add(models)
+    return tuple(paths)
+
+
+def gpu_environment():
+    """CUDA / staged vision model environment variables present on this host."""
+    env = {}
+    for key in ('CUDA_HOME', 'CUDA_VISIBLE_DEVICES', 'LD_LIBRARY_PATH'):
+        if key in os.environ:
+            env[key] = os.environ[key]
+    if 'CUDA_HOME' not in env and Path('/usr/local/cuda').exists():
+        env['CUDA_HOME'] = str(Path('/usr/local/cuda').resolve())
+    models = vision_models_dir()
+    if models.is_dir():
+        env['RAX_VISION_MODELS_DIR'] = str(models)
+    return env
+
+
+SHELL_ENV_ALLOWLIST = (
+    'PATH', 'HOME', 'USER', 'SHELL', 'TMPDIR', 'LANG', 'LC_ALL', 'TERM', 'COLORTERM',
+    'RAX_MCP_SOCKET', 'PYTHONPATH', 'PYTHONDONTWRITEBYTECODE', 'RAX_TOWEL_CAMPAIGN',
+    'CUDA_HOME', 'CUDA_VISIBLE_DEVICES', 'LD_LIBRARY_PATH', 'RAX_VISION_MODELS_DIR',
+)
+
+
+def codex_settings(sock, campaign=None, *, allow_network=False, workspace=None):
     # Supply these trusted settings at invocation too. A fresh, non-Git workspace
     # can be untrusted in headless Codex, which skips project configuration.
     server = {'command': json.dumps(sys.executable), 'args': json.dumps(bridge_arguments(sock)),
               'tool_timeout_sec': '3660', 'required': 'true',
               'default_tools_approval_mode': '"approve"'}
-    filesystem = {'":minimal"': '"read"', '":workspace_roots"': '"write"'}
+    filesystem = {
+        '":minimal"': '"read"',
+        '":workspace_roots"': '"write"',
+        # The parent directory also contains sockets for other RAX sessions.
+        json.dumps(str(sock)): '"read"',
+    }
     runtime_dir = codex_runtime_dir()
     if runtime_dir:
         filesystem[json.dumps(str(runtime_dir))] = '"read"'
-    network = {'enabled': 'true'} if allow_network else {'enabled': 'false'}
-    settings = {'': {'default_permissions': '"rax"'},
-            'permissions.rax.filesystem': filesystem,
-            'permissions.rax.network': network, 'mcp_servers.robot': server}
+    py_dir = python_runtime_dir(workspace)
+    if py_dir:
+        filesystem[json.dumps(str(py_dir))] = '"read"'
+    for path in gpu_sandbox_paths():
+        filesystem[json.dumps(str(path))] = '"read"'
+    # Always permit the session's private RAX_MCP_SOCKET so workspace Python
+    # (`api.runtime.Context`, `python -m api.perception`) works without escalation,
+    # while keeping outbound web access/search disabled unless allow_network=True.
+    # Host-side `sol_inspect` and `gemini_generate` run in rax.service.frontend outside
+    # this sandbox and keep their own API connectivity.
+    network = (
+        {'enabled': 'true', 'allow_unix_sockets': json.dumps([str(sock)])}
+        if allow_network else
+        {'enabled': 'true', 'allow_unix_sockets': json.dumps([str(sock)]), 'domains': '{}'}
+    )
+    top = {'default_permissions': '"rax"'}
+    if not allow_network:
+        top['web_search'] = '"disabled"'
+    settings = {
+        '': top,
+        'shell_environment_policy': {
+            'inherit': '"all"',
+            'include_only': json.dumps(list(SHELL_ENV_ALLOWLIST)),
+        },
+        'permissions.rax.filesystem': filesystem,
+        'permissions.rax.network': network,
+        'mcp_servers.robot': server,
+    }
     if campaign:
         station = _towel_campaign_mod().station_settings(campaign)
         # Host attaches registered wrist RGB-D and EVR1 snapshots inside the workspace;
         # never expose host /dev/shm wrist directories to the agent sandbox.
         if station.get('sensors_file'):
             settings['permissions.rax.filesystem'][json.dumps(str(Path(station['sensors_file']).parent))] = '"read"'
-        settings['permissions.rax.filesystem'][json.dumps(str(Path(sock).parent))] = '"write"'
-        settings['permissions.rax.network'] = (
-            {'enabled': 'true', 'allow_unix_sockets': json.dumps([str(sock)])}
-            if allow_network else
-            {'enabled': 'true', 'allow_unix_sockets': json.dumps([str(sock)]), 'domains': '{}'}
-        )
         settings['features'] = {'view_image': 'false', 'image_generation': 'false', 'multi_agent': 'false',
                                 'multi_agent_v2': 'false'}
     return settings
@@ -80,7 +195,7 @@ def write_mcp_configs(workspace, sock, campaign=None, *, allow_network=False):
             raise ValueError(f'Unsafe workspace configuration directory: {name}')
         directory.mkdir(exist_ok=True)
     lines = []
-    for section, entries in codex_settings(sock, campaign, allow_network=allow_network).items():
+    for section, entries in codex_settings(sock, campaign, allow_network=allow_network, workspace=workspace).items():
         if section:
             lines.extend(['', f'[{section}]'])
         lines.extend(f'{key} = {value}' for key, value in entries.items())
@@ -159,8 +274,9 @@ def cli_command(config, runtime, prompt, *, interactive, resume):
     service_tier = runtime.get('service_tier')
     if service_tier:
         command.extend(['-c', f'service_tier={json.dumps(service_tier)}'])
+    workspace = config.root/launcher.WORKSPACE_NAME
     for section, entries in codex_settings(launcher.socket_path(config.root), config.towel_station,
-                                           allow_network=config.allow_network).items():
+                                           allow_network=config.allow_network, workspace=workspace).items():
         if section:
             table = ', '.join(f'{key} = {value}' for key, value in entries.items())
             command.extend(['-c', f'{section}={{{table}}}'])
@@ -178,6 +294,7 @@ def agent_environment(config, binary, workspace, sock):
         keep.extend(['AGY_ADC_AUTH', 'GOOGLE_CLOUD_PROJECT', 'GEMINI_API_KEY', 'GOOGLE_GEMINI_BASE_URL'])
     env = {key: os.environ[key] for key in keep if key in os.environ}
     env.update(RAX_MCP_SOCKET=str(sock), PYTHONDONTWRITEBYTECODE='1',
+               **gpu_environment(),
                **agent_env.shell_environment(workspace, launcher.agent_python(config), [Path(binary).parent]))
     if config.towel_station:
         env['RAX_TOWEL_CAMPAIGN'] = '1'

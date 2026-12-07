@@ -147,16 +147,13 @@ remain separate work.
 
 ## Cloth routines
 
-Use `Evo.move_body(waypoints=[...])` for a continuous joint-space trajectory.
-Supply 1 to 32 waypoints. Each has a nonempty `targets` map and a segment
-duration `duration_s` from 0.1 to 29.9 s. Omitted joints hold their previous
-target. C² blending keeps position, velocity, and acceleration continuous.
-A joint that continues in the same direction passes through an interior
-waypoint without a stop. Preview and dispatch check the generated samples.
+Use `Evo.move_body(targets={"left_joint3": 0.15})` for one joint-space
+endpoint. Omit `duration_s` for automatic timing. Use `speed_scale` in
+(0, 1] to reduce the speed limits. For a Cartesian path with intermediate
+waypoints, use `evo_follow_path` or `evo_move_pair`. Both can blend through
+intermediate waypoints. End the action and verify the measured stop before
+a grasp, release, or observation that requires a stationary pose.
 
-Chain approach, pull, carry, or park segments when the path has clearance and
-the next segment needs no new grasp or observation. For small moves, start
-with segments of 0.5 s or more. Increase the duration to meet joint rate limits.
 Run the full fold cycle in one Python process. Keep the same context for
 motion, stop receipts, and observations at grasp and release.
 

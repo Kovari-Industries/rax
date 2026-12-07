@@ -88,6 +88,7 @@ def test_generated_workspace_links_and_cli_guidance(tmp_path, cli, profile, robo
     assert not list(ws.rglob('robot-model'))
     assert (ws/'.agents/skills/in-context-action-learning/SKILL.md').is_file()
     assert (ws/'.agents/skills/camera-inspection/SKILL.md').is_file() == (robot == 'evo-v3')
+    assert (ws/'.agents/skills/visual-servoing/SKILL.md').is_file() == (robot == 'evo-v3')
     assert 'cloth-handling' not in dict(setup.context()['robot']['first_reads'])
     for path in ('AGENTS.md', '.agents/skills/autonomous-control/SKILL.md'):
         instructions = (ws/path).read_text()
@@ -137,5 +138,19 @@ def test_evo_v3_workspace_has_valid_links_no_outside_paths_and_observation_profi
     assert 'evo_follow_path' in autonomous and 'evo_set_grip' in autonomous
     for md in ws.rglob('*.md'):
         text = md.read_text()
-        for forbidden in ('docs/', 'EVO_V3.md', 'scripts/evo_trial_views.py', 'evaluate_trial_geometry', 'CLOTH_PRIMITIVES'):
-            assert forbidden not in text, f'Out-of-sandbox reference {forbidden!r} in {md.relative_to(ws)}'
+        for forbidden in (
+            'docs/', 'EVO_V3.md', 'scripts/evo_trial_views.py', 'evaluate_trial_geometry', 'CLOTH_PRIMITIVES',
+            'api.cloth', 'api.towel_fold_geometry', 'api.towel_pad_projection',
+        ):
+            assert forbidden not in text, f'Out-of-sandbox or deleted reference {forbidden!r} in {md.relative_to(ws)}'
+
+
+def test_cloth_pickup_and_autonomous_persistence_guidance(workspace_for):
+    ws = workspace_for(Setup('evo-v3', cli='codex', observation_profile='rgbd'))
+    agents = (ws/'AGENTS.md').read_text()
+    cloth = (ws/'.agents/skills/cloth-handling/SKILL.md').read_text()
+    visual = (ws/'.agents/skills/visual-servoing/SKILL.md').read_text()
+    assert 'Do not give up or stop the session' in agents
+    assert 'continue autonomously with a different approach' in agents
+    assert 'occludes the far pad' in cloth and 'proof lift' in cloth
+    assert 'occludes the far pad' in visual and 'proof lift' in visual

@@ -25,7 +25,6 @@ import argparse
 import json
 import math
 from pathlib import Path
-import sys
 from typing import Any
 
 import cv2
@@ -883,7 +882,11 @@ def main(argv: list[str] | None = None, *, context_factory: Any | None = None) -
             )
         )
     elif cmd == "diff":
-        target = tuple(_parse_pixel(args.target_uv)) if args.target_uv else None
+        if args.target_uv:
+            tu, tv = _parse_pixel(args.target_uv)
+            target: tuple[float, float] | None = (tu, tv)
+        else:
+            target = None
         result = _run_with_optional_ctx(
             lambda ctx: cli_diff(
                 ctx,

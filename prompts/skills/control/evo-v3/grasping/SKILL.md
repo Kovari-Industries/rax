@@ -23,7 +23,7 @@ Each Yubi hand has one actuated revolute finger (`left_finger_joint1` or `right_
 
 ## Palm-to-pad offset
 
-Cartesian tools (`evo_follow_path`, `evo_move_eef`, `evo_move_pair`) target `left_palm` or `right_palm`, not the finger tips. Use a measured palm-to-pad offset at the working jaw angle when available, or start from nominal geometry and close the final few centimetres visually using wrist + head views. With registered wrist depth (`evo_observe` `<camera>_depth.png` / `evo_pixel_to_position`, or EVR1 wrist captures), `api.towel_pad_projection.fit_at_opening` / `project` can optionally fit pad offsets from raised poses.
+Cartesian tools (`evo_follow_path`, `evo_move_eef`, `evo_move_pair`) target `left_palm` or `right_palm`, not the finger tips. Use a measured palm-to-pad offset at the working jaw angle when available, or start from nominal geometry and close the final few centimetres visually using opposite-wrist RGB-D + head views ([visual-servoing](../visual-servoing/SKILL.md)). For clean release on thin/flexible items, rotate the open fixed finger downward toward the support surface before withdrawing opposite the toe so material does not snag on the fixed finger.
 
 ## Pick, carry, and place workflow
 

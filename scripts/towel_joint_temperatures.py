@@ -6,7 +6,6 @@ from pathlib import Path
 import socket
 import struct
 import threading
-import time
 import uuid
 
 # Evo v3 DaMiao send IDs 1..8 and 9..16, feedback at send ID + 0x10.

@@ -1,61 +1,46 @@
 ---
 name: cloth-handling
-description: Unfold, fold, regrasp, and stack towels or cloth on Evo v3 using composable motion/vision primitives or optional geometric cloth routines.
+description: Pick up, fold, release, and autonomously recover or flatten towels and other cloth on Evo v3 using live RGB-D perception and bimanual control.
 ---
 # Towels and other cloth
 
-Evo owns motion and stops; RAX owns cloth perception and task logic. There is no bundled cloth detector — use your own visual inspection of `evo_observe` frames, SAM masks (`api.sam.Sam`), Gemini (`api.cloth_vision.ClothVision` when enabled), or custom perception code.
+Evo owns motion and stops; RAX owns cloth perception and task logic. Inspect `evo_observe` head/wrist RGB-D frames directly, and use `python -m api.perception` (`observe`, `plane-fit`, `project`, `diff`, `sam`, `dynamics`) or `api.sam.Sam` alongside `Evo(ctx)` (`evo_move_body`, `evo_follow_path`, `evo_move_pair`, `evo_set_grip`, `safe_park`).
 
-## Start simple: composable interactions (`api.cloth_actions.ClothActions`)
+## Flat-cloth pickup with bulky OpenArm / Yubi jaws
 
-For most cloth tasks (including visual servoing or learned policies without a rectangle model), compose direct moves through `api.cloth_actions.ClothActions` or `Evo(ctx).execute`:
+Each Evo v3 hand has one actuated finger and one fixed finger with a wide jaw housing ([grasping](../grasping/SKILL.md)). Approaching a single flat cloth layer from inside the tabletop leaves only a few millimetres between pinching air and the jaw housing contacting the table. Choose the pickup strategy that fits the cloth geometry:
 
-- `cloth.observe()` — fresh `evo_observe` RGB capture.
-- `cloth.move({"left": pose, "right": pose}, duration_s=...)` — straight palm moves via `evo_follow_path`.
-- `cloth.grip(side, position_rad, retain=True/False)` — sets finger angle (`retain=True` to hold cloth across moves; see [grasping](../grasping/SKILL.md)).
-- `cloth.lift(hands, distance_m)` — vertical lift via `evo_follow_path` (default cap `0.25 m`, override with `max_step_m`).
-- `cloth.spread_increment(distance_m)` — widens hand separation via `evo_move_pair` (does not measure tension).
-- `cloth.inspect(observation, checks)` and `cloth.release_checked(...)` — optional structured Gemini checks via `api.cloth_vision.ClothVision` (requires `gemini_generate`).
+1. **Edge-overhang draw + front/under-lip pinch (preferred whenever a hem lies within ~10–15 cm of a table lip):**
+   - Gently seat the rubber tip or pad onto the cloth near the near/side hem and draw the flat towel 2–4 cm past the table lip so the hem hangs slightly free.
+   - Approach the overhanging hem from the front/below with open jaws so the bulky jaw housing stays completely clear of the tabletop, close with `evo_set_grip(side=..., position_rad=..., retain=True)`, and verify lift in a fresh view.
+2. **Shallow ridge gather (when cloth lies far from a table lip or edge-overhang draw is impractical):**
+   - Aim the opposite empty arm's wrist camera at the contact zone ([visual-servoing](../visual-servoing/SKILL.md)).
+   - Seat the open rubber tip onto the cloth and sweep 20–30 mm inward along a verified Cartesian `evo_follow_path` to bunch a standing ridge against the pad.
+   - **Close under partial occlusion and let the proof lift decide:** Once tabletop clearance is safe (open jaw housing clear of the table) and a raised cloth ridge or lip is seated against the visible pad (confirmed in the wrist view or `api.perception diff`), **do not abort closure just because the gripper housing occludes the far pad or inner gap**. Close gently with `evo_set_grip(side=..., position_rad=..., retain=True)` and run a short, low-risk **proof lift (20–50 mm)** to test actual capture. An empty close + short lift is cheap and non-destructive; refusing to close leaves the grasp untested.
+   - If the proof lift comes up empty, open the jaw, change strategy (switch to edge-overhang draw, shift grasp offset/roll, or try another corner/edge), and retry.
+3. **Verify retention before carrying:** A closed jaw angle or joint torque spike never proves cloth is held. The **proof lift** is the decisive retention gate: confirm the same corner/edge rises with the hand in fresh wrist and head images (or positive `api.perception diff` at the hem) before starting a carry.
 
-Use `api.trial.TrialContext` if you want a durable call/image journal for offline replay with `ReplayContext`. Keep a separate live `Context` if you need to issue `evo_hold` while a call is pending.
+## Bimanual folding and clean release
 
-## Localization and palm offsets
+- **Use both arms for straight folds:** Carrying only one corner of a flat towel drags a diagonal flap and leaves the far side unfolded. Grasp both near corners (or anchor one edge while moving the opposite corner) and move synchronously with `evo_move_pair` or one coordinated `evo_move_body(targets=...)` endpoint.
+- Use `evo_follow_path` or `evo_move_pair` for cleared intermediate waypoints. End the action and check the stop at each decision that requires a stationary pose (grasp, proof lift, lay-down, or release).
+- **Asymmetric-jaw release:** Because one finger is fixed, opening the jaw with the fixed toe pointing upward leaves cloth draped over the finger. Keep the folded cloth supported on the table, rotate the open fixed toe downward toward the tabletop, withdraw along the direction opposite the toe, and confirm the cloth remains settled in two consecutive post-withdrawal observations.
+- **Stage multi-fold targets (e.g., quarter-fold):** Verify fold #1 lies flat, aligned (~50% of unfolded area), and cleanly released before starting perpendicular fold #2 (~25% of unfolded area). Folded double-layer cloth is thicker and easier to grasp at a folded crease or drawn over the table lip.
 
-- `Grasp.position` is a **palm** target (`[x, y, z]` + xyzw quaternion); `Grasp.feature_position` (optional) is the cloth contact point. Account for the palm-to-pad offset or close the last few centimetres visually from wrist + head RGB.
-- Use calibrated rays (`api.geometry.triangulate` / `on_measured_plane`), visual servoing, or host-mounted wrist RGB-D when available — see [object-localization](../object-localization/SKILL.md). Only use `on_measured_plane` for cloth lying flat on that surface, not crumpled or lifted corners.
+## Autonomous self-recovery from partially folded or bunched cloth
 
-## Optional structured pipeline (`api.cloth.Cloth`)
+Do **not** default to requesting an operator reset when a fold stops short, produces a diagonal flap, or leaves the towel partially folded or crumpled on the table. Partially folded cloth already has raised edges and double-layer flaps that are easier to grasp than flat single-layer cloth:
 
-If you want reusable multi-stage recipes (`pinch_and_check`, `lift_and_inspect`, `spread_to_span`, `align_held_edge`, `anchor_and_pull`, `regrasp`, `lay_down`, `fold_over_line`, `unfold`, `fold`, `stack_folded`, `crumpled_to_pile`), supply a perception callback `perceive(observation, check) -> Scene` (or return a dict via `Scene.from_dict`):
+| Observed cloth state | Autonomous recovery strategy |
+|---|---|
+| **Minor corner misalignment / small overhang** | **Repair in place:** light anchor on the aligned half with one hand, slide or pick-and-place only the misaligned corner rather than undoing the whole fold. |
+| **Partial half-fold / dog-ear / turned flap** | **Peel back and re-lay:** grasp the raised top-layer corner or standing flap, lift gently clear of the lower layer, carry back to the uncovered quadrant, lower onto the table, and release with the downward-toe roll. |
+| **Ripples / bunched hem / off-center cloth** | **Pin-and-sweep or bimanual spread:** lightly pin the stable side while sweeping the bunched edge outward along the tabletop, or pinch two adjacent corners and pull gently apart with `evo_move_pair` until taut and flat. |
+| **Twisted or heavily crumpled heap** | **Lift, spread, and drape-flatten:** grasp two separated edges/corners, lift clear above the table, spread to span with `evo_move_pair`, lower the hanging bottom hem onto the far side of the tabletop, and draw smoothly backward across the table so surface friction irons the cloth flat as it settles. |
 
-```python
-from api.runtime import Context
-from api.cloth import Cloth, ClothSettings, Scene, ClothUncertain
+**Recovery completion check & operator escalation:**
+- Treat autonomous flattening as ready when fresh head/wrist views confirm a flat, roughly rectangular footprint (near full unfolded area, e.g., ≥ ~90% of initial flat area) with all four corners inside reachable tabletop bounds.
+- Bound recovery attempts (e.g., 2–3 recovery cycles) and check joint temperatures before continuing so shoulders do not overheat.
+- Request operator help/reset (`request_operator`) only when the cloth falls off the table, moves outside fixed-base reach, or remains tangled after bounded self-recovery attempts. Do **not** call `request_operator` or end the session after a few missed pickup attempts while the towel is still flat/reachable on the table and session budget remains—switch grasp strategy (e.g., edge-overhang draw, different corner/edge, wrist roll, or close + short proof lift) and keep iterating.
 
-with Context() as ctx:
-    settings = ClothSettings(
-        open_rad={"left": open_l, "right": open_r},
-        close_rad={"left": close_l, "right": close_r},
-    )
-    def perceive(observation, check):
-        return Scene.from_dict(estimate(observation, check))
-
-    towel = Cloth(ctx, perceive, settings)
-    try:
-        towel.fold(axes=("v",))  # or crumpled_to_pile(landing_poses, span_m) / stack_folded()
-    except ClothUncertain as error:
-        # Inspect fresh images, adjust strategy or recovery, and continue.
-        print(error, error.evidence[-1:])
-```
-
-Key `Scene` / `Grasp` / `Pile` fields (match exact names when using `Scene.from_dict`):
-- `Scene`: `observation_id`, `state` (`crumpled`/`spread`/`folded`/`stacked`/`unknown`), `geometry_source` (`calibrated_triangulation`, `measured_surface`, `wrist_rgbd`, `visual`, or `simulation` in sim only), `grasps`, ordered rectangle `corners`, per-hand `held` (`verified`/`lost`/`uncertain`) and `layers` (`single`/`packet`/`unknown`), booleans `stable` and `supported`, optional `surface_z`, `packet_bottom_z`, `pile`, `alignment_error_m`.
-- `Grasp`: `ident` (unique string), `position`, `quaternion_xyzw`, `feature` (`surface`/`edge`/`corner`/`packet`), `uncertainty_m`, `score`, optional `feature_position`.
-- `Pile`: `center` (3-tuple; **`pile.center[2]`** is the current top Z height), `size_xy`, `yaw_rad`, `uncertainty_m`.
-
-### Practical cloth tips
-
-- **Verify cloth outcomes visually:** A completed grip or motion action only confirms robot state, not that cloth stayed held or that all folded layers were captured. Confirm lift/retention, support, and alignment in fresh wrist and head views — never copy desired `check.target` geometry into perception outputs as measured evidence.
-- **Refolding / stacking:** Packet grasps must capture all folded layers; `stack_folded` re-measures packet bottom and pile top after pickup.
-- **Handling `ClothUncertain`:** Stops before the next motion while leaving current grips retained; inspect fresh images to recover or release cleanly. Create a new `Cloth` instance after moving the base.
-- **Scope:** These routines assume quasi-static manipulation (not force control, tactile sliding, or dynamic flinging).
+See [visual-servoing](../visual-servoing/SKILL.md), [grasping](../grasping/SKILL.md), [whole-body-control](../whole-body-control/SKILL.md), and [object-localization](../object-localization/SKILL.md).

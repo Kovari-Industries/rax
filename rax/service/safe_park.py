@@ -96,13 +96,13 @@ def safe_park(
                 raise RuntimeError(f"Safe-park gripper release failed for {side}: {grip_res}")
             released.append(side)
 
-    waypoints = [{"targets": targets, "duration_s": float(duration_s)}]
+    move = {"targets": targets, "duration_s": float(duration_s)}
     if preview:
-        check, _ = backend.call("evo_preview", {"action": {"kind": "move_body", "waypoints": waypoints}})
+        check, _ = backend.call("evo_preview", {"action": {"kind": "move_body", **move}})
         if check.get("valid") is not True:
             raise ValueError(f"Safe-park preview rejected trajectory: {check}")
 
-    ack, _ = backend.call("evo_move_body", {"waypoints": waypoints})
+    ack, _ = backend.call("evo_move_body", move)
     result = _wait_for_action(backend, ack["action_id"], timeout_s=max(poll_timeout_s, duration_s + 5.0))
     if result.get("state") != "succeeded" or result.get("physical_stop_verified") is not True:
         raise RuntimeError(f"Safe-park move_body did not finish cleanly: {result}")

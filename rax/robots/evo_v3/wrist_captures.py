@@ -17,7 +17,7 @@ import time
 from typing import Any
 
 from rax.json_io import write_private_json
-from sdk.evo_wrist_capture import EVR1_MAGIC, decode_evr1, parse_evr1_header
+from sdk.evo_wrist_capture import decode_evr1, parse_evr1_header
 
 WRIST_SIDES = ("left", "right")
 OPTION_KEYS = frozenset({

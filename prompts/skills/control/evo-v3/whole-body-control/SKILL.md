@@ -37,19 +37,18 @@ Use `evo_fk` and `evo_ik` (free, no arming needed) to check reachability and lin
 
 | Intent | Tool | Key behavior |
 |---|---|---|
-| Straight Cartesian approach or withdrawal | `evo_follow_path` | Linear palm translation + shortest quaternion rotation, quintic progress, stops at each waypoint. Waypoints must name the same components (arms, optional carriage/neck). |
+| Straight Cartesian approach or withdrawal | `evo_follow_path` | Linear palm translation and shortest quaternion rotation. Interior waypoints can blend. Waypoints must name the same components (arms, optional carriage/neck). |
 | Coordinated two-hand move | `evo_move_pair` | Interpolates `midpoint` and `separation` (left minus right, nonzero) with spherical direction arc. Insert an intermediate waypoint for 180° flips. |
-| Continuous joint path | `evo_move_body` | From a stationary start, send `waypoints: [{targets, duration_s}, ...]`. Use 1–32 segments of 0.1–29.9 s each. Name arm, carriage, or neck joints. Each omitted joint holds its last target. |
-| Endpoint reach in open space | `evo_move_eef` | Solves endpoint IK then runs a Ruckig joint trajectory (palm path can curve). |
-| Single group move | `evo_move_joints`, `evo_move_carriage`, `evo_move_neck` | Ruckig trajectories. `evo_move_joints` accepts **arm joints only** (`left_joint1..7`, `right_joint1..7`). |
+| Coordinated joint endpoint | `evo_move_body` | Send one `targets` map with named arm, carriage, or neck joints. Omit `duration_s` for automatic timing. |
+| Endpoint reach in open space | `evo_move_eef` | Solves endpoint IK then runs a joint-space trajectory (palm path can curve). |
+| Single group move | `evo_move_joints`, `evo_move_carriage`, `evo_move_neck` | `evo_move_joints` accepts **arm joints only** (`left_joint1..7`, `right_joint1..7`). |
 
 Path actions (`evo_follow_path`, `evo_move_pair`) allow up to **32 waypoints** and **1500 samples at 50 Hz (~30 s total across all waypoints)**, and require a stationary start.
 
-Chain approach, pull, carry, or park in one body move where clearance is verified.
-C² blending keeps joint velocity and acceleration continuous through interior
-waypoints. A joint can pass through without stopping when its direction stays
-the same. Start small segments at 0.5 s or more and check the rate limits.
-End the move where a grip change, contact receipt, or new view determines the next target.
+Use `speed_scale` in (0, 1] to reduce the motion limits for body and path
+actions. Both path tools can blend through interior waypoints. End the
+action and verify the stop before a grip change or a stationary observation.
+Use `evo_ik` with `joint_margin_rad` to request extra joint-limit clearance.
 
 ## Practical reaching tips
 

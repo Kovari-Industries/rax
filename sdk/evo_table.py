@@ -196,7 +196,7 @@ class TableFold:
 
 
 def move_until(trial, side, deltas_rad, observe, *, cancelled=None):
-    """Run a relative Ruckig move until a sensor reports reached or unseen.
+    """Run a relative joint move until a sensor reports reached or unseen.
 
     observe() returns a timestamped sample with decision advance, reached or
     unseen. An observation failure during motion requests a measured stop.

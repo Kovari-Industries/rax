@@ -30,14 +30,9 @@ def _is_soft_sensor_reason(reason):
 
 
 def _joint_targets(name, arguments):
-    """Cumulative targets. An omitted joint keeps its last waypoint target."""
-    if name == 'evo_move_joints':
+    if name in ('evo_move_body', 'evo_move_joints'):
         return arguments.get('targets', {})
-    targets = {}
-    if name == 'evo_move_body':
-        for point in arguments.get('waypoints', ()):
-            targets.update(point['targets'])
-    return targets
+    return {}
 
 
 def physical_profile(path):
@@ -96,12 +91,12 @@ class TowelGuard:
         targets = _joint_targets(name, arguments)
         if self.neck_simulated and (
                 name == 'evo_move_neck' or NECK_JOINTS.intersection(targets) or
-                (name == 'evo_follow_path' and any(p.get('neck_yaw_pitch_rad') is not None
+                (name in ('evo_follow_path', 'evo_move_pair') and any(p.get('neck_yaw_pitch_rad') is not None
                                                    for p in arguments.get('waypoints', ())))):
             raise ValueError('Neck is simulated/inactive on this station; do not command neck motion')
         if self.carriage_simulated and (
                 name == 'evo_move_carriage' or CARRIAGE_JOINTS.intersection(targets) or
-                (name == 'evo_follow_path' and any(p.get('carriage_position_m') is not None
+                (name in ('evo_follow_path', 'evo_move_pair') and any(p.get('carriage_position_m') is not None
                                                    for p in arguments.get('waypoints', ())))):
             raise ValueError('Carriage is simulated/inactive on this station; do not command carriage motion')
         if self.drivetrain_simulated and name in ('evo_drive', 'rax_move_base'):
@@ -380,12 +375,7 @@ class TowelGuard:
             return False
         if name in ('evo_set_grip', 'evo_gripper'):
             return not arguments.get('retain', False)
-        if name == 'evo_move_body':
-            if len(arguments['waypoints']) != 1 or 'contact_stop' in arguments:
-                return False
-            targets = arguments['waypoints'][0]['targets']
-        else:
-            targets = arguments['targets']
+        targets = arguments['targets']
         if targets.keys() - ARM_JOINTS['left'] - ARM_JOINTS['right']:
             return False
         for side, joints in ARM_JOINTS.items():

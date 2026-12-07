@@ -12,7 +12,6 @@ import argparse
 import inspect
 import json
 from pathlib import Path
-import sys
 import traceback
 from typing import Any
 
