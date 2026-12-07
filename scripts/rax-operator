@@ -42,9 +42,7 @@ def ask(prompt):
 
 
 def line(root):
-    state = arming.read(root)
-    extra = '' if not state.get('until') else f" until {time.strftime('%H:%M', time.localtime(state['until']))}"
-    return f"{'ARMED   ' if state['armed'] else 'disarmed'}{extra}  {root.name}"
+    return arming.format_status_line(root)
 
 if action == 'disarm':
     failed = False

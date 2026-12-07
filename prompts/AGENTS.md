@@ -121,6 +121,24 @@ Ordinary Python reaches the same tools: `from api.runtime import Context`, then
 `ctx.call(tool, **arguments)` (or `ctx.value(...)` for the decoded JSON reply). Your
 direct tool calls and your scripts share one robot; never run two scripts that move
 the robot at the same time.
+{% if local_vision %}
+
+### Pre-staged local GPU vision tools (offline, zero downloads)
+
+These TensorRT engines are kept warm on the host GPU (measured on Jetson Orin NX 16 GB); prefer them over hand-tuned pixel crops or slow calibration loops ([local-vision](.agents/skills/local-vision/SKILL.md)):
+
+| Tool / CLI | Typical Orin latency | Best use |
+|---|---|---|
+| `vision_detect` / `api.vision detect` (RF-DETR Small) | ~66 ms wall (~33 ms GPU) | Fast object boxes + labels |
+| `vision_segment` / `api.vision segment` (SAM 2.1 Hiera-Tiny) | ~165 ms new / ~36 ms cached | Pixel-accurate cloth, jaw-pad, and flap masks |
+| `vision_dino_match` / `api.vision match` (DINOv3 ViT-S/16) | ~90 ms 2-new (~15 ms GPU) / ~3 ms cached | Dense sub-patch corner, hem, and pad tracking across views |
+| `vision_status` / `api.vision status` | < 5 ms | Inspect loaded engines and embedding cache |
+{% endif %}
+
+### Fast geometric & pre-flight verification CLIs
+
+- **Reprojection self-check (`< 5 ms`, pure OpenCV):** Before tight contact or closing jaws, run `python -m api.perception overlay --obs <id> --camera <cam> --output output/overlay.png --pixels jaw_tip:u,v target:u,v` to inspect the fitted tabletop grid, plane normal arrow, and signed height drop-lines (`dz mm`) on live RGB.
+- **One-command pre-flight check:** Before running new or edited controller/policy code on hardware, run `python -m api.check <path>` to deterministically validate Python syntax, RAX confinement, lint/types (`ruff`/`ty`), `PolicyBundle` SHA-256 hashes, unit quaternions/normals, SO(3)/SE(3) transforms, and joint-limit margins.
 
 ## Workspace and artifacts
 

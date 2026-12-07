@@ -18,11 +18,16 @@ Inspect `evo_capabilities` and `python -m api.perception dynamics --side <left|r
 On a bimanual Evo v3, an idle arm is your highest-precision close-up sensor ([camera-inspection](../camera-inspection/SKILL.md)):
 
 1. **Position the idle observer arm** so its wrist RGB-D view sees the support surface, the target edge/feature, and both opposing tips of the working gripper from the side. Keep the observer stationary while the working arm moves so its pixel frame stays fixed.
-2. **Measure the local support plane once** in the observer's optical frame:
+2. **Measure and visually verify the local support plane once** in the observer's optical frame:
    ```bash
    python -m api.perception plane-fit --obs <observation_id> --camera left_arm
+   python -m api.perception overlay --obs <observation_id> --camera left_arm \
+     --output output/table_check.png --pixels jaw_tip:u1,v1 target_edge:u2,v2
    ```
-   Use the plane height and scatter (`mad_m`) to gate tabletop clearance directly in the observer's frame—avoid relying on noisy global base-frame transforms when millimetre clearance matters.
+   Inspect `output/table_check.png` alongside `mad_m`: the rendered tabletop grid, surface normal arrow, and vertical `dz mm` drop-lines immediately reveal grazing-angle normal tilt or 15–20 mm jaw hover gaps before you dispatch motion. Never overwrite a verified tabletop normal or hand-eye transform from a narrow low-angle single-view strip (even with 1–2 mm MAD) unless broad multi-region support, a plausible overlay, or a `< 5 mm` multi-view residual confirms the error. Use the verified plane height directly in the observer's frame—avoid relying on noisy global base-frame transforms when millimetre clearance matters.
+{% if local_vision %}
+   When provisioned, use pre-staged `vision_segment` (~36 ms cached) or `vision_dino_match` (~15 ms GPU / ~3 ms cached) from [local-vision](../local-vision/SKILL.md) to track black jaw pads and cloth hems dynamically rather than hardcoding pixel crops.
+{% endif %}
 3. **Approach in two stages:**
    - Move the working arm through verified free space to a safe hover standoff above the target using one `evo_move_body` endpoint or a Cartesian `evo_follow_path`.
    - Converge the last 2–5 cm in small relative steps, inspecting a fresh observer view before closing or contacting the surface. Verify the jaw housing and visible pad clear the support surface; for thin deformable objects like cloth, the bulky jaw body often occludes the far pad at close range—once tabletop clearance is confirmed and cloth bunches or displaces against the visible pad, close gently and test capture with a short proof lift rather than aborting solely for dual-pad line-of-sight.

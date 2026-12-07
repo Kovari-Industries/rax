@@ -48,13 +48,14 @@ Host-attached EVR1 wrist captures (`left_arm`, `right_arm`) write registered 16-
 ```bash
 python -m api.perception observe --cameras base left_arm right_arm
 python -m api.perception plane-fit --obs <obs_id> --camera left_arm
+python -m api.perception overlay --obs <obs_id> --camera left_arm --output output/overlay.png --pixels jaw_tip:u1,v1 target:u2,v2
 python -m api.perception project --obs <obs_id> --camera left_arm --pixels u1,v1 u2,v2
 python -m api.perception diff --before <obs1> --after <obs2> --camera left_arm --target-uv u,v
 python -m api.perception sam --obs <obs_id> --camera base --prompt "towel"
 python -m api.perception dynamics --side right
 ```
 
-For dense masks, contours, or custom plane fits in Python, load the saved depth PNG directly (`uint16`, `0` = invalid, scaled by `cam["depth_scale_m"]`, `0.001` m/mm) or import `api.perception` (`fit_dominant_plane`, `backproject_depth`, `measure_background_compensated_change`):
+For dense masks, contours, or custom plane fits in Python, load the saved depth PNG directly (`uint16`, `0` = invalid, scaled by `cam["depth_scale_m"]`, `0.001` m/mm) or import `api.perception` (`fit_dominant_plane`, `backproject_depth`, `render_table_geometry_overlay`, `measure_background_compensated_change`):
 
 ```python
 import cv2, json, numpy as np
@@ -67,6 +68,15 @@ depth_m = depth_mm.astype(np.float64) * cam["depth_scale_m"]  # 0.0 == invalid
 ```
 
 Use `cam["k"]` / `cam["distortion"]` (or `cam["intrinsics"]`) and `cam["camera_to_base"]` when available; if the fixed head camera lacks calibrated rays or hand-eye mount error is large, work directly in the observer wrist's optical plane and close the final centimetres via [visual-servoing](../visual-servoing/SKILL.md).
+{% if local_vision %}
+
+When local GPU vision tools are provisioned ([local-vision](../local-vision/SKILL.md)), pair fast pre-staged masks/correspondence (`vision_segment` ~36 ms cached, `vision_dino_match` ~15 ms GPU / ~3 ms cached, `vision_detect` ~66 ms) with registered depth instead of hardcoding pixel crops.
+{% endif %}
+
+## Geometric self-verification and rescaling guardrail
+
+- **Project back onto live RGB before acting:** Call `python -m api.perception overlay` (or `api.perception.render_table_geometry_overlay`, `< 5 ms` pure OpenCV) to render the fitted tabletop grid, plane normal arrow, and signed height-above-table drop-lines (`dz mm`) directly onto the live frame. Visual inspection catches tilted grazing-angle plane fits and 15–20 mm hover errors immediately.
+- **Guard against ungrounded rescaling or narrow-strip fits:** Never overwrite a previously verified tabletop normal, plane height, or camera-to-base transform from a single narrow, low-angle strip (even if its local MAD is 1–2 mm). Require broad multi-region tabletop support plus a plausible visual overlay (or a multi-view static-feature reprojection residual `< 5 mm`) before replacing a calibrated transform or parameter.
 
 ## Method 3 — Cameras without depth (`evo_camera_ray`) and fallbacks
 

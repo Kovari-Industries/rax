@@ -61,8 +61,8 @@ If camera calibration is unavailable, incomplete, or disagrees with what you see
 
 Some Evo v3 setups carry Orbbec Gemini RGB-D wrist cameras (`left_arm`, `right_arm`). If `evo_capabilities.depth_cameras` lists a camera or the host attaches registered EVR1 wrist snapshots, `evo_observe` saves `<camera>_depth.png` (16-bit millimetre optical Z-depth, `0` = invalid) plus `k`, `distortion`, and `depth_scale_m` in `meta.json`.
 
-- Use `python -m api.perception observe|plane-fit|project|diff|sam|dynamics` (or Python helpers `api.perception.fit_dominant_plane`, `backproject_depth`, and `measure_background_compensated_change`) to fit support planes and measure background-compensated RGB + depth change.
-- For manual EVR1 unprojection, sample an interior 3×3 window away from edges/shiny/dark surfaces, take the median valid depth scaled by `meta["depth_scale_m"]`, undistort `(u, v)`, and close final clearances visually ([visual-servoing](../visual-servoing/SKILL.md)).
+- Use `python -m api.perception observe|plane-fit|overlay|project|diff|sam|dynamics` (or Python helpers `api.perception.fit_dominant_plane`, `backproject_depth`, `render_table_geometry_overlay`, and `measure_background_compensated_change`) to fit support planes, visually inspect 3D->2D tabletop overlays, and measure background-compensated RGB + depth change.
+- For manual EVR1 unprojection, sample an interior 3×3 window away from edges/shiny/dark surfaces, take the median valid depth scaled by `meta["depth_scale_m"]`, undistort `(u, v)`, and close final clearances visually ([visual-servoing](../visual-servoing/SKILL.md)). Never overwrite a verified tabletop normal or camera-to-base transform from a narrow single-view strip without broad multi-region support or a `< 5 mm` multi-view residual check.
 
 ## Panel point-cloud depth and freshness
 

@@ -32,9 +32,12 @@ or staged moves that work most reliably on this robot from live observations.
 ## Guidance
 
 - Read the `robot-interface`, `whole-body-control`, `object-localization`,
-  `visual-servoing`, and `cloth-handling` skills.
-- Localize from fresh RGB-D observations and verify every intermediate fold and
-  grasp outcome visually and/or with `api.perception diff` before continuing.
+  `visual-servoing`, `cloth-handling`, and (when provisioned) `local-vision` skills.
+- Localize from fresh RGB-D observations (pairing pre-staged `vision_segment` /
+  `vision_dino_match` with registered depth when available), inspect a
+  `python -m api.perception overlay` check before tight grasps, and verify every
+  intermediate fold and grasp outcome visually and/or with `api.perception diff`
+  before continuing.
 - **Keep iterating across pickup and folding strategies while within budget:**
   If an approach misses or fails a proof lift, do not stop the session or call
   `request_operator` for station calibration or grasp angles while the towel is
@@ -53,8 +56,8 @@ or staged moves that work most reliably on this robot from live observations.
 - Compile repeatable routines into a zero-magic-number manipulation policy bundle
   inside a dedicated subdirectory (e.g., `code/fold_towel_policy/` containing
   `policy.json`, `policy.py`, `fit.py`, `structure.json`) derived from live
-  calibration and measurements so trials run cleanly and regression-test offline
-  with `api.policy_contract.replay_policy`.
+  calibration and measurements so trials pass `python -m api.check <bundle>`,
+  regression-test offline with `api.policy_contract.replay_policy`, and run cleanly.
 
 ## Result
 
