@@ -91,6 +91,10 @@ def inspect(client, save_dir=None):
     require(type(caps['simulated']) is bool, 'invalid simulation flag')
     for feature in ('sam', 'scene'):
         require(type(caps[feature]['configured']) is bool, f'invalid {feature} capability')
+    mapping_cap = caps.get('mapping')
+    if mapping_cap is not None:
+        require(isinstance(mapping_cap, dict) and type(mapping_cap.get('configured')) is bool,
+                'invalid mapping capability')
     require('evo_pixel_to_position' in BY_NAME, 'client contract lacks evo_pixel_to_position')
     status = client.read('status')
     summary = {k: status[k] for k in ('armed', 'feedback_fresh', 'recording', 'owner', 'active_action')}
@@ -108,6 +112,26 @@ def inspect(client, save_dir=None):
         errors.append('Evo motion_blocked is latched true after an unverified stop; restart Evo')
     if not (positions and summary['feedback_fresh'] and summary['recording']):
         errors.append('Evo needs measured joints, fresh feedback and a ready recorder')
+    mapping_report = None
+    if isinstance(mapping_cap, dict) and mapping_cap.get('configured') is True:
+        try:
+            mstate = client.read('mapping_state')
+            fresh = mstate.get('sensors_fresh')
+            scans = mstate.get('scan_count', 0)
+            mapping_report = {
+                'configured': True,
+                'sources': mapping_cap.get('sources', []),
+                'sensors_fresh': fresh,
+                'scan_count': scans,
+                'capture_us': mstate.get('capture_us'),
+            }
+            if fresh is not True or type(scans) is not int or scans < 1:
+                errors.append(
+                    f'Mapping point cloud is stale or unavailable (sensors_fresh={fresh}, scan_count={scans})'
+                )
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            mapping_report = {'configured': True, 'sources': mapping_cap.get('sources', []), 'error': str(exc)}
+            errors.append(f'mapping: {exc}')
     obs = client.read('observe')
     ident = obs['observation_id']
     cams = obs['cameras']
@@ -125,10 +149,18 @@ def inspect(client, save_dir=None):
                 errors.append(f'{name}: {exc}')
     stamps = [cam['capture_us'] for cam in cams.values()
               if isinstance(cam, dict) and type(cam.get('capture_us')) is int and cam['capture_us'] > 0]
-    return {'ok': not errors, 'errors': errors, 'status': summary,
-            'capabilities': {k: caps[k] for k in ('robot', 'control', 'simulated', 'depth', 'depth_cameras', 'sam', 'scene')},
-            'observation_id': ident, 'cameras': results,
-            'capture_skew_ms': (max(stamps) - min(stamps)) / 1000 if stamps else None}
+    cap_summary = {k: caps[k] for k in ('robot', 'control', 'simulated', 'depth', 'depth_cameras', 'sam', 'scene')}
+    if mapping_cap is not None:
+        cap_summary['mapping'] = mapping_cap
+    if 'allowed_actions' in caps:
+        cap_summary['allowed_actions'] = caps['allowed_actions']
+    report = {'ok': not errors, 'errors': errors, 'status': summary,
+              'capabilities': cap_summary,
+              'observation_id': ident, 'cameras': results,
+              'capture_skew_ms': (max(stamps) - min(stamps)) / 1000 if stamps else None}
+    if mapping_report is not None:
+        report['mapping'] = mapping_report
+    return report
 
 
 def supervised_hold(options):
@@ -175,7 +207,7 @@ def main(argv=None):
         print(json.dumps(report, allow_nan=False))
     else:
         print('Evo health check', 'passed' if report['ok'] else 'failed')
-        for label in ('capabilities', 'status', 'capture_skew_ms', 'hold'):
+        for label in ('capabilities', 'status', 'mapping', 'capture_skew_ms', 'hold'):
             if label in report:
                 print(label, json.dumps(report[label]))
         if report.get('cameras'):

@@ -86,12 +86,21 @@ class Evo:
     def move(self, tool, **arguments):
         return self.wait(self.context.value(tool, **arguments))
 
-    def initialize_hold(self, timeout_s=5):
-        """Hold the current encoder pose and return the measured stop from Evo."""
+    def initialize_hold(self, timeout_s=5, *, allow_clear_retained_grips=False):
+        """Hold the current encoder pose and return the measured stop from Evo.
+
+        Refuses when a grip is currently retained (since evo_hold clears retained grips)
+        unless allow_clear_retained_grips=True.
+        """
         _validate_timeout(timeout_s)
         status = self.context.value("evo_status")
         if status.get("active_action") is not None:
             raise RuntimeError("Finish the active action before initializing the hold")
+        if not allow_clear_retained_grips and status.get("retained_grips"):
+            raise RuntimeError(
+                "Refusing initialize_hold while grips are retained (evo_hold clears retained grips); "
+                "release first or pass allow_clear_retained_grips=True"
+            )
         result = self.wait(self.context.value("evo_hold"), timeout_s)
         if result.get("state") != "succeeded" or result.get("physical_stop_verified") is not True:
             raise EvoActionFailed(result)

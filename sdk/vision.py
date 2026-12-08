@@ -86,7 +86,7 @@ def _parse_points(values: list[str]) -> list[list[float]]:
     return points
 
 
-def main(argv: list[str] | None = None) -> int:
+def build_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='cmd', required=True)
 
@@ -111,7 +111,11 @@ def main(argv: list[str] | None = None) -> int:
     p_match.add_argument('--points', nargs='+', required=True, help='u,v pixel pairs in source image')
     p_match.add_argument('--target-box', nargs=4, type=float, metavar=('X1', 'Y1', 'X2', 'Y2'))
     p_match.add_argument('--output-npz')
+    return parser
 
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_cli_parser()
     args = parser.parse_args(argv)
     with Context() as ctx:
         v = Vision(ctx)

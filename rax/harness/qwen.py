@@ -7,28 +7,17 @@ import shutil
 import subprocess
 import time
 
-from rax.harness import launcher
+from rax.harness import bwrap, launcher
 from rax.storage_root import PROJECT
 
 
 def isolation():
-    bwrap = shutil.which('bwrap')
-    if not bwrap:
-        raise RuntimeError('Qwen requires Bubblewrap')
-    return [bwrap, '--unshare-all', '--unshare-user', '--disable-userns', '--die-with-parent',
-            '--new-session', '--cap-drop', 'ALL', '--clearenv', '--proc', '/proc', '--dev', '/dev']
+    return bwrap.isolation(label='Qwen', which=shutil.which)
 
 
 def preflight():
     # Check the target's namespace policy before the frontend acquires any robot lease.
-    args = isolation()
-    for path in ('/usr', '/bin', '/lib', '/lib64'):
-        if Path(path).exists():
-            args.extend(['--ro-bind', path, path])
-    result = subprocess.run([*args, '--', '/usr/bin/true'], capture_output=True, text=True, timeout=10)
-    if result.returncode:
-        raise RuntimeError(f'Qwen sandbox unavailable. {result.stderr.strip()} '
-                           f'See "Bubblewrap namespace setup" in {PROJECT / "docs/AGENT_HARNESSES.md"}.')
+    bwrap.preflight(label='Qwen', which=shutil.which, run=subprocess.run)
 
 
 def command(root, prompt):

@@ -21,6 +21,7 @@ import urllib.parse
 
 from rax.dashboard.sessions import Sessions
 from rax.dashboard.telemetry import EvoTelemetry
+from rax.service.config import dashboard_options
 
 STATIC = Path(__file__).resolve().parent/'static'
 ASSETS = {'/': ('index.html', 'text/html; charset=utf-8'),
@@ -130,6 +131,8 @@ class Handler(BaseHTTPRequestHandler):
         def handle():
             if path == '/api/sessions':
                 self._json(HTTPStatus.OK, {'sessions': sessions.list(), 'running': sessions.running()})
+            elif path == '/api/options':
+                self._json(HTTPStatus.OK, dashboard_options())
             elif path == '/api/robot':
                 self._json(HTTPStatus.OK, sessions.robot())
             elif len(parts) == 4 and parts[:2] == ['api', 'session'] and parts[3] == 'activity':

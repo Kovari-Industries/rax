@@ -93,6 +93,10 @@ def test_mapping_tool_schemas_enforce_oneof_and_strict_fields():
         ("rax_map_plan", {"goal": [1.0, 0.0], "frontier_id": "f0"}),
         ("rax_map_move", {}),
         ("rax_map_move", {"delta": [1.0, 0.0, 0.0], "waypoints": [[1.0, 0.0]]}),
+        ("rax_map_move", {"delta": [0.5, 0.0, 0.0], "require_known_free": False}),
+        ("rax_map_move", {"delta": [0.5, 0.0, 0.0], "align_heading_first": False}),
+        ("rax_map_preview", {"delta": [0.5, 0.0, 0.0], "require_known_free": False}),
+        ("rax_map_preview", {"delta": [0.5, 0.0, 0.0], "align_heading_first": False}),
         ("rax_map_state", {"unknown": 1}),
     ]:
         with pytest.raises(ValueError):

@@ -4,39 +4,20 @@ description: Autonomously map a room with Evo v4 while avoiding obstacles using 
 ---
 # Room mapping
 
-Use the live room-mapping subsystem when `evo_capabilities.mapping.configured` is `true` to drive Evo around a room, avoid obstacles continuously, explore unknown frontiers, and export 2D/3D maps.
+Use the live room-mapping subsystem (`rax_map_state`, `rax_map_plan`, `rax_map_preview`, `rax_map_move`, `rax_map_export`) when `evo_capabilities.mapping.configured` is `true`. See the live MCP schemas for exact arguments.
 
-## Prerequisites
+## Code-enforced safety and readiness
 
-1. Inspect `evo_capabilities`:
-   - Confirm `mapping.configured == true`, `mapping.sources`, `mapping.resolution_m`, and `mapping.align_heading_first`.
-   - Respect `allowed_actions` (room-mapping profiles typically permit `drive` and `move_neck` only; do not command arms or grippers).
-2. Inspect `evo_status`:
-   - Confirm `armed == true`, `feedback_fresh == true`, `recording == true`, and `state.fault == null`.
-3. Call `rax_map_state(include_png=true)` and confirm `sensors_fresh == true` before moving.
+- **Capability and status checks:** Run `python -m api.mapping check` (or `RoomMap.check_ready()`) before moving; `RoomExplorer.explore()` runs this automatically (`mapping.configured`, `"drive"` in `allowed_actions`, `armed`, `feedback_fresh`, `recording`, `state.fault == null`, `sensors_fresh`). RAX enforces `allowed_actions` (the physical `jetson-112` mapping profile permits only `drive`; turn the base to scan with the base-mounted camera) and locks the station profile's `align_heading_first` and `require_known_free` settings.
+- **Bounded segments & budgets:** Evo verifies the measured body envelope, usable point cloud, and synchronized odometry before each pulse. Keep direct `rax_map_move` goals within `evo_capabilities.mapping.max_route_segment_m` and 32 waypoints, or use `RoomExplorer` (which chunks longer routes and enforces remaining distance/time limits, including return to the measured start pose).
 
-## Mapping MCP tools
+## Exploration workflow
 
-| Tool | Purpose |
-|---|---|
-| `rax_map_state` | Read robot `pose` in `map` frame, `sensors_fresh`, `coverage`, 36-sector `polar_clearance`, and ranked `frontiers`. Pass `include_png=true` (and optional `planned_path`) to inspect a top-down PNG. |
-| `rax_map_plan` | Plan an obstacle-avoiding waypoint path across known-free cells to `frontier_id` or map-frame `goal: [x, y]`. Never moves the robot. |
-| `rax_map_preview` | Dry-run `delta: [dx, dy, yaw_rad]` or `waypoints: [[x, y], ...]` against live obstacle scans and the occupancy grid without moving. |
-| `rax_map_move` | Execute obstacle-checked closed-loop base pulses along `delta` or `waypoints`. Poll with `rax_wait_action` or `evo_action_status`. Returns `succeeded`, `blocked` (clean verified stop with obstacle telemetry for replanning), `cancelled`, or `failed`. |
-| `rax_map_export` | Save `maps/<name>/<name>.{pgm,yaml,ply}`, `<name>_preview.png`, and `<name>_metadata.json` inside the workspace. |
+1. **Initial 360° in-place scan:** Save the measured start pose, then rotate 360° in bounded in-place steps before any translation so the front RGB-D sensor observes surrounding obstacles. If the initial sweep is blocked, stop and export the partial map.
+2. **Frontier exploration & reactive obstacle avoidance:** Pick a top-scoring frontier inside the target room from `rax_map_state(include_png=true)` (use `evo_observe` to spot doorways/openings into adjacent rooms and constrain `RoomExplorer` with `bounds_xy` / `exclude_zones` or CLI `--bounds` / `--exclude-zone`), plan with `rax_map_plan`, and drive with `rax_map_move`. When a move ends with `state == "blocked"` (`physical_stop_verified == true`), make bounded base turns in place (if clearance permits) to map the obstruction, blacklist that approach, and replan.
+3. **Loop-closure return and export:** When no reachable frontiers remain (or coverage plateaus), plan back to the measured starting position and heading for closed-loop MCAP overlap, then call `rax_map_export(name="room_map")`.
 
-## Safe room-mapping workflow
-
-1. **360° initial scan in place:** Because a front-mounted RGB-D camera sees forward only, rotate 360° in place in bounded steps (for example six `~1.05 rad` turns) before any translation. Pure in-place rotations remain permitted while `require_known_free` blocks translating into unknown cells.
-2. **Plan and drive frontiers:** Pick the top-scoring reachable frontier from `rax_map_state`, plan via `rax_map_plan(frontier_id=...)`, and execute via `rax_map_move(waypoints=...)`. Keep `align_heading_first: true` so the front sensor faces the direction of travel before moving.
-3. **React cleanly to `state == "blocked"`:** If an unmapped or moving obstacle enters the swept footprint + margin, Evo stops cleanly (`physical_stop_verified: true`) and reports `block` details. Rotate slightly left/right in place to observe the object's boundaries, blacklist that approach, and replan around it.
-4. **Close the loop and export:** When no reachable frontiers remain (or coverage plateaus), plan back to the measured starting position and heading for strong loop-closure overlap in the recorded Evo MCAP, then run `rax_map_export(name="room_map")`.
-
-Save the measured pose before the first turn. If the initial sweep is blocked, stop and export the partial map. Motion requires a usable cloud and synchronized odometry. Evo checks the measured body envelope before each drive pulse. Keep each direct goal within the advertised segment limit and 32 waypoints. Use `RoomExplorer` to split longer routes and enforce the remaining time and travel limits, including the return.
-
-## Python helper (`api.mapping`)
-
-`api.mapping` wraps the full workflow over `RAX_MCP_SOCKET`:
+## Python helper and CLI (`api.mapping`)
 
 ```python
 from api.mapping import RoomExplorer, RoomMap
@@ -45,10 +26,8 @@ with RoomMap() as room_map:
     summary = RoomExplorer(room_map, map_name="room_map").explore()
 ```
 
-Or invoke directly from the workspace shell:
-
 ```bash
-python -m api.mapping state --include-png
+python -m api.mapping check --include-png
 python -m api.mapping explore --name room_map --max-steps 40
 python -m api.mapping export --name room_map
 ```

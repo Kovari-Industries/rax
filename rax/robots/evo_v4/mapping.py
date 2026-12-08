@@ -18,6 +18,19 @@ from rax.service.vision_files import new_output_directory, write_bytes
 _NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _PNG_SIG = b"\x89PNG\r\n\x1a\n"
 _MAX_ARTIFACT_BYTES = 24 * 1024 * 1024
+_MAX_TRANSIENT_PULSE_RETRIES = 4
+_TRANSIENT_PULSE_REFUSALS = (
+    "during preparation",
+    "validity expired",
+    "still moving",
+    "scan too old",
+    "sensors became stale",
+)
+
+
+def _is_transient_refusal(error: Exception) -> bool:
+    text = str(error).lower()
+    return any(marker in text for marker in _TRANSIENT_PULSE_REFUSALS)
 
 
 class MappingRuntime:
@@ -92,13 +105,13 @@ class MappingRuntime:
         return dict(self._results[ident])
 
     def _wait_pulse(self, action_id, cancelled):
-        deadline = time.monotonic() + 3.0
+        deadline = time.monotonic() + 5.0
         stop_sent = False
         while time.monotonic() < deadline:
             if cancelled.is_set() and not stop_sent:
-                self.backend._rpc("hold", {}, timeout=0.2)
+                self.backend._rpc("hold", {}, timeout=0.5)
                 stop_sent = True
-            result = self.backend._rpc("action_status", {"action_id": action_id}, timeout=0.2)
+            result = self.backend._rpc("action_status", {"action_id": action_id}, timeout=0.5)
             if result.get("state") in ("succeeded", "failed", "cancelled"):
                 return result
             time.sleep(0.02)
@@ -106,6 +119,7 @@ class MappingRuntime:
 
     def _run(self, ident, goal, cancelled):
         stopped, pulses = True, []
+        transient_retries = 0
         try:
             after_us = 0
             with self._lock:
@@ -114,7 +128,14 @@ class MappingRuntime:
             while True:
                 if cancelled.is_set():
                     raise RuntimeError("caller cancelled")
-                command = self.rpc("step", {"goal_id": goal, "after_us": after_us}, timeout=1.0)
+                try:
+                    command = self.rpc("step", {"goal_id": goal, "after_us": after_us}, timeout=1.0)
+                except Exception as step_error:
+                    if _is_transient_refusal(step_error) and transient_retries < _MAX_TRANSIENT_PULSE_RETRIES:
+                        transient_retries += 1
+                        cancelled.wait(0.15)
+                        continue
+                    raise
                 if command.get("waiting"):
                     cancelled.wait(0.02)
                     continue
@@ -152,10 +173,18 @@ class MappingRuntime:
                     raise RuntimeError("caller cancelled")
                 if set(command) != {"velocity", "duration_s", "valid_until_us"}:
                     raise RuntimeError("invalid mapping drive pulse")
+                try:
+                    accepted = self.backend._rpc("drive", command, timeout=0.5)
+                except Exception as drive_error:
+                    if _is_transient_refusal(drive_error) and transient_retries < _MAX_TRANSIENT_PULSE_RETRIES:
+                        transient_retries += 1
+                        cancelled.wait(0.15)
+                        continue
+                    raise
                 stopped = False
-                accepted = self.backend._rpc("drive", command, timeout=0.5)
                 if accepted.get("state") != "accepted" or not isinstance(accepted.get("action_id"), str):
                     raise RuntimeError("invalid Evo mapping pulse acceptance")
+                transient_retries = 0
                 pulses.append(accepted["action_id"])
                 pulse = self._wait_pulse(accepted["action_id"], cancelled)
                 stopped = pulse.get("physical_stop_verified") is True
@@ -168,7 +197,7 @@ class MappingRuntime:
                     raise RuntimeError("pulse lacks measured stop timestamp")
         except Exception as error:
             try:
-                hold = self.backend._rpc("hold", {}, timeout=0.2)
+                hold = self.backend._rpc("hold", {}, timeout=0.5)
                 stop = self._wait_pulse(hold["action_id"], threading.Event())
                 stopped = stop.get("physical_stop_verified") is True
             except Exception:

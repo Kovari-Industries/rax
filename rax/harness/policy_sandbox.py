@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 from shutil import which
 
+from rax.harness import bwrap
 from rax.storage_root import PROJECT
 
 
@@ -17,9 +18,7 @@ def bundle_directory(bundle, root):
 
 
 def command(root, socket, bundle, output, episodes, execute):
-    bwrap = which('bwrap')
-    if not bwrap:
-        raise RuntimeError('Compiled policies require Bubblewrap (bwrap)')
+    base_args = bwrap.isolation(label='Compiled policies', which=which)
     workspace = root/'agent-workspace'
     manifest = json.loads((root/'workspace-manifest.json').read_text())
     if not manifest.get('python_base'):
@@ -27,8 +26,7 @@ def command(root, socket, bundle, output, episodes, execute):
     base = Path(manifest['python_base'])
     directory = bundle_directory(bundle, root)
     entry = 'policy.json' if bundle.is_dir() else bundle.name
-    args = [bwrap, '--unshare-all', '--unshare-user', '--disable-userns', '--die-with-parent', '--new-session',
-            '--cap-drop', 'ALL', '--clearenv', '--proc', '/proc', '--dev', '/dev',
+    args = [*base_args,
             '--tmpfs', '/tmp', '--setenv', 'HOME', '/tmp', '--setenv', 'PATH', '/usr/bin:/bin',
             '--setenv', 'RAX_MCP_SOCKET', '/run/robot.sock',
             '--setenv', 'PYTHONPATH', f'/runtime:{workspace}:/bundle',

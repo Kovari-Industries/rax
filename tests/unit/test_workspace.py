@@ -143,19 +143,97 @@ def test_evo_v4_workspace_has_valid_links_no_outside_paths_and_observation_profi
         for forbidden in (
             'docs/', 'EVO_V4.md', 'scripts/evo_trial_views.py', 'evaluate_trial_geometry', 'CLOTH_PRIMITIVES',
             'api.cloth', 'api.towel_fold_geometry', 'api.towel_pad_projection',
+            'agent.sock', 'evo_ws/src/evo', '/run/evo', '~/.local/evo',
+            'scripts/rax', 'scripts/start_session.sh', 'scripts/configure_session.py',
+            'rax.service', 'rax.robots',
         ):
             assert forbidden not in text, f'Out-of-sandbox or deleted reference {forbidden!r} in {md.relative_to(ws)}'
 
 
 def test_cloth_pickup_and_autonomous_persistence_guidance(workspace_for):
     ws = workspace_for(Setup('evo-v4', cli='codex', observation_profile='rgbd'))
-    agents = (ws/'AGENTS.md').read_text()
+    agents = ' '.join((ws/'AGENTS.md').read_text().split())
     cloth = (ws/'.agents/skills/cloth-handling/SKILL.md').read_text()
     visual = (ws/'.agents/skills/visual-servoing/SKILL.md').read_text()
     assert 'Do not give up or stop the session' in agents
     assert 'continue autonomously with a different approach' in agents
     assert 'occludes the far pad' in cloth and 'proof lift' in cloth
-    assert 'occludes the far pad' in visual and 'proof lift' in visual
+    assert '../cloth-handling/SKILL.md' in visual
+
+
+def test_setup_propagates_station_guards_to_session_contract_and_sdk_loaders(tmp_path):
+    from rax.service.config import Configuration
+    from sdk.runtime import load_module, load_skill
+
+    cfg = Configuration(
+        root=tmp_path/'sessions/s1',
+        task='fold_towel',
+        robot='evo-v4',
+        backend_options={
+            'fixed_sim_joints': ['carriage_joint', 'drivetrain'],
+            'joint_bounds': {'hip_pitch_joint': [0.0, 0.35]},
+        },
+    )
+    setup = Setup.from_config(cfg)
+    assert setup.fixed_sim_joints == ('carriage_joint', 'drivetrain')
+    assert setup.joint_bounds == (('hip_pitch_joint', 0.0, 0.35),)
+    ws = tmp_path/'ws'
+    build(recipe_for(), setup, ws)
+    contract = json.loads((ws/'MCP_CONTRACT.json').read_text())
+    assert contract['fixed_sim_joints'] == ['carriage_joint', 'drivetrain']
+    assert contract['joint_bounds'] == {'hip_pitch_joint': [0.0, 0.35]}
+    session_md = (ws/'MCP_SESSION.md').read_text()
+    assert 'carriage_joint' in session_md and 'hip_pitch_joint' in session_md
+
+    # sdk.runtime.load_module and load_skill helpers.
+    mod_file = tmp_path/'helper.py'
+    mod_file.write_text('VALUE = 42\n')
+    assert load_module(mod_file, name='test_helper_mod').VALUE == 42
+    skill_code = tmp_path/'skills/demo-skill/code'
+    skill_code.mkdir(parents=True)
+    (skill_code/'policy.py').write_text('ANSWER = 7\n')
+    assert load_skill('demo-skill', 'policy', root=tmp_path/'skills').ANSWER == 7
+
+
+def test_configure_session_derives_fixed_sim_joints_from_towel_profile_and_formats_presets(tmp_path):
+    import subprocess
+    import sys
+    from rax.service.config import AGENT_HARNESS_PRESETS, DEFAULT_AGENT_PRESET, format_harness_presets
+
+    summary = format_harness_presets()
+    assert f'--preset {DEFAULT_AGENT_PRESET}' in summary and '(default)' in summary
+    for name, preset in AGENT_HARNESS_PRESETS.items():
+        assert name in summary and preset['cli'] in summary and preset['model'] in summary
+
+    profile = tmp_path/'towel_profile.yaml'
+    profile.write_text(yaml.safe_dump({
+        'left_arm': {'mode': 'real'},
+        'right_arm': {'mode': 'real'},
+        'left_gripper': {'mode': 'real'},
+        'right_gripper': {'mode': 'real'},
+        'hip': {'mode': 'sim'},
+        'carriage': {'mode': 'disabled'},
+        'neck': {'mode': 'sim'},
+        'drivetrain': {'mode': 'sim'},
+        'evo_agent_backend': {'mode': 'exclusive'},
+    }))
+    task_file = tmp_path/'TASK.md'
+    task_file.write_text('Fold the towel.\n')
+    out_dir = tmp_path/'artifacts'
+    proc = subprocess.run(
+        [
+            sys.executable, str(ROOT/'scripts/configure_session.py'),
+            '--task', 'fold_towel', '--task-file', str(task_file),
+            '--towel-profile', str(profile),
+        ],
+        env={**__import__('os').environ, 'RAX_ARTIFACT_ROOT': str(out_dir)},
+        capture_output=True, text=True, check=False,
+    )
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    cfg = json.loads(Path(proc.stdout.strip()).read_text())
+    assert set(cfg['backend_options']['fixed_sim_joints']) == {
+        'hip_pitch_joint', 'carriage_joint', 'neck_yaw_joint', 'neck_pitch_joint', 'drivetrain',
+    }
 
 
 def test_measured_vision_menu_in_generated_agent_and_skill(tmp_path, monkeypatch):
@@ -242,6 +320,14 @@ def test_every_skill_source_is_mounted_and_documented(workspace_for):
     readme = (ROOT/'prompts/skills/README.md').read_text()
     missing_docs = sorted(name for name in source_names if f'`{name}`' not in readme)
     assert not missing_docs, f'Skills missing from prompts/skills/README.md: {missing_docs}'
+    # Also ensure README table does not list stale/nonexistent skills.
+    listed_in_table = set()
+    for line in readme.splitlines():
+        if line.startswith('| `') and line.count('|') >= 3:
+            skills_col = re.sub(r'\([^)]*\)', '', line.split('|')[2])
+            listed_in_table.update(re.findall(r'`([a-z0-9-]+)`', skills_col))
+    stale_docs = sorted(listed_in_table - source_names)
+    assert not stale_docs, f'Stale skills in prompts/skills/README.md: {stale_docs}'
 
 
 def test_every_skill_has_valid_frontmatter():
@@ -258,13 +344,20 @@ def test_every_skill_has_valid_frontmatter():
         assert isinstance(desc, str) and desc.strip(), f'Missing/empty description in {rel}'
         by_name.setdefault(skill_md.parent.name, []).append(rel)
 
-    allowed_profile_overrides = {'object-localization'}
     unexpected_dups = {
         name: [str(p) for p in paths]
         for name, paths in by_name.items()
-        if len(paths) > 1 and name not in allowed_profile_overrides
+        if len(paths) > 1
     }
     assert not unexpected_dups, f'Unexpected duplicate skill names across layers: {unexpected_dups}'
+
+
+def _parser_subcommands(parser):
+    import argparse
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            return set(action.choices)
+    return set()
 
 
 @pytest.mark.parametrize('setup', [
@@ -273,24 +366,39 @@ def test_every_skill_has_valid_frontmatter():
     TOWEL_SETUP,
 ])
 def test_rendered_skills_reference_valid_contract_tools_and_sdk_modules(workspace_for, setup):
-    """Catch stale/renamed evo_*/towel_* tool names and api.<module> references in rendered workspaces."""
+    """Catch stale/renamed evo_*/towel_*/rax_*/vision_* tool names, api.<module>, and CLI subcommands."""
+    from rax.service.vision import VISION_TOOL_NAMES
+    from sdk import mapping as sdk_mapping
+    from sdk import perception as sdk_perception
+    from sdk import vision as sdk_vision
+
     ws = workspace_for(setup)
     contract_tools = set(json.loads((ws/'MCP_CONTRACT.json').read_text())['tools'])
     elevator_tools = {t['name'] for t in json.loads((ROOT/'rax/robots/evo_v4/elevator_tools.json').read_text())}
     mapping_tools = {t['name'] for t in json.loads((ROOT/'rax/robots/evo_v4/mapping_tools.json').read_text())}
-    known_tools = contract_tools | elevator_tools | mapping_tools | {'evo_agent_backend'}
+    known_tools = contract_tools | elevator_tools | mapping_tools | set(VISION_TOOL_NAMES) | {'evo_agent_backend'}
 
     sdk_modules = {p.stem for p in (ROOT/'sdk').glob('*.py') if p.stem != '__init__'}
     known_api_modules = sdk_modules | {'elevator'}
 
+    valid_cli_subcommands = {
+        'perception': _parser_subcommands(sdk_perception.build_cli_parser()),
+        'vision': _parser_subcommands(sdk_vision.build_cli_parser()),
+        'mapping': _parser_subcommands(sdk_mapping.build_cli_parser()),
+    }
+
     unknown_tools: dict[str, list[str]] = {}
     unknown_modules: dict[str, list[str]] = {}
+    unknown_subcmds: dict[str, list[str]] = {}
     for md in sorted(ws.rglob('*.md')):
         if md.relative_to(ws).parts[0] == '.venv':
             continue
         text = md.read_text()
         rel = str(md.relative_to(ws))
-        bad_tools = sorted({tok for tok in re.findall(r'`((?:evo|towel)_[a-z0-9_]+)`', text) if tok not in known_tools})
+        bad_tools = sorted({
+            tok for tok in re.findall(r'`((?:evo|towel|rax|vision)_[a-z0-9_]+)`', text)
+            if tok not in known_tools
+        })
         if bad_tools:
             unknown_tools[rel] = bad_tools
         bad_mods = sorted({
@@ -300,8 +408,43 @@ def test_rendered_skills_reference_valid_contract_tools_and_sdk_modules(workspac
         })
         if bad_mods:
             unknown_modules[rel] = bad_mods
-    assert not unknown_tools, f'Unknown evo_*/towel_* tool references: {unknown_tools}'
+        bad_subs = sorted({
+            f'api.{mod} {sub}'
+            for mod, sub in re.findall(r'python\s+-m\s+api\.(perception|vision|mapping)\s+([a-z][a-z0-9-]*)', text)
+            if sub not in valid_cli_subcommands[mod]
+        })
+        if bad_subs:
+            unknown_subcmds[rel] = bad_subs
+    assert not unknown_tools, f'Unknown tool references: {unknown_tools}'
     assert not unknown_modules, f'Unknown api.<module> references: {unknown_modules}'
+    assert not unknown_subcmds, f'Unknown CLI subcommand references: {unknown_subcmds}'
+
+
+def test_docs_have_no_stale_legacy_references_and_match_harness_presets():
+    """Guard against stale legacy names in repo docs and preset drift in docs/AGENT_HARNESSES.md."""
+    from rax.service.config import AGENT_HARNESS_PRESETS, DEFAULT_AGENT_PRESET
+
+    stale_tokens = (
+        'auto_research_agent', 'agent_skills/', 'agent_blocks/',
+        'CLOTH_PRIMITIVES', 'evo_pixel_fold.py', 'start_agent.sh',
+    )
+    hits = []
+    for md in sorted(ROOT.rglob('*.md')):
+        if any(part.startswith('.') or part in ('sessions', 'runs', 'artifacts') for part in md.relative_to(ROOT).parts):
+            continue
+        text = md.read_text()
+        for tok in stale_tokens:
+            if tok in text:
+                hits.append(f'{md.relative_to(ROOT)}: {tok}')
+    assert not hits, f'Stale legacy references in docs: {hits}'
+
+    harnesses_doc = (ROOT/'docs/AGENT_HARNESSES.md').read_text()
+    assert f'**`{DEFAULT_AGENT_PRESET}` (default)**' in harnesses_doc or f'**`{DEFAULT_AGENT_PRESET} (default)`**' in harnesses_doc
+    for name, preset in AGENT_HARNESS_PRESETS.items():
+        assert f'`{name}`' in harnesses_doc or f'`{name} (default)`' in harnesses_doc, f'Missing preset {name}'
+        assert f"`{preset['cli']}`" in harnesses_doc, f'Missing cli for {name}'
+        assert f"`{preset['model']}`" in harnesses_doc, f'Missing model for {name}'
+        assert f"`{preset['effort']}`" in harnesses_doc, f'Missing effort for {name}'
 
 
 @pytest.mark.parametrize('cli', CLIS)

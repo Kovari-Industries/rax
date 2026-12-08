@@ -91,8 +91,35 @@ class RoomMap:
         mapping = self.capabilities.get("mapping", {})
         if not mapping.get("configured") or not isinstance(mapping.get("settings"), dict):
             raise MappingError("live room mapping is not configured on this station profile")
+        allowed = self.capabilities.get("allowed_actions")
+        if isinstance(allowed, list) and "drive" not in allowed:
+            raise MappingError(f"room mapping requires 'drive' in allowed_actions (got {allowed})")
         self.settings: dict[str, Any] = mapping["settings"]
         self.evidence: list[dict[str, Any]] = []
+
+    def check_ready(self, *, require_armed: bool = True, include_png: bool = False) -> dict[str, Any]:
+        """Verify station status and live mapping sensor freshness before commanding motion."""
+        self._check_cancel()
+        status = self.context.value("evo_status")
+        issues: list[str] = []
+        if require_armed and status.get("armed") is not True:
+            issues.append("robot is not armed")
+        if status.get("feedback_fresh") is not True:
+            issues.append("feedback_fresh is not true")
+        if status.get("recording") is not True:
+            issues.append("recording is not active")
+        if status.get("motion_blocked") is True:
+            issues.append("motion_blocked is latched true; restart Evo")
+        state_obj = status.get("state")
+        fault = state_obj.get("fault") if isinstance(state_obj, dict) else None
+        if fault is not None:
+            issues.append(f"robot fault active: {fault}")
+        map_state = self.state(include_png=include_png)
+        if map_state.get("sensors_fresh") is not True:
+            issues.append("mapping sensors are not fresh")
+        if issues:
+            raise MappingError("; ".join(issues), tuple(self.evidence))
+        return {"ok": True, "status": status, "state": map_state}
 
     def __enter__(self) -> RoomMap:
         return self
@@ -138,8 +165,6 @@ class RoomMap:
         delta: list[float] | tuple[float, float, float] | None = None,
         waypoints: list[list[float]] | tuple[tuple[float, float], ...] | None = None,
         final_yaw_rad: float | None = None,
-        align_heading_first: bool | None = None,
-        require_known_free: bool | None = None,
     ) -> dict[str, Any]:
         if (delta is None) == (waypoints is None):
             raise ValueError("specify exactly one of delta=[dx, dy, yaw] or waypoints=[[x, y], ...]")
@@ -155,10 +180,6 @@ class RoomMap:
             if type(final_yaw_rad) not in (int, float) or not math.isfinite(final_yaw_rad):
                 raise ValueError("final_yaw_rad must be finite")
             args["final_yaw_rad"] = float(final_yaw_rad)
-        if align_heading_first is not None:
-            args["align_heading_first"] = bool(align_heading_first)
-        if require_known_free is not None:
-            args["require_known_free"] = bool(require_known_free)
         return args
 
     def preview(
@@ -167,16 +188,12 @@ class RoomMap:
         delta: list[float] | tuple[float, float, float] | None = None,
         waypoints: list[list[float]] | tuple[tuple[float, float], ...] | None = None,
         final_yaw_rad: float | None = None,
-        align_heading_first: bool | None = None,
-        require_known_free: bool | None = None,
     ) -> dict[str, Any]:
         self._check_cancel()
         args = self._goal_args(
             delta=delta,
             waypoints=waypoints,
             final_yaw_rad=final_yaw_rad,
-            align_heading_first=align_heading_first,
-            require_known_free=require_known_free,
         )
         return self.context.value("rax_map_preview", **args)
 
@@ -186,8 +203,6 @@ class RoomMap:
         delta: list[float] | tuple[float, float, float] | None = None,
         waypoints: list[list[float]] | tuple[tuple[float, float], ...] | None = None,
         final_yaw_rad: float | None = None,
-        align_heading_first: bool | None = None,
-        require_known_free: bool | None = None,
         timeout_s: float = 95.0,
         preview_first: bool = True,
         _budget: _MotionBudget | None = None,
@@ -200,8 +215,6 @@ class RoomMap:
             delta=delta,
             waypoints=waypoints,
             final_yaw_rad=final_yaw_rad,
-            align_heading_first=align_heading_first,
-            require_known_free=require_known_free,
         )
         if preview_first:
             prev = self.context.value("rax_map_preview", **args)
@@ -272,15 +285,11 @@ class RoomMap:
         dx_m: float,
         dy_m: float,
         *,
-        align_heading_first: bool | None = None,
-        require_known_free: bool | None = None,
         timeout_s: float = 95.0,
         preview_first: bool = True,
     ) -> MoveOutcome:
         return self.move(
             delta=[float(dx_m), float(dy_m), 0.0],
-            align_heading_first=align_heading_first,
-            require_known_free=require_known_free,
             timeout_s=timeout_s,
             preview_first=preview_first,
         )
@@ -290,16 +299,12 @@ class RoomMap:
         waypoints: list[list[float]] | tuple[tuple[float, float], ...],
         *,
         final_yaw_rad: float | None = None,
-        align_heading_first: bool | None = None,
-        require_known_free: bool | None = None,
         timeout_s: float = 95.0,
         preview_first: bool = True,
     ) -> MoveOutcome:
         return self.move(
             waypoints=waypoints,
             final_yaw_rad=final_yaw_rad,
-            align_heading_first=align_heading_first,
-            require_known_free=require_known_free,
             timeout_s=timeout_s,
             preview_first=preview_first,
         )
@@ -331,6 +336,8 @@ class RoomExplorer:
         export_every: int = 5,
         observe_cameras: bool = False,
         settle_s: float = 0.25,
+        bounds_xy: tuple[float, float, float, float] | list[float] | None = None,
+        exclude_zones: list[tuple[float, float, float]] | list[list[float]] | None = None,
     ):
         self.map = room_map
         self.map_name = map_name
@@ -348,10 +355,48 @@ class RoomExplorer:
         self.export_every = int(export_every)
         self.observe_cameras = bool(observe_cameras)
         self.settle_s = max(0.0, float(settle_s))
+        self.bounds_xy: tuple[float, float, float, float] | None = None
+        if bounds_xy is not None:
+            b = _finite_vec(bounds_xy, 4, "bounds_xy")
+            if b[0] >= b[1] or b[2] >= b[3]:
+                raise ValueError("bounds_xy must satisfy min_x < max_x and min_y < max_y")
+            self.bounds_xy = (b[0], b[1], b[2], b[3])
+        self.exclude_zones: list[tuple[float, float, float]] = []
+        for zone in exclude_zones or []:
+            z = _finite_vec(zone, 3, "exclude_zone")
+            if z[2] <= 0:
+                raise ValueError("exclude_zone radius must be positive")
+            self.exclude_zones.append((z[0], z[1], z[2]))
         if self.initial_scan_steps <= 0:
             raise ValueError("initial_scan_steps must be positive")
         if not all(math.isfinite(v) and v >= 0 for v in (self.max_duration_s, self.max_distance_m)):
             raise ValueError("motion budgets must be finite and nonnegative")
+
+    def _point_in_scope(self, point: Any) -> bool:
+        if not isinstance(point, (list, tuple)) or len(point) < 2:
+            return False
+        px, py = float(point[0]), float(point[1])
+        if self.bounds_xy is not None:
+            min_x, max_x, min_y, max_y = self.bounds_xy
+            if not (min_x <= px <= max_x and min_y <= py <= max_y):
+                return False
+        return all(math.hypot(px - zx, py - zy) > zr for zx, zy, zr in self.exclude_zones)
+
+    def _route_in_scope(self, start_xy: list[float], waypoints: list[Any]) -> bool:
+        if self.bounds_xy is None and not self.exclude_zones:
+            return True
+        prev = [float(start_xy[0]), float(start_xy[1])]
+        for wp in waypoints:
+            nxt = _finite_vec(wp, 2, "waypoint")
+            length = math.dist(prev, nxt)
+            steps = max(1, math.ceil(length / 0.15))
+            for k in range(1, steps + 1):
+                f = k / steps
+                sample = [prev[0] + (nxt[0] - prev[0]) * f, prev[1] + (nxt[1] - prev[1]) * f]
+                if not self._point_in_scope(sample):
+                    return False
+            prev = nxt
+        return True
 
     def _pause(self) -> None:
         if self.settle_s > 0.0:
@@ -429,10 +474,8 @@ class RoomExplorer:
         no_gain_steps = 0
         returned_to_start = False
 
-        # Ensure live mapping sensors are fresh before commanding motion.
-        initial_state = self.map.state(include_png=True)
-        if initial_state.get("sensors_fresh") is not True:
-            raise MappingError("mapping sensors are not fresh; cannot start exploration")
+        # Verify station readiness (armed, fresh feedback, active recording, no fault, fresh mapping sensors).
+        initial_state = self.map.check_ready(require_armed=True, include_png=True)["state"]
         best_area_m2 = float((initial_state.get("coverage") or {}).get("free_area_m2", 0.0))
 
         home = _finite_vec(initial_state.get("pose"), 3, "initial map pose")
@@ -465,10 +508,12 @@ class RoomExplorer:
                         stop_reason = "coverage_plateau"
                         break
 
+                current_pose = _finite_vec(state.get("pose"), 3, "map pose")
                 frontiers = [
                     f
                     for f in (state.get("frontiers") or [])
                     if int(f.get("cells", 0)) >= self.min_frontier_cells
+                    and self._point_in_scope(f.get("approach") or f.get("centroid"))
                     and not self._is_blacklisted(f.get("approach") or f.get("centroid"), blacklist)
                 ]
                 frontiers.sort(key=lambda f: float(f.get("score", 0.0)), reverse=True)
@@ -477,14 +522,23 @@ class RoomExplorer:
                 plan = None
                 for candidate in frontiers[:6]:
                     candidate_plan = self.map.plan(goal=candidate["approach"])
-                    if candidate_plan.get("reachable") and candidate_plan.get("waypoints"):
+                    if (
+                        candidate_plan.get("reachable")
+                        and candidate_plan.get("waypoints")
+                        and self._route_in_scope(current_pose[:2], candidate_plan["waypoints"])
+                    ):
                         chosen = candidate
                         plan = candidate_plan
                         break
+                    reason = (
+                        "out_of_scope"
+                        if candidate_plan.get("reachable") and candidate_plan.get("waypoints")
+                        else str(candidate_plan.get("reason", "unreachable"))
+                    )
                     self._blacklist(
                         candidate.get("approach") or candidate.get("centroid"),
                         blacklist,
-                        reason=str(candidate_plan.get("reason", "unreachable")),
+                        reason=reason,
                     )
 
                 if chosen is None or plan is None:
@@ -606,9 +660,13 @@ class RoomExplorer:
         )
 
 
-def main(argv: list[str] | None = None) -> int:
+def build_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m api.mapping")
     sub = parser.add_subparsers(dest="command", required=True)
+
+    p_check = sub.add_parser("check", help="Verify station readiness, allowed_actions, and fresh mapping sensors.")
+    p_check.add_argument("--allow-disarmed", action="store_true", help="Do not require armed=true")
+    p_check.add_argument("--include-png", action="store_true")
 
     p_state = sub.add_parser("state", help="Read live room-map state, frontiers, and clearances.")
     p_state.add_argument("--include-png", action="store_true")
@@ -629,10 +687,31 @@ def main(argv: list[str] | None = None) -> int:
     p_explore.add_argument("--max-duration", type=float, default=600.0)
     p_explore.add_argument("--no-return", action="store_true")
     p_explore.add_argument("--observe-cameras", action="store_true")
+    p_explore.add_argument(
+        "--bounds",
+        nargs=4,
+        type=float,
+        metavar=("MIN_X", "MAX_X", "MIN_Y", "MAX_Y"),
+        help="Optional map-frame XY box to stay inside (e.g. current room boundary).",
+    )
+    p_explore.add_argument(
+        "--exclude-zone",
+        nargs=3,
+        type=float,
+        action="append",
+        metavar=("X", "Y", "RADIUS"),
+        help="Repeatable map-frame circular keep-out zone (e.g. doorway to an adjacent room).",
+    )
+    return parser
 
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_cli_parser()
     args = parser.parse_args(argv)
     with RoomMap() as room_map:
-        if args.command == "state":
+        if args.command == "check":
+            out = room_map.check_ready(require_armed=not args.allow_disarmed, include_png=args.include_png)
+        elif args.command == "state":
             out = room_map.state(include_png=args.include_png)
         elif args.command == "plan":
             out = room_map.plan(goal=args.goal, frontier_id=args.frontier)
@@ -648,6 +727,8 @@ def main(argv: list[str] | None = None) -> int:
                 max_duration_s=args.max_duration,
                 return_to_start=not args.no_return,
                 observe_cameras=args.observe_cameras,
+                bounds_xy=args.bounds,
+                exclude_zones=args.exclude_zone,
             )
             out = explorer.explore()
     print(json.dumps(out, indent=2, allow_nan=False))

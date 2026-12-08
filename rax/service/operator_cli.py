@@ -29,7 +29,9 @@ from rax.harness.policy_sandbox import bundle_directory
 from rax.json_io import write_private_json
 from rax.robots.evo_v4.backend import CAMERAS, DEFAULTS, EvoReader
 from rax.robots.evo_v4.wrist_captures import read_paired_wrists, validate_wrist_captures
-from rax.service.config import AGENT_HARNESS_PRESETS, DEFAULT_AGENT_PRESET, PROFILES, default_observation_profile
+from rax.service.config import (
+    AGENT_HARNESS_PRESETS, DEFAULT_AGENT_PRESET, PROFILES, default_observation_profile, format_harness_presets,
+)
 from sdk.evo_wrist_capture import decode_evr1
 from sdk.perception import measure_background_compensated_change
 
@@ -707,6 +709,14 @@ def format_health_table(report: dict[str, Any]) -> str:
             f"{cam_name:<12} {str(cam.get('geometry_validated')):<11} "
             f"{str(cam.get('depth_available')):<7} {valid_pct:<8} {med_m:<10} {cam.get('capture_us')}"
         )
+    if caps.get("allowed_actions") is not None:
+        lines.append("Allowed actions: " + ", ".join(str(a) for a in caps["allowed_actions"]))
+    mapping = report.get("mapping")
+    if isinstance(mapping, dict) and mapping.get("configured"):
+        sources = ", ".join(str(s) for s in (mapping.get("sources") or ())) or "-"
+        lines.append(
+            f"Mapping: fresh={mapping.get('sensors_fresh')} scans={mapping.get('scan_count')} sources={sources}"
+        )
     if report.get("errors"):
         lines.append("Errors: " + "; ".join(report["errors"]))
     return "\n".join(lines)
@@ -716,6 +726,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="scripts/rax",
         description="Unified host-only RAX operator CLI.",
+        epilog="Harness presets (for run/learn):\n" + format_harness_presets(),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     sub = parser.add_subparsers(dest="command", required=True)
 

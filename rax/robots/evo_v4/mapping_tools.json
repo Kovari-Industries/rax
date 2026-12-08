@@ -91,12 +91,6 @@
         "final_yaw_rad": {
           "type": "number"
         },
-        "align_heading_first": {
-          "type": "boolean"
-        },
-        "require_known_free": {
-          "type": "boolean"
-        },
         "max_distance_m": {
           "type": "number",
           "minimum": 0
@@ -123,7 +117,7 @@
   },
   {
     "name": "rax_map_move",
-    "description": "Drive the swerve base along either a base-frame delta [dx, dy, yaw_rad] or map-frame waypoints [[x, y], ...] with continuous live obstacle and unknown-space checking before every bounded drive pulse. Poll via evo_action_status or rax_wait_action; returns terminal state succeeded, blocked (clean verified stop with obstacle telemetry for replanning), cancelled, or failed.",
+    "description": "Drive the swerve base along either a base-frame delta [dx, dy, yaw_rad] or map-frame waypoints [[x, y], ...] with continuous live obstacle and unknown-space checking before every bounded drive pulse (enforcing the station profile's align_heading_first and require_known_free settings). Poll via evo_action_status or rax_wait_action; returns terminal state succeeded, blocked (clean verified stop with obstacle telemetry for replanning), cancelled, or failed.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -150,12 +144,6 @@
         },
         "final_yaw_rad": {
           "type": "number"
-        },
-        "align_heading_first": {
-          "type": "boolean"
-        },
-        "require_known_free": {
-          "type": "boolean"
         },
         "max_distance_m": {
           "type": "number",

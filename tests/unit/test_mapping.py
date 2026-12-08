@@ -15,9 +15,26 @@ ROOT = Path(__file__).resolve().parents[2]
 class SyntheticRoomContext:
     """In-memory mock MCP Context simulating a room with obstacles, frontiers, and a dynamic block."""
 
-    def __init__(self, *, block_once_on_frontier: str | None = "f0", sensors_fresh: bool = True):
+    def __init__(
+        self,
+        *,
+        block_once_on_frontier: str | None = "f0",
+        sensors_fresh: bool = True,
+        armed: bool = True,
+        feedback_fresh: bool = True,
+        recording: bool = True,
+        motion_blocked: bool = False,
+        fault: str | None = None,
+        allowed_actions: list[str] | None = None,
+    ):
         self.pose = [0.0, 0.0, 0.0]
         self.sensors_fresh = sensors_fresh
+        self.armed = armed
+        self.feedback_fresh = feedback_fresh
+        self.recording = recording
+        self.motion_blocked = motion_blocked
+        self.fault = fault
+        self.allowed_actions = ["drive"] if allowed_actions is None else allowed_actions
         self.block_once_on_frontier = block_once_on_frontier
         self._blocked_already = False
         self.visited: set[str] = set()
@@ -57,7 +74,15 @@ class SyntheticRoomContext:
                         "require_known_free": True,
                     },
                 },
-                "allowed_actions": ["drive", "move_neck"],
+                "allowed_actions": list(self.allowed_actions),
+            }
+        if tool == "evo_status":
+            return {
+                "armed": self.armed,
+                "feedback_fresh": self.feedback_fresh,
+                "recording": self.recording,
+                "motion_blocked": self.motion_blocked,
+                "state": {"fault": self.fault},
             }
         if tool == "rax_map_state":
             return {
@@ -217,10 +242,28 @@ def test_room_map_refuses_when_mapping_not_configured_or_sensors_stale():
     with pytest.raises(MappingError, match="not fresh"):
         explorer.explore()
 
+    no_drive_ctx = SyntheticRoomContext(allowed_actions=["move_body"])
+    with pytest.raises(MappingError, match="drive.*allowed_actions"):
+        RoomMap(no_drive_ctx)
+
+    for kw, msg in [
+        ({"armed": False}, "not armed"),
+        ({"motion_blocked": True}, "motion_blocked"),
+        ({"fault": "overcurrent"}, "fault"),
+        ({"recording": False}, "recording"),
+    ]:
+        bad_ctx = SyntheticRoomContext(**kw)
+        with pytest.raises(MappingError, match=msg):
+            RoomMap(bad_ctx).check_ready()
+
 
 def test_mapping_cli_dispatches_state_plan_export_and_explore(monkeypatch, capsys):
-    ctx = SyntheticRoomContext(block_once_on_frontier=None)
+    ctx = SyntheticRoomContext(block_once_on_frontier=None, armed=False)
     monkeypatch.setattr("sdk.mapping.Context", lambda: ctx)
+
+    assert mapping_main(["check", "--allow-disarmed"]) == 0
+    out_check = json.loads(capsys.readouterr().out)
+    assert out_check["ok"] is True and out_check["state"]["sensors_fresh"] is True
 
     assert mapping_main(["state", "--include-png"]) == 0
     out_state = json.loads(capsys.readouterr().out)
@@ -317,3 +360,89 @@ def test_return_uses_measured_home_and_chunks_long_routes():
         prev = point
     with pytest.raises(ValueError, match="32"):
         RoomMap(ctx).preview(waypoints=[[0, 0]] * 33)
+
+
+def test_mapping_runtime_retries_transient_pre_motion_refusals(tmp_path):
+    from types import SimpleNamespace
+    from rax.robots.evo_v4.mapping import MappingRuntime
+
+    steps = [
+        {"velocity": [0.0, 0.0, 0.2], "duration_s": 0.35, "valid_until_us": 1000},
+        {"velocity": [0.0, 0.0, 0.2], "duration_s": 0.35, "valid_until_us": 2000},
+        {"done": True, "map_result": {"outcome": "reached"}},
+    ]
+    drive_calls = []
+
+    class FakeBackend:
+        config = SimpleNamespace(root=tmp_path)
+        _failure = None
+        _stop = __import__("threading").Event()
+
+        def _rpc(self, method, params, timeout=1.0):
+            if method == "mapping":
+                sub = params["operation"]
+                if sub == "begin":
+                    return {"goal_id": "g1"}
+                if sub == "step":
+                    return steps.pop(0)
+                if sub == "abort":
+                    return {"aborted": True}
+            if method == "drive":
+                drive_calls.append(params)
+                if len(drive_calls) == 1:
+                    raise RuntimeError("robot moved during preparation; observe and retry")
+                return {"action_id": "pulse-1", "state": "accepted"}
+            if method == "action_status":
+                return {
+                    "action_id": params["action_id"],
+                    "state": "succeeded",
+                    "physical_stop_verified": True,
+                    "final_state": {"source_us": 123456},
+                }
+            raise AssertionError((method, params))
+
+    runtime = MappingRuntime(FakeBackend())
+    started = runtime.start({"delta": [0.0, 0.0, 0.5]})
+    runtime._thread.join(timeout=5.0)
+    res = runtime.result(started["action_id"])
+    assert res["state"] == "succeeded"
+    assert res["physical_stop_verified"] is True
+    assert res["pulse_actions"] == ["pulse-1"]
+    assert len(drive_calls) == 2
+
+
+def test_room_explorer_enforces_room_bounds_and_doorway_exclude_zones(monkeypatch, capsys):
+    # f0=(1.1, 0.0) is inside the room, f1=(0.0, 1.3) is behind a doorway keep-out zone,
+    # and f2=(-1.0, 0.9) is outside bounds_xy.
+    ctx = SyntheticRoomContext(block_once_on_frontier=None)
+    monkeypatch.setattr("sdk.mapping.Context", lambda: ctx)
+    monkeypatch.setattr("sdk.mapping.time.sleep", lambda _: None)
+
+    assert (
+        mapping_main(
+            [
+                "explore",
+                "--name",
+                "single_room",
+                "--initial-scan-steps",
+                "2",
+                "--max-steps",
+                "10",
+                "--bounds",
+                "-0.5",
+                "2.0",
+                "-1.0",
+                "2.0",
+                "--exclude-zone",
+                "0.0",
+                "0.8",
+                "0.35",
+            ]
+        )
+        == 0
+    )
+    out = json.loads(capsys.readouterr().out)
+    assert out["ok"] is True
+    assert ctx.visited == {"f0"}
+    assert "f1" not in ctx.visited
+    assert "f2" not in ctx.visited

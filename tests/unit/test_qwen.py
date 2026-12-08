@@ -81,6 +81,31 @@ def test_sandbox_preflight_rejects_namespace_failure(monkeypatch):
         qwen.preflight()
 
 
+def test_bwrap_apparmor_hint_and_preflight_surface_remediation(tmp_path, monkeypatch):
+    import subprocess
+    from rax.harness import bwrap
+
+    sysctl = tmp_path / 'sysctl'
+    src = tmp_path / 'extra-bwrap'
+    dst = tmp_path / 'etc-bwrap'
+    sysctl.write_text('0\n')
+    assert bwrap.apparmor_hint(sysctl=sysctl, profile_src=src, profile_dst=dst) == ''
+    sysctl.write_text('1\n')
+    missing_hint = bwrap.apparmor_hint(sysctl=sysctl, profile_src=src, profile_dst=dst)
+    assert 'apparmor_parser -r' in missing_hint and str(dst) in missing_hint
+    dst.write_text('profile bwrap')
+    present_hint = bwrap.apparmor_hint(sysctl=sysctl, profile_src=src, profile_dst=dst)
+    assert 'aa-status' in present_hint and 'journalctl' in present_hint
+
+    monkeypatch.setattr(bwrap, 'apparmor_hint', lambda: missing_hint)
+    with pytest.raises(RuntimeError, match='apparmor_parser -r'):
+        bwrap.preflight(
+            label='Qwen',
+            which=lambda _: '/usr/bin/bwrap',
+            run=lambda argv, **kw: subprocess.CompletedProcess(argv, 1, '', 'uid map denied'),
+        )
+
+
 def test_one_action_per_turn():
     assert qwen_agent.parse_action('```json\n{"done": "red"}\n```') == {'done': 'red'}
     with pytest.raises(ValueError):

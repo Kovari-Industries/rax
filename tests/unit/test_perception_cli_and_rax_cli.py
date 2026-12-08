@@ -206,12 +206,12 @@ def test_agent_perception_cli_sam(capsys):
 # ---------------------------------------------------------------------------
 
 def test_rax_cli_run_dry_run_interactive_and_policy(tmp_path, capsys):
-    # Interactive default preset (qwen) + allow-network
+    # Interactive default preset (sol) + allow-network
     rc = operator_cli.main(["run", "fold_towel", "--allow-network", "--dry-run"])
     assert rc == 0
     res = json.loads(capsys.readouterr().out)
     assert res["dry_run"] is True
-    assert "--preset" in res["configure_cmd"] and "qwen" in res["configure_cmd"]
+    assert "--preset" in res["configure_cmd"] and "sol" in res["configure_cmd"]
     assert "--allow-network" in res["configure_cmd"]
     assert any("tasks/fold_towel/TASK.md" in arg for arg in res["configure_cmd"])
 

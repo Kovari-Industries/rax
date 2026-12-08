@@ -58,7 +58,7 @@ def test_autoresearch_model_selection(tmp_path, monkeypatch, cli, selected_model
 
 
 @pytest.mark.parametrize(('extra_args', 'expected'), [
-    ([], ('qwen', None, 'none')),
+    ([], ('codex', None, 'xhigh')),
     (['--preset', 'qwen'], ('qwen', 'Qwen/Qwen3.5-4B', 'none')),
     (['--preset', 'sol'], ('codex', 'gpt-6.2-sol', 'xhigh')),
     (['--preset', 'astra'], ('codex', 'gpt-6.2-astra', 'xhigh')),

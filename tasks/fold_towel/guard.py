@@ -105,7 +105,7 @@ class TowelGuard:
                 (name in ('evo_follow_path', 'evo_move_pair') and any(p.get('carriage_position_m') is not None
                                                    for p in arguments.get('waypoints', ())))):
             raise ValueError('Carriage is simulated/inactive on this station; do not command carriage motion')
-        if self.drivetrain_simulated and name in ('evo_drive', 'rax_move_base'):
+        if self.drivetrain_simulated and name in ('evo_drive', 'rax_move_base', 'rax_map_move'):
             raise ValueError('Drivetrain/base is simulated/inactive on this station; do not command base motion')
 
     def _check_health(self, status):

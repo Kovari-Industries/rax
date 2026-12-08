@@ -34,12 +34,16 @@ class EvoFixture:
         self.cameras['left_arm'].update(depth_png=encoded(Image.fromarray(pixels), 'PNG'), depth_scale_m=0.001)
         self.ray = {'frame': 'base_link', 'direction': [0, 0, 1]}
         self.points = {'frame': 'base_link', 'points': [{'position': [1, 2, 3], 'valid_fraction': .75, 'spread_m': .01}]}
+        self.mapping_state = {'sensors_fresh': True, 'scan_count': 5, 'pose': [0.0, 0.0, 0.0]}
 
     def read(self, method, **params):
         self.calls.append((method, params))
+        if method == 'mapping' and params.get('operation') == 'state':
+            return self.mapping_state
         return {'capabilities': self.caps, 'status': self.status,
                 'observe': {'cameras': self.cameras, 'observation_id': 'capture'},
-                'camera_ray': self.ray, 'pixel_to_position': self.points}[method]
+                'camera_ray': self.ray, 'pixel_to_position': self.points,
+                'mapping_state': self.mapping_state}[method]
 
 
 def test_read_only_checks_save_original_images(tmp_path):
@@ -133,3 +137,26 @@ def test_health_check_over_evo_socket(tmp_path):
         assert health.inspect(EvoReader(backend.options))['ok']
         assert all(r['session_id'] is None for r in received)
         assert [r['method'] for r in received] == [m for m, _ in client.calls]
+
+
+def test_health_check_verifies_mapping_sensors_and_scan_count(tmp_path):
+    from rax.service import operator_cli
+
+    client = EvoFixture()
+    client.caps['allowed_actions'] = ['drive']
+    client.caps['mapping'] = {'configured': True, 'sources': ['/stereo_camera/depth/points']}
+    with service(tmp_path, lambda r: client.read(r['method'], **r['params'])) as (backend, received):
+        report = health.inspect(EvoReader(backend.options))
+        assert report['ok'] is True
+        assert report['mapping']['sensors_fresh'] is True and report['mapping']['scan_count'] == 5
+        assert report['capabilities']['allowed_actions'] == ['drive']
+        assert any(r['method'] == 'mapping' and r['session_id'] is None for r in received)
+        table = operator_cli.format_health_table(report)
+        assert 'Allowed actions: drive' in table
+        assert 'Mapping: fresh=True scans=5' in table
+
+    client.mapping_state = {'sensors_fresh': False, 'scan_count': 0}
+    bad = health.inspect(client)
+    assert bad['ok'] is False
+    assert any('sensors_fresh' in e for e in bad['errors'])
+    assert any('scan_count' in e for e in bad['errors'])
