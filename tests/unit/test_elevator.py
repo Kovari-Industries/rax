@@ -1,9 +1,11 @@
 """Deterministic task tests. This context does not connect to robot hardware."""
 from dataclasses import replace
+import base64
 import math
 import time
 
 import pytest
+from conftest import camera_jpeg
 
 from sdk.base import Base, PrimitiveError
 from tasks.elevator.elevator import ArmProfile, Elevator, ElevatorSettings
@@ -97,7 +99,7 @@ class RobotContext:
             side = args["camera"].removesuffix("_arm")
             stamp = time.time_ns()//1000
             camera = {"capture_us": stamp, "geometry_validated": self.calibrated, "width": 640, "height": 480,
-                      "jpeg": "/9j/2Q=="}
+                      "jpeg": base64.b64encode(camera_jpeg(640, 480)).decode()}
             detection = {"text": "2", "text_readable": True, "score": .9, "box": [300, 220, 340, 260]}
             detections = [detection] * (2 if self.duplicate_label else 1) if self.present[side] else []
             self.capture = {"observation_id": f"detect-{self.detect_count}", "cameras": {args["camera"]: camera},
@@ -174,6 +176,7 @@ def test_arm_selection_checks_approach_press_and_retract_and_rejects_unreachable
     before = len(context.calls)
     choice = task.select_press_arm(views)
     assert choice.side == "right"
+    assert all(a["include_trajectory"] for t, a in context.calls[before:] if t == "evo_preview")
     previews = [a["action"] for t, a in context.calls[before:] if t == "evo_preview"]
     assert all(len(p["waypoints"]) == 3 for p in previews)
     assert not any(t.startswith("evo_move") for t, _ in context.calls[before:])
@@ -425,7 +428,7 @@ def test_press_entry_and_exit_through_real_rax_frontend_and_adapter(tmp_path, mo
         metadata = json.loads((frame / "meta.json").read_text())
         assert metadata["observation_id"].startswith("detect-")
         for camera in metadata["cameras"]:
-            assert (frame / (camera+".jpg")).read_bytes() == b"\xff\xd8\xff\xd9"
+            assert (frame / (camera+".jpg")).read_bytes() == camera_jpeg(640, 480)
 
 
 def test_elevator_api_and_scene_reads_reach_generated_workspace(tmp_path):

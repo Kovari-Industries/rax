@@ -24,6 +24,13 @@ At launch, `--model` and `--effort` override configured values and are saved for
 
 ## Codex CLI
 
+RAX sets the top-level Codex setting `model_auto_compact_token_limit` to 150,000 tokens
+in the workspace configuration and on the Codex command line. To change the limit for
+a new session, pass `--codex-auto-compact-tokens 100000` to `scripts/rax run` or
+`scripts/rax learn`. With `scripts/configure_session.py`, pass
+`--agent-limits '{"model_auto_compact_token_limit": 100000}'`. A value of `0` omits
+the RAX override and lets Codex select its threshold.
+
 Run `codex login` (or `codex login --device-auth` on headless hosts; check with `codex login status`). The launcher writes the `robot` MCP definition and shell permission profile to `<workspace>/.codex/config.toml`. Confirm `robot` is connected in `/mcp`. [Codex CLI setup](https://developers.openai.com/codex/cli/) · [Codex permissions](https://developers.openai.com/codex/permissions)
 
 ## Antigravity CLI (`agy`)

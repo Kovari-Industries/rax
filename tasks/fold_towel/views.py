@@ -7,13 +7,14 @@ import time
 
 from rax.json_io import write_private_json
 from rax.robots.evo_v3.wrist_captures import attach_wrist_frames, read_paired_wrists
+from rax.service.vision_files import open_image
 
 
 def paired_wrists(devices, head_us):
     return read_paired_wrists(devices, head_us, clock=time)
 
 
-def attach_wrists(root, observation, images, wrists, *, include_depth_png=False):
+def attach_wrists(root, observation, wrists):
     workspace = root/'agent-workspace'
     folder = workspace/'runtime'/'frames'/observation['frame_id']
     # The policy journals each pair. Keep just the latest pair in the handoff.
@@ -22,16 +23,15 @@ def attach_wrists(root, observation, images, wrists, *, include_depth_png=False)
         workspace,
         folder,
         observation,
-        images,
+        None,
         wrists,
         handoff_dir=handoff,
-        include_depth_png=include_depth_png,
         include_evr_snapshot=True,
         write_meta=True,
     )
 
 
-def capture(backend, campaign, observation, images, floor=None):
+def capture(backend, campaign, observation, floor=None):
     floor = floor or 0
     attempts = 1 if getattr(campaign, 'cycle', None) else 4
     for attempt in range(attempts):
@@ -48,25 +48,32 @@ def capture(backend, campaign, observation, images, floor=None):
         if attempt + 1 == attempts or time.time() - floor > .5:
             raise ValueError('Camera exposure predates trial, reset or cooldown end')
         time.sleep(.08)
-        fresh, fresh_images = backend.call('evo_observe', {})
+        fresh, _ = backend.call('evo_observe', {'include_images': False})
         observation.clear()
         observation.update(fresh)
-        images[:] = fresh_images
     if cameras.keys() | wrists.keys() != {'base', 'left_arm', 'right_arm'}:
         raise ValueError('A campaign observation needs head and both wrist views')
     if max(times) - min(times) > 100_000 or not 0 <= time.time() - min(times)/1e6 <= 1:
         raise ValueError('Camera exposures are stale or unsynchronized')
     if wrists:
-        attach_wrists(backend.config.root, observation, images, wrists)
+        attach_wrists(backend.config.root, observation, wrists)
     # The host keeps the original RGB bytes for metered inspections by capture ID.
     # Record practice evidence at its durable destination during normal capture.
     # A later worker can read it after the session workspace has been archived.
     cycle = getattr(campaign, 'cycle', None)
     root = campaign.review_directory(cycle) if cycle and cycle['kind'] == 'practice' else backend.config.root
     folder = view_folder(root, observation['observation_id'])
+    workspace = backend.config.root/'agent-workspace'
+    originals = {}
+    for name, camera in cameras.items():
+        with open_image(workspace, workspace/camera['path']) as image:
+            original = image.read(camera['rgb_bytes'] + 1)
+        if hashlib.sha256(original).hexdigest() != camera['rgb_sha256']:
+            raise ValueError(f'Camera image changed before archival: {name}')
+        originals[name] = original
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    for name, image in zip(cameras, images, strict=True):
-        (folder / (name+'.jpg')).write_bytes(base64.b64decode(image['data'], validate=True))
+    for name, original in originals.items():
+        (folder / (name+'.jpg')).write_bytes(original)
     write_private_json(folder/'capture.json', observation)
     return min(times)/1e6
 

@@ -55,3 +55,7 @@ tool schema and [API reference](references/api.md) for structured outputs, funct
 calling, conversation history, and spending limits). Pass inline image blocks (or reuse
 blocks returned by `ctx.call("{{ robot.observe }}")`) rather than paths or URLs; never
 print large base64 payloads into agent context.
+{% if robot.observe == 'evo_observe' %}
+For calibrated pixel coordinates, pass the saved full-resolution RGB file to the Python helper.
+Inline `evo_observe` images can have a smaller pixel grid.
+{% endif %}

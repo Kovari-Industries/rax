@@ -43,7 +43,8 @@ def main():
     parser.add_argument('--agent-model', help='Override the default model for the selected CLI')
     parser.add_argument('--allow-network', action='store_true',
                         help='Allow outbound network inside the agent sandbox (private sockets/paths remain hidden)')
-    parser.add_argument('--agent-limits', help='JSON object or file path of configurable agent-in-the-loop limits')
+    parser.add_argument('--agent-limits', help='JSON object or file of limits, including model_auto_compact_token_limit '
+                        'for Codex (0 omits the override)')
     parser.add_argument('--task-plugin', help='Optional TaskPlugin ("module:Class") attached to the host MCP frontend')
     parser.add_argument('--towel-station', type=Path, help='Operator station JSON for the physical towel campaign')
     parser.add_argument('--towel-profile', type=Path, help='Active native Evo configuration for this station')

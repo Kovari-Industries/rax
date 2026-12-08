@@ -8,7 +8,6 @@ agent sandbox access to host ``/dev/shm`` paths.
 """
 from __future__ import annotations
 
-import base64
 import copy
 import hashlib
 import math
@@ -19,6 +18,8 @@ from typing import Any
 
 from rax.json_io import write_private_json
 from sdk.evo_wrist_capture import decode_evr1, parse_evr1_header
+
+from .camera_images import inline_jpeg
 
 WRIST_SIDES = ("left", "right")
 DEVICE_KEYS = frozenset({
@@ -260,10 +261,11 @@ def attach_wrist_frames(
     workspace: Path,
     frame_dir: Path,
     observation: dict[str, Any],
-    images: list[dict[str, Any]],
+    images: list[dict[str, Any]] | None,
     wrists: dict[str, tuple[dict[str, Any], int, bytes]],
     *,
     handoff_dir: Path | None = None,
+    inline_image_max_dim: int | None = None,
     include_depth_png: bool = True,
     include_evr_snapshot: bool = True,
     write_meta: bool = True,
@@ -272,6 +274,7 @@ def attach_wrist_frames(
 ) -> None:
     """Decode and atomically write wrist RGB JPEGs, 16-bit depth PNGs, and EVR1 snapshots."""
     import cv2
+    from PIL import Image
 
     if include_evr_snapshot:
         handoff = handoff_dir or (workspace / "runtime" / "wrist-snapshots")
@@ -280,6 +283,8 @@ def attach_wrist_frames(
         handoff = None
 
     any_depth = False
+    cameras = {}
+    inline_images = []
     with tempfile.TemporaryDirectory(dir=frame_dir) as staging:
         staged_files: list[tuple[Path, Path]] = []
         for name, (meta, stamp, raw) in wrists.items():
@@ -302,6 +307,8 @@ def attach_wrist_frames(
                 "depth_available": include_depth_png or include_evr_snapshot,
                 "geometry_validated": False,
                 "path": str(rgb_target.relative_to(workspace)),
+                "rgb_sha256": hashlib.sha256(jpeg_bytes).hexdigest(),
+                "rgb_bytes": len(jpeg_bytes),
             }
             for optional_key in ("depth_scale_m", "k", "distortion", "sequence"):
                 if optional_key in decoded_meta:
@@ -321,7 +328,7 @@ def attach_wrist_frames(
                 raw_path = handoff / f"{name}.evr"
                 raw_stage = Path(staging) / raw_path.name
                 raw_stage.write_bytes(raw)
-                raw_stage.replace(raw_path)
+                staged_files.append((raw_stage, raw_path))
                 cam_entry["evr_snapshot_path"] = str(raw_path.relative_to(workspace))
                 cam_entry["evr_sha256"] = hashlib.sha256(raw).hexdigest()
 
@@ -338,20 +345,21 @@ def attach_wrist_frames(
                 cam_entry["camera_to_base"] = copy.deepcopy(cam_to_base)
                 cam_entry["geometry_validated"] = bool(dev_cfg.get("geometry_validated", True))
 
-            observation.setdefault("cameras", {})[name] = cam_entry
-            if isinstance(observation.get("errors"), dict):
-                observation["errors"].pop(name, None)
-            images.append(
-                {
-                    "type": "image",
-                    "mimeType": "image/jpeg",
-                    "data": base64.b64encode(jpeg_bytes).decode("ascii"),
-                }
-            )
+            cameras[name] = cam_entry
+            if images is not None:
+                size = (decoded_meta["width"], decoded_meta["height"])
+                with Image.frombytes("RGB", size, bgr, "raw", "BGR") as pixels:
+                    inline_images.append(inline_jpeg(jpeg_bytes, pixels, inline_image_max_dim))
 
         for src, dst in staged_files:
             src.replace(dst)
 
+    observation.setdefault("cameras", {}).update(cameras)
+    if isinstance(observation.get("errors"), dict):
+        for name in cameras:
+            observation["errors"].pop(name, None)
+    if images is not None:
+        images.extend(inline_images)
     if any_depth and "depth_available" in observation:
         observation["depth_available"] = True
     if observation.get("ok") is False and isinstance(observation.get("errors"), dict) and not observation["errors"]:

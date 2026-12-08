@@ -189,7 +189,7 @@ class TowelTaskPlugin(TaskPlugin):
     def after_backend_call(self, name: str, arguments: dict[str, Any], value: Any, images: list[dict[str, Any]]):
         if name == 'evo_observe':
             self.guard.observed_at = towel_views.capture(
-                self.backend, self.guard.campaign, value, images, floor=self.guard.observation_floor(),
+                self.backend, self.guard.campaign, value, floor=self.guard.observation_floor(),
             )
         if name == 'evo_status' and self.guard.campaign.active:
             self.guard.check(value)
