@@ -54,6 +54,7 @@ DEFAULTS = {
     "control_socket": str(Path.home() / ".local/evo/agent/agent.sock"),
     "socket_timeout_s": 5.0,
     "wrist_captures": None,
+    "fixed_sim_joints": None,
 }
 MAX_RESPONSE = 40 * 1024 * 1024
 
@@ -154,7 +155,18 @@ class EvoReader:
             self._wrist_captures = validate_wrist_captures(wrist_cfg)
         else:
             self._wrist_captures = None
+        fixed_sim = self.options.get("fixed_sim_joints")
+        if fixed_sim is not None:
+            if (
+                not isinstance(fixed_sim, (list, tuple))
+                or not all(isinstance(j, str) and j.strip() for j in fixed_sim)
+            ):
+                raise ValueError("fixed_sim_joints must be a list of nonempty joint names")
+            self._fixed_sim_joints = frozenset(fixed_sim)
+        else:
+            self._fixed_sim_joints = frozenset()
         self.session_id = None
+        self._stop_owner = None
 
     def read(self, method, **params):
         if (method not in ('status', 'capabilities', 'observe', 'pixel_to_position', 'camera_ray', 'dynamics')
@@ -165,10 +177,13 @@ class EvoReader:
 
     def _rpc(self, method, params, *, timeout=None, request_id=None):
         request_id = request_id or uuid.uuid4().hex
+        owner = self.session_id
+        if owner is None and method in ("hold", "cancel", "close_session"):
+            owner = self._stop_owner
         request = {
             "version": 1,
             "id": request_id,
-            "session_id": self.session_id,
+            "session_id": owner,
             "method": method,
             "params": params,
         }
@@ -233,6 +248,8 @@ class EvoV3Backend(EvoReader):
         self._stop = threading.Event()
         self._heartbeat_thread = None
         self._failure = None
+        self._lease_lost = None
+        self._motion_run = None
         self._last_action_id = None
         from .elevator import ElevatorRuntime
         self.elevator = ElevatorRuntime(self)
@@ -247,13 +264,54 @@ class EvoV3Backend(EvoReader):
         if self.closed:
             raise RuntimeError("Evo adapter closed")
 
+    def _can_reopen_after_lease_loss(self):
+        """Confirm Evo is idle, armed, healthy, and unowned before re-opening a lost lease."""
+        try:
+            status = self._rpc("status", {}, timeout=1.0)
+        except Exception as error:
+            return False, f"status probe failed: {error}"
+        if not self._motion_run or status.get("motion_run") != self._motion_run:
+            return False, "cannot verify the original Evo motion run"
+        if "active_action" not in status or status["active_action"] is not None:
+            return False, "active action still running"
+        if "owner" not in status or status["owner"] is not None:
+            return False, f"session owned by {status.get('owner')}"
+        if status.get("armed") is not True:
+            return False, "robot is not armed"
+        if status.get("feedback_fresh") is not True:
+            return False, "robot feedback is not fresh"
+        if status.get("motion_blocked") is not False:
+            return False, "motion is blocked"
+        state = status.get("state")
+        if not isinstance(state, dict) or "fault" not in state or state["fault"] is not None:
+            return False, "cannot verify fault-free feedback"
+        last = status.get("last_action")
+        if "last_action" not in status or (last is not None and not isinstance(last, dict)):
+            return False, "missing action history"
+        if self._last_action_id and (last is None or last.get("action_id") != self._last_action_id):
+            return False, "missing stop evidence for the last accepted action"
+        if last is not None and last.get("physical_stop_verified") is not True:
+            return False, "last action physical stop is not verified"
+        return True, ""
+
     def _ensure_session(self):
         with self._session_lock:
             if self._failure:
                 raise ConnectionError(
                     f"Evo session lost; start a new session: {self._failure}"
                 )
-            if self.session_id:
+            if self._lease_lost:
+                thread = self._heartbeat_thread
+                if thread is not None and thread is not threading.current_thread():
+                    thread.join(timeout=0.5)
+                    if thread.is_alive():
+                        raise ConnectionError("previous heartbeat has not exited")
+                ok, detail = self._can_reopen_after_lease_loss()
+                if not ok:
+                    raise ConnectionError(
+                        f"Evo session lost ({self._lease_lost}); cannot reconnect yet: {detail}"
+                    )
+            elif self.session_id:
                 return
             operator = self.config.root / "operator"
             operator.mkdir(mode=0o700, exist_ok=True)
@@ -264,13 +322,30 @@ class EvoV3Backend(EvoReader):
             )
             if value.get("session_id") != ident or value.get("lease_s") != 0.5:
                 raise ValueError("unexpected Evo session contract")
+            if self._lease_lost and value.get("motion_run") != self._motion_run:
+                raise ConnectionError("Evo motion run changed during lease recovery")
             from rax.service.arming import bind_evo_run
             bind_evo_run(self.config.root, self.options["control_socket"], value.get("motion_run"))
+            if self._failure or self.closed:
+                raise ConnectionError("Evo adapter stopped during session open")
+            self._motion_run = value["motion_run"]
             self.session_id = ident
+            self._stop_owner = None
+            self._lease_lost = None
+            self._stop.clear()
             self._heartbeat_thread = threading.Thread(
                 target=self._heartbeat, name="evo-session-lease", daemon=True
             )
             self._heartbeat_thread.start()
+
+    def _heartbeat_lost(self, error):
+        if not self._stop.is_set():
+            # A lost reply does not prove Evo released the owner. Keep its ID
+            # exclusively for priority stops while the watchdog expires.
+            self._stop_owner = self.session_id
+            self._lease_lost = str(error) or type(error).__name__
+            self.session_id = None
+            self._stop.set()
 
     def _heartbeat(self):
         sequence = 0
@@ -281,7 +356,7 @@ class EvoV3Backend(EvoReader):
                 # Schedule from transmission. Leave time for Evo to receive the
                 # next heartbeat inside its 500 ms lease after a delayed reply.
                 self._rpc("heartbeat", {"sequence": sequence}, timeout=0.48)
-            except TimeoutError as error:
+            except TimeoutError:
                 if self._stop.is_set():
                     return
                 # Confirm directly with Evo whether the lease survived a transient socket stall.
@@ -289,17 +364,75 @@ class EvoV3Backend(EvoReader):
                 try:
                     self._rpc("heartbeat", {"sequence": sequence}, timeout=0.48)
                 except Exception as retry_error:
-                    self._failure = str(retry_error or error)
-                    self._stop.set()
+                    self._heartbeat_lost(retry_error)
                     return  # Evo's own lease watchdog withdraws motion.
             except Exception as error:
-                self._failure = str(error)
-                self._stop.set()
+                self._heartbeat_lost(error)
                 return  # Evo's own lease watchdog withdraws motion.
             self._stop.wait(max(0.0, 0.1 - (time.monotonic() - sent)))
 
     def status(self):
         return self._rpc("status", {})
+
+    def _resolve_wrist_camera_to_base(self, observation, devices, wrists):
+        """Use measured feedback within Evo's 20 ms capture-state matching window."""
+        from .wrist_captures import apply_fk_joint_map, compose_pose
+
+        def match(state, stamp, side):
+            if not isinstance(state, dict) or type(state.get("source_us")) is not int:
+                return False
+            positions = state.get("positions")
+            # Evo FK fills omitted joints from its live state. Require the entire
+            # palm chain before calling it with a historical configuration.
+            chain = {"carriage_joint", *(f"{side}_joint{i}" for i in range(1, 8))}
+            return (abs(state["source_us"] - stamp) <= 20_000 and isinstance(positions, dict)
+                    and all(type(positions.get(j)) in (float, int) and math.isfinite(positions[j])
+                            for j in chain | set(devices[side].get("fk_joint_map", {}))))
+
+        base = observation["cameras"]["base"].get("capture_time_state")
+        history = None
+        groups = {}
+        for side, dev in devices.items():
+            name = f"{side}_arm"
+            if "camera_in_palm" not in dev or not dev["geometry_validated"] or name not in wrists:
+                continue
+            stamp = wrists[name][1]
+            state = base
+            if not match(state, stamp, side):
+                if history is None:
+                    try:
+                        history = self._rpc("history", {}, timeout=1.0).get("states")
+                    except (OSError, ValueError):
+                        history = None
+                    if not isinstance(history, list):
+                        history = []
+                state = min((s for s in history if match(s, stamp, side)),
+                            key=lambda s: abs(s["source_us"] - stamp), default=None)
+                if state is None:
+                    continue
+            link = dev["palm_link"]
+            rules = dev.get("fk_joint_map", {})
+            # Batch only the same measured state and disjoint arm corrections.
+            local = link == f"{side}_palm" and all(j.startswith(f"{side}_joint") for j in rules)
+            group = groups.setdefault((id(state), None if local else side),
+                                      (state["positions"], {}, {}))
+            group[1].update(rules)
+            group[2][name] = (link, dev["camera_in_palm"])
+
+        result = {}
+        for positions, rules, mounted in groups.values():
+            links = sorted({link for link, _ in mounted.values()})
+            try:
+                fk = self._rpc("fk", {"joints": apply_fk_joint_map(positions, rules), "links": links},
+                               timeout=1.0)
+            except (OSError, ValueError):
+                continue
+            for name, (link, mount) in mounted.items():
+                try:
+                    result[name] = compose_pose(fk["poses"][link], mount)
+                except (KeyError, TypeError, ValueError):
+                    continue
+        return result
 
     def _save_observation(self, value, *, attach_live_wrists=False):
         value = copy.deepcopy(value)
@@ -371,6 +504,7 @@ class EvoV3Backend(EvoReader):
                             max_skew_ms=self._wrist_captures["max_skew_ms"],
                             timeout_s=self._wrist_captures["timeout_s"],
                         )
+                        camera_to_base_by_name = self._resolve_wrist_camera_to_base(value, missing, wrists)
                         attach_wrist_frames(
                             workspace,
                             root,
@@ -380,6 +514,8 @@ class EvoV3Backend(EvoReader):
                             include_depth_png=self._wrist_captures["include_depth_png"],
                             include_evr_snapshot=self._wrist_captures["include_evr_snapshot"],
                             write_meta=False,
+                            devices=missing,
+                            camera_to_base_by_name=camera_to_base_by_name,
                         )
                     except (OSError, ValueError) as exc:
                         if self._wrist_captures["required"]:
@@ -471,8 +607,41 @@ class EvoV3Backend(EvoReader):
             # Missing evidence or an accepted request leaves the outcome unknown.
             return False
 
+    def _check_fixed_sim_joints(self, name, arguments):
+        if not self._fixed_sim_joints:
+            return
+        if name == "evo_preview":
+            action = arguments.get("action")
+            if isinstance(action, dict) and isinstance(action.get("kind"), str):
+                self._check_fixed_sim_joints("evo_" + action["kind"], action)
+            return
+        blocked = set()
+        if name == "evo_move_carriage" and "carriage_joint" in self._fixed_sim_joints:
+            blocked.add("carriage_joint")
+        elif name == "evo_move_neck":
+            blocked |= {"neck_yaw_joint", "neck_pitch_joint"} & self._fixed_sim_joints
+        elif name in ("evo_move_body", "evo_move_joints"):
+            targets = arguments.get("targets")
+            if isinstance(targets, dict):
+                blocked |= set(targets) & self._fixed_sim_joints
+        elif name in ("evo_follow_path", "evo_move_pair"):
+            for wp in arguments.get("waypoints") or ():
+                if not isinstance(wp, dict):
+                    continue
+                if "carriage_position_m" in wp and "carriage_joint" in self._fixed_sim_joints:
+                    blocked.add("carriage_joint")
+                if "neck_yaw_pitch_rad" in wp and ({"neck_yaw_joint", "neck_pitch_joint"} & self._fixed_sim_joints):
+                    blocked |= {"neck_yaw_joint", "neck_pitch_joint"} & self._fixed_sim_joints
+        if blocked:
+            names = ", ".join(sorted(blocked))
+            raise EvoRefused(
+                f"{names} configured as fixed/simulated on this station "
+                "(backend_options.fixed_sim_joints); do not command simulated joints"
+            )
+
     def call(self, name, arguments):
         self.validate(name, arguments)
+        self._check_fixed_sim_joints(name, arguments)
         if name.startswith("rax_"):
             if self.elevator is None:
                 raise EvoRefused("elevator adapter is unavailable")
@@ -506,7 +675,7 @@ class EvoV3Backend(EvoReader):
                     self._stop.set()
                     raise
         if name in self.mutating or name in ("evo_action_status", "evo_cancel", "evo_hold"):
-            if not (name in ("evo_cancel", "evo_hold") and self.session_id):
+            if not (name in self.stop_tools and (self.session_id or self._stop_owner)):
                 self._ensure_session()
         rpc_options = {}
         if name in MOTION:
@@ -526,12 +695,17 @@ class EvoV3Backend(EvoReader):
                 or not value["action_id"]
             ):
                 raise ValueError("invalid Evo action acceptance")
-            if name in MOTION:
+            if name in MOTION or (name in self.stop_tools and isinstance(value.get("action_id"), str)):
                 self._last_action_id = value["action_id"]
         except EvoRefused as error:
             if name in self.stop_tools:
                 self._failure = str(error)
                 self._stop.set()
+            elif self.session_id and "no active session" in str(error).lower():
+                with self._session_lock:
+                    self._lease_lost = str(error)
+                    self.session_id = None
+                    self._stop.set()
             raise
         except Exception as error:
             if (isinstance(error, TimeoutError) and name in MOTION
@@ -582,7 +756,7 @@ class EvoV3Backend(EvoReader):
         if self.elevator is not None:
             self.elevator.close()
         try:
-            if self.session_id:
+            if self.session_id or self._stop_owner:
                 self._rpc("close_session", {}, timeout=0.2)
         except Exception as error:
             self._failure = self._failure or str(error)

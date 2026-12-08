@@ -33,8 +33,10 @@ robot tools, then with a controller you write that repeats it from fresh observa
 Read `TASK.md`, then any existing `memory/PROGRESS.md` and `memory/INDEX.md`, and call
 `status` for the budgets and the live robot. Do not redo finished work merely because
 the conversation resumed. Then read `skill-library/INDEX.md`: skills earlier sessions
-learned on this robot, with code and evidence. Reuse the ones that match before
-inventing your own ([continual-learning](.agents/skills/continual-learning/SKILL.md)).
+learned on this robot, with code and evidence. Reuse `verified` skills that match before
+inventing your own, and treat `draft` skills as lightweight reference only—do not burn
+time replaying or re-validating unverified draft sub-skills before solving the live task
+([continual-learning](.agents/skills/continual-learning/SKILL.md)).
 
 The skill links below are entry points. Read the skill for your current step and follow
 its references when needed rather than reading the entire workspace first.
@@ -66,14 +68,16 @@ understanding, diagnosis, or code review. Keep one agent commanding the robot at
 
 ## Workflow
 
-1. **Understand and solve the task yourself.** Read
+1. **Understand and solve the task end to end yourself first.** Read
    [manual-robot-control](.agents/skills/manual-robot-control/SKILL.md) and match every
-   condition in `TASK.md` in the current scene. Do not give up or stop the session after
-   a few unsuccessful attempts while the robot is healthy, the target stays reachable, and
-   substantial session budget remains (check `status`): form a distinct new hypothesis
-   (different grasp strategy, edge/corner, wrist orientation, or viewpoint) and keep
-   iterating.
-2. **Automate the motions and verify from fresh observations.** Write a controller under
+   terminal condition in `TASK.md` in the current scene **before** authoring `code/<project>/`
+   policy bundles, offline replays, or calling `skill_library_merge` for partial sub-steps.
+   Prefer multi-waypoint paths and coordinated moves over slow single-step micro-moves.
+   Do not give up or stop the session after a few unsuccessful attempts while the robot is
+   healthy, the target stays reachable, and substantial session budget remains (check
+   `status`): form a distinct new hypothesis (different grasp strategy, edge/corner, wrist
+   orientation, or viewpoint) and keep iterating.
+2. **Automate the motions and verify from fresh observations (after Step 1 succeeds end to end).** Write a controller under
    `code/<project>/` as steps you can run and test cleanly: code re-localizes targets
    from fresh observations, runs the motions, checks measured outcomes and visual or depth
    evidence at key transitions (such as grasp, placement, or release), and reports clearly
@@ -106,11 +110,12 @@ understanding, diagnosis, or code review. Keep one agent commanding the robot at
    still healthy and safe, re-observe and continue autonomously with a different approach
    rather than ending the session.
 {% endif %}
-4. **Teach later sessions.** Put every reusable procedure that worked into the skill
-   library as an executable, checked skill with its evidence and images, or improve the
-   library skill you used; commit on your branch and merge it with
-   `skill_library_merge`. Do this as soon as a skill is automated (as `draft`), again
-   when it is verified, and always before the session ends. Follow
+4. **Teach later sessions.** Once you have completed the task end to end at least once,
+   put every reusable procedure that worked into the skill library as an executable,
+   checked skill with its evidence and images, or improve the library skill you used;
+   commit on your branch and merge it with `skill_library_merge`. Do not pause mid-task
+   to package or merge `draft` sub-skills before completing a first full solution. Update
+   the library again when verified, and always before the session ends. Follow
    [continual-learning](.agents/skills/continual-learning/SKILL.md).
 
 ## Tools and code

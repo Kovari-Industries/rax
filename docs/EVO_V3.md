@@ -32,6 +32,17 @@ collision checks, and general navigation are unavailable. Optional point-cloud
 base control is reported under `scene` in capabilities. Missing camera calibration
 leaves metric image geometry unavailable.
 
+For a host wrist camera, RAX uses the wrist exposure time to select measured
+joint positions. The time difference must be at most 20 ms, even if the image
+pairing window is wider. Without matching feedback or validated calibration,
+use the wrist image and camera-frame diagnostics only. If a saved observation
+uses the shared EVR depth file, the SDK checks its digest before use. Capture a
+new observation if the file has changed.
+
+After a heartbeat timeout, RAX can still send a hold or cancel with the previous
+owner ID. Before each attempt to open a new lease, it checks the original Evo
+run, ownership, arming, feedback and stop evidence for its last action.
+
 The operator must start Evo's explicit exclusive agent profile and set its trusted
 `session_root` to the directory that directly contains RAX sessions. The usual RAX
 layout is `$RAX_ARTIFACT_ROOT/sessions/<session>`. Keep this artifact root outside

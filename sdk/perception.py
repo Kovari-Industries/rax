@@ -26,6 +26,7 @@ Agent-facing CLI (strictly over ``RAX_MCP_SOCKET``, emitting compact typed JSON)
 from __future__ import annotations
 
 import argparse
+import hashlib
 from collections.abc import Mapping, Sequence
 import json
 import math
@@ -861,7 +862,10 @@ def _load_camera_rgbd(
         evr_path = (ws / cam["evr_snapshot_path"]).resolve()
         if not evr_path.is_relative_to(ws) or not evr_path.is_file():
             raise FileNotFoundError(f"EVR snapshot missing inside workspace: {cam['evr_snapshot_path']}")
-        evr_meta, evr_bgr, evr_depth = decode_evr1(evr_path.read_bytes())
+        raw = evr_path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != cam.get("evr_sha256"):
+            raise ValueError("Wrist snapshot does not match this observation")
+        evr_meta, evr_bgr, evr_depth = decode_evr1(raw)
         if bgr is None:
             bgr = evr_bgr
         if depth is None:
@@ -898,8 +902,13 @@ def cli_observe(ctx: Any, *, cameras: list[str] | None = None) -> dict[str, Any]
                 "capture_us",
                 "path",
                 "depth_path",
+                "depth_available",
                 "depth_scale_m",
                 "registered",
+                "geometry_validated",
+                "camera_to_base",
+                "camera_in_palm",
+                "fk_joint_map",
                 "serial",
                 "evr_snapshot_path",
             )
@@ -915,17 +924,18 @@ def cli_observe(ctx: Any, *, cameras: list[str] | None = None) -> dict[str, Any]
 
 
 def cli_project(
-    ctx: Any,
+    ctx: Any | None,
     *,
     obs_id: str,
     camera: str,
     pixels: list[list[float]],
     radius: int = 3,
     ray_only: bool = False,
+    workspace: Path | None = None,
 ) -> dict[str, Any]:
     if not pixels:
         raise ValueError("Provide at least one --pixels u,v entry")
-    if not ray_only:
+    if not ray_only and ctx is not None:
         try:
             reply = ctx.value(
                 "evo_pixel_to_position",
@@ -944,6 +954,53 @@ def cli_project(
             }
         except RuntimeError:
             pass
+    # Local fallback for host-attached calibrated wrist RGB-D observations.
+    if not ray_only and workspace is not None:
+        saved = _find_saved_observation(workspace, obs_id)
+        if saved is not None:
+            cam_meta = (saved.get("cameras") or {}).get(camera) or {}
+            if (
+                cam_meta.get("geometry_validated") is True
+                and cam_meta.get("registered") is True
+                and cam_meta.get("camera_to_base") is not None
+                and (cam_meta.get("depth_path") or cam_meta.get("evr_snapshot_path"))
+            ):
+                _, depth, cam = _load_camera_rgbd(workspace, saved, camera)
+                t_base_cam = _pose_to_se3(cam["camera_to_base"])
+                points = []
+                for u, v in pixels:
+                    try:
+                        p_cam = _backproject_pixel_window(
+                            depth,
+                            cam["k"],
+                            cam.get("distortion", ()),
+                            float(cam["depth_scale_m"]),
+                            u,
+                            v,
+                            radius=int(radius),
+                        )
+                        p_base = t_base_cam[:3, :3] @ p_cam + t_base_cam[:3, 3]
+                        points.append(
+                            {
+                                "pixel": [float(u), float(v)],
+                                "position": [float(x) for x in p_base],
+                                "position_cam": [float(x) for x in p_cam],
+                                "ok": True,
+                            }
+                        )
+                    except ValueError as exc:
+                        points.append({"pixel": [float(u), float(v)], "ok": False, "error": str(exc)})
+                return {
+                    "ok": True,
+                    "mode": "local_calibrated_rgbd",
+                    "observation_id": saved.get("observation_id", obs_id),
+                    "camera": camera,
+                    "frame": "base_link",
+                    "geometry_validated": bool(cam.get("geometry_validated", False)),
+                    "points": points,
+                }
+    if ctx is None:
+        raise RuntimeError(f"Unable to project camera {camera!r} locally without an active RAX context")
     rays = []
     frame = "base_link"
     for px in pixels:
@@ -981,7 +1038,7 @@ def cli_plane_fit(
     )
     plane = fit_dominant_plane(pts)
     cam_height = float(height_above_plane(np.zeros(3, dtype=np.float64), plane["origin"], plane["normal"]))
-    return {
+    out: dict[str, Any] = {
         "ok": True,
         "observation_id": obs.get("observation_id", obs_id),
         "camera": camera,
@@ -993,6 +1050,17 @@ def cli_plane_fit(
         "inlier_fraction": plane["inlier_fraction"],
         "height_camera_above_plane_m": cam_height,
     }
+    out["geometry_validated"] = cam.get("geometry_validated") is True and cam.get("registered") is True
+    if out["geometry_validated"] and cam.get("camera_to_base") is not None:
+        t_base_cam = _pose_to_se3(cam["camera_to_base"])
+        origin_base = t_base_cam[:3, :3] @ np.asarray(plane["origin"], dtype=np.float64) + t_base_cam[:3, 3]
+        normal_base = t_base_cam[:3, :3] @ np.asarray(plane["normal"], dtype=np.float64)
+        if normal_base[2] < 0.0:
+            normal_base = -normal_base
+        out["origin_base_m"] = [float(x) for x in origin_base]
+        out["normal_base"] = [float(x) for x in normal_base]
+        out["table_z_base_m"] = float(origin_base[2])
+    return out
 
 
 def _parse_labeled_pixel(token: str, default_label: str) -> tuple[str, list[float]]:
@@ -1091,7 +1159,7 @@ def cli_overlay(
         distortion=distortion,
         points_cam=cam_map or None,
         points_base=base_map or None,
-        camera_to_base=cam.get("camera_to_base"),
+        camera_to_base=cam.get("camera_to_base") if cam.get("geometry_validated") is True else None,
         grid_extent_m=grid_extent_m,
         grid_step_m=grid_step_m,
     )
@@ -1268,6 +1336,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_proj.add_argument("--obs", required=True, help="Observation ID")
     p_proj.add_argument("--camera", required=True, choices=_KNOWN_CAMERAS)
     p_proj.add_argument("--pixels", nargs="+", required=True, help="Pixel coordinates as u,v pairs")
+    p_proj.add_argument("--workspace", type=Path, default=Path.cwd(), help="Agent workspace directory")
     p_proj.add_argument("--radius", type=int, default=3, help="Depth patch radius in pixels (default 3)")
     p_proj.add_argument("--ray-only", action="store_true", help="Always query calibrated camera_ray")
 
@@ -1400,6 +1469,7 @@ def main(argv: list[str] | None = None, *, context_factory: Any | None = None) -
                     pixels=pixels,
                     radius=args.radius,
                     ray_only=args.ray_only,
+                    workspace=args.workspace,
                 )
             elif cmd == "sam":
                 result = cli_sam(
