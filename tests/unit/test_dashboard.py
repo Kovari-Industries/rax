@@ -110,7 +110,7 @@ def test_configure_and_list(dashboard, artifact_root):
     base, token, _ = dashboard
     value = configure(base)
     config = json.loads(Path(value['config_path']).read_text())
-    assert config['agent_effort'] == 'xhigh' and config['agent_provider'] == 'claude-login'
+    assert config['agent_cli'] == 'qwen' and config['agent_effort'] == 'none' and config['agent_provider'] == 'claude-login'
     assert config['task'] == 'fold_towel' and config['observation_profile'] == 'rgb-only'
     assert config['robot'] == 'evo-v4'
     assert value['commands']['interactive'].endswith(f"--config {value['config_path']}")

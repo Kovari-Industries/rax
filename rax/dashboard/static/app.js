@@ -243,7 +243,7 @@ async function pollRobot() {
 }
 
 $('cli').addEventListener('change', (event) => {
-  $('effort').value = event.target.value === 'agy' ? 'high' : 'xhigh';
+  $('effort').value = ({qwen: 'none', agy: 'high'}[event.target.value] || 'xhigh');
 });
 
 $('new-session').addEventListener('submit', async (event) => {

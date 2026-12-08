@@ -55,7 +55,7 @@ coding-agent harness with `--preset {sol,astra,neon,opus}` (or `--cli` /
 
 ```bash
 # Unified host operator CLI (recommended):
-scripts/rax run fold_towel                                      # interactive AMP mode (--preset sol default)
+scripts/rax run fold_towel                                      # interactive AMP mode (--preset qwen default)
 scripts/rax learn fold_towel --trials 10 --mode revise-between --policy <bundle> --allow-network
 scripts/rax capture fold_towel --name goal_ideal --cameras base left_arm right_arm
 scripts/rax digest <trial-or-session>
@@ -137,7 +137,8 @@ The default observation profile on `jetson-112` is `rgb-only`.
 
 | Preset (`--preset`) | CLI (`--cli`) | Model ID | Effort | Speed tier | Notes |
 |---|---|---|---|---|---|
-| **`sol` (default)** | **`codex`** | **`gpt-6.2-sol`** | **`xhigh`** | **`ultrafast`** | **Default coding-agent harness** |
+| **`qwen` (default)** | `qwen` | `Qwen/Qwen3.5-4B` | `none` | Local TensorRT | [Export on Thor](docs/AGENT_HARNESSES.md#local-qwen-on-thor) |
+| **`sol`** | **`codex`** | **`gpt-6.2-sol`** | **`xhigh`** | **`ultrafast`** | **Cloud coding-agent harness** |
 | `astra` | `codex` | `gpt-6.2-astra` | `xhigh` | `fast` | Codex with `--agent-model gpt-6.2-astra` |
 | `neon` | `agy` | `gemini-4-neon-high` | `high` | — | Antigravity CLI default |
 | `opus` | `claude` | `claude-opus-5-5` (`anthropic/claude-opus-5.5` on OpenRouter) | `xhigh` | — | Claude Code default |

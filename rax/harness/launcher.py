@@ -90,6 +90,13 @@ def claude_binary(path=None):
     return binary
 
 
+def claude_config(config):
+    if config.agent_cli == 'claude':
+        return config
+    return replace(config, agent_cli='claude', agent_effort=None if config.agent_effort == 'none' else config.agent_effort,
+                   agent_model=None if config.agent_cli == 'qwen' else config.agent_model)
+
+
 def socket_path(root):
     """Short, per-session Unix socket path (Linux limits socket paths to 107 bytes)."""
     directory = Path(f'/tmp/rax-{os.getuid()}')
@@ -236,7 +243,7 @@ def populate_workspace(config, workspace, *, gemini=True):
 
 def deploy(config, *, key_file=None, gemini_key_file=None, gemini_provider="openrouter", claude=None, effort=None):
     """Prepare a new session without starting the robot service or a model."""
-    config = replace(config, agent_cli='claude')
+    config = claude_config(config)
     protected_paths(config)
     binary = claude_binary(claude)
     root = config.root
@@ -351,7 +358,7 @@ def refresh_workspace(config, workspace, *, gemini):
 
 def redeploy(config, claude=None, *, resume=True):
     """Reattach an existing session for a resumed launch, with its harness refreshed (refresh_harness)."""
-    config = replace(config, agent_cli='claude')
+    config = claude_config(config)
     protected_paths(config)
     relay_file = config.root/'model-relay.json'
     relay = json.loads(relay_file.read_text())
@@ -642,7 +649,7 @@ def launch_attempt(config, args):
 
 def main(argv=None, *, config=None, args=None):
     args = args or argument_parser().parse_args(argv)
-    config = replace(config or Configuration.load(args.config), agent_cli='claude')
+    config = claude_config(config or Configuration.load(args.config))
     with launch_attempt(config, args) as (record, lifecycle, seconds, prepared):
         reattach = args.resume or prepared
         relay_path = config.root/'model-relay.json'

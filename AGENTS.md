@@ -39,11 +39,12 @@ See the [station hardware and motion limits](docs/EVO_V4.md#station-hardware).
 
 ## Coding agent harness models
 
-Use `scripts/configure_session.py` with one of the four supported harness presets (**`sol` is the default**):
+Use `scripts/configure_session.py` with one of the five supported harness presets:
 
 | Preset (`--preset`) | CLI (`--cli`) | Model | Effort | Service tier |
 |---|---|---|---|---|
-| **`sol` (default)** | **`codex`** | **`gpt-6.2-sol`** | **`xhigh`** | **`ultrafast`** |
+| **`qwen` (default)** | `qwen` | `Qwen/Qwen3.5-4B` | `none` | Local TensorRT |
+| **`sol`** | **`codex`** | **`gpt-6.2-sol`** | **`xhigh`** | **`ultrafast`** |
 | `astra` | `codex` | `gpt-6.2-astra` | `xhigh` | `fast` |
 | `neon` | `agy` | `gemini-4-neon-high` | `high` | — |
 | `opus` | `claude` | `claude-opus-5-5` (`anthropic/claude-opus-5.5` on OpenRouter) | `xhigh` | — |

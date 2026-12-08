@@ -11,7 +11,8 @@ host-repo coding session. See [`AGENTS.md`](../AGENTS.md).
 
 | Harness | CLI | Launch path | Model authentication |
 |---|---|---|---|
-| Codex CLI (default) | `codex` | `scripts/start_session.sh` | `codex login` |
+| Local Qwen (default) | `qwen` | `scripts/start_session.sh` | None after export |
+| Codex CLI | `codex` | `scripts/start_session.sh` | `codex login` |
 | Antigravity CLI | `agy` | `scripts/start_session.sh` | Google OAuth, ADC or Gemini API key |
 | Claude Code | `claude` | `scripts/start_session.sh` | Host Messages relay |
 
@@ -40,23 +41,34 @@ All harness presets use the same RAX tool contract. Select
 
 ## Coding agent harness models
 
-RAX standardizes on four coding-agent harness configurations. **By default, RAX
-uses GPT-6.2 Sol (`xhigh`, `ultrafast`) on Codex.**
+New sessions use Qwen3.5-4B on the station. Saved sessions retain their configured provider.
 
 | Preset (`--preset`) | CLI (`--cli`) | Model ID | Effort | Speed tier |
 |---|---|---|---|---|
-| **`sol` (default)** | **`codex`** | **`gpt-6.2-sol`** | **`xhigh`** | **`ultrafast`** |
+| **`qwen` (default)** | `qwen` | `Qwen/Qwen3.5-4B` | `none` | Local TensorRT |
+| **`sol`** | **`codex`** | **`gpt-6.2-sol`** | **`xhigh`** | **`ultrafast`** |
 | `astra` | `codex` | `gpt-6.2-astra` | `xhigh` | `fast` |
 | `neon` | `agy` | `gemini-4-neon-high` | `high` | — |
 | `opus` | `claude` | `claude-opus-5-5` (`anthropic/claude-opus-5.5` on OpenRouter) | `xhigh` | — |
 
-Pass `--preset sol|astra|neon|opus` (or `--cli`, `--agent-model`, and
+Pass `--preset qwen|sol|astra|neon|opus` (or `--cli`, `--agent-model`, and
 `--agent-effort`) to `scripts/configure_session.py`. When `--preset` and
-`--cli` are omitted, `configure_session.py` selects `codex` with
-`gpt-6.2-sol`, `xhigh`, and `ultrafast`. At launch, `--model` and `--effort`
+`--cli` are omitted, the launcher selects the local Qwen export. At launch, `--model` and `--effort`
 override those settings, and the launcher saves its selections for `--resume`.
 [Codex service tiers](https://learn.chatgpt.com/docs/config-file/config-reference)
 · [Antigravity model selection](https://antigravity.google/docs/models)
+
+## Local Qwen on Thor
+
+Run `scripts/export_qwen_thor.sh` once on the target GPU with JetPack 7.1, system TensorRT and `uv` installed. Internet access is needed to stage the pinned Qwen checkpoint and NVIDIA runtime. The exporter builds both TensorRT engines and checks image inference. It writes the build profile and cold and warm image timings to `~/.cache/rax/qwen/ready.json`. Set `RAX_QWEN_HOME` to use another operator-owned directory outside all agent workspaces. Rebuild after a TensorRT or GPU change.
+
+```text
+Thor GPU and TensorRT <── private inference socket ── sandboxed Qwen agent
+                                                       │
+                                                       └── RAX MCP ── Evo
+```
+
+The launcher keeps the model in memory for the session and disables thinking. The agent can inspect images, call session tools and run workspace Python. It has no network, GPU device or cloud credential. The local harness runs the task without a chat prompt. A missing export or failed Bubblewrap preflight stops startup before the robot service starts. On Ubuntu, the station administrator must permit the trusted Bubblewrap binary to create isolated user and network namespaces under the site AppArmor policy. Keep the global user namespace restriction enabled. Use an explicit cloud preset when you need its interactive CLI. Resuming starts a new inference context with workspace progress and the remaining call budget.
 
 ## Codex CLI
 

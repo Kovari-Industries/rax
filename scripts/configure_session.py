@@ -1,7 +1,8 @@
 """Write a new session configuration under the artifact root; starts nothing.
 
-Supported coding-agent harness presets (default: sol):
-  --preset sol    Codex + gpt-6.2-sol, xhigh, ultrafast  (default)
+Supported coding-agent harness presets (default local model):
+  --preset qwen   Qwen3.5-4B on Thor with TensorRT (default)
+  --preset sol    Codex + gpt-6.2-sol, xhigh, ultrafast
   --preset astra  Codex + gpt-6.2-astra, xhigh, fast
   --preset neon   Antigravity (agy) + gemini-4-neon-high, high
   --preset opus   Claude Code + claude-opus-5-5, xhigh
@@ -32,7 +33,7 @@ def main():
     parser.add_argument('--task-text', help='Task description text, instead of --task-file')
     parser.add_argument('--robot', choices=BACKENDS, default='evo-v4')
     parser.add_argument('--preset', choices=tuple(AGENT_HARNESS_PRESETS),
-                        help='Named harness preset (default: sol = codex/gpt-6.2-sol/xhigh/ultrafast)')
+                        help='Named harness preset (default: local Qwen3.5-4B with TensorRT)')
     parser.add_argument('--cli', choices=CLIS, default=None,
                         help=f'Agent CLI (default: {DEFAULT_AGENT_CLI}, or selected by --preset)')
     parser.add_argument('--control-socket', type=Path, help='Absolute Evo agent socket path')

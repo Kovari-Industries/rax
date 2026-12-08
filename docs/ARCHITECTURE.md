@@ -24,7 +24,7 @@ lease as arm and carriage motion. See the [hardware and contract](EVO_V4.md).
 3. **AMP1 thin harness + Pixel Code Policy compiled bundles:**
    - **Core platform (`rax/`) and workspace SDK (`sdk/`) are strictly task-agnostic** (inspired by AMP1, `arXiv:2611.09892`). Task campaigns, evaluators, guards, and task-specific helpers live inside self-contained task packs under `tasks/<task>/`.
    - **Dual execution modes:**
-     - **Explore / Revise mode (AMP1-style):** A frontier coding agent (`sol` default, `astra`, `neon`, `opus`) interacts over MCP to diagnose scenes, test primitives, and synthesize/revise pure-code policies from structured failure bundles.
+     - **Explore / Revise mode (AMP1-style):** A frontier coding agent (`qwen` default, `sol`, `astra`, `neon`, `opus`) interacts over MCP to diagnose scenes, test primitives, and synthesize/revise pure-code policies from structured failure bundles.
      - **Execute mode (Pixel-Code-Policy-style, `--run-policy`):** Runs a compiled, zero-magic-number policy bundle (`policy.py` + `fit.py` + `parameters.{json,npz}` + `structure.json` + offline `replay`) over `RAX_MCP_SOCKET` at CPU speed with no per-step LLM latency or motor thermal soak.
 
 4. **Modern operational flexibility (no artificial paper-era caps):**
@@ -32,7 +32,8 @@ lease as arm and carriage motion. See the [hardware and contract](EVO_V4.md).
    - **Configurable network access:** Sandbox network access is configurable per session (`allow_network`), allowing online documentation/research lookup when permitted by the operator while keeping private host sockets, Evo internals, and credentials strictly isolated.
    - **Configurable agent-in-the-loop limits:** Time, model-call, pause, thermal, and trial/cycle budgets are operator/campaign-configurable rather than hardcoded in core launcher logic.
    - **Latest frontier models supported across tasks & campaigns:**
-     - **`sol` (default):** `codex` · `gpt-6.2-sol` · `xhigh` · `ultrafast`
+     - **`qwen` (default)** uses Qwen3.5-4B on the Thor TensorRT runtime.
+     - **`sol`:** `codex` · `gpt-6.2-sol` · `xhigh` · `ultrafast`
      - **`astra`:** `codex` · `gpt-6.2-astra` · `xhigh` · `fast`
      - **`neon`:** `agy` · `gemini-4-neon-high` · `high`
      - **`opus`:** `claude` · `claude-opus-5-5` (`anthropic/claude-opus-5.5` on OpenRouter) · `xhigh`
@@ -108,7 +109,7 @@ RAX enforces a strict split between the **sandboxed agent perception CLI** and t
 
 2. **Host operator CLI (`scripts/rax`, backed by `rax/service/operator_cli.py`, human-only on host):**
    - Composes `configure_session.py`, `start_session.sh`, `evo_health_check.py`, `evo_trial_views.py`, `rax-operator`, and `run_dashboard.sh`:
-     - `scripts/rax run <task> [--preset sol|astra|neon|opus] [--policy <bundle>] [--allow-network] [--resume <cfg>]` — single task run in interactive AMP mode (default `sol`) or zero-LLM-latency compiled Pixel-Code-Policy mode (`--policy`).
+     - `scripts/rax run <task> [--preset qwen|sol|astra|neon|opus] [--policy <bundle>] [--allow-network] [--resume <cfg>]` — single task run in interactive AMP mode (default `qwen`) or zero-LLM-latency compiled Pixel-Code-Policy mode (`--policy`).
      - `scripts/rax learn <task> --trials N [--mode explore|revise-between] [--reset-mode auto|operator] [--preset ...] [--allow-network] [--max-trial-min M] [--thermal-trip-c C]` — bounded learning trial series; in `revise-between` mode runs trial -> safe-park to REST -> multimodal digest -> wakes coding agent between trials while motors cool to revise `policy.py`/`fit.py` and run offline `replay_policy`.
      - `scripts/rax capture <task> --name <label> [--cameras base left_arm right_arm]` — read-only host capture saved directly to `tasks/<task>/references/<label>.jpg` (+ `.meta.json`).
      - `scripts/rax digest <trial-or-session>` — unified offline multimodal review/failure digest combining head and wrist frames, a preview strip, and recorded joint telemetry. Registered depth enables the ECC change check.

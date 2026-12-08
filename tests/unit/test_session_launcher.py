@@ -58,7 +58,8 @@ def test_autoresearch_model_selection(tmp_path, monkeypatch, cli, selected_model
 
 
 @pytest.mark.parametrize(('extra_args', 'expected'), [
-    ([], ('codex', None, 'xhigh')),
+    ([], ('qwen', None, 'none')),
+    (['--preset', 'qwen'], ('qwen', 'Qwen/Qwen3.5-4B', 'none')),
     (['--preset', 'sol'], ('codex', 'gpt-6.2-sol', 'xhigh')),
     (['--preset', 'astra'], ('codex', 'gpt-6.2-astra', 'xhigh')),
     (['--preset', 'neon'], ('agy', 'gemini-4-neon-high', 'high')),
@@ -195,7 +196,7 @@ def test_launch_lock_and_protected_roots(tmp_path, monkeypatch):
 
 
 def test_clean_environment_and_timeout_cleanup(tmp_path, monkeypatch):
-    config = configuration(tmp_path, agent_python='/opt/agent/bin/python')
+    config = configuration(tmp_path, agent_cli='codex', agent_python='/opt/agent/bin/python')
     config.root.mkdir()
     monkeypatch.setenv('SECRET_OPERATOR_ENV', 'hidden')
     workspace = config.root/'agent-workspace'

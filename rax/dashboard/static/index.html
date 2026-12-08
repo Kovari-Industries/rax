@@ -80,7 +80,8 @@ table.kv td { padding:1px 8px 1px 0; vertical-align:top; } table.kv td:first-chi
         <div class="grid2">
           <div><label for="cli">CLI</label>
             <select id="cli" name="cli">
-              <option value="codex">codex (default: GPT-6.2 Sol xhigh ultrafast)</option>
+              <option value="qwen">Qwen3.5-4B (local TensorRT default)</option>
+              <option value="codex">codex (GPT-6.2 Sol xhigh ultrafast)</option>
               <option value="agy">agy (Gemini 4 Neon high)</option>
               <option value="claude">claude (Claude Opus 5.5 xhigh)</option>
             </select></div>
@@ -88,12 +89,13 @@ table.kv td { padding:1px 8px 1px 0; vertical-align:top; } table.kv td:first-chi
             <select id="observation_profile" name="observation_profile"><option value="">Robot default</option><option>rgb-only</option><option>rgbd</option></select></div>
           <div><label for="control_socket">Evo socket (blank: default)</label><input id="control_socket" name="control_socket"></div>
           <div><label for="effort">Effort</label>
-            <select id="effort" name="effort"><option>xhigh</option><option>high</option><option>max</option></select></div>
+            <select id="effort" name="effort"><option>none</option><option>xhigh</option><option>high</option><option>max</option></select></div>
           <div><label for="provider">Claude provider</label>
             <select id="provider" name="provider"><option>claude-login</option><option>anthropic</option><option>openrouter</option></select></div>
           <div><label for="model">Model (blank: CLI default)</label><input id="model" name="model" list="agent-models">
             <datalist id="agent-models">
-              <option value="gpt-6.2-sol">GPT-6.2 Sol · xhigh · ultrafast (default · Codex)</option>
+              <option value="Qwen/Qwen3.5-4B">Qwen3.5-4B · Thor</option>
+              <option value="gpt-6.2-sol">GPT-6.2 Sol · xhigh · ultrafast (Codex)</option>
               <option value="gpt-6.2-astra">GPT-6.2 Astra · xhigh · fast (Codex)</option>
               <option value="gemini-4-neon-high">Gemini 4 Neon · high (Antigravity)</option>
               <option value="claude-opus-5-5">Claude Opus 5.5 · xhigh (Claude Code)</option>

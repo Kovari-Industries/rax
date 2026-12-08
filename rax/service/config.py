@@ -6,28 +6,30 @@ import json
 from pathlib import Path
 import re
 
-AGENT_EFFORTS = ('high', 'xhigh', 'max')
-CLIS = ('codex', 'agy', 'claude')
-DEFAULT_AGENT_CLI = 'codex'
+AGENT_EFFORTS = ('none', 'high', 'xhigh', 'max')
+CLIS = ('qwen', 'codex', 'agy', 'claude')
+DEFAULT_AGENT_CLI = 'qwen'
 DEFAULT_AGENT_MODELS = {
+    'qwen': 'Qwen/Qwen3.5-4B',
     'codex': 'gpt-6.2-sol',
     'agy': 'gemini-4-neon-high',
     'claude': 'claude-opus-5-5',
 }
 DEFAULT_AGENT_EFFORTS = {
+    'qwen': 'none',
     'codex': 'xhigh',
     'agy': 'high',
     'claude': 'xhigh',
 }
 CODEX_SERVICE_TIERS = {'gpt-6.2-sol': 'ultrafast', 'gpt-6.2-astra': 'fast'}
-# Supported coding-agent harness configurations; GPT-6.2 Sol xhigh ultrafast is the default.
 AGENT_HARNESS_PRESETS = {
+    'qwen': {'cli': 'qwen', 'model': DEFAULT_AGENT_MODELS['qwen'], 'effort': 'none', 'service_tier': None},
     'sol': {'cli': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'xhigh', 'service_tier': 'ultrafast'},
     'astra': {'cli': 'codex', 'model': 'gpt-6.2-astra', 'effort': 'xhigh', 'service_tier': 'fast'},
     'neon': {'cli': 'agy', 'model': 'gemini-4-neon-high', 'effort': 'high', 'service_tier': None},
     'opus': {'cli': 'claude', 'model': 'claude-opus-5-5', 'effort': 'xhigh', 'service_tier': None},
 }
-DEFAULT_AGENT_PRESET = 'sol'
+DEFAULT_AGENT_PRESET = 'qwen'
 PROVIDERS = ('claude-login', 'openrouter', 'anthropic')
 PROFILES = ('rgb-only', 'rgbd')
 
@@ -104,6 +106,8 @@ class Configuration:
             raise ValueError(f'observation_profile must be one of {PROFILES}')
         if self.agent_provider not in PROVIDERS:
             raise ValueError(f'agent_provider must be one of {PROVIDERS}')
+        if self.agent_effort == 'none' and self.agent_cli != 'qwen':
+            raise ValueError('Only the local Qwen preset uses effort none')
         if self.agent_effort not in AGENT_EFFORTS:
             raise ValueError(f'agent_effort must be one of {AGENT_EFFORTS}')
         if type(self.session_seconds) is not int or not 60 <= self.session_seconds <= 7 * 24 * 3600:
@@ -119,7 +123,7 @@ class Configuration:
 
     @classmethod
     def from_dict(cls, value):
-        return cls(**dict(value))
+        return cls(**{'agent_cli': 'codex', **value})  # Preserve saved sessions from before CLI selection.
 
     @classmethod
     def load(cls, path):

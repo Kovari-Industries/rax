@@ -58,7 +58,7 @@ class Setup:
         campaign = bool(getattr(config, 'towel_station', None))
         has_vision = staged_models_ready() if local_vision is None else bool(local_vision)
         return cls(config.robot, config.task, config.agent_cli, config.observation_profile,
-                   config.subagents, gemini and not campaign, campaign, has_vision)
+                   0 if config.agent_cli == 'qwen' else config.subagents, gemini and not campaign and config.agent_cli != 'qwen', campaign, has_vision)
 
     @property
     def camera_geometry(self):
