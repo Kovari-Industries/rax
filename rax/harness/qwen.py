@@ -27,8 +27,8 @@ def preflight():
             args.extend(['--ro-bind', path, path])
     result = subprocess.run([*args, '--', '/usr/bin/true'], capture_output=True, text=True, timeout=10)
     if result.returncode:
-        raise RuntimeError('Qwen sandbox unavailable. Check the host Bubblewrap user namespace policy: '
-                           + result.stderr.strip())
+        raise RuntimeError(f'Qwen sandbox unavailable. {result.stderr.strip()} '
+                           f'See "Bubblewrap namespace setup" in {PROJECT / "docs/AGENT_HARNESSES.md"}.')
 
 
 def command(root, prompt):

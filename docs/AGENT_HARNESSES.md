@@ -68,7 +68,38 @@ Thor GPU and TensorRT <── private inference socket ── sandboxed Qwen age
                                                        └── RAX MCP ── Evo
 ```
 
-The launcher keeps the model in memory for the session and disables thinking. The agent can inspect images, call session tools and run workspace Python. Images use a separate local model call to record visible evidence before the next action. Each inference counts against the session budget. The usage log records elapsed time and token counts. It has no network, GPU device or cloud credential. The local harness runs the task without a chat prompt. A missing export or failed Bubblewrap preflight stops startup before the robot service starts. On Ubuntu, the station administrator must permit the trusted Bubblewrap binary to create isolated user and network namespaces under the site AppArmor policy. Keep the global user namespace restriction enabled. Run `python3 -c "from rax.harness.qwen import preflight; preflight()"` from the RAX checkout to test the sandbox without starting a robot service. Use an explicit cloud preset when you need its interactive CLI. Resuming starts a new inference context with workspace progress and the remaining call budget.
+The launcher keeps the model in memory for the session and disables thinking. The agent can inspect images, call session tools and run workspace Python. Images use a separate local model call to record visible evidence before the next action. Each inference counts against the session budget. The usage log records elapsed time and token counts. It has no network, GPU device or cloud credential. The local harness runs the task without a chat prompt. A missing export or failed Bubblewrap preflight stops startup before the robot service starts. On Ubuntu, see [Bubblewrap namespace setup](#bubblewrap-namespace-setup). Use an explicit cloud preset when you need its interactive CLI. Resuming starts a new inference context with workspace progress and the remaining call budget.
+
+### Bubblewrap namespace setup
+
+Run the preflight on `jetson-112` as the account that will start Qwen. It uses the launcher's namespace and capability flags to run `/usr/bin/true` in the sandbox. It starts no model or robot service.
+
+```bash
+cd /home/benson/rax
+.venv/bin/python -c 'from rax.harness.qwen import preflight; preflight(); print("PASS: Qwen Bubblewrap sandbox")'
+```
+
+If this passes, no change is needed. On Ubuntu 24.04, an error such as `Failed RTM_NEWADDR: Operation not permitted` can occur when the unprivileged user namespace restriction is enabled and the Bubblewrap profile is missing. On this Thor, the launcher selects the system binary at `/usr/bin/bwrap`. Keep `kernel.apparmor_restrict_unprivileged_userns=1`. [Ubuntu describes the namespace restriction in its release notes.](https://documentation.ubuntu.com/release-notes/24.04/#unprivileged-user-namespace-restrictions)
+
+When no other AppArmor profile attaches to `/usr/bin/bwrap`, a station administrator can enable Ubuntu's packaged profile. It permits Bubblewrap to set up the namespace and denies capabilities to the programs it starts. Review the APT transaction before accepting it. Run these commands in a host terminal.
+
+```bash
+(
+  set -e
+  sudo apt-get install --no-install-recommends apparmor-profiles
+  src=/usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+  dst=/etc/apparmor.d/bwrap-userns-restrict
+  [ "$src" -ef "$dst" ] || sudo ln -sT "$src" "$dst"
+  sudo /usr/sbin/apparmor_parser -r "$dst"
+)
+```
+
+The link keeps the profile active across boots and uses the copy maintained by APT. Loading the profile takes effect for the next Bubblewrap process. Run the **same preflight as the session user without sudo**. A pass confirms namespace setup. If it still fails, keep the session stopped and have the administrator inspect the loaded profiles and the kernel log immediately after the failed check.
+
+```bash
+sudo aa-status | grep -E 'bwrap|unpriv_bwrap'
+sudo journalctl -k --since '5 minutes ago' -g 'apparmor.*(bwrap|userns)' --no-pager
+```
 
 ### Thor verification
 

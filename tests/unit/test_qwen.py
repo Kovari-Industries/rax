@@ -77,7 +77,7 @@ def test_sandbox_preflight_rejects_namespace_failure(monkeypatch):
         assert '--unshare-all' in argv
         return subprocess.CompletedProcess(argv, 1, '', 'namespace denied')
     monkeypatch.setattr(subprocess, 'run', failed)
-    with pytest.raises(RuntimeError, match='sandbox unavailable.*namespace denied'):
+    with pytest.raises(RuntimeError, match='sandbox unavailable.*namespace denied.*Bubblewrap namespace setup'):
         qwen.preflight()
 
 
