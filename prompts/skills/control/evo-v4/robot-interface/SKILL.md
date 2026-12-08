@@ -15,7 +15,7 @@ The exclusive `evo_agent_backend` owns its actuators. Use the registered MCP too
 | `base_link` | +X forward, +Y left, +Z up. Moves with the base; re-observe targets after base motion. |
 | `carriage_link` | Use capture-time FK at the measured carriage and hip positions to express palm targets in this frame. |
 | `left_palm`, `right_palm` | Cartesian targets refer to the palms. Account for the palm-to-pad offset when approaching contact. |
-| Cameras (`base`, `left_arm`, `right_arm`) | Three Waveshare RGB cameras. The head camera follows the torso and each wrist camera follows arm link 7. `evo_observe` delivers RGB JPEGs and, for depth-configured cameras (`evo_capabilities.depth_cameras`), registered 16-bit millimetre `<camera>_depth.png`. Use `evo_pixel_to_position` for RGB-D back-projection and `evo_camera_ray` for calibrated rays. See [object-localization](../object-localization/SKILL.md). |
+| Cameras (`base`, `left_arm`, `right_arm`) | Three Waveshare RGB cameras. The head camera follows neck yaw and pitch and each wrist camera follows arm link 7. `evo_observe` delivers RGB JPEGs and, for depth-configured cameras (`evo_capabilities.depth_cameras`), registered 16-bit millimetre `<camera>_depth.png`. Use `evo_pixel_to_position` for RGB-D back-projection and `evo_camera_ray` for calibrated rays. See [object-localization](../object-localization/SKILL.md). |
 | Units and rotations | SI units: joint and finger angles in radians (`position_rad`), carriage in metres (`position_m`), unit quaternions in `[x, y, z, w]` order. |
 
 ## Tools by level

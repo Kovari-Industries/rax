@@ -4,7 +4,7 @@ description: Pick up, fold, release, and autonomously recover or flatten towels 
 ---
 # Towels and other cloth
 
-Inspect the torso and wrist RGB frames from `evo_observe`. Triangulate visible
+Inspect the head and wrist RGB frames from `evo_observe`. Triangulate visible
 hem points in calibrated views. Use `python -m api.perception overlay` to check
 FK jaw tips, the measured table plane and planned 3D waypoints against the
 brightened images before motion. Use `plane-fit` and `diff` only with registered depth.

@@ -278,3 +278,50 @@ def test_overlay_saved_frame_capture_calibration_and_fk(tmp_path, capsys):
     assert result["projected"][0]["label"] == "palm" and result["projected"][0]["uv_px"][0] == [80, 60]
     assert main([*args, "--obs", "../../outside"], context_factory=lambda: pytest.fail("invalid observation")) == 1
     assert "observation ID" in json.loads(capsys.readouterr().out)["error"]
+
+
+@pytest.mark.parametrize("name,link", [("base", "base_camera"), ("left_arm", "left_arm_camera"),
+                                       ("right_arm", "right_arm_camera")])
+def test_capture_camera_and_jaw_tip_projection(name, link):
+    from sdk.perception import camera_to_base, project_jaw_tip
+
+    joints = {f"{side}_joint{i}": 0.01 * i for side in ("left", "right") for i in range(1, 8)}
+    joints.update(hip_pitch_joint=0.03, carriage_joint=0.1, neck_yaw_joint=0.2, neck_pitch_joint=0.1)
+    frame = {"width": 100, "height": 80, "capture_us": 50000,
+             "capture_time_state": {"source_us": 49900, "positions": joints},
+             "intrinsics": {"k": [100., 0, 50., 0, 100., 40., 0, 0, 1.], "d": [], "distortion_model": "none"}}
+    obs = {"cameras": {name: frame}}
+
+    class Context:
+        def value(self, tool, **args):
+            assert tool == "evo_fk" and args["joints"] == joints
+            poses = {link: {"position": [2, 1, 1], "quaternion_xyzw": [0, 0, 0, 1]},
+                     "right_finger_tip": {"position": [3, 0.9, 0.8], "quaternion_xyzw": [0, 0, 0, 1]}}
+            return {"frame": "base_link", "poses": {key: poses[key] for key in args["links"]}}
+
+    with pytest.raises(ValueError, match="Validated"):
+        camera_to_base(None, obs, name)
+    nominal = project_jaw_tip(Context(), obs, name, "right", source="cad")
+    assert nominal["uv_px"] == pytest.approx([60, 60])
+    assert nominal["position_base_m"] == [3, 0.9, 0.8]
+    assert nominal["in_bounds"] and nominal["depth_m"] == pytest.approx(1)
+    assert nominal["source"] == "cad" and nominal["capture_us"] == 50000
+
+    frame.update(camera_to_base={"position": [2, 1, 1], "quaternion_xyzw": [-0.5, 0.5, -0.5, 0.5]},
+                 geometry_validated=True, provenance="synthetic test calibration")
+    assert camera_to_base(None, obs, name)["t_base_from_optical"] == pytest.approx(
+        np.asarray(nominal["t_base_from_optical"]), abs=1e-8)
+    assert project_jaw_tip(Context(), obs, name, "right")["uv_px"] == pytest.approx(nominal["uv_px"])
+    frame["camera_to_base"]["position"] = [4, 1, 1]
+    behind = project_jaw_tip(Context(), obs, name, "right")
+    assert behind["uv_px"] is None and not behind["in_bounds"] and behind["depth_m"] < 0
+    frame["serial"] = "external-wrist"
+    with pytest.raises(ValueError, match="external RGB-D"):
+        camera_to_base(Context(), obs, name, source="cad")
+    frame["capture_time_state"]["source_us"] = 1
+    with pytest.raises(ValueError, match="synchronized"):
+        project_jaw_tip(Context(), obs, name, "right")
+    frame["capture_time_state"]["source_us"] = 49900
+    del joints["right_joint7"]
+    with pytest.raises(ValueError, match="Incomplete"):
+        project_jaw_tip(Context(), obs, name, "right")

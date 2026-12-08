@@ -26,7 +26,7 @@ Read the live actuator modes and model limits before selecting a target.
 | Single-stage carriage | `carriage_joint` travels from 0.0 to 0.3634 m (rounded). Physical speed limit 0.15 m/s. The agent profile caps commands at 0.10 m/s. |
 | Base | Holonomic swerve drivetrain with three modules. |
 | Dynamixel AX-12A neck | `neck_yaw_joint` travels from −1.5708 to +1.5708 rad. `neck_pitch_joint` travels from −0.31 to +0.456 rad. |
-| Agent cameras | Three Waveshare 1080p YUYV RGB cameras. The torso carries `base`. Arm link 7 carries each wrist camera, `left_arm` and `right_arm`. |
+| Agent cameras | Three Waveshare 1080p YUYV RGB cameras. The articulated head carries `base`. Arm link 7 carries each wrist camera, `left_arm` and `right_arm`. |
 | Other installed sensors | Four base-shroud Orbbec 335Lg RGB-D cameras and three ME450 LiDARs await backend integration. |
 
 Sessions default to `rgb-only`. Select `--observation-profile rgbd` on a station
@@ -36,6 +36,45 @@ The stock agent profile requires station-specific calibration for metric queries
 For a guarded towel campaign, point the station's `temperature_file` at a
 verified telemetry source for both hybrid arms and grippers. The older
 single-bus Damiao collector cannot decode this station's full arm telemetry.
+
+## Capture-time camera and jaw geometry
+
+The [SolidWorks wrist assembly probe](https://github.com/Kovari-Industries/evo_v4_anchorpoint/blob/8c4322b4dffb3f7f08c086135b8a048eaddbf5ea/tools/solidworks/exports/wrist_camera/probe.json)
+and [arm frame generator](https://github.com/Kovari-Industries/evo_v4_anchorpoint/blob/8c4322b4dffb3f7f08c086135b8a048eaddbf5ea/tools/urdf/new_arm/build_new_arm.py)
+provide nominal mounting geometry. The SDK queries the station's current Evo
+model for FK. The head and both wrists move relative to `base_link`.
+
+| RGB stream | Evo camera body frame | Fixed parent | CAD translation in parent (m) | CAD roll, pitch, yaw (rad) |
+|---|---|---|---|---|
+| Head (`base`) | `base_camera` | `head_link` | 0.075681, −0.000604, 0.115878 | 0, 0.400156, −0.007978 |
+| Left wrist (`left_arm`) | `left_arm_camera` | `left_link7` | 0.047358, −0.019250, −0.129217 | 0, 1.396263, 0 |
+| Right wrist (`right_arm`) | `right_arm_camera` | `right_link7` | 0.047358, 0.019250, −0.129217 | 0, 1.396263, 0 |
+
+The [head](https://github.com/Kovari-Industries/evo/blob/a80cd6e710e7ab268d8f3fe1bdb70d6ac08664d7/packages/evo_description/urdf/neck.xacro),
+[left wrist](https://github.com/Kovari-Industries/evo/blob/a80cd6e710e7ab268d8f3fe1bdb70d6ac08664d7/packages/evo_description/urdf/arm/v45_left_arm.xacro),
+and [right wrist](https://github.com/Kovari-Industries/evo/blob/a80cd6e710e7ab268d8f3fe1bdb70d6ac08664d7/packages/evo_description/urdf/arm/v45_right_arm.xacro)
+use camera body axes. The SDK converts these to optical axes (right, down,
+forward). Each returned 4×4 matrix maps optical points in metres to `base_link`.
+
+```python
+from api.perception import camera_to_base, jaw_tip_fk, project_jaw_tip
+
+obs = ctx.value("evo_observe")
+tip_xyz = jaw_tip_fk(ctx, obs, "base", "left")
+head = camera_to_base(ctx, obs, "base")
+left = camera_to_base(ctx, obs, "left_arm")
+right = camera_to_base(ctx, obs, "right_arm")
+tip = project_jaw_tip(ctx, obs, "base", "left")
+```
+
+The default reads the saved `camera_to_base` and its calibration provenance.
+With the stock hardware profile these calibrated transforms are unavailable.
+Use `source="cad"` explicitly for nominal geometry. Projection also requires
+intrinsics and distortion for the actual captured image. No focal length is
+inferred from the CAD. The tip is the modelled centre at the fingertip height
+(`left_finger_tip` or `right_finger_tip`), independent of aperture. It does
+not measure either moving contact pad. FK uses only the exposure's joint
+sample and reports a missing or unsynchronized sample as an error.
 
 ## Tool contract
 

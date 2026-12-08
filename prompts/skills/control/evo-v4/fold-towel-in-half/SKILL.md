@@ -5,7 +5,7 @@ description: Develop and execute a two-arm half-fold on a flat towel at the phys
 
 # Fold a flat towel in half
 
-On `jetson-112`, observe the towel with the torso and both wrist RGB cameras. Check the station's actuator modes. The v4.3 profile enables both arms, grippers, hip, carriage, drivetrain and neck. If the reach needs a hip change, verify stationary odometry, use `evo_move_hip`, then recheck the table and jaw clearance in both views. Identify left and right from the robot. Read the robot-interface and whole-body-control skills for the lease, previews and measured stops. Use object-localization for geometry, grasping for jaw feedback, and cloth-handling for material retention and support.
+On `jetson-112`, observe the towel with the head and both wrist RGB cameras. Check the station's actuator modes. The v4.3 profile enables both arms, grippers, hip, carriage, drivetrain and neck. If the reach needs a hip change, verify stationary odometry, use `evo_move_hip`, then recheck the table and jaw clearance in both views. Identify left and right from the robot. Read the robot-interface and whole-body-control skills for the lease, previews and measured stops. Use object-localization for geometry, grasping for jaw feedback, and cloth-handling for material retention and support.
 
 ```text
 locate → seat each pad → close → test lift and pull → transfer → lay down

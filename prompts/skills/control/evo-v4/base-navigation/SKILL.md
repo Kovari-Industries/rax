@@ -10,7 +10,7 @@ Evo v4 has a three-wheel holonomic swerve base. In `base_link`, **+X is forward,
 
 1. Check `evo_capabilities.base_velocity_limits` and `evo_status` (`armed`, `feedback_fresh`).
 2. Keep arms clear of obstacles and tucked closer to the body for longer drives, tight spaces, or carried loads. (Only `rax_move_base` strictly enforces `travel_joints`.)
-3. Inspect the torso RGB view and use an empty wrist for a second view along the intended path. The head cannot look directly behind the base, so reverse cautiously through space you already checked.
+3. Inspect the head RGB view and use an empty wrist for a second view along the intended path. The head cannot look directly behind the base, so reverse cautiously through space you already checked.
 
 | Head joint | URDF range (rad) | Sign |
 |---|---|---|

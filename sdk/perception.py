@@ -880,6 +880,102 @@ def _camera_transform(calibration):
     return t
 
 
+# Evo v4.3 URDF camera body frames. "base" is the articulated head stream.
+_CAMERA_LINKS = {"base": "base_camera", "left_arm": "left_arm_camera", "right_arm": "right_arm_camera"}
+# REP-103 optical (right, down, forward) vectors expressed in body (forward, left, up).
+_BODY_FROM_OPTICAL = np.array([[0., 0., 1.], [-1., 0., 0.], [0., -1., 0.]])
+
+
+def _capture_fk(ctx, frame, links, chains):
+    state = frame.get("capture_time_state") or {}
+    stamp, source = frame.get("capture_us"), state.get("source_us")
+    if type(stamp) is not int or type(source) is not int or min(stamp, source) <= 0 or abs(source - stamp) > 20_000:
+        raise ValueError("FK needs the joint sample synchronized to this camera exposure")
+    joints = state.get("positions") or {}
+    # evo_fk fills omitted joint values from current feedback. Require every
+    # articulated ancestor of these frames before asking it to evaluate old data.
+    required = {"hip_pitch_joint", "carriage_joint"}
+    for chain in chains:
+        if chain == "head":
+            required.update(("neck_pitch_joint", "neck_yaw_joint"))
+        else:
+            required.update(f"{chain}_joint{i}" for i in range(1, 8))
+    if not required.issubset(joints) or not all(type(v) in (int, float) and math.isfinite(v) for v in joints.values()):
+        raise ValueError("Incomplete or invalid capture-time joint positions")
+    result = ctx.value("evo_fk", joints=joints, links=links)
+    if result.get("frame") != "base_link":
+        raise ValueError("Expected FK poses in base_link")
+    return result["poses"]
+
+
+def _base_from_pose(pose):
+    transform = np.eye(4)
+    transform[:3, :3] = _pose_rotation(pose["quaternion_xyzw"])
+    transform[:3, 3] = _xyz(pose["position"])
+    return transform
+
+
+def camera_to_base(ctx, observation, camera, *, source="calibrated"):
+    """Return T_base_from_optical for this exposure, in metres, with provenance.
+
+    Calibrated mode reads only the saved Evo frame. Explicit CAD mode uses
+    read-only FK at capture time for the v4.3 Waveshare mounting geometry.
+    """
+    if camera not in _CAMERA_LINKS:
+        raise ValueError("Expected the base, left_arm, or right_arm camera")
+    frame = observation["cameras"][camera]
+    if source == "calibrated":
+        if frame.get("geometry_validated") is not True or not frame.get("camera_to_base") or not frame.get("provenance"):
+            raise ValueError("Validated camera_to_base and its provenance are unavailable for this capture")
+        transform = _base_from_pose(frame["camera_to_base"])
+        provenance = frame["provenance"]
+    elif source == "cad":
+        if frame.get("serial") or frame.get("registered"):
+            raise ValueError("The v4.3 Waveshare mount cannot be assumed for an external RGB-D camera")
+        link = _CAMERA_LINKS[camera]
+        chain = "head" if camera == "base" else camera.split("_")[0]
+        pose = _capture_fk(ctx, frame, [link], [chain])[link]
+        transform = _base_from_pose(pose)
+        transform[:3, :3] = transform[:3, :3] @ _BODY_FROM_OPTICAL
+        provenance = f"Evo v4.3 URDF {link}, nominal REP-103 optical axes"
+    else:
+        raise ValueError("Camera source must be calibrated or cad")
+    return {"camera": camera, "capture_us": frame["capture_us"], "source": source, "provenance": provenance,
+            "t_base_from_optical": transform.tolist()}
+
+
+def jaw_tip_fk(ctx, observation, camera, side):
+    """Return the modelled jaw centre in base_link at this camera exposure, in metres."""
+    if camera not in _CAMERA_LINKS or side not in ("left", "right"):
+        raise ValueError("Expected a head/wrist camera and left or right gripper")
+    frame = observation["cameras"][camera]
+    link = f"{side}_finger_tip"
+    tip = _xyz(_capture_fk(ctx, frame, [link], [side])[link]["position"])
+    return {"link": link, "frame": "base_link", "capture_us": frame["capture_us"], "position_base_m": tip.tolist()}
+
+
+def project_jaw_tip(ctx, observation, camera, side, *, source="calibrated"):
+    """Project the URDF fingertip centre of the selected gripper in the raw capture.
+
+    The fixed frame is the jaw centre at tip height. The model does not supply
+    separate moving contact-pad positions. Pixels beyond the image are retained
+    with in_bounds=False. Behind-camera points have uv_px=None.
+    """
+    extrinsic = camera_to_base(ctx, observation, camera, source=source)
+    frame = _calibration_fields(observation["cameras"][camera])
+    model, distortion = frame.get("distortion_model"), frame.get("distortion")
+    sizes = {"none": (0,), "plumb_bob": (4, 5), "rational_polynomial": (8, 12, 14)}
+    if frame.get("k") is None or distortion is None or len(distortion) not in sizes.get(model, ()):
+        raise ValueError("Projection needs intrinsics and a supported distortion model for the captured image")
+    tip = jaw_tip_fk(ctx, observation, camera, side)
+    projected = project_points_to_image([tip["position_base_m"]], frame["k"], distortion=distortion,
+                                        t_cam_from_world=np.linalg.inv(extrinsic["t_base_from_optical"]),
+                                        image_hw=(frame["height"], frame["width"]))
+    pixel = projected["uv_px"][0]
+    return {**extrinsic, **tip, "depth_m": float(projected["depth_m"][0]),
+            "uv_px": pixel.tolist() if np.isfinite(pixel).all() else None, "in_bounds": bool(projected["in_bounds"][0])}
+
+
 def cli_overlay(args, context_factory):
     """Load calibration and geometry locally. Open a session only for missing data or FK."""
     ws = args.workspace.resolve()

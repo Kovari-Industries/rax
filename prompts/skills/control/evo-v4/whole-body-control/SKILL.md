@@ -15,7 +15,7 @@ flowchart TD
 ## Frames, signs, and joint ranges
 
 - **`base_link`**: +X forward, +Y left, +Z up. Prefer `base_link` for general targets.
-- Use capture-time FK for poses in `carriage_link`. Positive hip pitch leans the upper body forward about the base-aligned +Y axis. A change of pitch moves the palms and torso camera. Use a fresh observation to check their poses.
+- Use capture-time FK for poses in `carriage_link`. Positive hip pitch leans the upper body forward about the base-aligned +Y axis. A change of pitch moves the palms and head camera. Use a fresh observation to check their poses.
 - Read physical bounds in `evo_capabilities.model.limits` and command limits in `evo_capabilities.joint_limits`. The v4.5 hybrid arms use MyActuator J1–J4 and Damiao J5–J7. Mirrored CAD uses the same joint-angle signs on both sides. Check each target against the live model.
 
 | Component | Physical range on `jetson-112` |

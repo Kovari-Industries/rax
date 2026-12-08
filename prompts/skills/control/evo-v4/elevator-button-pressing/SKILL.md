@@ -8,7 +8,7 @@ Choose the path that matches what the active Evo profile exposes (`evo_capabilit
 
 ## Option 1 — Direct visual control (any Evo v4)
 
-On `jetson-112`, use the torso and wrist RGB views. Check the panel normal in two views. The installed LiDARs await backend integration. Set any hip lean while base odometry is stationary. Re-observe the button after the lean and hold the hip fixed through contact and retraction.
+On `jetson-112`, use the head and wrist RGB views. Check the panel normal in two views. The installed LiDARs await backend integration. Set any hip lean while base odometry is stationary. Re-observe the button after the lean and hold the hip fixed through contact and retraction.
 
 1. **Position and observe:** Face the panel with `evo_drive` ([base-navigation](../base-navigation/SKILL.md)) and adjust `carriage_joint` so an arm can reach the button comfortably. Inspect head (`base`) and wrist (`left_arm` / `right_arm`) RGB images from `evo_observe`.
 2. **Select pressing posture:** Pick the arm on the button's side and orient the closed hand/fingertip toward the panel at a safe standoff (~5–10 cm). Use `evo_follow_path` for straight moves near the panel.

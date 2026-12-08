@@ -9,7 +9,7 @@ description: Pick, carry, and place objects with Evo v4 palm targets and positio
 Each OpenArm gripper on `jetson-112` has one commanded finger joint,
 `left_finger_joint1` or `right_finger_joint1`. Travel is −0.9016 to 0.0 rad.
 Read the measured angle and inspect the pads to identify the working open and
-closed positions. Use the wrist and torso RGB views to verify contact.
+closed positions. Use the wrist and head RGB views to verify contact.
 
 **Use `evo_set_grip(..., retain=True)` to grasp objects:**
 - **`evo_set_grip(side=..., position_rad=..., retain=True)`**: keeps the finger command across subsequent arm/body moves while armed and leased, and **allows a stationary finger blocked by an object to succeed** (reporting `grip_result.position_reached: false` with `state: "succeeded"`).
@@ -19,7 +19,7 @@ closed positions. Use the wrist and torso RGB views to verify contact.
 
 ## Palm-to-pad offset
 
-Cartesian tools (`evo_follow_path`, `evo_move_eef`, `evo_move_pair`) target `left_palm` or `right_palm`, not the finger tips. Use a measured palm-to-pad offset at the working jaw angle when available, or start from nominal geometry and close the final few centimetres visually using opposite-wrist and torso RGB views ([visual-servoing](../visual-servoing/SKILL.md)). For clean release on thin/flexible items, rotate the open fixed finger downward toward the support surface before withdrawing opposite the toe so material does not snag on the fixed finger.
+Cartesian tools (`evo_follow_path`, `evo_move_eef`, `evo_move_pair`) target `left_palm` or `right_palm`, not the finger tips. Use a measured palm-to-pad offset at the working jaw angle when available, or start from nominal geometry and close the final few centimetres visually using opposite-wrist and head RGB views ([visual-servoing](../visual-servoing/SKILL.md)). For clean release on thin/flexible items, rotate the open fixed finger downward toward the support surface before withdrawing opposite the toe so material does not snag on the fixed finger.
 
 ## Pick, carry, and place workflow
 
