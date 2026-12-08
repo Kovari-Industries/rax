@@ -86,7 +86,7 @@
             "maxItems": 2
           },
           "minItems": 1,
-          "maxItems": 64
+          "maxItems": 32
         },
         "final_yaw_rad": {
           "type": "number"
@@ -96,6 +96,14 @@
         },
         "require_known_free": {
           "type": "boolean"
+        },
+        "max_distance_m": {
+          "type": "number",
+          "minimum": 0
+        },
+        "max_duration_s": {
+          "type": "number",
+          "minimum": 0
         }
       },
       "oneOf": [
@@ -138,7 +146,7 @@
             "maxItems": 2
           },
           "minItems": 1,
-          "maxItems": 64
+          "maxItems": 32
         },
         "final_yaw_rad": {
           "type": "number"
@@ -148,6 +156,14 @@
         },
         "require_known_free": {
           "type": "boolean"
+        },
+        "max_distance_m": {
+          "type": "number",
+          "minimum": 0
+        },
+        "max_duration_s": {
+          "type": "number",
+          "minimum": 0
         }
       },
       "oneOf": [

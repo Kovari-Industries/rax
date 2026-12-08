@@ -82,7 +82,7 @@ front Orbbec Gemini 335Lg RGB-D live mapping + optional ME450 LiDARs, and
    Inside the sandboxed session, RAX uses `rax_map_state`, `rax_map_plan`,
    `rax_map_preview`, `rax_map_move`, and `rax_map_export` (or `api.mapping.RoomExplorer`
    / `tasks/map_room/policy`) to run an initial 360° in-place scan, explore
-   frontiers while avoiding obstacles continuously, return toward `[0, 0]` for
+   frontiers while avoiding obstacles continuously, return to the measured starting pose for
    loop closure, and export `maps/room_map/room_map.{pgm,yaml,ply}`,
    `room_map_preview.png`, and `room_map_metadata.json`.
 3. **Offline loop-closed refinement with `evo_slam` (operator on host):**
@@ -96,3 +96,5 @@ front Orbbec Gemini 335Lg RGB-D live mapping + optional ME450 LiDARs, and
    and Ansatz Atlas) plus ROS `.pgm`/`.yaml`, `_preview.png`, and `_summary.json`.
    Pass `--odom-only` to `map_builder` for a quick wheel-odometry-only rebuild
    without running `vis_odometry`.
+
+Offline occupancy export requires an upright base frame. A visual trajectory needs the static base-to-camera transform even when no wheel samples were recorded. The exporter stops if it cannot establish the frame.

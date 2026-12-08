@@ -18,8 +18,10 @@ map artifacts inside `maps/<name>/`.
    - Drive planned paths with `rax_map_move(waypoints=...)` (or run the autonomous `api.mapping.RoomExplorer` loop / `python -m api.mapping explore`).
    - Whenever `rax_map_move` terminates with `state == "blocked"` (`physical_stop_verified == true`), treat it as a normal obstacle encounter: pan in place to map the obstruction, blacklist that blocked approach, and replan around the object. Never disable `require_known_free` or force motion into unmapped space.
 4. **Loop-closure return and export:**
-   - When no reachable frontiers remain (or coverage plateaus), plan back toward `[0.0, 0.0]` so the recorded MCAP captures a closed loop for offline `evo_slam` refinement.
+   - When no reachable frontiers remain (or coverage plateaus), plan back to the measured starting position and heading so the recorded MCAP captures a closed loop for offline `evo_slam` refinement.
    - Export the final room map via `rax_map_export(name="room_map")`.
+
+Save the measured pose before the first turn. If the initial sweep is blocked, stop and export the partial map. Motion requires a usable cloud and synchronized odometry. Evo checks the measured body envelope before each drive pulse. Keep each direct goal within the advertised segment limit and 32 waypoints. Use `RoomExplorer` to split longer routes and enforce the remaining time and travel limits, including the return.
 
 ## Deliverables
 

@@ -30,7 +30,9 @@ Use the live room-mapping subsystem when `evo_capabilities.mapping.configured` i
 1. **360° initial scan in place:** Because a front-mounted RGB-D camera sees forward only, rotate 360° in place in bounded steps (for example six `~1.05 rad` turns) before any translation. Pure in-place rotations remain permitted while `require_known_free` blocks translating into unknown cells.
 2. **Plan and drive frontiers:** Pick the top-scoring reachable frontier from `rax_map_state`, plan via `rax_map_plan(frontier_id=...)`, and execute via `rax_map_move(waypoints=...)`. Keep `align_heading_first: true` so the front sensor faces the direction of travel before moving.
 3. **React cleanly to `state == "blocked"`:** If an unmapped or moving obstacle enters the swept footprint + margin, Evo stops cleanly (`physical_stop_verified: true`) and reports `block` details. Rotate slightly left/right in place to observe the object's boundaries, blacklist that approach, and replan around it.
-4. **Close the loop and export:** When no reachable frontiers remain (or coverage plateaus), plan back toward `[0.0, 0.0]` for strong loop-closure overlap in the recorded Evo MCAP, then run `rax_map_export(name="room_map")`.
+4. **Close the loop and export:** When no reachable frontiers remain (or coverage plateaus), plan back to the measured starting position and heading for strong loop-closure overlap in the recorded Evo MCAP, then run `rax_map_export(name="room_map")`.
+
+Save the measured pose before the first turn. If the initial sweep is blocked, stop and export the partial map. Motion requires a usable cloud and synchronized odometry. Evo checks the measured body envelope before each drive pulse. Keep each direct goal within the advertised segment limit and 32 waypoints. Use `RoomExplorer` to split longer routes and enforce the remaining time and travel limits, including the return.
 
 ## Python helper (`api.mapping`)
 

@@ -49,7 +49,9 @@ class SyntheticRoomContext:
             return {
                 "mapping": {
                     "configured": True,
+                    "max_route_segment_m": 1.5,
                     "settings": {
+                        "position_tolerance_m": 0.05, "angle_tolerance_rad": 0.08,
                         "max_turn_rad": math.pi,
                         "align_heading_first": True,
                         "require_known_free": True,
@@ -254,3 +256,64 @@ def test_map_room_policy_bundle_passes_contract_check_and_offline_replay():
     assert replay["pass_rate"] == 1.0
     assert replay["results"][0]["result"]["avoidances"] == 1
     assert replay["results"][1]["result"]["returned_to_start"] is True
+
+
+@pytest.mark.parametrize("timeout", [0, -1, float("nan"), float("inf")])
+def test_invalid_wait_never_previews_or_moves(timeout):
+    ctx = SyntheticRoomContext()
+    room = RoomMap(ctx)
+    with pytest.raises(ValueError):
+        room.move(delta=[0, 0, 1], timeout_s=timeout)
+    assert all(tool not in ("rax_map_preview", "rax_map_move") for tool, _ in ctx.calls)
+
+
+def test_blocked_initial_scan_exports_without_translation_or_return():
+    ctx = SyntheticRoomContext()
+    value = ctx.value
+    def blocked(tool, **kwargs):
+        if tool == "rax_map_preview":
+            return {"valid": False, "pose": list(ctx.pose)}
+        return value(tool, **kwargs)
+    ctx.value = blocked
+    result = RoomExplorer(RoomMap(ctx), settle_s=0).explore()
+    assert result["stop_reason"] == "initial_scan_blocked" and not result["ok"]
+    assert result["export"]["files"]["pgm"]
+    assert not any(t in ("rax_map_move", "rax_map_plan") for t, _ in ctx.calls)
+
+
+def test_explorer_respects_distance_and_deadline_on_each_leg(monkeypatch):
+    ctx = SyntheticRoomContext()
+    result = RoomExplorer(RoomMap(ctx), settle_s=0, max_distance_m=0.1).explore()
+    assert result["stop_reason"] == "max_distance" and result["total_distance_m"] <= 0.1
+    assert all("waypoints" not in args and args["max_distance_m"] <= 0.1
+               for tool, args in ctx.calls if tool == "rax_map_move")
+    clock = [0.]
+    ctx = SyntheticRoomContext()
+    value = ctx.value
+    def expire(tool, **kwargs):
+        if tool == "rax_map_preview":
+            clock[0] += 2
+        return value(tool, **kwargs)
+    ctx.value = expire
+    monkeypatch.setattr("sdk.mapping.time.monotonic", lambda: clock[0])
+    summary = RoomExplorer(RoomMap(ctx), max_duration_s=1, settle_s=0).explore()
+    assert summary["stop_reason"] == "max_duration"
+    assert not any(t == "rax_map_move" for t, _ in ctx.calls)
+
+
+def test_return_uses_measured_home_and_chunks_long_routes():
+    ctx = SyntheticRoomContext(block_once_on_frontier=None)
+    ctx.pose = [4., 1., 0.7]
+    home = list(ctx.pose)
+    summary = RoomExplorer(RoomMap(ctx), max_iterations=1, settle_s=0).explore()
+    assert summary["returned_to_start"]
+    assert summary["final_pose"] == pytest.approx(home)
+    goals = [args for tool, args in ctx.calls if tool == "rax_map_move" and "waypoints" in args]
+    assert len(goals) > 2 and all(len(g["waypoints"]) == 1 for g in goals)
+    prev = home[:2]
+    for goal in goals:
+        point = goal["waypoints"][0]
+        assert math.dist(prev, point) <= 1.5
+        prev = point
+    with pytest.raises(ValueError, match="32"):
+        RoomMap(ctx).preview(waypoints=[[0, 0]] * 33)

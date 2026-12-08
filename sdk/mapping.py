@@ -6,13 +6,13 @@ the RAX MCP tool interface (`rax_map_*`, `evo_*`) over `RAX_MCP_SOCKET`.
 from __future__ import annotations
 
 import argparse
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 import json
 import math
 import time
 from typing import Any, Callable
 
-from .evo import Evo, EvoActionFailed
+from .evo import Evo, EvoActionFailed, _validate_timeout
 from .runtime import Context
 
 
@@ -51,6 +51,32 @@ def _finite_vec(value: Any, size: int, name: str) -> list[float]:
             raise ValueError(f"{name} must contain finite numbers")
         out.append(float(item))
     return out
+
+
+class _Limit(Exception):
+    pass
+
+
+@dataclass
+class _MotionBudget:
+    deadline: float
+    distance_limit: float
+    distance: float = 0.0
+
+    def remaining(self, requested: float = 0.0) -> dict[str, float]:
+        seconds = self.deadline - time.monotonic()
+        if seconds <= 0:
+            raise _Limit("max_duration")
+        meters = self.distance_limit - self.distance
+        if meters <= 0 or requested > meters:
+            raise _Limit("max_distance")
+        return {"max_distance_m": meters, "max_duration_s": seconds}
+
+    def record(self, outcome: MoveOutcome) -> None:
+        self.distance += outcome.distance_m
+        kind = (outcome.block or {}).get("kind")
+        if kind in ("max_duration", "max_distance"):
+            raise _Limit(kind)
 
 
 class RoomMap:
@@ -122,8 +148,8 @@ class RoomMap:
             args["delta"] = _finite_vec(delta, 3, "delta")
         else:
             assert waypoints is not None
-            if not 1 <= len(waypoints) <= 64:
-                raise ValueError("waypoints must contain between 1 and 64 points")
+            if not 1 <= len(waypoints) <= 32:
+                raise ValueError("waypoints must contain between 1 and 32 points")
             args["waypoints"] = [_finite_vec(p, 2, "waypoint") for p in waypoints]
         if final_yaw_rad is not None:
             if type(final_yaw_rad) not in (int, float) or not math.isfinite(final_yaw_rad):
@@ -164,8 +190,12 @@ class RoomMap:
         require_known_free: bool | None = None,
         timeout_s: float = 95.0,
         preview_first: bool = True,
+        _budget: _MotionBudget | None = None,
     ) -> MoveOutcome:
+        _validate_timeout(timeout_s)
         self._check_cancel()
+        if _budget:
+            _budget.remaining()
         args = self._goal_args(
             delta=delta,
             waypoints=waypoints,
@@ -191,6 +221,11 @@ class RoomMap:
                     raw=prev,
                 )
         self._check_cancel()
+        if _budget:
+            limits = _budget.remaining()
+            args.update(limits)
+            # Evo bounds every pulse. Allow time to receive the verified stop.
+            timeout_s = min(timeout_s, limits["max_duration_s"] + 3)
         accepted = self.context.value("rax_map_move", **args)
         result = self.evo.wait(accepted, timeout_s=timeout_s, cancelled=self.cancelled)
         state = result.get("state")
@@ -313,34 +348,69 @@ class RoomExplorer:
         self.export_every = int(export_every)
         self.observe_cameras = bool(observe_cameras)
         self.settle_s = max(0.0, float(settle_s))
+        if self.initial_scan_steps <= 0:
+            raise ValueError("initial_scan_steps must be positive")
+        if not all(math.isfinite(v) and v >= 0 for v in (self.max_duration_s, self.max_distance_m)):
+            raise ValueError("motion budgets must be finite and nonnegative")
 
     def _pause(self) -> None:
         if self.settle_s > 0.0:
             time.sleep(self.settle_s)
 
-    def _rotate_sweep(self, total_rad: float, steps: int, events: list[dict[str, Any]], label: str) -> None:
-        if steps <= 0:
-            return
+    def _turn(self, angle: float, budget: _MotionBudget) -> MoveOutcome:
+        outcome = self.map.move(delta=[0.0, 0.0, angle], timeout_s=45, _budget=budget)
+        budget.record(outcome)
+        return outcome
+
+    def _route(self, waypoints, budget: _MotionBudget, *, final_yaw=None) -> MoveOutcome:
+        if not waypoints:
+            raise MappingError("empty mapping route")
+        segment_limit = float(self.map.capabilities["mapping"]["max_route_segment_m"])
+        if not math.isfinite(segment_limit) or segment_limit <= 0:
+            raise MappingError("no admissible mapping segment")
+        # Re-read the measured position at each stop. The planner may return
+        # many waypoints. Each admitted goal contains just one bounded segment.
+        pose = _finite_vec(self.map.state().get("pose"), 3, "map pose")
+        distance = 0.0
+        for i, wp in enumerate(waypoints):
+            target = _finite_vec(wp, 2, "waypoint")
+            length = math.dist(pose[:2], target)
+            pieces = max(1, math.ceil(length / (0.85 * segment_limit)))
+            start = pose[:2]
+            for j in range(1, pieces + 1):
+                point = [s + (g - s) * j / pieces for s, g in zip(start, target)]
+                budget.remaining(math.dist(pose[:2], point))
+                yaw = final_yaw if (i == len(waypoints)-1 and j == pieces) else None
+                outcome = self.map.move(waypoints=[point], final_yaw_rad=yaw, _budget=budget)
+                budget.record(outcome)
+                distance += outcome.distance_m
+                if outcome.state != "succeeded":
+                    return replace(outcome, distance_m=distance)
+                pose = _finite_vec(outcome.pose, 3, "measured stop pose")
+        return replace(outcome, distance_m=distance)
+
+    def _rotate_sweep(self, total_rad: float, steps: int, events: list[dict[str, Any]], label: str, budget: _MotionBudget) -> bool:
         max_turn = float(self.map.settings.get("max_turn_rad", math.pi))
         increment = total_rad / steps
         if abs(increment) > max_turn * 0.9:
             steps = max(steps, int(math.ceil(abs(total_rad) / (max_turn * 0.85))))
             increment = total_rad / steps
         for idx in range(steps):
-            outcome = self.map.rotate(increment, preview_first=True)
+            outcome = self._turn(increment, budget)
             events.append({"event": label, "step": idx + 1, "of": steps, "state": outcome.state})
             if outcome.state != "succeeded":
-                break
+                return False
             self._pause()
+        return True
 
-    def initial_scan(self, events: list[dict[str, Any]]) -> None:
+    def initial_scan(self, events: list[dict[str, Any]], budget: _MotionBudget) -> bool:
         """Rotate 360 degrees in place so the front sensor observes all nearby obstacles first."""
-        self._rotate_sweep(2.0 * math.pi, self.initial_scan_steps, events, "initial_scan")
+        return self._rotate_sweep(2.0 * math.pi, self.initial_scan_steps, events, "initial_scan", budget)
 
-    def _local_obstacle_scan(self, events: list[dict[str, Any]]) -> None:
+    def _local_obstacle_scan(self, events: list[dict[str, Any]], budget: _MotionBudget) -> None:
         """Pan left and right in place to map the edges of a newly encountered obstacle."""
         for angle in (0.55, -1.10, 0.55):
-            outcome = self.map.rotate(angle, preview_first=True)
+            outcome = self._turn(angle, budget)
             events.append({"event": "local_scan", "angle_rad": angle, "state": outcome.state})
             if outcome.state != "succeeded":
                 break
@@ -350,7 +420,7 @@ class RoomExplorer:
         started = time.monotonic()
         events: list[dict[str, Any]] = []
         blacklist: list[dict[str, Any]] = []
-        total_distance_m = 0.0
+        budget = _MotionBudget(started + self.max_duration_s, self.max_distance_m)
         avoidances = 0
         iterations = 0
         stop_reason = "max_iterations"
@@ -365,145 +435,141 @@ class RoomExplorer:
             raise MappingError("mapping sensors are not fresh; cannot start exploration")
         best_area_m2 = float((initial_state.get("coverage") or {}).get("free_area_m2", 0.0))
 
-        if self.initial_scan_steps > 0:
-            self.initial_scan(events)
+        home = _finite_vec(initial_state.get("pose"), 3, "initial map pose")
+        try:
+            if not self.initial_scan(events, budget):
+                raise _Limit("initial_scan_blocked")
 
-        for iteration in range(1, self.max_iterations + 1):
-            self.map._check_cancel()
-            elapsed = time.monotonic() - started
-            if elapsed >= self.max_duration_s:
-                stop_reason = "max_duration"
-                break
-            if total_distance_m >= self.max_distance_m:
-                stop_reason = "max_distance"
-                break
-            iterations = iteration
+            for iteration in range(1, self.max_iterations + 1):
+                self.map._check_cancel()
+                budget.remaining()
+                iterations = iteration
 
-            # Expire old blacklist entries.
-            blacklist = [
-                {**entry, "ttl": entry["ttl"] - 1}
-                for entry in blacklist
-                if entry["ttl"] > 1
-            ]
+                # Expire old blacklist entries.
+                blacklist = [
+                    {**entry, "ttl": entry["ttl"] - 1}
+                    for entry in blacklist
+                    if entry["ttl"] > 1
+                ]
 
-            state = self.map.state(include_png=True)
-            if state.get("sensors_fresh") is not True:
-                raise MappingError("mapping sensors became stale during exploration")
-            area_m2 = float((state.get("coverage") or {}).get("free_area_m2", 0.0))
-            if area_m2 - best_area_m2 >= self.min_area_gain_m2:
-                best_area_m2 = area_m2
-                no_gain_steps = 0
-            elif iteration > 1:
-                no_gain_steps += 1
-                if no_gain_steps >= self.plateau_patience:
-                    stop_reason = "coverage_plateau"
+                state = self.map.state(include_png=True)
+                if state.get("sensors_fresh") is not True:
+                    raise MappingError("mapping sensors became stale during exploration")
+                area_m2 = float((state.get("coverage") or {}).get("free_area_m2", 0.0))
+                if area_m2 - best_area_m2 >= self.min_area_gain_m2:
+                    best_area_m2 = area_m2
+                    no_gain_steps = 0
+                elif iteration > 1:
+                    no_gain_steps += 1
+                    if no_gain_steps >= self.plateau_patience:
+                        stop_reason = "coverage_plateau"
+                        break
+
+                frontiers = [
+                    f
+                    for f in (state.get("frontiers") or [])
+                    if int(f.get("cells", 0)) >= self.min_frontier_cells
+                    and not self._is_blacklisted(f.get("approach") or f.get("centroid"), blacklist)
+                ]
+                frontiers.sort(key=lambda f: float(f.get("score", 0.0)), reverse=True)
+
+                chosen = None
+                plan = None
+                for candidate in frontiers[:6]:
+                    candidate_plan = self.map.plan(goal=candidate["approach"])
+                    if candidate_plan.get("reachable") and candidate_plan.get("waypoints"):
+                        chosen = candidate
+                        plan = candidate_plan
+                        break
+                    self._blacklist(
+                        candidate.get("approach") or candidate.get("centroid"),
+                        blacklist,
+                        reason=str(candidate_plan.get("reason", "unreachable")),
+                    )
+
+                if chosen is None or plan is None:
+                    if not rescanned_since_progress and self.initial_scan_steps > 0:
+                        rescanned_since_progress = True
+                        if not self._rotate_sweep(2.0 * math.pi, max(4, self.initial_scan_steps), events, "rescan", budget):
+                            raise _Limit("rescan_blocked")
+                        continue
+                    stop_reason = "no_reachable_frontiers"
                     break
 
-            frontiers = [
-                f
-                for f in (state.get("frontiers") or [])
-                if int(f.get("cells", 0)) >= self.min_frontier_cells
-                and not self._is_blacklisted(f.get("approach") or f.get("centroid"), blacklist)
-            ]
-            frontiers.sort(key=lambda f: float(f.get("score", 0.0)), reverse=True)
-
-            chosen = None
-            plan = None
-            for candidate in frontiers[:6]:
-                candidate_plan = self.map.plan(frontier_id=candidate["id"])
-                if candidate_plan.get("reachable") and candidate_plan.get("waypoints"):
-                    chosen = candidate
-                    plan = candidate_plan
-                    break
-                self._blacklist(
-                    candidate.get("approach") or candidate.get("centroid"),
-                    blacklist,
-                    reason=str(candidate_plan.get("reason", "unreachable")),
-                )
-
-            if chosen is None or plan is None:
-                if not rescanned_since_progress and self.initial_scan_steps > 0:
-                    rescanned_since_progress = True
-                    self._rotate_sweep(2.0 * math.pi, max(4, self.initial_scan_steps), events, "rescan")
-                    continue
-                stop_reason = "no_reachable_frontiers"
-                break
-
-            # Refresh map PNG with planned overlay for operator/agent inspection.
-            waypoints = plan["waypoints"]
-            outcome = self.map.drive_waypoints(waypoints, preview_first=True)
-            total_distance_m += outcome.distance_m
-            event_record: dict[str, Any] = {
-                "event": "explore_step",
-                "iteration": iteration,
-                "frontier_id": chosen["id"],
-                "goal": chosen.get("approach"),
-                "waypoints": len(waypoints),
-                "state": outcome.state,
-                "distance_m": round(outcome.distance_m, 3),
-                "free_area_m2": round(area_m2, 3),
-            }
-            if outcome.state == "succeeded":
-                rescanned_since_progress = False
-                if self.observe_cameras:
-                    try:
-                        obs = self.map.context.value("evo_observe")
-                        event_record["observation_id"] = obs.get("observation_id")
-                    except Exception:
-                        pass
-            elif outcome.state == "blocked":
-                avoidances += 1
-                event_record["block"] = outcome.block
-                self._blacklist(
-                    chosen.get("approach") or chosen.get("centroid"),
-                    blacklist,
-                    reason=(outcome.block or {}).get("kind", "blocked"),
-                )
-                if outcome.pose is not None:
-                    # Also blacklist a point directly ahead along the blocked heading so we route around it.
-                    ahead = [
-                        outcome.pose[0] + 0.5 * math.cos(outcome.pose[2]),
-                        outcome.pose[1] + 0.5 * math.sin(outcome.pose[2]),
-                    ]
-                    self._blacklist(ahead, blacklist, reason="obstacle_ahead")
-                if self.local_scan_on_block:
-                    self._local_obstacle_scan(events)
-            events.append(event_record)
-            self._pause()
-
-            if self.export_every > 0 and iteration % self.export_every == 0:
-                self.map.export(self.map_name)
-
-        # Optional loop-closure return toward the starting pose [0, 0].
-        final_state = self.map.state(include_png=False)
-        final_pose = final_state.get("pose") or [0.0, 0.0, 0.0]
-        if self.return_to_start and math.hypot(final_pose[0], final_pose[1]) > 0.40:
-            home_plan = self.map.plan(goal=[0.0, 0.0])
-            if home_plan.get("reachable") and home_plan.get("waypoints"):
-                home_outcome = self.map.drive_waypoints(
-                    home_plan["waypoints"], final_yaw_rad=0.0, preview_first=True
-                )
-                total_distance_m += home_outcome.distance_m
-                returned_to_start = home_outcome.state == "succeeded"
-                events.append(
-                    {
-                        "event": "return_to_start",
-                        "state": home_outcome.state,
-                        "distance_m": round(home_outcome.distance_m, 3),
-                    }
-                )
+                # Refresh map PNG with planned overlay for operator/agent inspection.
+                waypoints = plan["waypoints"]
+                outcome = self._route(waypoints, budget)
+                event_record: dict[str, Any] = {
+                    "event": "explore_step",
+                    "iteration": iteration,
+                    "frontier_id": chosen["id"],
+                    "goal": chosen.get("approach"),
+                    "waypoints": len(waypoints),
+                    "state": outcome.state,
+                    "distance_m": round(outcome.distance_m, 3),
+                    "free_area_m2": round(area_m2, 3),
+                }
+                if outcome.state == "succeeded":
+                    rescanned_since_progress = False
+                    if self.observe_cameras:
+                        try:
+                            obs = self.map.context.value("evo_observe")
+                            event_record["observation_id"] = obs.get("observation_id")
+                        except Exception:
+                            pass
+                elif outcome.state == "blocked":
+                    avoidances += 1
+                    event_record["block"] = outcome.block
+                    self._blacklist(
+                        chosen.get("approach") or chosen.get("centroid"),
+                        blacklist,
+                        reason=(outcome.block or {}).get("kind", "blocked"),
+                    )
+                    if outcome.pose is not None:
+                        # Also blacklist a point directly ahead along the blocked heading so we route around it.
+                        ahead = [
+                            outcome.pose[0] + 0.5 * math.cos(outcome.pose[2]),
+                            outcome.pose[1] + 0.5 * math.sin(outcome.pose[2]),
+                        ]
+                        self._blacklist(ahead, blacklist, reason="obstacle_ahead")
+                    if self.local_scan_on_block:
+                        self._local_obstacle_scan(events, budget)
+                events.append(event_record)
                 self._pause()
-        elif self.return_to_start:
-            returned_to_start = True
+
+                if self.export_every > 0 and iteration % self.export_every == 0:
+                    self.map.export(self.map_name)
+
+            if self.return_to_start:
+                budget.remaining()
+                pose = _finite_vec(self.map.state().get("pose"), 3, "map pose")
+                pos_tol = self.map.settings["position_tolerance_m"]
+                yaw_tol = self.map.settings["angle_tolerance_rad"]
+                def at_home(p):
+                    return (math.dist(p[:2], home[:2]) <= pos_tol
+                            and abs(math.remainder(p[2] - home[2], 2 * math.pi)) <= yaw_tol)
+                if math.dist(pose[:2], home[:2]) <= pos_tol and not at_home(pose):
+                    angle = math.remainder(home[2] - pose[2], 2 * math.pi)
+                    self._rotate_sweep(angle, 1, events, "return_to_start", budget)
+                elif not at_home(pose):
+                    plan = self.map.plan(goal=home[:2])
+                    if plan.get("reachable") and plan.get("waypoints"):
+                        outcome = self._route(plan["waypoints"], budget, final_yaw=home[2])
+                        events.append({"event": "return_to_start", "state": outcome.state,
+                                       "distance_m": round(outcome.distance_m, 3)})
+                returned_to_start = at_home(_finite_vec(self.map.state().get("pose"), 3, "map pose"))
+
+        except _Limit as stop:
+            stop_reason = str(stop)
 
         final_state = self.map.state(include_png=True)
         exported = self.map.export(self.map_name)
         return {
-            "ok": True,
+            "ok": stop_reason not in ("initial_scan_blocked", "rescan_blocked"),
             "stop_reason": stop_reason,
             "iterations": iterations,
             "avoidances": avoidances,
-            "total_distance_m": round(total_distance_m, 3),
+            "total_distance_m": round(budget.distance, 3),
             "elapsed_s": round(time.monotonic() - started, 2),
             "final_pose": final_state.get("pose"),
             "coverage": final_state.get("coverage"),
