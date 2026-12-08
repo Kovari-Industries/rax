@@ -61,7 +61,7 @@ forward). Each returned 4×4 matrix maps optical points in metres to `base_link`
 ```python
 from api.perception import camera_to_base, jaw_tip_fk, project_jaw_tip
 
-obs = ctx.value("evo_observe")
+obs = ctx.value("evo_observe", include_images=False)
 tip_xyz = jaw_tip_fk(ctx, obs, "base", "left")
 head = camera_to_base(ctx, obs, "base")
 left = camera_to_base(ctx, obs, "left_arm")
@@ -86,8 +86,29 @@ arm motion, grippers, hip pitch, carriage, neck, bounded base velocity, action s
 cancellation, and hold. Optional calibrated scene control adds measured base moves,
 button detections, and local doorway traversal. See [elevator primitives](evo/ELEVATOR_PRIMITIVES.md)
 for the API, configuration, and qualification limits. RAX task schemas are in `rax/robots/evo_v4/elevator_tools.json`.
-RAX ships byte-for-byte copies of Evo's tool schemas and protocol fixtures in
-`rax/robots/evo_v4/`. Offline tests use these files and a local protocol peer.
+RAX keeps the MCP tool schemas and Evo protocol fixtures in `rax/robots/evo_v4/`.
+Offline tests use these files and a local protocol peer. The adapter handles
+`include_images` and `include_trajectory` locally.
+
+`evo_observe` saves each original RGB JPEG and any registered 16-bit depth PNG
+under `runtime/frames/<frame_id>/`. Each camera entry in `meta.json` gives the
+JPEG byte count (`rgb_bytes`) and SHA-256 digest (`rgb_sha256`). Use the saved
+JPEG for crops and calibrated pixel coordinates. Towel campaigns verify its
+digest before archival.
+
+```mermaid
+flowchart LR
+    A[Camera capture] --> B[Full-resolution files and meta.json]
+    B --> C[Paths and capture metadata in MCP text]
+    A -->|include_images is true| D[Inline RGB previews]
+```
+
+Direct `evo_observe` calls include RGB previews by default. Set the backend
+option `inline_image_max_dim` to limit their longest edge in pixels (default
+768). RAX preserves the aspect ratio and never enlarges an image. Set the
+option to `0` or `null` for the original JPEG. Send `{"include_images": false}`
+for files and metadata only. The workspace CLI `python -m api.perception observe`
+uses this mode by default. Add `--include-images` to include previews in its JSON output.
 
 Use `evo_move_hip(pitch_rad=...)` for the hip alone. Include `hip_pitch_joint` in
 `evo_move_body.targets` for a coordinated endpoint. Both require an enabled hip,
@@ -180,9 +201,12 @@ with Context() as ctx:
     assert result["state"] == "succeeded" and result["physical_stop_verified"]
 ```
 
-Evo runs the same robot-model checks on dispatch; pass `preview=True` to
-`Evo(ctx).execute(...)` (or call `evo_preview` directly) when you want to
-inspect the planned trajectory beforehand.
+Evo runs the same robot-model checks on dispatch. Pass `preview=True` to
+`Evo(ctx).execute(...)` for a dry run before dispatch. To inspect the plan,
+call `evo_preview`. It returns safety, timing, and margin summaries. For lists
+of more than two trajectory samples, it returns the first and last entries
+and a count (`point_count`, `sample_count`, or `trajectory_count`).
+Set `include_trajectory` to `true` for every sample.
 
 These calls use the same MCP interface as interactive agent calls. Operator
 arming and fresh measured state are still required. The RAX frontend isolates

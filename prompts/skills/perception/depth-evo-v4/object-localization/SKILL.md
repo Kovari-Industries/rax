@@ -8,6 +8,9 @@ description: Locate 3-D targets in `base_link` using Evo v4 registered RGB-D bac
 
 Check `evo_capabilities.depth` and `evo_capabilities.depth_cameras` at session start, and inspect each camera's `geometry_validated`, `depth_available`, `depth_path`, `capture_us`, and `camera_to_base` in `meta.json`.
 
+Select pixels on the saved RGB file when you sample registered depth. Its pixel
+grid matches the depth PNG. Inline previews can have fewer pixels.
+
 ```mermaid
 flowchart LR
     D[Depth-enabled camera] --> P[evo_pixel_to_position or <camera>_depth.png]
@@ -36,7 +39,7 @@ before the compiled policy touches hardware.
 When a camera has `geometry_validated: true` and `depth_available: true`, call `evo_pixel_to_position` with the saved `observation_id`, camera name, 1–64 full-resolution **captured** pixels `[[u, v], ...]`, and optional `radius` (default `3`, a 7×7 window; range `0..15`):
 
 ```python
-obs = ctx.value("evo_observe")
+obs = ctx.value("evo_observe", include_images=False)
 pts = ctx.value(
     "evo_pixel_to_position",
     observation_id=obs["observation_id"],

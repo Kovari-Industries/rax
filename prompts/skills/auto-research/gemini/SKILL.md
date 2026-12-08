@@ -124,6 +124,10 @@ Do not print large base64 payloads into agent context just to pass them back.
 
 For a live image, reuse an image content block returned by `ctx.call("{{ robot.observe }}")`
 directly (select the intended camera from the response order/metadata).
+{% if robot.observe == 'evo_observe' %}
+For calibrated pixel coordinates, pass the saved full-resolution RGB file to
+the Python helper. Inline RGB previews can have a smaller pixel grid.
+{% endif %}
 
 Limits: eight images per call, 4 MiB per image, 8 MiB total, at most 4096×4096
 pixels per image; PNG/JPEG only, no animation. Resize or compress locally if needed.

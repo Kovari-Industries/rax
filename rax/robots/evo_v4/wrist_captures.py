@@ -8,7 +8,6 @@ agent sandbox access to host ``/dev/shm`` paths.
 """
 from __future__ import annotations
 
-import base64
 import copy
 import hashlib
 import json
@@ -20,6 +19,8 @@ from typing import Any
 
 from rax.service.vision_files import write_bytes, write_output
 from sdk.evo_wrist_capture import decode_evr1, parse_evr1_header
+
+from .camera_images import inline_jpeg
 
 WRIST_SIDES = ("left", "right")
 DEVICE_KEYS = frozenset({
@@ -261,10 +262,11 @@ def attach_wrist_frames(
     workspace: Path,
     frame_dir: Path,
     observation: dict[str, Any],
-    images: list[dict[str, Any]],
+    images: list[dict[str, Any]] | None,
     wrists: dict[str, tuple[dict[str, Any], int, bytes]],
     *,
     handoff_dir: Path | None = None,
+    inline_image_max_dim: int | None = None,
     include_depth_png: bool = True,
     include_evr_snapshot: bool = True,
     write_meta: bool = True,
@@ -273,6 +275,7 @@ def attach_wrist_frames(
 ) -> None:
     """Decode and atomically write wrist RGB JPEGs, 16-bit depth PNGs, and EVR1 snapshots."""
     import cv2
+    from PIL import Image
 
     handoff = handoff_dir or (workspace / "runtime" / "wrist-snapshots")
     staged_files: list[tuple[Path, bytes]] = []
@@ -294,6 +297,8 @@ def attach_wrist_frames(
             "serial": decoded_meta["serial"],
             "registered": bool(decoded_meta.get("registered", False)),
             "path": str(rgb_target.relative_to(workspace)),
+            "rgb_sha256": hashlib.sha256(jpeg_bytes).hexdigest(),
+            "rgb_bytes": len(jpeg_bytes),
         }
         for optional_key in ("depth_scale_m", "k", "distortion", "sequence"):
             if optional_key in decoded_meta:
@@ -331,18 +336,16 @@ def attach_wrist_frames(
                 f"Evo base_link FK at matched feedback for the {stamp} us exposure"
             )
         cameras[name] = cam_entry
-        new_images.append(
-            {
-                "type": "image",
-                "mimeType": "image/jpeg",
-                "data": base64.b64encode(jpeg_bytes).decode("ascii"),
-            }
-        )
+        if images is not None:
+            size = (decoded_meta["width"], decoded_meta["height"])
+            with Image.frombytes("RGB", size, bgr, "raw", "BGR") as pixels:
+                new_images.append(inline_jpeg(jpeg_bytes, pixels, inline_image_max_dim))
 
     for path, data in staged_files:
         write_bytes(workspace, path, data)
     observation.setdefault("cameras", {}).update(cameras)
-    images.extend(new_images)
+    if images is not None:
+        images.extend(new_images)
     if isinstance(observation.get("errors"), dict):
         for name in cameras:
             observation["errors"].pop(name, None)
