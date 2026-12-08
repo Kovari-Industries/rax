@@ -4,7 +4,7 @@ description: Locate 3-D targets in `base_link` using Evo v4 registered RGB-D bac
 ---
 # Locate an object in `base_link`
 
-`evo_observe` saves full-resolution RGB images (`base.jpg`, `left_arm.jpg`, `right_arm.jpg`{% if camera_geometry %}, plus registered 16-bit millimetre `<camera>_depth.png` for depth-enabled cameras{% endif %}) and `meta.json` under `runtime/frames/<frame_id>/`. {% if not camera_geometry %}In an `rgb-only` session, localize from calibrated RGB rays, visual servoing, or host-attached wrist RGB-D if present. {% endif %}Inspect `evo_capabilities.depth_cameras` and per-camera `geometry_validated`, `depth_available`, `depth_path`, `capture_us`, and `camera_to_base` in `meta.json`.
+`evo_observe` saves full-resolution RGB images (`base.jpg`, `left_arm.jpg`, `right_arm.jpg`{% if camera_geometry %}, plus registered 16-bit millimetre `<camera>_depth.png` for depth-enabled cameras{% endif %}) and `meta.json` under `runtime/frames/<frame_id>/`. Use `ctx.value("evo_observe", include_images=False)` in scripts for saved paths only, and always pick calibrated pixels on the saved full-resolution RGB files (inline previews can be downscaled). {% if not camera_geometry %}In an `rgb-only` session, localize from calibrated RGB rays, visual servoing, or host-attached wrist RGB-D if present. {% endif %}Inspect `evo_capabilities.depth_cameras` and per-camera `geometry_validated`, `depth_available`, `depth_path`, `capture_us`, and `camera_to_base` in `meta.json`.
 {% if camera_geometry %}
 
 ## 1. Registered RGB-D back-projection (`evo_pixel_to_position`)
@@ -12,7 +12,7 @@ description: Locate 3-D targets in `base_link` using Evo v4 registered RGB-D bac
 When `geometry_validated` and `depth_available` are true, pass `observation_id`, camera name, 1–64 full-resolution **captured** pixels `[[u, v], ...]`, and optional `radius` (`0..15`, default `3`):
 
 ```python
-obs = ctx.value("evo_observe")
+obs = ctx.value("evo_observe", include_images=False)
 pts = ctx.value("evo_pixel_to_position", observation_id=obs["observation_id"],
                 camera="left_arm", pixels=[[u1, v1], [u2, v2]], radius=3)
 ```

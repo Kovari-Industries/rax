@@ -77,6 +77,48 @@ def test_configure_session_presets(tmp_path, extra_args, expected):
     assert (config['agent_cli'], config['agent_model'], config['agent_effort']) == expected
 
 
+def test_configure_session_auto_compact_flag_preserves_other_limits(tmp_path):
+    proc = subprocess.run(
+        [sys.executable, str(launcher.PROJECT/'scripts/configure_session.py'), '--task', 'inspect',
+         '--agent-limits', '{"max_trials": 2, "model_auto_compact_token_limit": 90000}',
+         '--codex-auto-compact-tokens', '0'],
+        env={**os.environ, 'RAX_ARTIFACT_ROOT': str(tmp_path)}, check=True, capture_output=True, text=True,
+    )
+    config = json.loads(Path(proc.stdout.strip()).read_text())
+    assert config['agent_limits'] == {'max_trials': 2, 'model_auto_compact_token_limit': 0}
+    assert (config['robot'], config['observation_profile']) == ('evo-v4', 'rgb-only')
+
+
+@pytest.mark.parametrize('command', ['run', 'learn'])
+@pytest.mark.parametrize('limit', [None, 72_000, 0])
+def test_auto_compact_limit_from_operator_cli_to_codex(tmp_path, command, limit):
+    from rax.service.config import Configuration
+    from rax.service.operator_cli import build_parser, cmd_learn, cmd_run
+
+    flags = ['--trials', '2'] if command == 'learn' else []
+    if limit is not None:
+        flags += ['--codex-auto-compact-tokens', str(limit)]
+    args = build_parser().parse_args([command, 'inspect', '--robot', 'mock', '--dry-run', *flags])
+    commands = (cmd_learn if command == 'learn' else cmd_run)(args)
+    proc = subprocess.run(commands['configure_cmd'], check=True, text=True, capture_output=True)
+    config = Configuration.load(proc.stdout.strip())
+    session.main(['--config', proc.stdout.strip(), '--no-gemini', '--prepare-only'])
+    toml = tomllib.loads((config.root/'agent-workspace/.codex/config.toml').read_text())
+    key = 'model_auto_compact_token_limit'
+    assert toml.get(key) == (150_000 if limit is None else limit or None)
+    runtime = json.loads((config.root/'session-runtime.json').read_text())
+    for resume in (False, True):
+        argv = session.cli_command(config, runtime, 'inspect', interactive=resume, resume=resume)
+        values = [arg for i, arg in enumerate(argv) if argv[i-1] == '-c' and arg.startswith(key + '=')]
+        assert values == ([f'{key}={toml[key]}'] if key in toml else [])
+
+
+@pytest.mark.parametrize('value', [True, -1, 1.5, '100', None, 2**63])
+def test_invalid_codex_auto_compact_limit(tmp_path, value):
+    with pytest.raises(ValueError, match='model_auto_compact_token_limit'):
+        configuration(tmp_path, agent_limits={'model_auto_compact_token_limit': value})
+
+
 @pytest.mark.parametrize('cli', ['codex', 'agy'])
 def test_prepared_launch_and_resume(tmp_path, monkeypatch, cli):
     config, path = input_file(tmp_path, 'codex')
@@ -128,7 +170,7 @@ def test_prepared_launch_and_resume(tmp_path, monkeypatch, cli):
             'inherit': 'all', 'include_only': list(session.SHELL_ENV_ALLOWLIST)}
         assert toml['permissions']['rax'] == {
             'filesystem': expected_fs,
-            'network': {'enabled': True, 'allow_unix_sockets': [str(sock)], 'domains': {}}}
+            'network': {'enabled': True, 'unix_sockets': {str(sock): 'allow'}, 'domains': {}}}
         bridge = session.bridge_arguments(sock)
         assert toml['mcp_servers']['robot'] == {'command': sys.executable, 'args': bridge,
                                                'tool_timeout_sec': 3660, 'required': True,
@@ -320,7 +362,7 @@ def test_towel_launcher_astra_and_parent_directory_permissions(towel_inputs, mon
     assert fs == expected_fs
     assert '/dev/shm/left' not in fs and '/dev/shm/right' not in fs
     assert toml['permissions']['rax']['network'] == {
-        'enabled': True, 'allow_unix_sockets': [str(sock)], 'domains': {}}
+        'enabled': True, 'unix_sockets': {str(sock): 'allow'}, 'domains': {}}
     assert toml['web_search'] == 'disabled'
     assert toml['mcp_servers']['robot']['default_tools_approval_mode'] == 'approve'
     assert {'towel_reset_start', 'towel_reset_finish'} <= set(Setup.from_config(config).tools)

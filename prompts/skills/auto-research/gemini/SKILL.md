@@ -27,4 +27,7 @@ vlm = load_module(".agents/skills/gemini/scripts/vlm.py", name="vlm")
 {% if robot.cameras %}
 - **Multi-view triangulation:** Ask for the same distinctive feature in each view.{% if camera_geometry %} Accept points only when `{{ robot.pixel }}` agrees across views (or fall back to `{{ robot.ray }}` triangulation for RGB-only cameras).{% elif robot.calibrated_rays %} Pass captured pixels to `{{ robot.ray }}` and triangulate ([object-localization](../object-localization/SKILL.md)), checking ray residual.{% else %} Confirm every view marks the same physical feature ([object-localization](../object-localization/SKILL.md)).{% endif %}
 {% endif %}
+{% if robot.observe == 'evo_observe' %}
+- **Use full-resolution saved RGB files for calibrated pixel coordinates:** Inline `evo_observe` previews can be downscaled; pass the saved file path from `runtime/frames/<frame_id>/` when coordinates map into rays or depth.
+{% endif %}
 - **Function calls are data only:** Validate and dispatch `message.tool_calls` explicitly in Python, and preserve the complete assistant `message` (including `reasoning_details`) in follow-up turns.

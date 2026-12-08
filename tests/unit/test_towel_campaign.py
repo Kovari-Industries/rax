@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from conftest import camera_jpeg
 
 from rax.service.frontend import Frontend
 from tasks.fold_towel.campaign import ATTEMPT_SECONDS, JOINTS, RESET_SECONDS, Campaign, station_settings
@@ -270,13 +271,29 @@ def refusal(frontend, name, arguments):
 
 def capture_views(station, ident, index):
     stamp = time.time_ns() // 1000
-    cameras = {name: dict(width=80 + index, height=60 + index, capture_us=stamp)
-               for name in ('base', 'left_arm', 'right_arm')}
-    images = [dict(type='image', mimeType='image/jpeg',
-                   data=base64.b64encode(b'\xff\xd8' + f'{ident}-{name}'.encode() + b'\xff\xd9').decode())
-              for name in cameras]
-    station.backend.call.return_value = dict(observation_id=ident, cameras=cameras), images
-    call(station, 'evo_observe')
+    cameras = {}
+    for channel, name in enumerate(('base', 'left_arm', 'right_arm')):
+        raw = camera_jpeg(80 + index, 60 + index, color=(50 * channel, 0, 0))
+        cameras[name] = dict(width=80 + index, height=60 + index, capture_us=stamp,
+                             jpeg=base64.b64encode(raw).decode())
+    station.backend.call.return_value = station.backend._save_observation(
+        dict(observation_id=ident, cameras=cameras), include_images=index == 0, inline_image_max_dim=32)
+    call(station, 'evo_observe', include_images=index == 0)
+
+
+def test_capture_rejects_changed_workspace_rgb_before_archiving(station):
+    from tasks.fold_towel.views import view_folder
+
+    capture_views(station, 'original', 0)
+    obs, _ = station.backend.call.return_value
+    obs['observation_id'] = 'changed'
+    workspace = station.backend.config.root/'agent-workspace'
+    path = workspace/obs['cameras']['right_arm']['path']
+    original = path.read_bytes()
+    path.write_bytes(original[:-1] + b'\x00')  # Preserve the byte count to exercise the digest check.
+    error = refusal(station, 'evo_observe', {'include_images': False})
+    assert 'Camera image changed' in error['reason']
+    assert not view_folder(station.backend.config.root, 'changed').exists()
 
 
 @pytest.fixture
@@ -367,7 +384,8 @@ def test_live_sol_inspects_saved_images_in_order(station, monkeypatch, arguments
             capture = arguments['compare_observation_id'] if label.startswith('after:') else arguments['observation_id']
             camera = label.split(':')[-1]
             assert detail['width'] == (81 if capture == 'later' else 80)
-            assert image == b'\xff\xd8' + f'{capture}-{camera}'.encode() + b'\xff\xd9'
+            channel = ('base', 'left_arm', 'right_arm').index(camera)
+            assert image == camera_jpeg(detail['width'], detail['height'], color=(50 * channel, 0, 0))
         candidates = [dict(id='edge', feature='edge', confidence=.8, note='visible hem',
                            views=[dict(camera=c['camera'], pixel=[c['width']-1, c['height']-1])
                                   for c in question['cameras'][-2:]])]
@@ -1064,22 +1082,23 @@ def test_capture_retries_prestart_head_and_skewed_wrists_in_one_frame_folder(tmp
 
     monkeypatch.setattr(towel_views, 'time', SimpleNamespace(time=lambda: clock.now, monotonic=lambda: clock.now,
         time_ns=lambda: round(clock.now*1e9), monotonic_ns=lambda: round(clock.now*1e9), sleep=sleep))
-    jpeg = b'\xff\xd8head\xff\xd9'
+    jpeg = camera_jpeg(2, 2)
     def head(ident, stamp):
         return backend._save_observation(dict(observation_id=ident, cameras={'base': dict(width=2, height=2,
             capture_us=round(stamp*1e6), jpeg=base64.b64encode(jpeg).decode())}))
 
-    observation, images = head('old', clock.now - .025)
+    observation, _ = head('old', clock.now - .025)
     publish(age)
     backend.call = Mock(side_effect=lambda name, args: head('new', clock.now))
     floor = clock.now
-    stamp = towel_views.capture(backend, SimpleNamespace(settings={'wrists': devices}), observation, images, floor)
-    backend.call.assert_called_once_with('evo_observe', {})
+    stamp = towel_views.capture(backend, SimpleNamespace(settings={'wrists': devices}), observation, floor)
+    backend.call.assert_called_once_with('evo_observe', {'include_images': False})
     assert stamp >= floor and clock.sleeps == [.08, .03]
-    assert observation['observation_id'] == 'new' and len(images) == 3
+    assert observation['observation_id'] == 'new'
     workspace = tmp_path/'agent-workspace'
     folder = workspace/'runtime'/'frames'/observation['frame_id']
-    assert set(folder.iterdir()) == {folder/name for name in ('base.jpg', 'left_arm.jpg', 'right_arm.jpg', 'meta.json')}
+    assert {p.name for p in folder.iterdir()} == {
+        'base.jpg', 'left_arm.jpg', 'right_arm.jpg', 'left_arm_depth.png', 'right_arm_depth.png', 'meta.json'}
     assert len(list(folder.parent.iterdir())) == 2  # One folder for each native head capture.
     assert json.loads((folder/'meta.json').read_text()) == observation
     for name, meta in observation['cameras'].items():

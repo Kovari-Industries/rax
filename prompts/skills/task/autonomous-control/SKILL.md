@@ -53,7 +53,7 @@ When promoting a verified controller for unattended zero-LLM-latency runs or `re
 
 ```python
 def main(ctx):
-    reply = ctx.value("{{ robot.observe }}")
+    reply = ctx.value("{{ robot.observe }}"{% if robot.observe == 'evo_observe' %}, include_images=False{% endif %})
     # {{ robot.motion_example }}
 {% if robot.grasp_example %}
     # {{ robot.grasp_example }}

@@ -43,7 +43,10 @@ def main():
     parser.add_argument('--agent-model', help='Override the default model for the selected CLI')
     parser.add_argument('--allow-network', action='store_true',
                         help='Allow outbound network inside the agent sandbox (private sockets/paths remain hidden)')
-    parser.add_argument('--agent-limits', help='JSON object or file path of configurable agent-in-the-loop limits')
+    parser.add_argument('--agent-limits', help='JSON object or file of limits, including model_auto_compact_token_limit '
+                        'for Codex (0 omits the override)')
+    parser.add_argument('--codex-auto-compact-tokens', type=int,
+                        help='Override the Codex auto-compaction threshold in tokens (0 omits the override)')
     parser.add_argument('--task-plugin', help='Optional TaskPlugin ("module:Class") attached to the host MCP frontend')
     parser.add_argument('--towel-station', type=Path, help='Operator station JSON for the physical towel campaign')
     parser.add_argument('--towel-profile', type=Path, help='Active native Evo configuration for this station')
@@ -75,6 +78,10 @@ def main():
     if args.agent_limits:
         limit_path = Path(args.agent_limits)
         agent_limits = json.loads(limit_path.read_text()) if limit_path.is_file() else json.loads(args.agent_limits)
+    if args.codex_auto_compact_tokens is not None:
+        if not isinstance(agent_limits, dict):
+            parser.error('--agent-limits must be a JSON object')
+        agent_limits['model_auto_compact_token_limit'] = args.codex_auto_compact_tokens
     if args.control_socket:
         if args.robot != 'evo-v4' or not args.control_socket.is_absolute():
             parser.error('--control-socket requires evo-v4 and an absolute path')
