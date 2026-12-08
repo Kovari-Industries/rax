@@ -67,7 +67,7 @@ def _camera_points(points_3d, t_cam_from_world):
 
 
 def project_points_to_image(
-    points_3d, k, *, distortion=(), t_cam_from_world=None, image_hw=None,
+    points_3d, k, *, distortion=(), distortion_model=None, t_cam_from_world=None, image_hw=None,
 ) -> dict:
     """Project metric points into the captured image. Hidden points have NaN pixels.
 
@@ -76,14 +76,19 @@ def project_points_to_image(
     xyz = _camera_points(points_3d, t_cam_from_world)
     k_mat = _as_intrinsics(k)
     dist = np.asarray(distortion, dtype=np.float64).reshape(-1)
-    if dist.size not in (0, 4, 5, 8, 12, 14) or not np.isfinite(dist).all():
+    sizes = {None: (0, 4, 5, 8, 12, 14), "none": (0,), "equidistant": (4,),
+             "plumb_bob": (4, 5), "rational_polynomial": (8, 12, 14)}
+    if dist.size not in sizes.get(distortion_model, ()) or not np.isfinite(dist).all():
         raise ValueError("Invalid OpenCV distortion coefficients")
     depth = xyz[:, 2]
     front = depth > _NEAR_M
     uv = np.full((len(xyz), 2), np.nan)
     if front.any():
         zero = np.zeros(3)
-        uv[front] = cv2.projectPoints(xyz[front], zero, zero, k_mat, dist)[0].reshape(-1, 2)
+        if distortion_model == "equidistant":
+            uv[front] = cv2.fisheye.projectPoints(xyz[front].reshape(-1, 1, 3), zero, zero, k_mat, dist)[0].reshape(-1, 2)
+        else:
+            uv[front] = cv2.projectPoints(xyz[front], zero, zero, k_mat, dist)[0].reshape(-1, 2)
     bounds = np.isfinite(uv).all(axis=1)
     if image_hw is not None:
         h, w = image_hw
@@ -964,11 +969,10 @@ def project_jaw_tip(ctx, observation, camera, side, *, source="calibrated"):
     extrinsic = camera_to_base(ctx, observation, camera, source=source)
     frame = _calibration_fields(observation["cameras"][camera])
     model, distortion = frame.get("distortion_model"), frame.get("distortion")
-    sizes = {"none": (0,), "plumb_bob": (4, 5), "rational_polynomial": (8, 12, 14)}
-    if frame.get("k") is None or distortion is None or len(distortion) not in sizes.get(model, ()):
+    if frame.get("k") is None or distortion is None or model is None:
         raise ValueError("Projection needs intrinsics and a supported distortion model for the captured image")
     tip = jaw_tip_fk(ctx, observation, camera, side)
-    projected = project_points_to_image([tip["position_base_m"]], frame["k"], distortion=distortion,
+    projected = project_points_to_image([tip["position_base_m"]], frame["k"], distortion=distortion, distortion_model=model,
                                         t_cam_from_world=np.linalg.inv(extrinsic["t_base_from_optical"]),
                                         image_hw=(frame["height"], frame["width"]))
     pixel = projected["uv_px"][0]

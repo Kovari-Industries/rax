@@ -237,7 +237,8 @@ def test_overlay_cli_offline_and_confined_paths(tmp_path, capsys):
     assert main(args, context_factory=offline) == 0
     result = json.loads(capsys.readouterr().out)
     assert result["visible"] == 1 and result["projected"][0]["uv_px"] == [[80, 60]]
-    assert cv2.imread(result["output"])[0, 0].tolist() == _textured_image()[0, 0].tolist()
+    rendered = cv2.imread(result["output"])
+    assert rendered is not None and rendered[0, 0].tolist() == _textured_image()[0, 0].tolist()
     (ws / "outside").symlink_to(tmp_path)
     for flag, path in [("--image", "../a.png"), ("--calibration", "outside/cal.json"),
                        ("--geometry", "../geo.json"), ("--output", "outside/a.png")]:
@@ -287,7 +288,7 @@ def test_capture_camera_and_jaw_tip_projection(name, link):
 
     joints = {f"{side}_joint{i}": 0.01 * i for side in ("left", "right") for i in range(1, 8)}
     joints.update(hip_pitch_joint=0.03, carriage_joint=0.1, neck_yaw_joint=0.2, neck_pitch_joint=0.1)
-    frame = {"width": 100, "height": 80, "capture_us": 50000,
+    frame: dict = {"width": 100, "height": 80, "capture_us": 50000,
              "capture_time_state": {"source_us": 49900, "positions": joints},
              "intrinsics": {"k": [100., 0, 50., 0, 100., 40., 0, 0, 1.], "d": [], "distortion_model": "none"}}
     obs = {"cameras": {name: frame}}
@@ -312,6 +313,11 @@ def test_capture_camera_and_jaw_tip_projection(name, link):
     assert camera_to_base(None, obs, name)["t_base_from_optical"] == pytest.approx(
         np.asarray(nominal["t_base_from_optical"]), abs=1e-8)
     assert project_jaw_tip(Context(), obs, name, "right")["uv_px"] == pytest.approx(nominal["uv_px"])
+    # The equidistant camera model maps radius to theta even with zero coefficients.
+    frame["intrinsics"].update(distortion_model="equidistant", d=[0., 0., 0., 0.])
+    radius = np.hypot(.1, .2)
+    expected = np.array([50., 40.]) + np.array([10., 20.]) * np.arctan(radius) / radius
+    assert project_jaw_tip(Context(), obs, name, "right")["uv_px"] == pytest.approx(expected)
     frame["camera_to_base"]["position"] = [4, 1, 1]
     behind = project_jaw_tip(Context(), obs, name, "right")
     assert behind["uv_px"] is None and not behind["in_bounds"] and behind["depth_m"] < 0
