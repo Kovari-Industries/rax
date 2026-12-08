@@ -55,6 +55,7 @@ DEFAULTS = {
     "socket_timeout_s": 5.0,
     "wrist_captures": None,
     "fixed_sim_joints": None,
+    "joint_bounds": None,
 }
 MAX_RESPONSE = 40 * 1024 * 1024
 
@@ -165,6 +166,25 @@ class EvoReader:
             self._fixed_sim_joints = frozenset(fixed_sim)
         else:
             self._fixed_sim_joints = frozenset()
+        joint_bounds = self.options.get("joint_bounds")
+        if joint_bounds is not None:
+            if not isinstance(joint_bounds, dict):
+                raise ValueError("joint_bounds must be an object mapping joint names to [lower, upper]")
+            parsed_bounds = {}
+            for joint, limits in joint_bounds.items():
+                if (
+                    not isinstance(joint, str)
+                    or not joint.strip()
+                    or not isinstance(limits, (list, tuple))
+                    or len(limits) != 2
+                    or any(type(v) not in (int, float) or not math.isfinite(v) for v in limits)
+                    or not float(limits[0]) < float(limits[1])
+                ):
+                    raise ValueError(f"joint_bounds[{joint!r}] must be [lower, upper] with finite lower < upper")
+                parsed_bounds[joint] = (float(limits[0]), float(limits[1]))
+            self._joint_bounds = parsed_bounds
+        else:
+            self._joint_bounds = {}
         self.session_id = None
         self._stop_owner = None
 
@@ -620,6 +640,8 @@ class EvoV3Backend(EvoReader):
             blocked.add("carriage_joint")
         elif name == "evo_move_neck":
             blocked |= {"neck_yaw_joint", "neck_pitch_joint"} & self._fixed_sim_joints
+        elif name in ("evo_drive", "rax_move_base"):
+            blocked |= {"drivetrain", "base"} & self._fixed_sim_joints
         elif name in ("evo_move_body", "evo_move_joints"):
             targets = arguments.get("targets")
             if isinstance(targets, dict):
@@ -639,9 +661,61 @@ class EvoV3Backend(EvoReader):
                 "(backend_options.fixed_sim_joints); do not command simulated joints"
             )
 
+    def _check_joint_bounds(self, name, arguments):
+        if not self._joint_bounds:
+            return
+        if name == "evo_preview":
+            action = arguments.get("action")
+            if isinstance(action, dict) and isinstance(action.get("kind"), str):
+                self._check_joint_bounds("evo_" + action["kind"], action)
+            return
+        commanded = {}
+        if name in ("evo_move_body", "evo_move_joints"):
+            targets = arguments.get("targets")
+            if isinstance(targets, dict):
+                commanded.update(targets)
+        elif name == "evo_move_carriage" and "position_m" in arguments:
+            commanded["carriage_joint"] = arguments["position_m"]
+        elif name == "evo_move_neck":
+            if "yaw_rad" in arguments:
+                commanded["neck_yaw_joint"] = arguments["yaw_rad"]
+            if "pitch_rad" in arguments:
+                commanded["neck_pitch_joint"] = arguments["pitch_rad"]
+        elif name in ("evo_gripper", "evo_set_grip") and arguments.get("side") in ("left", "right"):
+            commanded[f"{arguments['side']}_finger_joint1"] = arguments["position_rad"]
+        elif name in ("evo_follow_path", "evo_move_pair"):
+            for wp in arguments.get("waypoints") or ():
+                if not isinstance(wp, dict):
+                    continue
+                if "carriage_position_m" in wp:
+                    commanded["carriage_joint"] = wp["carriage_position_m"]
+                if "neck_yaw_pitch_rad" in wp and len(wp["neck_yaw_pitch_rad"]) == 2:
+                    commanded["neck_yaw_joint"] = wp["neck_yaw_pitch_rad"][0]
+                    commanded["neck_pitch_joint"] = wp["neck_yaw_pitch_rad"][1]
+                for joint, val in list(commanded.items()):
+                    if joint in self._joint_bounds:
+                        lo, hi = self._joint_bounds[joint]
+                        if not lo <= float(val) <= hi:
+                            raise EvoRefused(
+                                f"{joint}={float(val):+.4f} exceeds configured backend_options.joint_bounds [{lo:+.4f}, {hi:+.4f}]"
+                            )
+                commanded.clear()
+            return
+        violations = []
+        for joint, val in sorted(commanded.items()):
+            if joint in self._joint_bounds:
+                lo, hi = self._joint_bounds[joint]
+                if not lo <= float(val) <= hi:
+                    violations.append(f"{joint}={float(val):+.4f} outside [{lo:+.4f}, {hi:+.4f}]")
+        if violations:
+            raise EvoRefused(
+                "target exceeds configured backend_options.joint_bounds: " + "; ".join(violations)
+            )
+
     def call(self, name, arguments):
         self.validate(name, arguments)
         self._check_fixed_sim_joints(name, arguments)
+        self._check_joint_bounds(name, arguments)
         if name.startswith("rax_"):
             if self.elevator is None:
                 raise EvoRefused("elevator adapter is unavailable")
@@ -738,6 +812,10 @@ class EvoV3Backend(EvoReader):
                         tool.get("inputSchema", {}).get("type") == "object"):
                     self._schemas[tool["name"]] = copy.deepcopy(tool)
             value["tools"] = self.tools()
+            if self._fixed_sim_joints:
+                value["fixed_sim_joints"] = sorted(self._fixed_sim_joints)
+            if self._joint_bounds:
+                value["joint_bounds"] = {k: [lo, hi] for k, (lo, hi) in sorted(self._joint_bounds.items())}
         if name == "evo_sam_result":
             if value.get("job_id") != arguments["job_id"]:
                 raise ValueError("SAM job identity mismatch")

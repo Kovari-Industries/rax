@@ -4,37 +4,25 @@ description: Drive the Evo v3 holonomic swerve base with open-loop velocity (`ev
 ---
 # Base navigation
 
-Evo v3 has a three-wheel holonomic swerve base. In `base_link`, **+X is forward, +Y is left, and +yaw turns left**.
+Evo v3 has a three-wheel holonomic swerve base (`base_link`: **+X forward, +Y left, +yaw left**).
 
 ## Before moving the base
 
 1. Check `evo_capabilities.base_velocity_limits` and `evo_status` (`armed`, `feedback_fresh`).
-2. Keep arms clear of obstacles and tucked closer to the body for longer drives, tight spaces, or carried loads. (Only `rax_move_base` strictly enforces `travel_joints`.)
-3. Look along the intended path with `evo_move_neck` and inspect fresh `evo_observe` images. The head cannot look directly behind the base, so reverse cautiously through space you already checked.
-
-| Head joint | URDF range (rad) | Sign |
-|---|---|---|
-| `neck_yaw_joint` | `-1.5708` to `+1.5708` | `+` turns left (`0` = forward) |
-| `neck_pitch_joint` | `-0.31` to `+0.456` | `+` looks down (`0` = level) |
+2. Keep arms clear and tucked for longer drives, tight spaces, or carried loads (only `rax_move_base` strictly enforces `travel_joints`).
+3. Look along the path with `evo_move_neck` (`+yaw` left, `+pitch` down; see `evo_capabilities.model.limits`) and inspect fresh `evo_observe` views. The head cannot look directly behind the base, so reverse cautiously through checked space.
 
 ## Control methods
 
-| Tool | Command | Behavior and constraints |
+| Tool | Command | Notes |
 |---|---|---|
-| `evo_drive` | `velocity: [vx, vy, yaw_rate]` in `base_link`, `0 < duration_s <= 10` | Open-loop holonomic velocity (can combine translation and yaw). Duration starts when Evo sends the first velocity tick. Requires fresh odometry; no automatic obstacle avoidance or closed-loop displacement. |
-| `rax_move_base` | `delta: [dx_m, dy_m, yaw_rad]` in starting `base_link`, optional `doorway_id` | Closed-loop lidar move. Requires `evo_capabilities.scene.configured`, configured `travel_joints` (arms + carriage), and **pure rotation OR pure translation** (cannot mix `[dx, dy]` with nonzero `yaw`). Monitors obstacles and floor support. |
+| `evo_drive` | `velocity: [vx, vy, yaw_rate]`, `0 < duration_s <= 10` | Open-loop holonomic velocity (duration starts at first velocity tick; no obstacle avoidance). Start slow and verify travel visually. Omit `valid_until_us` for normal pulses. |
+| `rax_move_base` | `delta: [dx_m, dy_m, yaw_rad]`, optional `doorway_id` | Closed-loop lidar move; requires `evo_capabilities.scene.configured`, `travel_joints` stowed, and **pure rotation OR pure translation**. Monitors obstacles and floor support. |
 
-### Using `evo_drive`
-- Start with conservative speeds and short durations; judge actual travel from fresh images (elapsed time does not equal exact displacement).
-- Optional `valid_until_us` is an absolute Unix microsecond deadline at most 200 ms ahead (mainly used by closed-loop callers; omit for normal open-loop pulses).
-
-### Using `rax_move_base` (when `evo_capabilities.scene.configured` is true)
-- Stow arms and carriage to `evo_capabilities.scene.settings.travel_joints` first (e.g., with `evo_move_body` or `evo_move_joints` + `evo_move_carriage`).
-- In Python, `api.base.Base(ctx)` provides `observe_scene()`, `rotate_base(angle_rad)`, `translate_base(dx_m, dy_m)`, and surface alignment (`align_base_angle`, `align_base_distance`, `align_base_lateral`).
-- For direct tool calls, you can dry-run with `rax_base_preview` first, then send the delta to `rax_move_base`.
+When `evo_capabilities.scene.configured` is true, Python callers can use `api.base.Base(ctx)` (`observe_scene`, `rotate_base`, `translate_base`, `align_base_angle`, `align_base_distance`, `align_base_lateral`), or dry-run direct calls with `rax_base_preview`.
 
 ## After motion
 
-Wait for `evo_action_status` to reach a terminal state with `physical_stop_verified: true`. Because `base_link` moves with the robot, **discard prior `base_link` target coordinates and rays** after any base move and re-observe.
+Wait for a terminal result with `physical_stop_verified: true`. Because `base_link` moves with the robot, discard prior `base_link` coordinates/rays and re-observe.
 
 See [whole-body-control](../whole-body-control/SKILL.md), [object-localization](../object-localization/SKILL.md), and [doorway-traversal](../doorway-traversal/SKILL.md).

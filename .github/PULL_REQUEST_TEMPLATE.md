@@ -7,10 +7,8 @@
 - [ ] `.venv/bin/python -m pytest -p xdist -n auto tests/unit -q -ra`
 - [ ] `.venv/bin/python scripts/check_markdown_links.py`
 
-## Skill & Prompt Review Checklist
-*(Complete — and inspect with an LLM code reviewer — whenever this PR touches `prompts/`, `sdk/`, `rax/robots/`, or `tasks/`.)*
+## Semantic Review Checklist
+*(Deterministic checks—layout DAG, skill mounting/frontmatter/uniqueness, tool/CLI sync, preset sync, sandbox leaks, and links—run in CI. Review these semantic items whenever touching `prompts/`, `sdk/`, `rax/robots/`, or `tasks/`.)*
 
-- [ ] **Code-vs-skill sync:** Any behavioral, tool-schema, guard, or CLI change in `sdk/`, `rax/robots/`, or `tasks/` is reflected in the corresponding `prompts/skills/**/SKILL.md` and `prompts/AGENTS.md`.
-- [ ] **No cross-skill contradictions:** Guidance across `prompts/AGENTS.md`, `cloth-handling`, `visual-servoing`, `autonomous-control`, `object-localization`, and `fold-towel-in-half` agrees (motion tools, contact/force gating, safe-park format, thermal pacing).
-- [ ] **Triggerability & conciseness:** New/edited skill frontmatter `description` clearly states *when* the agent should load it, without duplicating or bloating `prompts/AGENTS.md`.
-- [ ] **Sandbox & paradigm confinement:** No instructions nudge the sandboxed agent toward host-only paths, direct `agent.sock`/CAN/ROS access, or `/home/benson/evo_ws/src/evo`.
+- [ ] **Code before prose:** Anything enforceable in code (guards, schema validation, defaults, pre-flight checks) lives in code rather than duplicated documentation.
+- [ ] **No cross-skill contradictions:** Behavioral guidance across `prompts/AGENTS.md` and skills stays aligned without copy-pasting the same procedure across files.

@@ -4,104 +4,54 @@ description: Use Evo v3 sensing, model queries, motion tools, and measured stop 
 ---
 # Evo v3 robot interface
 
-Evo v3 is a real mobile robot with a vertical carriage, two 7-DOF arms, two hands, and a 2-DOF neck.
-The exclusive `evo_agent_backend` owns its actuators. Use the registered MCP tools (or in Python,
-`api.runtime.Context` and `api.evo.Evo`). Never bypass MCP with a controller SDK or ROS publisher.
+Evo v3 is a real mobile robot (vertical carriage, two 7-DOF arms, two hands, 2-DOF neck)
+owned by `evo_agent_backend`. Use MCP tools (or `api.runtime.Context` / `api.evo.Evo`).
 
 ## Frames and units
 
 | Frame or quantity | Convention |
 |---|---|
-| `base_link` | +X forward, +Y left, +Z up. Moves with the base; re-observe targets after base motion. |
-| `carriage_link` | Moves with the carriage (`rpy="π 0 π/2"`): **+X left, +Y forward, +Z down**. |
-| `left_palm`, `right_palm` | Cartesian targets refer to the palms. Account for the palm-to-pad offset when approaching contact. |
-| Cameras (`base`, `left_arm`, `right_arm`) | Head camera (`base`) and wrist cameras (`left_arm`, `right_arm`, Orbbec RGB-D on v3). `evo_observe` delivers RGB JPEGs and, for depth-configured cameras (`evo_capabilities.depth_cameras`), registered 16-bit millimetre `<camera>_depth.png`. Use `evo_pixel_to_position` for RGB-D back-projection and `evo_camera_ray` for calibrated rays. See [object-localization](../object-localization/SKILL.md). |
-| Units and rotations | SI units: joint and finger angles in radians (`position_rad`), carriage in metres (`position_m`), unit quaternions in `[x, y, z, w]` order. |
+| `base_link` | +X forward, +Y left, +Z up. Moves with the base; re-observe after base motion. |
+| `carriage_link` | Rotated `rpy="π 0 π/2"` from `base_link`: **+X left, +Y forward, +Z down**. |
+| `left_palm`, `right_palm` | Cartesian target frames; account for palm-to-pad offset near contact. |
+| Cameras (`base`, `left_arm`, `right_arm`) | Head (`base`) and wrists (`left_arm`, `right_arm`). `evo_observe` saves RGB JPEGs and, where configured, registered `<camera>_depth.png`. Use `evo_pixel_to_position` / `evo_camera_ray` ([object-localization](../object-localization/SKILL.md)). |
+| Units | SI: angles in radians (`position_rad`), carriage in metres (`position_m`), unit quaternions `[x, y, z, w]`. |
 
-## Tools by level
+## Tools (inspect live schemas & `evo_capabilities` for exact bounds)
 
-| Level | Tools | Needs arming |
-|---|---|---|
-| Sense | `evo_capabilities`, `evo_status`, `evo_action_status`, `rax_wait_action`, `evo_observe`, `evo_history`, `evo_camera_ray`, `evo_pixel_to_position`, `evo_camera_geometry` | No |
-| Plan / dry run | `evo_fk`, `evo_ik`, `evo_preview` | No |
-| Task space | `evo_follow_path`, `evo_move_eef`, `evo_move_pair`, fixture-specific `evo_normal_slide` | Yes |
-| Joint space | `evo_move_body`, `evo_move_joints`, `evo_move_carriage`, `evo_move_neck` | Yes |
-| Gripper | `evo_set_grip`, `evo_gripper` | Yes |
-| Base | `evo_drive`, or scene-configured `rax_move_base` | Yes |
-| Optional scene / elevator | `rax_scene`, `rax_base_preview`, `rax_detect_buttons`, `rax_camera_ray` | No |
-| Optional SAM | `evo_sam_segment`, `evo_sam_track`, `evo_sam_result`, `evo_sam_cancel` | No |
-| Always allowed | `evo_cancel` for an action ID, `evo_hold` for measured hold and zero base velocity | No |
+| Purpose | Tool(s) | Arming | Notes |
+|---|---|---|---|
+| Sense & history | `evo_capabilities`, `evo_status`, `evo_action_status`, `rax_wait_action`, `evo_observe`, `evo_history`, `evo_camera_ray`, `evo_pixel_to_position`, `evo_camera_geometry` | No | Read live limits (`model.limits`, `joint_limits`, `workspace`, `base_velocity_limits`, `fixed_sim_joints`, `joint_bounds`). |
+| Kinematics & dry run | `evo_fk`, `evo_ik`, `evo_preview` | No | `evo_preview` runs the same robot-model checks as dispatch (does not check scene obstacles). |
+| Straight palm path | `evo_follow_path` | Yes | Linear translation + shortest quaternion; interior waypoints blend. Optional ridge-calibrated `contact_stop`. |
+| Open-space endpoint | `evo_move_eef` | Yes | Endpoint IK + joint-space trajectory (palm path can curve). |
+| Coordinated two-hand path | `evo_move_pair` | Yes | Interpolates `midpoint` and nonzero `separation` (`left - right`); add an intermediate waypoint for 180° flips. |
+| Joint-space moves | `evo_move_body`, `evo_move_joints`, `evo_move_carriage`, `evo_move_neck` | Yes | `evo_move_body` coordinates arms/carriage/neck (omit `duration_s` for auto timing; optional `speed_scale`). `evo_move_joints` is arm joints only. |
+| Gripper | `evo_set_grip`, `evo_gripper` | Yes | Use `evo_set_grip(retain=True)` to grasp (holds across moves and succeeds when blocked by an object). |
+| Base | `evo_drive`, `rax_move_base` | Yes | Open-loop velocity (`evo_drive`) or lidar-monitored `[dx, dy, yaw]` (`rax_move_base`). |
+| Fixture slide | `evo_normal_slide` | Yes | Bounded surface slide after verified `contact_stop` touchdown on calibrated setups. |
+| Always-allowed stops | `evo_cancel`, `evo_hold` | No | Bypass dispatch locks and audit I/O. Poll until `physical_stop_verified: true`. |
 
-Harness tools (`status`, `request_operator`, `skill_library_merge`, and optional `gemini_generate`) are also listed in `MCP_SESSION.md`.
+## Execution, concurrency lanes, and recovery
 
-## Which tool for which motion
-
-| Intent | Tool | Notes |
-|---|---|---|
-| Straight approach or withdrawal | `evo_follow_path` | Linear palm translation and shortest quaternion rotation. Interior waypoints can blend. |
-| Reach an endpoint in open space | `evo_move_eef` | Endpoint IK and a joint-space trajectory. The palm path can curve. |
-| Move two hands around a common midpoint | `evo_move_pair` | `separation` is left minus right (nonzero). Interior waypoints can blend. Opposite directions need an intermediate waypoint. |
-| Coordinate arms, carriage, and neck | `evo_move_body` | Send one top-level `targets` map. Omit `duration_s` for automatic timing. Use optional `speed_scale` to reduce speed. |
-| Move arm joints | `evo_move_joints` | Arm joints only (`left_joint1..7`, `right_joint1..7`). |
-| Change work height | `evo_move_carriage` | Moves both shoulders and the head camera together. |
-| Look around | `evo_move_neck` | `+yaw` left, `+pitch` down (`0` = level). |
-| Drive the swerve base | `evo_drive` | Bounded open-loop `[vx, vy, yaw_rate]` velocity in `base_link`. |
-| Measured lidar base move | `rax_move_base` | Closed-loop lidar `[dx, dy, yaw]` move; requires `evo_capabilities.scene.configured` and `travel_joints`. |
-| Grasp or set finger angle | `evo_set_grip` or `evo_gripper` | Use `evo_set_grip(retain=True)` to grasp objects (allows a blocked jaw to finish cleanly and holds across moves). |
-| Stop | `evo_cancel` or `evo_hold` | Poll `evo_action_status` until `physical_stop_verified: true`. |
-
-## Capabilities and runtime guards
-
-Read live `evo_capabilities` for the active profile:
-- `evo_capabilities.model.limits`: URDF physical bounds (`lower`, `upper`, `velocity`, `effort`).
-- `evo_capabilities.joint_limits`: backend motion limits (`velocity`, `acceleration`, `tolerance`).
-- `evo_capabilities.workspace` and `base_velocity_limits`: palm workspace box and base velocity bounds.
-
-Every motion tool validates joint bounds, velocity/acceleration limits, self-collision, and the palm workspace box from fresh state before moving. Use `evo_preview` for a dry run. Check scene clearance visually. On a qualified setup, use one approach with ridge-calibrated `contact_stop` for touchdown. Verify the contact receipt before one bounded `evo_normal_slide` along the surface.
-
-| Runtime contract | Backend behavior |
-|---|---|
-| Heartbeat lease | 500 ms. Lease loss triggers a measured stop. |
-| State freshness | 200 ms. `feedback_fresh` must be true before motion. |
-| Drive expiry | Optional `valid_until_us` is an absolute Unix microsecond deadline at most 200 ms ahead. |
-| Path budget | Up to 32 waypoints and 1500 generated samples at 50 Hz (~30 s total across all waypoints). |
-| Stationary start & stop | Path/body moves start from stationary measured joints; terminal results report `physical_stop_verified`. |
-
-## Execution, priority lanes, and recovery
-
-1. **Check status at start:** Call `evo_status` to check `armed`, `feedback_fresh`, `active_action`, and measured joints. A supervised Evo start authorizes motion for the run; otherwise the operator arms through the dashboard or host CLI. The agent cannot arm itself.
-2. **Execute and wait (avoid tight MCP polling loops):** Every motion tool returns `action_id` and `state: "accepted"`.
-   - In Python scripts or multi-step routines, prefer `Evo(ctx).execute(tool, ...)` (waits in Python with zero extra LLM turns until `succeeded` and `physical_stop_verified: true`; pass `preview=True` if you also want a dry run first).
-   - For direct MCP motion calls, wait with `rax_wait_action(action_id=..., wait_s=5.0)` (up to `10.0 s`) instead of polling `evo_action_status` turn-by-turn. If `timed_out: true` is returned while still `running`, call `rax_wait_action` again, observe, or `evo_cancel` (it never cancels on timeout). Reserve `evo_action_status` for instant non-blocking status checks.
-3. **Concurrency lanes:**
-   - `evo_cancel` and `evo_hold` bypass dispatch locks and frontend audit I/O.
-   - `evo_sam_cancel` uses separate perception-cancel slots.
-   - `evo_status` and `evo_action_status` use the priority lane.
-   - `rax_wait_action` uses its own bounded wait lane and sleeps outside dispatch locks, so it never blocks `evo_observe`, `evo_status`, or `evo_cancel`.
-   - Ordinary calls (`evo_observe`, motion tools, `gemini_generate`, harness `status`) share a single slot — competing calls return `"Frontend workers busy"` rather than queuing. Keep a separate `Context` in Python if you need to issue `evo_cancel` / `evo_hold` while another call is pending.
-4. **Handle refusals vs stops:**
-   - If Evo refuses a target (IK, joint limit, self-collision, workspace, start drift, or timeout), read the error, inspect a fresh observation/state, adjust the target or duration, and retry.
-   - If an action finishes with `physical_stop_verified: false`, reports a hardware fault, or loses the adapter lease after an ambiguous motion RPC, stop and notify the operator (Evo blocks further motion after an unconfirmed stop until restart).
-
-## Retained grips
-
-`evo_set_grip(side=..., position_rad=..., retain=True)` keeps the finger command across subsequent arm/body actions while armed and leased. `evo_cancel`, `evo_hold`, disarm, faults, stale feedback, or lease loss clear retention and hold measured joints (without commanding the jaws open). See [grasping](../grasping/SKILL.md) and [cloth-handling](../cloth-handling/SKILL.md).
+1. **Check status first:** Call `evo_status` (`armed`, `feedback_fresh`, `active_action`, measured joints). The agent cannot arm itself.
+2. **Wait cleanly (avoid tight polling):**
+   - In Python, use `Evo(ctx).execute(tool, ...)` (waits until `succeeded` and `physical_stop_verified: true`; pass `preview=True` for an explicit dry run).
+   - For direct MCP motion calls, wait with `rax_wait_action(action_id=..., wait_s=5.0)` (up to `10.0 s`; never cancels on timeout). Use `evo_action_status` only for instant non-blocking checks.
+3. **Concurrency lanes:** `evo_cancel` / `evo_hold` use dedicated stop slots; `evo_sam_cancel` uses perception-cancel slots; `evo_status` / `evo_action_status` use the priority lane; `rax_wait_action` sleeps outside locks; ordinary calls (`evo_observe`, motions, `gemini_generate`, `status`) share a single slot and return `"Frontend workers busy"` rather than queuing. Open a second `Context` in Python to cancel while another call is pending.
+4. **Refusals vs stops:** On model/limit/workspace refusals, read the error, re-observe, and adjust. If `physical_stop_verified: false`, a hardware fault occurs, or the lease drops after an ambiguous motion RPC, stop and notify the operator.
+5. **Retained grips:** `evo_cancel`, `evo_hold`, disarm, faults, stale feedback, or lease loss clear retention and hold measured joints without opening the jaws ([grasping](../grasping/SKILL.md)).
 
 ## Elevator primitives
 
-Optional local lidar navigation and button detection are reported under `evo_capabilities.scene`. For swerve and lidar base moves, button pressing, and doorways (both direct visual control and optional lidar pipelines), see [base-navigation](../base-navigation/SKILL.md), [elevator-button-pressing](../elevator-button-pressing/SKILL.md), and [doorway-traversal](../doorway-traversal/SKILL.md).
+Optional local lidar navigation and button detection (`rax_scene`, `rax_base_preview`, `rax_detect_buttons`, `rax_camera_ray`, `rax_move_base`) are reported under `evo_capabilities.scene`. See [base-navigation](../base-navigation/SKILL.md), [elevator-button-pressing](../elevator-button-pressing/SKILL.md), and [doorway-traversal](../doorway-traversal/SKILL.md).
 
 ## SAM perception
 
-Check `evo_capabilities.sam`. Use `evo_sam_segment` for one saved image or `evo_sam_track` for ordered captures from one camera (up to 64 frames, <= 10 s). Poll `evo_sam_result` and fetch each `frame_index`, or use `api.sam.Sam(ctx)`. Overlays and masks are saved under `runtime/sam/`. Track IDs apply to one clip only. For `space="rectified"`, map pixels back to captured coordinates with the returned transform before calling `evo_pixel_to_position` or `evo_camera_ray`. `evo_sam_cancel` discards pending results (the GPU may finish its current call before freeing).
+Check `evo_capabilities.sam`. Use `evo_sam_segment` (single image) or `evo_sam_track` (up to 64 ordered frames, ≤ 10 s), polling via `evo_sam_result` or `api.sam.Sam(ctx)` (`evo_sam_cancel` discards pending jobs). Overlays/masks save under `runtime/sam/`. Map `space="rectified"` pixels back with the returned transform before calling `evo_pixel_to_position` or `evo_camera_ray`.
 
 ## Related skills
 
-| Need | Read |
-|---|---|
-| Plan reaches and coordinated motion | [whole-body-control](../whole-body-control/SKILL.md) |
-| Pick, carry, and place objects | [grasping](../grasping/SKILL.md) |
-| Locate targets (RGB-D back-projection, calibrated rays, or visual servoing) | [object-localization](../object-localization/SKILL.md), [visual-servoing](../visual-servoing/SKILL.md) |
-| Read recent state and image history | [live-stream](../live-stream/SKILL.md) |
-| Drive the base or cross a doorway | [base-navigation](../base-navigation/SKILL.md), [doorway-traversal](../doorway-traversal/SKILL.md) |
-| Press an elevator button or handle cloth | [elevator-button-pressing](../elevator-button-pressing/SKILL.md), [cloth-handling](../cloth-handling/SKILL.md) |
+- [whole-body-control](../whole-body-control/SKILL.md) · [grasping](../grasping/SKILL.md) · [cloth-handling](../cloth-handling/SKILL.md)
+- [object-localization](../object-localization/SKILL.md) · [visual-servoing](../visual-servoing/SKILL.md) · [live-stream](../live-stream/SKILL.md)
+- [base-navigation](../base-navigation/SKILL.md) · [doorway-traversal](../doorway-traversal/SKILL.md) · [elevator-button-pressing](../elevator-button-pressing/SKILL.md)

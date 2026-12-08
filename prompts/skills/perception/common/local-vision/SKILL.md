@@ -4,35 +4,24 @@ description: Run locally staged GPU TensorRT vision models (RF-DETR detection, S
 ---
 # Local GPU vision models
 
-When the host has staged TensorRT engines under the local vision cache, the
-RAX frontend keeps them warm on the host GPU and exposes four read-only MCP tools
-(and thin `api.vision` wrappers) with **pre-staged offline weights and zero downloads**
-(latencies measured on Jetson Orin NX 16 GB):
-
-| Model | MCP tool | `api.vision` CLI | Measured Orin latency | Typical use |
-|---|---|---|---|---|
-| **RF-DETR Small** | `vision_detect` | `python -m api.vision detect <img>` | ~66 ms wall (~33 ms GPU) | Fast object bounding boxes + COCO labels |
-| **SAM 2.1 Hiera-Tiny** | `vision_segment` | `python -m api.vision segment <img> --points u,v` | ~165 ms new / ~36 ms cached | Pixel-accurate masks (towel, black jaw pads vs. table, folded flaps) |
-| **DINOv3 ViT-S/16** | `vision_dino_match` | `python -m api.vision match <ref> <live> --points u,v` | ~90 ms 2-new (~15 ms GPU) / ~3 ms cached | Dense sub-patch pixel correspondence across viewpoints/poses (corners, hems, pad tips) |
-| **Status** | `vision_status` | `python -m api.vision status` | < 5 ms | Check loaded engines, input sizes, and cache counts |
+When staged TensorRT engines are provisioned on the host GPU, the RAX frontend keeps them
+warm and exposes `vision_status`, `vision_detect` (RF-DETR Small), `vision_segment`
+(SAM 2.1 Hiera-Tiny), and `vision_dino_match` (DINOv3 ViT-S/16) with zero downloads.
+Run `vision_status` (or `python -m api.vision status`) for loaded engines, cache state,
+and measured host latencies, and `python -m api.vision --help` for CLI flags.
 
 ## Usage patterns
 
-- **Eliminate hardcoded pixel crops and ROIs:** Instead of freezing static bounding
-  boxes in policy code, pair `vision_detect` or `vision_dino_match` (matching a
-  reference anchor frame to a fresh observation) with `vision_segment` to locate
-  tabletop patches, cloth edges/corners, and gripper pads dynamically.
-- A DINO search box must contain at least one target patch center. A box with no eligible center returns an error.
-- **Reuse cached embeddings:** Both `vision_segment` (SAM 2.1 encoder) and
-  `vision_dino_match` (DINOv3 feature grid) cache recent image embeddings on the
-  host. Issue multiple point/box prompts against the same saved frame path to pay
-  only decoder/matching latency (~5–15 ms).
-- **Combine with registered depth:** Load the returned binary PNG `mask_path`
-  (saved inside your workspace under `runtime/vision/` or `output/`) and pass the
-  masked pixels into `api.perception.backproject_depth` / `fit_dominant_plane` for
-  metric 3-D clearances without mixing background depth.
-- **Workspace confinement:** All input image paths and optional output mask / `.npz`
-  paths must stay inside your workspace.
+- **Replace hardcoded pixel crops:** Pair `vision_detect` or `vision_dino_match`
+  (matching a reference anchor frame to a fresh observation) with `vision_segment` to
+  locate cloth edges/corners, pads, and targets dynamically.
+- **Reuse cached embeddings:** `vision_segment` and `vision_dino_match` cache recent
+  image embeddings on the host — issue multiple prompts against the same frame path to
+  pay only decoder/matching cost.
+- **Combine with registered depth:** Load the returned binary PNG `mask_path` (under
+  `runtime/vision/` or `output/`) and pass masked pixels into
+  `api.perception.backproject_depth` / `fit_dominant_plane` for 3-D clearances without
+  background depth bleed.
 
 ```python
 from api.runtime import Context

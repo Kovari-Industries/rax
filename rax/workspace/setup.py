@@ -41,6 +41,8 @@ class Setup:
     gemini: bool = True
     towel_campaign: bool = False
     local_vision: bool = False
+    fixed_sim_joints: tuple[str, ...] = ()
+    joint_bounds: tuple[tuple[str, float, float], ...] = ()
 
     def __post_init__(self):
         if self.robot not in ROBOT_FACTS:
@@ -54,8 +56,22 @@ class Setup:
     def from_config(cls, config, *, gemini=True, local_vision=None):
         campaign = bool(getattr(config, 'towel_station', None))
         has_vision = staged_models_ready() if local_vision is None else bool(local_vision)
+        options = getattr(config, 'backend_options', None) or {}
+        raw_fixed = options.get('fixed_sim_joints') or ()
+        fixed = tuple(sorted(str(j) for j in raw_fixed)) if isinstance(raw_fixed, (list, tuple)) else ()
+        raw_bounds = options.get('joint_bounds') or {}
+        bounds = (
+            tuple(
+                (str(j), float(lim[0]), float(lim[1]))
+                for j, lim in sorted(raw_bounds.items())
+                if isinstance(lim, (list, tuple)) and len(lim) == 2
+            )
+            if isinstance(raw_bounds, dict)
+            else ()
+        )
         return cls(config.robot, config.task, config.agent_cli, config.observation_profile,
-                   config.subagents, gemini and not campaign, campaign, has_vision)
+                   config.subagents, gemini and not campaign, campaign, has_vision,
+                   fixed, bounds)
 
     @property
     def camera_geometry(self):

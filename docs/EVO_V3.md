@@ -1,435 +1,76 @@
 # Evo v3 backend
 
-RAX uses the versioned Evo agent backend in `evo_orchestrator`. The Python adapter
-owns tool schemas, local transport, image files, and result formatting. Evo owns
-arming checks, command ownership, limits, model checks, action execution, and
-measured stop results. This follows the [RAX system interface](https://arxiv.org/html/2610.22496#S4).
+RAX connects to Evo's exclusive agent backend in `evo_orchestrator` over its private Unix
+socket (`~/.local/evo/agent/agent.sock` by default; [RAX system interface](https://arxiv.org/html/2610.22496#S4)).
+RAX owns tool schemas (`rax/robots/evo_v3/tools.json`, `elevator_tools.json`), local
+transport, image files, and workspace formatting; Evo owns arming, ownership, limits,
+model validation, action execution, and measured stops.
 
-```mermaid
-flowchart LR
-    A[Agent or Python program] --> B[RAX tools]
-    B -->|Private Unix socket| C[Evo agent backend]
-    C --> D[Bridge and robot controllers]
-    D -->|Measured feedback| C
-```
+## Operator options, arming, and lease recovery
 
-The adapter exposes discovery, RGB / RGB-D observation and history, FK, IK,
-preview, calibrated camera rays, depth back-projection (`evo_pixel_to_position`),
-arm motion, grippers, carriage, neck, bounded base velocity, action status,
-cancellation, and hold. Optional calibrated scene control adds measured base moves,
-button detections, and local doorway traversal. See [elevator primitives](evo/ELEVATOR_PRIMITIVES.md)
-for the API, configuration, and qualification limits. RAX task schemas are in `rax/robots/evo_v3/elevator_tools.json`.
-`rax/robots/evo_v3/tools.json` mirrors Evo's generic
-`evo_agent_backend/contract/tools.json` schema (RAX extensions such as
-`evo_pixel_to_position` and `evo_normal_slide` require a matching Evo backend
-build). The old towel socket and EVJ1 transport are removed; there is no
-fallback.
+- **Supported `backend_options`** (unknown keys are refused by `EvoV3Backend`):
+  - `control_socket` (absolute Unix socket path), `socket_timeout_s` (0–30 s)
+  - `wrist_captures` (host EVR1 wrist RGB-D devices, pairing windows, and optional `camera_in_palm` / `fk_joint_map`; exposure-to-state matching requires ≤ 20 ms skew; SDK checks shared EVR digests before use)
+  - `fixed_sim_joints` (joint/subsystem names such as `carriage_joint`, `neck_yaw_joint`, `neck_pitch_joint`, `drivetrain` refused before RPC on motion/preview and advertised in `evo_capabilities` / `MCP_CONTRACT.json`; derived automatically from `--towel-profile`)
+  - `joint_bounds` (`{joint: [lower, upper]}` enforced before RPC on motion/preview and advertised in `evo_capabilities` / `MCP_CONTRACT.json`)
+- **Run-scoped motion permission:** Start Evo's exclusive profile with `session_root` set
+  to `$RAX_ARTIFACT_ROOT/sessions`. Ordinary startup permits observation; supervised
+  startup (`evo up active --supervised`) or `scripts/rax arm` / dashboard authorizes
+  motion for the entire Evo backend run, and `scripts/rax disarm` revokes it across
+  sessions. Agent tools cannot arm the robot.
+- **Lease & stop authority:** After a heartbeat timeout, RAX retains the previous owner ID
+  exclusively for `evo_hold` / `evo_cancel`. Before re-opening a lost lease, it verifies
+  the original `motion_run`, unowned/idle/armed/fault-free state, and
+  `physical_stop_verified` for its last action. A lost or malformed motion reply drops the
+  lease without retrying that action.
 
-Use SI units and named joints. Gripper positions are radians (`position_rad`).
-Carriage position is metres (`position_m`). Cartesian targets name `base_link` or
-`carriage_link`. Quaternion order is `[x, y, z, w]`. Force control, arm-to-scene
-collision checks, and general navigation are unavailable. Optional point-cloud
-base control is reported under `scene` in capabilities. Missing camera calibration
-leaves metric image geometry unavailable.
+## Concurrency lanes
 
-For a host wrist camera, RAX uses the wrist exposure time to select measured
-joint positions. The time difference must be at most 20 ms, even if the image
-pairing window is wider. Without matching feedback or validated calibration,
-use the wrist image and camera-frame diagnostics only. If a saved observation
-uses the shared EVR depth file, the SDK checks its digest before use. Capture a
-new observation if the file has changed.
-
-After a heartbeat timeout, RAX can still send a hold or cancel with the previous
-owner ID. Before each attempt to open a new lease, it checks the original Evo
-run, ownership, arming, feedback and stop evidence for its last action.
-
-The operator must start Evo's explicit exclusive agent profile and set its trusted
-`session_root` to the directory that directly contains RAX sessions. The usual RAX
-layout is `$RAX_ARTIFACT_ROOT/sessions/<session>`. Keep this artifact root outside
-the RAX checkout and the private Evo runtime directory. The default artifact root is
-`~/.local/share/rax`. To authorize all trials in one supervised run,
-start the exclusive profile at the operator terminal with `evo up active --supervised`
-and the usual profile arguments. Starting a RAX trial then requires no separate ARM
-command. Ordinary startup permits observation. The operator can enable motion from
-the dashboard after the first adapter connection.
-
-Each Evo backend instance owns a private motion permission file. The adapter binds
-the session to that instance during the ownership handshake. Disarming any session
-attached to it revokes permission for the entire run. Later sessions see that decision.
-An Evo backend restart creates a new permission file. A heartbeat timeout still ends
-the client lease and triggers a measured stop. Before starting another trial, review
-the stop and acquire a fresh lease. Install the matching Evo backend and RAX controls
-together. Agent tools cannot grant motion permission.
-
-For first use on a robot, follow the host, camera, and measured stop checks in
-the [Evo v3 adaptation guide](REAL_ROBOT_ADAPTATION.md).
-
-Run these commands from the RAX repository on the Evo host. Set
-`RAX_ARTIFACT_ROOT` to the same directory used to create the session.
-
-```bash
-scripts/rax-operator status
-scripts/rax-operator arm     # With the workspace clear and an operator at the stop, type ARM.
-scripts/rax-operator disarm
-```
-
-Operator `backend_options` are `control_socket` and `socket_timeout_s`.
-Optional elevator services are configured in Evo under `evo_agent_backend.elevator`. The default
-socket is `~/.local/evo/agent/agent.sock`. Configure the exact runtime socket when
-using an isolated simulation. Unknown options are refused. The launcher hides the
-Evo socket, runtime files, Evo workspace, and session operator directory from the
-agent sandbox.
-
-For an idle, powered robot, call `Evo(ctx).initialize_hold()` to hold the measured joint positions. Use this at the start of a policy. It returns after Evo verifies the physical stop.
-
-For side-view pickup trials, calibrate fingertip/tool geometry against fresh RGB-D observations and measured arm/jaw encoders (`api.perception` and `api.evo_kinematics`). Use camera evidence at the hem and during a proof lift to assess cloth retention.
-
-An action returns `action_id` and `state: accepted`. Poll `evo_action_status` for a
-terminal result. `evo_cancel` and `evo_hold` request a stop. Inspect
-`physical_stop_verified` before treating the robot as stopped. A lost or malformed
-motion response removes the adapter's lease; the adapter never retries that action.
-
-```python
-from api.runtime import Context
-from api.evo import Evo
-
-with Context() as ctx:
-    state = ctx.value("evo_status")
-    result = Evo(ctx).execute("evo_move_neck", yaw_rad=0.1, pitch_rad=0.0)
-    assert result["state"] == "succeeded" and result["physical_stop_verified"]
-```
-
-Evo runs the same robot-model checks on dispatch; pass `preview=True` to
-`Evo(ctx).execute(...)` (or call `evo_preview` directly) when you want to
-inspect the planned trajectory beforehand.
-
-These calls use the same MCP interface as interactive agent calls. Operator
-arming and fresh measured state are still required. The RAX frontend isolates
-four call lanes so slow observations, model calls, or image writes cannot block
-status or stop requests:
-
-- **Robot stops (`evo_cancel`, `evo_hold`):** separate stop slots bypassing both
-  dispatchers and frontend audit writes. Evo records stop requests and action
-  outcomes in its event log. If a stop RPC fails or is refused, RAX stops lease
-  renewal so Evo stops the action on lease expiry; start a new session before
-  further motion.
-- **Perception cancellation (`evo_sam_cancel`):** separate perception-cancel
-  slots that bypass status and audit writes without consuming robot-stop slots
-  or affecting motion authority.
-- **Priority status (`evo_status`, `evo_action_status`):** separate priority
-  dispatcher that does not wait behind ordinary tool calls.
-- **Ordinary calls:** serialized on one ordinary dispatcher. A competing
-  ordinary request is refused as busy; it cannot remain queued and start motion
-  after a stop. A Python program must use a separate `Context` connection to
-  stop an action while another call is pending.
+The RAX frontend isolates five call lanes (`rax/service/frontend.py`) so slow observations,
+model calls, or disk writes never block status or stop requests:
 
 ```mermaid
 flowchart LR
     A[Ordinary calls] --> B[Ordinary dispatcher]
     P[evo_status and evo_action_status] --> D[Priority dispatcher]
+    W[rax_wait_action] --> L[Bounded wait slots]
     C[evo_sam_cancel] --> Q[Perception-cancel slots]
-    S[evo_cancel and evo_hold] --> R[Separate robot-stop slots]
-    B --> E[Evo socket]
-    D --> E
-    Q --> E
-    R --> E
+    S[evo_cancel and evo_hold] --> R[Robot-stop slots]
+    B & D & L & Q & R --> E[Evo socket]
 ```
 
-Base action duration starts when Evo sends the first velocity command. A delayed
-first control tick cannot turn an unsent action into a successful result. Gripper
-tool descriptions and parameters both specify radians. `evo_history` returns a bounded image index and can retrieve a capture by
-`observation_id`, including its original timestamp and measured state.
+- **Robot stops (`evo_cancel`, `evo_hold`):** Bypass dispatchers and audit I/O. If a stop
+  RPC fails, RAX halts lease renewal so Evo stops on lease expiry.
+- **Perception cancel (`evo_sam_cancel`):** Separate slots; never consumes robot-stop
+  slots or touches motion authority.
+- **Priority status (`evo_status`, `evo_action_status`) & bounded wait (`rax_wait_action`):**
+  Never wait behind ordinary calls; `rax_wait_action` sleeps outside dispatch locks.
+- **Ordinary calls:** Serialized (competing calls return busy rather than queuing). Use a
+  separate `Context` in Python to cancel while another call is pending.
 
-The dedicated Evo simulation profile uses mock actuators, the existing controllers,
-and camera fixtures. Run the complete-path test after starting that isolated profile:
+## Motion, perception, and task helpers
 
-```sh
-EVO_AGENT_TEST_SOCKET=/absolute/simulation/agent/agent.sock \
-EVO_AGENT_TEST_SESSION_ROOT=/absolute/simulation-rax/sessions \
-python -m pytest -q tests/integration/test_evo_agent_runtime.py
-```
+- **General control & cloth skills:** Live tool schemas (`tools.json`), units/frames,
+  execution, retained grips, and cloth/towel routines are documented in
+  [agent skills](../prompts/skills/README.md) (notably
+  [robot-interface](../prompts/skills/control/evo-v3/robot-interface/SKILL.md) and
+  [cloth-handling](../prompts/skills/control/evo-v3/cloth-handling/SKILL.md)).
+  Optional lidar scene/elevator tools are covered in
+  [Elevator primitives](evo/ELEVATOR_PRIMITIVES.md).
+- **SAM 3.1 (`api.sam.Sam`):** Inference runs in Evo's GPU process; RAX validates PNG
+  digests/dimensions and saves artifacts under `runtime/sam/`. Clips are bounded to 64
+  frames over 10 s. `Sam.wait(timeout_s=...)` requests `evo_sam_cancel` and raises
+  `TimeoutError` on expiry. Empty video tracking frames are expected during occlusion —
+  never interpolate grasp or object identity across missing masks.
+- **Offline inspection & dynamics helpers:**
+  - `scripts/evo_trial_views.py` renders synchronized head + wrist RGB-D and joint/torque
+    panels from a `TrialContext` recording (`sdk/evo_wrist_capture.py`).
+  - `sdk/evo_table.py` (`execute_step`, `TableFold`, `move_until`) journals versioned
+    table-frame pickup/carry/release steps (`fold.jsonl`).
+  - `rax/robots/evo_v3/dynamics.py` (`query_dynamics`), `sdk/dynamics_impedance.py`, and
+    `scripts/evo_dynamics_audit.py` expose Cartesian stiffness/damping, gravity/friction
+    wrench estimation, and offline MCAP audits.
 
-The test refuses to arm a runtime unless Evo reports simulated actuator modes.
-The complete-path checks passed on ARM64 Linux with all actuator groups, a Python
-program, cancellation, disarm, lease loss, recorder loss, restart, and shutdown.
-See `tests/README.md` for the optional failure and restart checks.
-Simulation establishes software behavior. Physical stopping and task qualification
-remain separate work.
-
-## Cloth routines
-
-Use `Evo.move_body(targets={"left_joint3": 0.15})` for one joint-space
-endpoint. Omit `duration_s` for automatic timing. Use `speed_scale` in
-(0, 1] to reduce the speed limits. For a Cartesian path with intermediate
-waypoints, use `evo_follow_path` or `evo_move_pair`. Both can blend through
-intermediate waypoints. End the action and verify the measured stop before
-a grasp, release, or observation that requires a stationary pose.
-
-Run the full fold cycle in one Python process. Keep the same context for
-motion, stop receipts, and observations at grasp and release.
-
-With a qualified ridge-calibrated force estimate, use one `contact_stop`
-approach for touchdown. Check for `reason="contact_detected"` and
-`physical_stop_verified=true`. Then use one `evo_normal_slide` action along
-the calibrated surface. Set the fixture, travel, and force limits for that
-setup.
-
-Grip targets persist during normal actions
-while operator arming, measured feedback, recording, and the client lease remain
-valid. A retained command is not evidence that cloth is held.
-
-In a towel campaign, the fourth consecutive verified, non-fault force/sensor
-stop starts a pause. A successful action clears the count. A verified thermal
-or non-fault pause can admit a return to the configured `rest_targets` or a
-non-retained jaw release. Hardware faults, unverified stops, and loss of CAN,
-feedback, or recording block both commands.
-
-The [cloth handling instructions](../prompts/skills/control/evo-v3/cloth-handling/SKILL.md)
-describe the Python routines for crumpled towel unfolding, measured half-folds,
-and folded packet stacking. A task perception function must supply current metric
-geometry and cloth checks. The library includes calibrated ray triangulation and
-measured-plane helpers; it does not include a trained cloth detector. Each routine
-stops on uncertain grasp, layer, support, or alignment evidence. The unfold loop
-has a finite attempt budget. A failed handover does not release the source hand.
-
-```mermaid
-flowchart LR
-    A[Current RGB / RGB-D and metric geometry] --> B[Cloth scene and checks]
-    B --> C[RAX cloth routine]
-    C --> D[Public Evo path and grip tools]
-    D --> E[Measured action result]
-    E --> A
-```
-
-The cloth workflow tests use explicit perception fixtures. They check sequencing,
-geometry refusal, bounded retries, complete-packet checks, and release conditions.
-They do not simulate cloth mechanics or qualify physical folding performance.
-The complete-path mock test also runs the cloth program through the frontend
-socket, with the native model, bridge, and measured mock controllers.
-
-Reusable skills live in `prompts/skills/control/evo-v3/`,
-`prompts/skills/perception/common/`, `prompts/skills/perception/depth-evo-v3/`, and
-`prompts/skills/perception/rgb-only-evo-v3/`. They render into each new RAX
-workspace. See the [test guide](../tests/README.md) for the current offline
-unit suite and isolated Evo simulation checks.
-
-## Google Gemini
-
-The launcher accepts `--gemini-provider google --gemini-key-file /absolute/private/key`.
-The host reads the key; it is not copied into the agent workspace. The Google transport
-uses the [documented OpenAI-compatible endpoint](https://ai.google.dev/gemini-api/docs/openai)
-and the fixed model `gemini-4-neon`, with the existing bounded inline-image contract.
-It refuses redirects and unsupported OpenRouter reasoning parameters. No remote image
-URLs are fetched. Google does not return billed USD through this interface: the harness
-retains its full cost reservation, which is an estimate, not a provider-enforced price
-ceiling. Use provider-side quotas for an actual billing cap.
-
-Semantic image inspection provides evidence for task checks, not metric geometry
-or a clearance certificate. Do not infer permission to upload scenes from an
-earlier single-trial approval.
-
-## SAM 3.1 tools
-
-SAM inference and assets live in Evo. This client only forwards jobs, validates
-artifacts, and saves them in the workspace. It has no SAM or Triton dependency.
-The four tools are registered for interactive calls and Python programs.
-
-```mermaid
-flowchart LR
-    I[Interactive tools] --> F[RAX frontend]
-    P[Python Sam helper] --> F
-    F --> E[Evo job service]
-    E --> G[Separate SAM GPU process]
-    G --> M[Masks and source metadata]
-    M --> T[RAX towel decisions]
-```
-
-```python
-from api.runtime import Context
-from api.sam import Sam
-from api.trial import TrialContext
-
-with Context() as ctx:
-    trial = TrialContext(ctx, "trials/towel-001")
-    try:
-        observation = trial.value("evo_observe")
-        sam = Sam(trial)
-        result = sam.wait(sam.segment(observation["observation_id"], camera="base"))
-        # Inspect result["frames"][0]["overlay"]["path"] and select a candidate.
-        # Use separate task evidence before planning a grasp or fold.
-    finally:
-        trial.close()
-```
-
-The trial log saves source captures even when they were captured before the trial.
-Replay verifies image and mask hashes and never opens a robot connection. Clips
-are limited to 64 ordered frames over 10 seconds. Default coordinates are captured
-pixels. Rectified results retain calibration and an explicit pixel-space label;
-convert them back before use with captured-pixel ray tools. Detection alone cannot
-establish metric geometry, grasp retention, layers, or success.
-
-The native video profile uses different thresholds from the image profile. Empty
-tracking frames are expected when the model loses evidence. Do not fill those gaps
-with a claim that a grasp or towel identity remains valid.
-
-### Text tracking during cloth motion
-
-Choose a prompt from visible evidence. For example, use
-`sam.track(capture_ids, camera="base", prompt="red towel")` for a red target.
-Review the masks before using them in a task. If text does not select the intended
-object, use a positive point inside it and negative points on distractors in the
-first frame. Do not infer that an absent mask means the object has left the scene.
-
-Evo video profile `sam31-native-video-1008-2026-10-22.3` uses a lower threshold to
-match detections to existing tracks. Its higher new-track threshold and upstream
-occlusion/removal rules stay in place. Prompt selection and task decisions remain
-in RAX. The client does not tune model thresholds or fill missing masks.
-
-| Saved-clip check | Earlier result | Current result |
-|---|---:|---:|
-| Original short text clip | 13 / 16 target frames | 16 / 16 target frames |
-| Red towel lift, generic prompt | 36 / 48 | 46 / 48 |
-| Red towel with partial occlusion, generic prompt | 19 / 48 | 19 / 48 |
-| Same partial-occlusion clip, `red towel` prompt | — | 48 / 48 |
-| White towel lift | 40 / 40 | 40 / 40 |
-| White towel fold | 32 / 32 | 32 / 32 |
-
-The longer clips span about nine seconds. Counts refer to the reviewed target ID;
-they are not pixel accuracy or task success. A separate synthetic full-occlusion
-control returned no masks during the hidden interval and resumed the target ID
-afterwards. This does not establish identity through real complete occlusion.
-PNG output size can require fewer frames even when a clip is below the
-frame-count and duration limits.
-
-SAM cancellation uses the separate perception-cancel lane described above, so
-blocked perception cancellations cannot consume robot-stop slots and do not
-acquire or revoke motion authority.
-
-`Sam.wait(timeout_s=...)` checks its deadline after status and frame responses.
-It requests cancellation and raises `TimeoutError` instead of returning a late
-result. A cancellation failure is reported as the cause. The helper does not
-interrupt an in-flight synchronous socket call; use a separate `Context` for
-urgent cancellation. Cancelling an already completed job does not erase its
-successful terminal state.
-
-### Inspect a recorded pickup
-
-Use the trial directory that contains `events.jsonl` and the two recorded EVR1 wrist captures for the selected phase. Use an environment with NumPy and OpenCV.
-
-```bash
-python scripts/evo_trial_views.py trials/pickup pickup.jpg --phase after \
-  --sensors trials/contact-stream/sensors.jsonl --joint-output pickup-joints.json
-```
-
-The image shows head RGB, left and right wrist RGB, and registered depth. The viewer selects the head observation referenced by the wrist annotations and checks the recorded image digests. The optional joint panel shows the arm joint readings and the gripper angle, speed and motor torque at each wrist capture. A dash marks a missing reading. Gripper torque is in N·m at the drive. It reports the time difference for each sample. These tools operate offline. A torque change can also result from gravity, acceleration or tracking error. Inspect the fingertip and the table in the paired images when assessing contact.
-
-To capture the paired inputs, call the helper after a head observation in the same `TrialContext`. Use `"before"` before dispatch and `"after"` after measured feedback. Each wrist producer must publish complete EVR1 files by atomic replacement. (Import from `api.evo_wrist_capture` inside an agent workspace, or `sdk.evo_wrist_capture` directly from the RAX checkout.)
-
-```python
-from api.evo_wrist_capture import record_wrist_pair
-
-head = trial.value("evo_observe")
-record_wrist_pair(trial, "before", left=left_capture, right=right_capture,
-                  head_observation_id=head["observation_id"])
-```
-
-### Recorded table steps
-
-Use `api.evo_table.execute_step` in one open `TrialContext` for the pickup,
-proof pull and carry. Supply the versioned table action, its compiled movement
-and an observation callback. Return the placement, frame ID, acquisition and
-delivery time, clock, joint positions and the measured pad position in the
-same table frame. Include the camera frame IDs, joint sample, jaw encoder,
-torques, and the source of each pad or cloth estimate in that observation.
-Use `null` for an occluded pad. For a close step, mark whether the view shows
-cloth between the pads. For a retained close, set `jaw.retain` to true.
-
-```text
-table request + before frame → Evo preview and action → measured stop + after frame
-```
-
-Relative arm moves use the measured starting encoders and Evo's joint smoother.
-Each result includes the signed XYZ error where an observation of the pad exists.
-
-`api.evo_table.TableFold(trial, station).run()` calls both pickups, the paired
-carry, release and settled inspection. The station supplies its camera
-observations, calibrated tools and recovery paths. The dispatcher writes
-`fold.jsonl` beside the RAX tool journal. The Evo primitive CLI can replay
-that file offline. A station can select `normal_slide` for insertion after
-its held-out scale calibration passes. The ordinary relative-joint path is
-available before calibration.
-
-For a sensor-terminated relative move, call
-`api.evo_table.move_until(trial, side, deltas_rad, observe)`. Return the
-capture time, observation ID and one decision from the sensor callback.
-Use `advance` while the feature is visible, `reached` at the requested
-condition and `unseen` when the sensor loses the feature. The tool journals
-each new sample. During motion it requests cancellation on the latter two
-decisions and returns the measured stop. A geometric crossing needs a separate
-cloth observation before the gripper can close.
-
-## Earlier trial evidence
-
-The notes below preserve earlier perception and transport trials. They do not
-qualify the current motion backend.
-
-### Earlier towel perception trials
-
-An earlier six-frame held-out comparison and a 12-capture live observation run
-(MCAP `2026-10-20T22-53Z_run-0000`, maximum three-camera capture skew
-40.121 ms, no RAX motion) established that lower-edge SAM line height was more
-stable than four-corner intersections, while gradient refinement did not
-consistently improve over the SAM baseline (head/left/right SAM std 0.111 /
-0.137 / 0.186 px across 12/12, 12/12, 9/12 accepted fits; gradient refinement
-accepted 11/12, 0/12, 8/12). Keep gradient refinement as a diagnostic rather
-than a promoted control primitive. Temporal optical flow is not cross-camera
-triangulation.
-
-### Read actuator dynamics offline or through the client
-
-`rax.robots.evo_v3.dynamics.query_dynamics(ctx, side)` reads the native dynamics tool
-when the runtime advertises it. On older runtimes, it reads encoders and queries
-palm FK. The fallback supplies a Jacobian and impedance. Gravity torque requires
-an independent model or a native dynamics reading.
-
-```mermaid
-flowchart LR
-    A[Joint feedback and actuator config] --> B[Arm Jacobian and joint gains]
-    B --> C[Cartesian stiffness and damping]
-    A --> D[Measured torque minus gravity and friction]
-    B --> E[Estimated wrench]
-    D --> E
-    E --> F[Contact fit and event time]
-    G[Jaw angle and effort] --> H[Jaw fit]
-    C --> I[Action digest]
-    F --> I
-    H --> I
-```
-
-The numerical API is in `sdk/dynamics_impedance.py` (`api.dynamics_impedance` inside a workspace).
-Use `ActuatorImpedanceConfig.from_damiao_config` for recorded settings.
-`jetson105_default(side)` supplies the shared Evo gains and the unloaded
-Jetson-105 friction calibration. POS_FORCE stiffness and damping are model
-inputs. The firmware gains are unknown.
-
-| Result | Units or convention |
-|---|---|
-| `K_trans`, `D_trans` | N/m and N·s/m along the base axes |
-| `K_x`, `D_x` | Linear then angular axes in `base_link` |
-| `principal[name]["axes"]` | Eigenvectors in columns, largest eigenvalue first |
-| `sag_mm` | Predicted linear deflection from uncompensated MIT gravity load |
-| `wrench_base` | Fx, Fy, Fz in N, then Tx, Ty, Tz in N·m |
-| `peak_event_stamp_s` | Original sample time of peak estimated force magnitude |
-
-For an action digest, supply time-ordered samples with `stamp_s`,
-`jacobian_6x7`, and either `wrench_base` or `tau_meas` and `tau_gravity`.
-Add joint `velocities` for friction correction. Add `pos_m` and `vel_m_s`
-for the contact fit. Start with an unloaded sample. Supply `reference_pos_m`
-to compare measured displacement with predicted sag at the peak event.
-Slip and jaw classifications use changes in measured effort. Validate these
-indicators for the material and actuator before using them for decisions.
-
-To inspect a closed recording, run
-`.venv/bin/python scripts/evo_dynamics_audit.py path/to/segment.mcap`.
-Missing channels have a zero topic count. Unavailable estimates have a null value.
-The static tracking error can include friction, payload, contact, and gravity.
+For first hardware bring-up see [Real-robot adaptation](REAL_ROBOT_ADAPTATION.md); for
+offline unit tests and isolated Evo simulation checks see [Test guide](../tests/README.md);
+for optional `gemini_generate` setup see [Agent harnesses](AGENT_HARNESSES.md#optional-gemini_generate-tool).

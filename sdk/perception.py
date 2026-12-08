@@ -155,6 +155,26 @@ def fit_dominant_plane(
     if inlier_count == 0:
         raise ValueError("No plane inliers after refinement")
     mad_m = float(np.median(all_residuals[inliers]))
+    inlier_delta = pts[inliers] - origin
+    _, _, inlier_vh = np.linalg.svd(inlier_delta.T @ inlier_delta)
+    proj = inlier_delta @ inlier_vh[:2].T
+    span_major_m = float(np.percentile(proj[:, 0], 95) - np.percentile(proj[:, 0], 5))
+    span_minor_m = float(np.percentile(proj[:, 1], 95) - np.percentile(proj[:, 1], 5))
+    aspect_ratio = float(span_major_m / max(span_minor_m, 1e-6))
+    origin_dist = float(np.linalg.norm(origin))
+    cos_inc = abs(float(axis @ (-origin)) / origin_dist) if origin_dist > 1e-9 else 1.0
+    grazing_angle_deg = float(math.degrees(math.asin(max(0.0, min(1.0, cos_inc)))))
+    warnings: list[str] = []
+    if span_minor_m < 0.08 or aspect_ratio > 6.0:
+        warnings.append(
+            f"narrow_support: inlier span {span_major_m * 1000.0:.0f}x{span_minor_m * 1000.0:.0f}mm "
+            f"(aspect {aspect_ratio:.1f}); do not overwrite a verified plane from a narrow strip"
+        )
+    if grazing_angle_deg < 20.0:
+        warnings.append(
+            f"grazing_angle: viewing angle {grazing_angle_deg:.1f} deg < 20 deg; "
+            "verify normal tilt on overlay before trusting plane"
+        )
     return {
         "origin": origin.tolist(),
         "normal": axis.tolist(),
@@ -162,6 +182,11 @@ def fit_dominant_plane(
         "inlier_count": inlier_count,
         "total_points": int(len(pts)),
         "inlier_fraction": float(inlier_count / len(pts)),
+        "span_major_m": round(span_major_m, 5),
+        "span_minor_m": round(span_minor_m, 5),
+        "grazing_angle_deg": round(grazing_angle_deg, 2),
+        "broad_support": not warnings,
+        "warnings": warnings,
     }
 
 
@@ -488,13 +513,17 @@ def render_table_geometry_overlay(
                 }
             )
 
-    # 5. Top-left HUD banner with plane normal & MAD scatter.
+    # 5. Top-left HUD banner with plane normal, MAD scatter, and any support warnings.
     mad_str = f"MAD={plane_mad_m * 1000.0:.2f}mm  " if plane_mad_m is not None else ""
     hud = (
         f"{mad_str}n=[{plane_normal[0]:+.3f}, {plane_normal[1]:+.3f}, {plane_normal[2]:+.3f}]  "
         f"grid={int(round(step * 1000.0))}mm"
     )
     _draw_outlined_text(canvas, hud, (8, 20), (240, 255, 240), scale=0.45)
+    plane_warnings = [str(item) for item in (plane.get("warnings") or ())]
+    if plane_warnings:
+        warn_text = "WARN: " + "; ".join(w.split(":", 1)[0] for w in plane_warnings)
+        _draw_outlined_text(canvas, warn_text, (8, 38), (40, 140, 255), scale=0.45)
 
     out_path = Path(output_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -507,6 +536,8 @@ def render_table_geometry_overlay(
         "plane_origin_cam_m": [round(float(v), 5) for v in plane_origin],
         "plane_normal_cam": [round(float(v), 5) for v in plane_normal],
         "plane_mad_m": round(plane_mad_m, 6) if plane_mad_m is not None else None,
+        "broad_support": bool(plane.get("broad_support", not plane_warnings)),
+        "plane_warnings": plane_warnings,
         "points": points_out,
         "waypoints": waypoints_out,
         "latency_ms": round(elapsed_ms, 2),
@@ -1048,6 +1079,11 @@ def cli_plane_fit(
         "mad_m": plane["mad_m"],
         "inlier_count": plane["inlier_count"],
         "inlier_fraction": plane["inlier_fraction"],
+        "span_major_m": plane["span_major_m"],
+        "span_minor_m": plane["span_minor_m"],
+        "grazing_angle_deg": plane["grazing_angle_deg"],
+        "broad_support": plane["broad_support"],
+        "warnings": plane["warnings"],
         "height_camera_above_plane_m": cam_height,
     }
     out["geometry_validated"] = cam.get("geometry_validated") is True and cam.get("registered") is True

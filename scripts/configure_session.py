@@ -1,11 +1,5 @@
 """Write a new session configuration under the artifact root; starts nothing.
 
-Supported coding-agent harness presets (default: sol):
-  --preset sol    Codex + gpt-6.2-sol, xhigh, ultrafast  (default)
-  --preset astra  Codex + gpt-6.2-astra, xhigh, fast
-  --preset neon   Antigravity (agy) + gemini-4-neon-high, high
-  --preset opus   Claude Code + claude-opus-5-5, xhigh
-
     python scripts/configure_session.py --task fold_towel --task-file tasks/fold_towel/TASK.md
     bash scripts/start_session.sh --config <printed path>
 """
@@ -20,13 +14,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from rax.robots.registry import BACKENDS  # noqa: E402
 from rax.service.config import (  # noqa: E402
     AGENT_EFFORTS, AGENT_HARNESS_PRESETS, CLIS, DEFAULT_AGENT_CLI, DEFAULT_AGENT_EFFORTS,
-    PROFILES, PROVIDERS, Configuration,
+    PROFILES, PROVIDERS, Configuration, format_harness_presets,
 )
 from rax.storage_root import artifact_root  # noqa: E402
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        epilog='Supported coding-agent harness presets:\n' + format_harness_presets(),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     parser.add_argument('--task', required=True, help='Short task id, e.g. stack_cups')
     parser.add_argument('--task-file', type=Path, help='Markdown task description (TASK.md body)')
     parser.add_argument('--task-text', help='Task description text, instead of --task-file')
@@ -87,7 +85,17 @@ def main():
         if not args.towel_profile:
             parser.error('Supply the native robot-active.yaml with --towel-profile')
         from tasks.fold_towel.guard import physical_profile
-        physical_profile(args.towel_profile)
+        profile = physical_profile(args.towel_profile)
+        inferred_sim = []
+        if profile['carriage']['mode'] != 'real':
+            inferred_sim.append('carriage_joint')
+        if profile['neck']['mode'] != 'real':
+            inferred_sim.extend(['neck_yaw_joint', 'neck_pitch_joint'])
+        if profile['drivetrain']['mode'] != 'real':
+            inferred_sim.append('drivetrain')
+        if inferred_sim:
+            existing = list(options.get('fixed_sim_joints') or [])
+            options['fixed_sim_joints'] = sorted(set(existing) | set(inferred_sim))
         if not args.task_text and not args.task_file:
             args.task_file = Path(__file__).resolve().parents[1]/'tasks/fold_towel/TASK.md'
         args.subagents = 0

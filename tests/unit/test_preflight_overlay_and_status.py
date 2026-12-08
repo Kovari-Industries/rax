@@ -272,6 +272,77 @@ def test_preflight_check_live_limits_reads_evo_capabilities(tmp_path):
     assert any("left_joint1" in d and "0.020 rad" in d for d in jl["details"])
 
 
+def test_preflight_check_enforces_wrist_margin_fixed_sim_joints_and_bundle_layout(tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "MCP_CONTRACT.json").write_text(
+        json.dumps(
+            {
+                "robot": "evo-v3",
+                "fixed_sim_joints": ["carriage_joint"],
+                "joint_bounds": {"left_joint1": [-0.5, 0.5]},
+            }
+        )
+    )
+    # 1. policy.json placed directly at workspace root must fail policy_layout.
+    root_bundle = _make_clean_bundle(ws)
+    root_report = preflight_check.run_preflight_checks(
+        [root_bundle / "policy.json"],
+        skip_lint=True,
+        skip_types=True,
+    )
+    assert root_report["ok"] is False
+    by_name = {c["name"]: c for c in root_report["checks"]}
+    assert any(k.startswith("policy_layout:") and not c["ok"] for k, c in by_name.items())
+
+    # 2. Subdirectory config inherits MCP_CONTRACT.json fixed_sim_joints & joint_bounds,
+    #    enforces wrist joint5 0.25 rad margin, and warns on partial-arm omission of joint5.
+    sub = ws / "code" / "demo"
+    sub.mkdir(parents=True)
+    pose_file = sub / "pose.json"
+    pose_file.write_text(
+        json.dumps(
+            {
+                "targets": {
+                    "carriage_joint": 0.20,
+                    "left_joint1": 0.70,
+                    "right_joint5": 1.40,  # within 0.25 rad of 1.5708
+                    "left_joint2": 0.30,   # commands left arm without left_joint5 -> warning
+                }
+            }
+        )
+    )
+    rep = preflight_check.run_preflight_checks([pose_file], skip_lint=True, skip_types=True)
+    assert rep["ok"] is False
+    checks = {c["name"]: c for c in rep["checks"]}
+    details = checks["joint_limits"]["details"]
+    assert any("carriage_joint" in d and "fixed_sim_joints" in d for d in details)
+    assert any("left_joint1" in d and "joint_bounds" in d for d in details)
+    assert any("right_joint5" in d and "wrist soft-limit margin" in d for d in details)
+    assert checks["wrist_targets"]["status"] == "warn"
+    assert any("left_joint5" in d for d in checks["wrist_targets"]["details"])
+
+
+def test_overlay_surfaces_plane_warnings_on_narrow_support(tmp_path):
+    bgr = np.full((120, 160, 3), 100, dtype=np.uint8)
+    out_png = tmp_path / "warn_overlay.png"
+    res = perception.render_table_geometry_overlay(
+        bgr,
+        k=_synthetic_intrinsics(160, 120, 160.0),
+        plane={
+            "origin": [0.0, 0.0, 0.35],
+            "normal": [0.0, 0.0, -1.0],
+            "mad_m": 0.001,
+            "broad_support": False,
+            "warnings": ["narrow_support: 100x20mm"],
+        },
+        output_path=out_png,
+    )
+    assert res["ok"] is True
+    assert res["broad_support"] is False
+    assert res["plane_warnings"] == ["narrow_support: 100x20mm"]
+
+
 # ---------------------------------------------------------------------------
 # 3. Host `rax status` & `rax health` live `motion_blocked` check
 # ---------------------------------------------------------------------------

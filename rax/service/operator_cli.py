@@ -29,7 +29,7 @@ from rax.harness.policy_sandbox import bundle_directory
 from rax.json_io import write_private_json
 from rax.robots.evo_v3.backend import CAMERAS, DEFAULTS, EvoReader
 from rax.robots.evo_v3.wrist_captures import read_paired_wrists, validate_wrist_captures
-from rax.service.config import AGENT_HARNESS_PRESETS, DEFAULT_AGENT_PRESET
+from rax.service.config import AGENT_HARNESS_PRESETS, DEFAULT_AGENT_PRESET, format_harness_presets
 from sdk.evo_wrist_capture import decode_evr1
 from sdk.perception import measure_background_compensated_change
 
@@ -733,6 +733,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="scripts/rax",
         description="Unified host-only RAX operator CLI.",
+        epilog="Harness presets (for run/learn):\n" + format_harness_presets(),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     sub = parser.add_subparsers(dest="command", required=True)
 

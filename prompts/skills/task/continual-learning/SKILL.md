@@ -5,322 +5,70 @@ description: Read, run and grow the persistent skill library in skill-library/ t
 
 # Continual learning: the skill library
 
-`skill-library/` in your workspace is a git clone of this robot's **skill library**: task
-skills that earlier sessions (any task) learned on this robot, each an executable
-procedure with the evidence that it works. You are on your own branch,
-`session/<this session>`; the tool `skill_library_merge` checks your branch and merges it
-into the library's `main`, where the next session finds it.
+`skill-library/` is a git clone of this robot's persistent **skill library** on your
+session branch `session/<this session>`. Calling `skill_library_merge` validates your
+committed changes against the rules in `skill-library/README.md` and merges them into
+`main` for future sessions.
 
-Keep three kinds of knowledge apart:
+- `.agents/skills/` (harness-owned, read-only) and live tool schemas always take precedence.
+- `memory/` holds task-local notes (`PROGRESS.md`, `TIPS.md`, `RUNS.md`).
+- `skill-library/` holds reusable, executable procedures shared across tasks and sessions.
 
-| Where | Written by | Holds | Lifetime |
-|---|---|---|---|
-| `.agents/skills/` | people (the harness) | how to use the robot, tools, workflow; read-only | every session |
-| `memory/` (TIPS, PROGRESS, RUNS) | you | this task's notes, attempts, frame links | this task |
-| `skill-library/` | agents, through merges | verified, executable procedures for sub-tasks | every later session |
+## 1. Read and reuse at session start
 
-The harness skills and the live tool schemas take precedence over the library: a library
-skill never changes a limit, a safety rule or what a tool does.
-
-## 1. At the start: read and reuse
-
-1. Read `skill-library/INDEX.md`. The harness checks out the library at session
-   start and refreshes `origin/main` on resume. Run `git -C skill-library merge
-   origin/main` to apply those updates to your session branch.
-2. **Load only the skills relevant to this task.** Use `INDEX.md` to choose. For each
-   part of `TASK.md`, open only the skills whose **When to use** matches it, plus the
-   skills they list in `uses:`. Do not read every skill or its code up front: unrelated
-   skills cost context and can mislead. Open another skill later if a new sub-task
-   needs it. Prefer `verified` over `draft`; ignore `deprecated` except to learn why
-   it was retired.
-3. Before running one, check its **Preconditions** against a fresh observation, and its
-   tested parameter ranges against your scene. A skill tested on 0.3 m boxes is not
-   evidence for a 0.6 m box.
-4. Run its code (below), read the returned `{ok, measured, why}`, and confirm the result
-   with your own observation. A skill that fails here is information: record the run as a
-   failure (section 4) and say what differed.
-5. A skill may be older than the tools you have: compare the tools it uses with the
-   current tool list and the robot-interface skill. Where a newer tool does a step better
-   (for example Evo's arm inverse kinematics for a palm target), upgrade
-   the skill on your branch, bump its `version`, and re-verify it.
-
-Run a skill's entry from the workspace root, logging to `output/`:
+1. Read `skill-library/INDEX.md` (and `git -C skill-library merge origin/main` after resume).
+2. Load only skills relevant to `TASK.md` and their `uses:` dependencies; prefer `verified`
+   over `draft`, and treat `deprecated` only as negative lessons.
+3. Verify each skill's **Preconditions** and tested parameter ranges against a fresh
+   observation before running it, and upgrade skills whose tools are superseded (bumping
+   `version` and re-verifying).
+4. Load and run library skills via `api.runtime.load_skill` (no copying):
 
 ```python
-import importlib.util, json
-from api.runtime import Context
+import json
+from api.runtime import Context, load_skill
 
-spec = importlib.util.spec_from_file_location("skill", "skill-library/skills/<slug>/code/run.py")
-skill = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(skill)
+skill = load_skill("<slug>")                      # skill-library/skills/<slug>/code/run.py
+# helper = load_skill("localize-box", "perception")
 with Context() as ctx:
-    print(json.dumps(skill.main(ctx, **{"param": "value"}), indent=1))
+    print(json.dumps(skill.main(ctx, param="value"), indent=1))
 ```
 
-Your own controller under `code/` may import and call library skills the same way.
+## 2. Design composable skills
 
-## 2. What to contribute
+Contribute a skill once a procedure **worked on the robot** and generalizes beyond one
+layout (or improve/deprecate an existing one — never delete another session's skill or
+evidence). Follow [autonomous-control](../autonomous-control/SKILL.md) for object-frame
+invariants, fresh re-localization, and perception checkpoints:
 
-Contribute a skill when a procedure **worked on the robot** and is useful beyond this
-exact scene: a sub-task with a clear start and end ("pick a box from the floor with both
-hands", "place a held object on a table", "localize a cardboard box"). Also contribute:
+- **One sub-task per skill** with a lowercase hyphenated slug (`pick-box-floor-two-hands`),
+  split at stable robot states rather than mid-contact.
+- **Explicit contract:** stateless `def primitive(ctx, ..., log=print) -> dict` returning
+  `{"ok": bool, "measured": {...}, "why": str}` (plus `frames` / optional `checkpoint`),
+  named constants with tested ranges, safe stop on failure, and `ctx`-only robot access.
+- **Compose instead of copying:** import peer skills via `load_skill(...)` and declare
+  them in frontmatter `uses: [...]`. Bump `version` whenever behavior changes; verified
+  skills drop back to `draft` until new unattended runs pass.
 
-- an **improvement** to an existing skill: wider tested conditions, better parameters, a
-  new failure mode and how the code now detects it;
-- a **draft** of a procedure that is automated but not yet verified, so the next session
-  can finish it instead of starting over;
-- **deprecation** of a skill that proved wrong or was replaced (status `deprecated`, why,
-  and what to use instead). Never delete another session's skill or evidence.
+## 3. Format, evidence, and merge
 
-One skill is one sub-task. A task-level procedure can be its own skill that calls other
-skills. Name folders by what they do, in lower-case words with hyphens
-(`pick-box-floor-two-hands`).
+`skill_library_merge` deterministically validates every rule in `skill-library/README.md`
+(directory layout, frontmatter, required sections including `### Perception checkpoints`
+under `## Checks`, compiling `main(ctx, ...)`, `evidence/runs.jsonl` keys, image size
+limits, `INDEX.md` row, `uses:` targets, and `verified` ≥ 2 unattended runs) and returns
+the exact `problems` list to fix.
 
-## 3. Make skills modular, so new tasks can compose them
-
-Write every skill so that a later session can reuse its pieces for a task nobody has
-seen yet: "pick a box from the floor" should serve "put the box on a shelf", "hand the box
-to a person" and "stack two boxes" without being rewritten.
-
-**Cut the task into primitives.** A task is a chain of manipulation primitives, each its
-own skill or its own function inside one: perception (`localize-box`: frame -> pose and
-size), positioning (`stance-for-object`: drive and turn to a reach pose), grasping
-(`bimanual-grasp`), transport (`lift-packet`, `carry-close`), placing
-(`place-on-surface`), release and retreat (`release-retreat`). Split at the points where
-the robot is in a stable, describable state; do not split in the middle of a contact.
-
-**Give each primitive a contract**, stated in its SKILL.md (`## Code`) and its docstring:
-
-- inputs as parameters, in base-frame metres / radians / named sides, never constants
-  tied to one scene: the object's pose and size, which arm or both, the target surface
-  height and motion duration with their tested ranges;
-- the state it needs at the start (posture, grippers, what is held, what must be visible)
-  and the state it leaves at the end (for example "fingers open, measured carriage height recorded"
-  or "both wrist views confirm that the packet lifted clear of the support"): the end state of one
-  primitive is the start state the next one checks;
-- its return value `{ok, measured, why}`, with what the next step needs in `measured`
-  (the object pose, measured finger positions in radians, and the height reached);
-- on failure: stop in a safe state, say which precondition or check failed, and leave
-  enough in `measured` for a caller to retry or recover.
-
-**Keep the code composable**:
-
-- one function per primitive, `def primitive(ctx, ..., log=print) -> dict`, taking `ctx`
-  and its inputs, with no globals, no hidden state and no dependence on the current
-  working directory; perception helpers take a frame and return data without moving the
-  robot; motion helpers do one thing;
-- `code/run.py:main(ctx, **params)` only chains the skill's own primitives; anything a
-  different task could use lives in its own module or its own skill;
-- reuse instead of copying: import another library skill's functions and declare it in
-  the frontmatter (`uses: [localize-box, lift-packet]`; the merge checks those skills
-  exist):
-
-  ```python
-  import importlib.util
-  from pathlib import Path
-  SKILLS = Path(__file__).resolve().parents[2]          # skill-library/skills/
-
-  def load(slug, module="run"):
-      path = SKILLS / slug / "code" / f"{module}.py"
-      spec = importlib.util.spec_from_file_location(f"{slug.replace('-', '_')}_{module}", path)
-      mod = importlib.util.module_from_spec(spec)
-      spec.loader.exec_module(mod)
-      return mod
-
-  localize = load("localize-box", "perception")
-  ```
-
-- changing a primitive others use: keep its signature and contract, or add a new function
-  and leave the old one working; bump `version` and say in its changelog what changed.
-  Check `uses:` in `INDEX.md` / other skills before changing behaviour.
-
-Use the robot's own model queries and motion tools inside primitives. On Evo,
-use arm IK for a palm target and preview the proposed action. Check the measured
-result before the next step.
-
-**Model the invariant motion, take the scene as input.** A library skill is reused in
-other layouts, environments and tasks, so it stores the part that stays the same and
-perceives the rest:
-
-- the motion is written in the object's or target's frame (standoffs, approach
-  directions, grasp offsets, lift heights, contact strategy), never in one run's
-  base-frame coordinates;
-- its inputs are a scene description (object pose, size and kind, support height,
-  obstacles) produced by a perception function it ships with and that callers may
-  replace, so a new environment plugs in its own perception and keeps the motion;
-- object descriptions and per-environment settings are parameters with tested ranges,
-  listed in `## Code`;
-- `## When to use` and the evidence say which variations were tested (positions,
-  orientations, sizes, distances, distractors, lighting), so a later session knows how
-  far the invariants have been shown to hold.
-
-**Leave room for the agent's perception.** A library skill is used in scenes its author
-never saw, so it must not be a blind script:
-
-- each primitive re-observes what it acts on, and returns the `frame_id`s it used with
-  its result, so the agent running it can look;
-- mark the **perception checkpoints** in `## Checks`: where the agent should look before
-  continuing, at which frame, and what it must see (for example "both fingertips below
-  the box's top edge, box centred between them"), written as the question to hand to a
-  perception subagent;
-- use calibrated image rays, measured surfaces and forward kinematics for geometry. Leave
-  semantically rich perception (what the objects are, which is the target, whether a
-  grasp holds, why it failed) to perception subagents at those checkpoints rather than
-  brittle hand-written rules;
-- document any checkpoints in a `### Perception checkpoints` table under `## Checks`
-  (the merge requires the heading; write "None" if the skill has none): step,
-  viewer/model (`self`, or a fast/strong perception subagent when available), frames,
-  question, expected answer, pass criterion, action on fail. When returning a structured
-  checkpoint from code, keep it simple:
-
-  ```python
-  "checkpoint": {
-      "viewer": "self",                       # or fast / strong perception subagent
-      "frames": ["runtime/frames/<id>/{{ robot.overview_camera }}.jpg"],
-      "question": "Are both fingertips below the box's top edge, one at each end face?",
-      "answer": "yes | no, plus the pixel of each fingertip",
-      "pass_if": "yes for both fingertips",
-      "on_fail": "back off 3 cm outward, re-localize the end faces, retry once; then stop",
-  }
-  ```
-
-- inputs that come from perception (object pose, size, the surface to place on) are
-  parameters the agent can supply from its own verified observation, with the skill's own
-  localization as the default;
-- when a check is ambiguous the skill stops safely and returns the frames and `why`
-  rather than guessing;
-- `run.py` may chain the primitives for the case its evidence covers, but its `## Code`
-  section says which checkpoints that chain skips and under which conditions that was
-  verified.
-
-When you build a task from library primitives, contribute the composition as its own
-skill (`uses:` the primitives) with its own evidence, and contribute any primitive you had
-to write or fix on the way.
-
-## 4. The format (checked by the merge)
-
-```
-skill-library/
-  INDEX.md                          one row per skill
-  skills/<slug>/
-    SKILL.md                        frontmatter + the seven sections
-    code/run.py                     the entry: main(ctx, ...) -> {ok, measured, why}
-    code/*.py                       helpers it imports (relative to code/)
-    evidence/runs.jsonl             one JSON object per run of the code
-    evidence/images/*.jpg           visual references (≤ 400 kB each, e.g. 640 px JPEG)
-```
-
-`INDEX.md` row: `| [<slug>](skills/<slug>/SKILL.md) | draft | what it does | when to use |`.
-
-`SKILL.md`:
-
-```markdown
----
-name: <slug>                       # equals the folder name
-description: <one line: what it does and when to use it>
-status: draft                      # draft | verified | deprecated
-robot: {{ robot.name }}
-entry: code/run.py
-version: 1                         # bump when behaviour changes
-uses: [localize-box]               # optional: library skills this one imports
----
-
-# <Title>
-
-## When to use
-Observable conditions: the object (kind, size range, weight if known), where it is
-(floor, table, height and distance ranges), the scene (clutter, lighting), the robot's
-start posture. Also when NOT to use it.
-
-## Preconditions
-What the code checks before moving, and how (tools, thresholds). The robot posture it
-starts from; gripper state; what must be visible.
-
-## Procedure
-The steps in order, each with its tool calls and the reason for its parameters.
-
-## Code
-Entry and how to call it; every parameter with its tested range and default; what it
-returns in `measured`; where it logs.
-
-## Checks
-Give each step an observable completion check and a threshold. Use fresh RGB
-images, measured joint positions and terminal action results. Verify the object
-in the images before release.
-
-### Perception checkpoints
-| Step | Viewer / model | Frames | Question | Expected answer | Pass if | On fail |
-|---|---|---|---|---|---|---|
-| grasp | self | {{ robot.overview_camera }} after the squeeze | Is the box between both fingertips, below its top edge? | yes / no + fingertip pixels | yes | open, back off 3 cm, re-localize, retry once |
-
-## Failure modes
-Each failure seen: how it shows, how the code detects it, what it does (stop safely,
-retry, report), and what the operator or a later session should do.
-
-## Evidence
-Table of runs (date, session, outcome, unattended, conditions) summarizing
-`evidence/runs.jsonl`, and the visual references: `![start](evidence/images/<file>.jpg)`
-of the start state and the success state.
-```
-
-The code (`main(ctx, **params)`):
-
-- Re-localizes everything it acts on from fresh observations; no positions remembered
-  from one scene unless they are relative to something it observes.
-- Checks its preconditions first and stops with `ok: False` and a clear `why` when one
-  fails; checks each step's completion before the next; ends in a safe state (holding,
-  arms in) on failure.
-- Uses the robot only through `ctx` (the session's tools); named constants with their
-  tested ranges at the top; no paths outside the workspace; only the agent environment's
-  packages.
-- Returns `{"ok": bool, "measured": {...}, "why": str}`, with the measurements the
-  checks used.
-
-Each line of `evidence/runs.jsonl` (append; never rewrite others' lines):
-
-```json
-{"session": "<session name>", "date": "<YYYY-MM-DD>", "commit": "<git commit of the code that ran>",
- "outcome": "success", "unattended": true,
- "conditions": "folded packet on the measured support, both wrist cameras calibrated",
- "checks": {"packet_clear_in_both_views": true, "carriage_position_m": 0.12},
- "images": ["evidence/images/2026-10-08-start.jpg", "evidence/images/2026-10-08-end.jpg"],
- "notes": "optional"}
-```
-
-- `unattended: true` only when the code ran from start to end with no help from you or
-  the operator (a scene reset before the run is fine).
-- `images`: at least the start and end frame of that run, copied from `runtime/frames/`
-  and downscaled. Record failures too; they define the skill's limits.
-
-**Status** follows the evidence:
-
-| Status | Needs |
-|---|---|
-| `draft` | the seven sections, a compiling entry with `main(ctx, ...)`, at least one image |
-| `verified` | additionally at least 2 unattended successful runs with images in `runs.jsonl`, ideally on different layouts or sessions |
-| `deprecated` | why, and what replaces it |
-
-When you change a verified skill's behaviour, bump `version`; it stays verified only if
-new unattended runs of the new code meet the bar, otherwise set it back to `draft`.
-
-## 5. Commit, sync and merge, every session
+Record failures as well as successes in `evidence/runs.jsonl` (append only; set
+`unattended: true` only when the code ran start-to-end without intervention). Only
+committed changes under `INDEX.md` and `skills/` merge:
 
 ```bash
 cd skill-library
 git add -A && git commit -m "<slug>: what changed"
-git merge origin/main      # take in other sessions' merges; resolve conflicts
+git merge origin/main
 ```
 
-Then call `skill_library_merge` with a one-line `message`. It replies:
-
-- `merged: true`: done; later sessions see it.
-- `problems`: the format or evidence rules above that a changed skill breaks; fix, commit,
-  call again.
-- `conflicts` lists the files to resolve. The harness has refreshed `origin/main`.
-  In `skill-library/`, run `git merge origin/main`. Keep both sessions' evidence,
-  resolve the text, commit, then call `skill_library_merge` again.
-
-Merge at least when a skill is first automated (as `draft`), when it becomes `verified`
-or changes, and always before you end the session or write your final report, so nothing
-learned is lost. Only committed changes merge. A merge may change only `INDEX.md` and
-files under `skills/`.
+Then call `skill_library_merge(message="...")`. If `conflicts` are returned, run
+`git merge origin/main` in `skill-library/`, keep both sessions' evidence, commit, and
+call `skill_library_merge` again. Always merge before ending the session or writing your
+final report.
