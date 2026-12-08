@@ -313,3 +313,179 @@ def test_request_operator_timeout_guides_autonomous_continuation(tmp_path):
     res = operator.wait(tmp_path, req, 2.0, poll_s=1.0, clock=fake_clock, sleep=fake_sleep)
     assert res['status'] == 'timeout'
     assert 'continue autonomously' in res['note']
+
+
+class _FakeAsyncEvoBackend:
+    priority_tools = frozenset({'evo_status', 'evo_action_status', 'evo_cancel', 'evo_hold'})
+    stop_tools = frozenset({'evo_cancel', 'evo_hold'})
+    cancel_tools = frozenset()
+
+    def __init__(self, states):
+        self._states = list(states)
+        self.polls = 0
+        self.cancelled = []
+        self.observed = 0
+        self.status_calls = 0
+        self.first_poll = threading.Event()
+        self._lock = threading.Lock()
+
+    def tools(self):
+        return [
+            {'name': 'evo_action_status', 'description': '', 'inputSchema': {'type': 'object'}},
+            {'name': 'evo_status', 'description': '', 'inputSchema': {'type': 'object'}},
+            {'name': 'evo_observe', 'description': '', 'inputSchema': {'type': 'object'}},
+            {'name': 'evo_cancel', 'description': '', 'inputSchema': {'type': 'object'}},
+        ]
+
+    def validate(self, name, arguments):
+        if name == 'evo_action_status' and not arguments.get('action_id'):
+            raise ValueError('missing action_id')
+
+    def call(self, name, arguments):
+        if name == 'evo_action_status':
+            with self._lock:
+                idx = min(self.polls, len(self._states) - 1)
+                self.polls += 1
+                state = self._states[idx]
+            self.first_poll.set()
+            return {'action_id': arguments['action_id'], 'state': state, 'physical_stop_verified': state == 'succeeded'}, []
+        if name == 'evo_observe':
+            self.observed += 1
+            return {'observation_id': f'obs-{self.observed}'}, []
+        if name == 'evo_status':
+            self.status_calls += 1
+            return {'armed': True, 'active_action': None}, []
+        if name == 'evo_cancel':
+            self.cancelled.append(arguments.get('action_id'))
+            return {'state': 'stopping'}, []
+        raise ValueError(f'unexpected tool {name}')
+
+    def status(self):
+        return {'robot': 'evo-v3', 'armed': True}
+
+    def close(self):
+        pass
+
+
+def test_rax_wait_action_terminal_timeout_validation_and_plugin_hook(tmp_path):
+    from rax.service.frontend import Frontend
+    from rax.service.session import Session
+    from rax.workspace.setup import Setup
+
+    assert 'rax_wait_action' in Setup('evo-v3').tools
+    assert 'rax_wait_action' not in Setup('mock').tools
+
+    backend = _FakeAsyncEvoBackend(['running', 'running', 'succeeded'])
+    cfg = configuration(tmp_path)
+    f = Frontend(Session(cfg), backend)
+    hook_calls = []
+
+    class _FakePlugin:
+        def tools(self):
+            return ()
+
+        def handles(self, _name):
+            return False
+
+        def after_backend_call(self, name, arguments, value, images):
+            hook_calls.append((name, arguments['action_id'], value['state']))
+            return value, images
+
+        def on_robot_failure(self, *_args):
+            pass
+
+        def close(self):
+            pass
+
+    f.plugin = _FakePlugin()
+    try:
+        assert 'rax_wait_action' in {t['name'] for t in f.tools()}
+        f.read_only = True
+        assert 'rax_wait_action' in {t['name'] for t in f.tools()}
+        f.read_only = False
+
+        # Validation checks
+        assert f.call('rax_wait_action', {'action_id': 'a1', 'wait_s': 20.0})['isError']
+        assert f.call('rax_wait_action', {'action_id': 'a1', 'wait_s': 0.01})['isError']
+        assert f.call('rax_wait_action', {'action_id': '', 'wait_s': 1.0})['isError']
+        assert f.call('rax_wait_action', {'action_id': 'a1', 'extra': 1})['isError']
+
+        # Terminal return before wait_s elapses + plugin hook notified
+        res = text(f.call('rax_wait_action', {'action_id': 'a1', 'wait_s': 2.0}))
+        assert res['state'] == 'succeeded'
+        assert res['physical_stop_verified'] is True
+        assert res['timed_out'] is False
+        assert res['waited_s'] < 1.5
+        assert backend.polls == 3
+        assert hook_calls[-1] == ('evo_action_status', 'a1', 'succeeded')
+
+        # Timeout returns current state with timed_out=True and never cancels
+        backend_slow = _FakeAsyncEvoBackend(['running'])
+        f.backend = backend_slow
+        res_to = text(f.call('rax_wait_action', {'action_id': 'a2', 'wait_s': 0.2}))
+        assert res_to['state'] == 'running'
+        assert res_to['timed_out'] is True
+        assert res_to['waited_s'] >= 0.18
+        assert backend_slow.cancelled == []
+    finally:
+        f.close()
+
+
+def test_rax_wait_action_does_not_block_other_lanes_and_wakes_on_close(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    import time
+    from rax.service.frontend import Frontend
+    from rax.service.session import Session
+    from sdk.runtime import Context
+
+    backend = _FakeAsyncEvoBackend(['running'])
+    f = Frontend(Session(configuration(tmp_path)), backend)
+    stop = threading.Event()
+    path = tmp_path/'wait.sock'
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(str(path))
+        listener.listen()
+        server = threading.Thread(target=f.serve_socket, args=(listener, stop), daemon=True)
+        server.start()
+        try:
+            with Context(str(path)) as waiter, Context(str(path)) as peer, ThreadPoolExecutor(max_workers=2) as pool:
+                fut = pool.submit(waiter.value, 'rax_wait_action', action_id='act-1', wait_s=1.0)
+                assert backend.first_poll.wait(1.0)
+                # Ordinary, priority, and stop lanes must all succeed concurrently with no 'Frontend workers busy'.
+                assert peer.value('evo_observe')['observation_id'] == 'obs-1'
+                assert peer.value('evo_status')['armed'] is True
+                assert peer.value('evo_cancel', action_id='act-1')['state'] == 'stopping'
+                res = fut.result(timeout=2.5)
+                assert res['state'] == 'running' and res['timed_out'] is True
+                assert backend.cancelled == ['act-1']
+
+                # Closing frontend wakes an in-flight wait immediately instead of waiting 5s.
+                backend.first_poll.clear()
+                t0 = time.monotonic()
+                fut_close = pool.submit(waiter.value, 'rax_wait_action', action_id='act-2', wait_s=5.0)
+                assert backend.first_poll.wait(1.0)
+                f.close()
+                with pytest.raises((RuntimeError, ConnectionError)):
+                    fut_close.result(timeout=1.5)
+                assert time.monotonic() - t0 < 1.5
+        finally:
+            stop.set()
+            server.join(2)
+            f.close()
+
+
+def test_sdk_evo_wait_validates_poll_s():
+    from sdk.evo import Evo
+
+    calls = []
+
+    class _Ctx:
+        def value(self, name, **args):
+            calls.append((name, args))
+            return {'state': 'running' if len(calls) == 1 else 'succeeded', 'physical_stop_verified': True}
+
+    evo = Evo(_Ctx())
+    with pytest.raises(ValueError, match='timeout_s'):
+        evo.wait({'action_id': 'a'}, poll_s=0)
+    res = evo.wait({'action_id': 'a'}, timeout_s=2.0, poll_s=0.01)
+    assert res['state'] == 'succeeded' and len(calls) == 2

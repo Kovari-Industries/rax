@@ -33,6 +33,7 @@ def test_intended_top_level_layout_and_no_legacy_trees():
         'rax/workspace',
         'rax/dashboard',
         'sdk',
+        'sdk/check.py',
         'sdk/perception.py',
         'sdk/policy_contract.py',
         'prompts/AGENTS.md',

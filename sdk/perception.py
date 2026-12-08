@@ -6,6 +6,9 @@ and inside generated agent workspaces (``api.perception``):
 - ``backproject_depth``: calibrated RGB-D pixel back-projection with distortion.
 - ``fit_dominant_plane``: deterministic RANSAC + SVD plane fit with MAD scatter.
 - ``height_above_plane``: signed perpendicular height above a fitted plane.
+- ``project_points_to_image``: calibrated 3D camera-frame projection onto RGB pixels.
+- ``render_table_geometry_overlay``: `< 5 ms` pure-OpenCV tabletop grid, normal
+  vector, and vertical height-above-plane (`dz mm`) drop-line verification overlay.
 - ``register_static_background``: masked OpenCV ECC affine/translation registration.
 - ``measure_background_compensated_change``: ECC-aligned depth rise & optical flow
   relative to a static background region (for grasp gather, slip, contact, or motion
@@ -15,6 +18,7 @@ Agent-facing CLI (strictly over ``RAX_MCP_SOCKET``, emitting compact typed JSON)
     python -m api.perception observe [--cameras base left_arm right_arm]
     python -m api.perception project --obs <id> --camera <cam> --pixels u,v ...
     python -m api.perception plane-fit --obs <id> --camera <cam>
+    python -m api.perception overlay --obs <id> --camera <cam> --output out.png [--pixels label:u,v ...]
     python -m api.perception diff --before <obs1> --after <obs2> --camera <cam>
     python -m api.perception sam --obs <id> --camera <cam> --prompt "..."
     python -m api.perception dynamics --side left|right
@@ -22,9 +26,12 @@ Agent-facing CLI (strictly over ``RAX_MCP_SOCKET``, emitting compact typed JSON)
 from __future__ import annotations
 
 import argparse
+import hashlib
+from collections.abc import Mapping, Sequence
 import json
 import math
 from pathlib import Path
+import time
 from typing import Any
 
 import cv2
@@ -168,6 +175,342 @@ def height_above_plane(points: np.ndarray, origin: Any, normal: Any) -> np.ndarr
         raise ValueError("Invalid plane normal")
     n = n / norm
     return (pts - p0) @ n
+
+
+def project_points_to_image(
+    points_cam: Any,
+    k: Any,
+    distortion: Any = (),
+    *,
+    min_z_m: float = 1e-3,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Project optical-frame 3D points ``(N, 3)`` onto image pixels ``(N, 2)``.
+
+    Returns ``(uv, valid)`` where ``valid[i]`` is True when ``points_cam[i]`` is
+    finite and lies strictly in front of the camera (``z >= min_z_m``).
+    """
+    pts = np.asarray(points_cam, dtype=np.float64)
+    if pts.ndim == 1:
+        pts = pts.reshape(1, 3)
+    if pts.ndim != 2 or pts.shape[1] != 3:
+        raise ValueError("points_cam must have shape (N, 3)")
+    k_mat = _as_intrinsics(k)
+    dist = np.asarray(distortion, dtype=np.float64).reshape(-1)
+    if dist.size == 0:
+        dist = np.zeros(5, dtype=np.float64)
+
+    n_pts = len(pts)
+    uv = np.full((n_pts, 2), np.nan, dtype=np.float64)
+    valid = np.isfinite(pts).all(axis=1) & (pts[:, 2] >= float(min_z_m))
+    if np.any(valid):
+        proj, _ = cv2.projectPoints(
+            pts[valid].reshape(-1, 1, 3),
+            np.zeros(3, dtype=np.float64),
+            np.zeros(3, dtype=np.float64),
+            k_mat,
+            dist,
+        )
+        uv[valid] = proj.reshape(-1, 2)
+        valid &= np.isfinite(uv).all(axis=1)
+    return uv, valid
+
+
+def _pose_to_se3(camera_to_base: Mapping[str, Any] | np.ndarray) -> np.ndarray:
+    """Convert a 4x4 matrix or Evo pose dict ``{position, quaternion_xyzw}`` to SE(3)."""
+    if isinstance(camera_to_base, Mapping):
+        pos = np.asarray(camera_to_base["position"], dtype=np.float64).reshape(3)
+        q = np.asarray(camera_to_base["quaternion_xyzw"], dtype=np.float64).reshape(4)
+        q_norm = float(np.linalg.norm(q))
+        if not (np.isfinite(pos).all() and np.isfinite(q).all() and q_norm > 1e-8):
+            raise ValueError("Invalid camera_to_base pose")
+        qx, qy, qz, qw = (q / q_norm).tolist()
+        rot = np.array(
+            [
+                [1.0 - 2.0 * (qy * qy + qz * qz), 2.0 * (qx * qy - qz * qw), 2.0 * (qx * qz + qy * qw)],
+                [2.0 * (qx * qy + qz * qw), 1.0 - 2.0 * (qx * qx + qz * qz), 2.0 * (qy * qz - qx * qw)],
+                [2.0 * (qx * qz - qy * qw), 2.0 * (qy * qz + qx * qw), 1.0 - 2.0 * (qx * qx + qy * qy)],
+            ],
+            dtype=np.float64,
+        )
+        mat = np.eye(4, dtype=np.float64)
+        mat[:3, :3] = rot
+        mat[:3, 3] = pos
+        return mat
+    mat = np.asarray(camera_to_base, dtype=np.float64)
+    if mat.shape != (4, 4) or not np.isfinite(mat).all():
+        raise ValueError("camera_to_base must be a finite 4x4 SE(3) matrix or pose dict")
+    return mat
+
+
+def _base_to_cam_point(point_base: np.ndarray, t_base_cam: np.ndarray) -> np.ndarray:
+    rot = t_base_cam[:3, :3]
+    trans = t_base_cam[:3, 3]
+    return rot.T @ (point_base - trans)
+
+
+def _normalize_labeled_points(
+    points: Mapping[str, Any] | Sequence[Mapping[str, Any]] | None,
+    frame: str,
+) -> list[tuple[str, np.ndarray, str]]:
+    if points is None:
+        return []
+    out: list[tuple[str, np.ndarray, str]] = []
+    if isinstance(points, Mapping):
+        for label, coords in points.items():
+            vec = np.asarray(coords, dtype=np.float64).reshape(3)
+            if not np.isfinite(vec).all():
+                raise ValueError(f"Non-finite 3D coordinates for point {label!r}")
+            out.append((str(label), vec, frame))
+    else:
+        for idx, item in enumerate(points):
+            label = str(item.get("label", f"p{idx}"))
+            raw = item["position"] if "position" in item else item["xyz"]
+            vec = np.asarray(raw, dtype=np.float64).reshape(3)
+            if not np.isfinite(vec).all():
+                raise ValueError(f"Non-finite 3D coordinates for point {label!r}")
+            out.append((label, vec, frame))
+    return out
+
+
+def _plane_tangent_basis(normal: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    ref = np.array([1.0, 0.0, 0.0], dtype=np.float64)
+    if abs(float(normal @ ref)) > 0.85:
+        ref = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+    u_hat = np.cross(normal, ref)
+    u_hat /= float(np.linalg.norm(u_hat))
+    v_hat = np.cross(normal, u_hat)
+    v_hat /= float(np.linalg.norm(v_hat))
+    return u_hat, v_hat
+
+
+def _draw_outlined_text(
+    canvas: np.ndarray,
+    text: str,
+    org: tuple[int, int],
+    color: tuple[int, int, int],
+    *,
+    scale: float = 0.45,
+    thickness: int = 1,
+) -> None:
+    cv2.putText(canvas, text, org, cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), thickness + 2, cv2.LINE_AA)
+    cv2.putText(canvas, text, org, cv2.FONT_HERSHEY_SIMPLEX, scale, color, thickness, cv2.LINE_AA)
+
+
+def render_table_geometry_overlay(
+    bgr: np.ndarray,
+    *,
+    k: Any,
+    plane: Mapping[str, Any],
+    output_path: str | Path,
+    distortion: Any = (),
+    points_cam: Mapping[str, Any] | Sequence[Mapping[str, Any]] | None = None,
+    points_base: Mapping[str, Any] | Sequence[Mapping[str, Any]] | None = None,
+    camera_to_base: Mapping[str, Any] | np.ndarray | None = None,
+    waypoints_cam: Sequence[Any] | None = None,
+    waypoints_base: Sequence[Any] | None = None,
+    grid_origin_cam: Any | None = None,
+    grid_extent_m: float = 0.16,
+    grid_step_m: float = 0.04,
+    normal_arrow_m: float = 0.08,
+) -> dict[str, Any]:
+    """Render a fast (< 5 ms) 3D-to-2D tabletop geometry verification overlay on RGB.
+
+    Projects onto a copy of ``bgr``:
+    - A metric grid lying on the fitted tabletop plane plus its surface normal arrow
+      (so grazing-angle or tilted plane fits are immediately obvious visually).
+    - Every labeled 3D point (camera-frame or ``base_link`` when ``camera_to_base``
+      is given) with its perpendicular drop-line onto the fitted plane and exact
+      signed height label ``dz = +XX.Xmm`` (exposing hover gaps before closing).
+    - Optional planned waypoint polylines and their tabletop shadow projection.
+    """
+    t0 = time.perf_counter()
+    if bgr is None or bgr.ndim != 3:
+        raise ValueError("bgr must be an HxWx3 image array")
+    k_mat = _as_intrinsics(k)
+    origin_raw = plane.get("origin", plane.get("origin_cam_m"))
+    normal_raw = plane.get("normal", plane.get("normal_cam"))
+    if origin_raw is None or normal_raw is None:
+        raise ValueError("plane must define 'origin'/'normal' (or 'origin_cam_m'/'normal_cam')")
+    plane_origin = np.asarray(origin_raw, dtype=np.float64).reshape(3)
+    plane_normal = np.asarray(normal_raw, dtype=np.float64).reshape(3)
+    n_norm = float(np.linalg.norm(plane_normal))
+    if not (np.isfinite(plane_origin).all() and np.isfinite(plane_normal).all() and n_norm > 1e-8):
+        raise ValueError("Invalid plane origin or normal")
+    plane_normal = plane_normal / n_norm
+    plane_mad_m = float(plane["mad_m"]) if plane.get("mad_m") is not None else None
+
+    t_base_cam = _pose_to_se3(camera_to_base) if camera_to_base is not None else None
+    if (points_base or waypoints_base) and t_base_cam is None:
+        raise ValueError("camera_to_base is required to project base_link points or waypoints")
+
+    entries = _normalize_labeled_points(points_cam, "camera")
+    for label, pt_base, frame in _normalize_labeled_points(points_base, "base_link"):
+        assert t_base_cam is not None
+        entries.append((label, _base_to_cam_point(pt_base, t_base_cam), frame))
+
+    wp_cam_list: list[np.ndarray] = []
+    for raw in waypoints_cam or ():
+        wp = np.asarray(raw, dtype=np.float64).reshape(3)
+        if not np.isfinite(wp).all():
+            raise ValueError("Non-finite waypoint in waypoints_cam")
+        wp_cam_list.append(wp)
+    for raw in waypoints_base or ():
+        assert t_base_cam is not None
+        wp = np.asarray(raw, dtype=np.float64).reshape(3)
+        if not np.isfinite(wp).all():
+            raise ValueError("Non-finite waypoint in waypoints_base")
+        wp_cam_list.append(_base_to_cam_point(wp, t_base_cam))
+
+    canvas = bgr.copy()
+    h, w = canvas.shape[:2]
+
+    def _in_frame(uv_pt: np.ndarray, ok_flag: bool) -> bool:
+        return bool(ok_flag and 0.0 <= uv_pt[0] < w and 0.0 <= uv_pt[1] < h)
+
+    # Choose grid center: explicit origin -> mean foot of supplied points -> plane origin.
+    if grid_origin_cam is not None:
+        g_raw = np.asarray(grid_origin_cam, dtype=np.float64).reshape(3)
+        g_dz = float(height_above_plane(g_raw, plane_origin, plane_normal))
+        grid_center = g_raw - g_dz * plane_normal
+    elif entries:
+        feet = [
+            pt - float(height_above_plane(pt, plane_origin, plane_normal)) * plane_normal
+            for _, pt, _ in entries
+        ]
+        grid_center = np.mean(feet, axis=0)
+    else:
+        grid_center = plane_origin
+
+    # 1. Draw metric tabletop plane grid (blended subtly onto RGB so cloth stays crisp).
+    u_hat, v_hat = _plane_tangent_basis(plane_normal)
+    step = max(float(grid_step_m), 1e-3)
+    extent = max(float(grid_extent_m), step)
+    n_steps = max(1, int(round(extent / step)))
+    offsets = [i * step for i in range(-n_steps, n_steps + 1)]
+    grid_layer = canvas.copy()
+    grid_samples: list[np.ndarray] = []
+    line_pairs: list[tuple[int, int]] = []
+    for off in offsets:
+        for axis_a, axis_b in ((u_hat, v_hat), (v_hat, u_hat)):
+            p0 = grid_center + off * axis_a - extent * axis_b
+            p1 = grid_center + off * axis_a + extent * axis_b
+            idx0 = len(grid_samples)
+            grid_samples.append(p0)
+            grid_samples.append(p1)
+            line_pairs.append((idx0, idx0 + 1))
+    if grid_samples:
+        grid_uv, grid_valid = project_points_to_image(
+            np.asarray(grid_samples, dtype=np.float64), k_mat, distortion, min_z_m=0.02
+        )
+        for i0, i1 in line_pairs:
+            if grid_valid[i0] and grid_valid[i1]:
+                p0_px = (int(round(grid_uv[i0, 0])), int(round(grid_uv[i0, 1])))
+                p1_px = (int(round(grid_uv[i1, 0])), int(round(grid_uv[i1, 1])))
+                cv2.line(grid_layer, p0_px, p1_px, (180, 230, 80), 1, cv2.LINE_AA)
+    cv2.addWeighted(grid_layer, 0.55, canvas, 0.45, 0.0, dst=canvas)
+
+    # 2. Draw plane normal vector arrow at grid_center.
+    arrow_pts = np.vstack([grid_center, grid_center + float(normal_arrow_m) * plane_normal])
+    arrow_uv, arrow_valid = project_points_to_image(arrow_pts, k_mat, distortion, min_z_m=0.02)
+    if arrow_valid[0] and arrow_valid[1]:
+        p0_px = (int(round(arrow_uv[0, 0])), int(round(arrow_uv[0, 1])))
+        p1_px = (int(round(arrow_uv[1, 0])), int(round(arrow_uv[1, 1])))
+        cv2.arrowedLine(canvas, p0_px, p1_px, (255, 0, 255), 2, cv2.LINE_AA, tipLength=0.22)
+        _draw_outlined_text(canvas, "N", (p1_px[0] + 4, p1_px[1] - 4), (255, 160, 255), scale=0.48)
+
+    # 3. Draw optional waypoints polyline + plane shadow.
+    waypoints_out: list[dict[str, Any]] = []
+    if wp_cam_list:
+        wp_arr = np.asarray(wp_cam_list, dtype=np.float64)
+        wp_dz = height_above_plane(wp_arr, plane_origin, plane_normal)
+        wp_feet = wp_arr - wp_dz[:, None] * plane_normal[None, :]
+        wp_uv, wp_valid = project_points_to_image(wp_arr, k_mat, distortion, min_z_m=0.02)
+        wf_uv, wf_valid = project_points_to_image(wp_feet, k_mat, distortion, min_z_m=0.02)
+        for i in range(len(wp_arr) - 1):
+            if wf_valid[i] and wf_valid[i + 1]:
+                a = (int(round(wf_uv[i, 0])), int(round(wf_uv[i, 1])))
+                b = (int(round(wf_uv[i + 1, 0])), int(round(wf_uv[i + 1, 1])))
+                cv2.line(canvas, a, b, (90, 150, 220), 1, cv2.LINE_AA)
+            if wp_valid[i] and wp_valid[i + 1]:
+                a = (int(round(wp_uv[i, 0])), int(round(wp_uv[i, 1])))
+                b = (int(round(wp_uv[i + 1, 0])), int(round(wp_uv[i + 1, 1])))
+                cv2.arrowedLine(canvas, a, b, (0, 200, 255), 2, cv2.LINE_AA, tipLength=0.18)
+        for i, pt in enumerate(wp_cam_list):
+            dz_mm = float(wp_dz[i] * 1000.0)
+            in_fr = _in_frame(wp_uv[i], bool(wp_valid[i]))
+            if wp_valid[i]:
+                px = (int(round(wp_uv[i, 0])), int(round(wp_uv[i, 1])))
+                cv2.circle(canvas, px, 4, (0, 200, 255), -1, cv2.LINE_AA)
+                _draw_outlined_text(canvas, f"w{i} ({dz_mm:+.1f}mm)", (px[0] + 6, px[1] - 4), (0, 220, 255), scale=0.4)
+            waypoints_out.append(
+                {
+                    "index": i,
+                    "position_cam_m": [round(float(v), 5) for v in pt.tolist()],
+                    "height_above_plane_mm": round(dz_mm, 2),
+                    "uv": [round(float(wp_uv[i, 0]), 2), round(float(wp_uv[i, 1]), 2)] if wp_valid[i] else None,
+                    "in_frame": in_fr,
+                }
+            )
+
+    # 4. Draw labeled 3D points + perpendicular drop-lines to plane foot.
+    points_out: list[dict[str, Any]] = []
+    if entries:
+        pts_arr = np.asarray([pt for _, pt, _ in entries], dtype=np.float64)
+        dz_arr = height_above_plane(pts_arr, plane_origin, plane_normal)
+        feet_arr = pts_arr - dz_arr[:, None] * plane_normal[None, :]
+        pt_uv, pt_valid = project_points_to_image(pts_arr, k_mat, distortion, min_z_m=0.02)
+        ft_uv, ft_valid = project_points_to_image(feet_arr, k_mat, distortion, min_z_m=0.02)
+        for i, (label, pt, frame) in enumerate(entries):
+            dz_mm = float(dz_arr[i] * 1000.0)
+            color = (0, 255, 255) if dz_mm >= 0.0 else (0, 60, 255)
+            if pt_valid[i] and ft_valid[i]:
+                p_px = (int(round(pt_uv[i, 0])), int(round(pt_uv[i, 1])))
+                f_px = (int(round(ft_uv[i, 0])), int(round(ft_uv[i, 1])))
+                cv2.line(canvas, p_px, f_px, color, 2, cv2.LINE_AA)
+                cv2.drawMarker(canvas, f_px, (180, 255, 180), cv2.MARKER_CROSS, 9, 1, cv2.LINE_AA)
+            if pt_valid[i]:
+                p_px = (int(round(pt_uv[i, 0])), int(round(pt_uv[i, 1])))
+                cv2.circle(canvas, p_px, 5, (0, 0, 0), -1, cv2.LINE_AA)
+                cv2.circle(canvas, p_px, 4, color, -1, cv2.LINE_AA)
+                tx = min(max(4, p_px[0] + 7), max(4, w - 160))
+                ty = min(max(18, p_px[1] - 6), max(18, h - 6))
+                _draw_outlined_text(canvas, f"{label}: {dz_mm:+.1f}mm", (tx, ty), color, scale=0.44)
+            points_out.append(
+                {
+                    "label": label,
+                    "frame": frame,
+                    "position_cam_m": [round(float(v), 5) for v in pt.tolist()],
+                    "foot_cam_m": [round(float(v), 5) for v in feet_arr[i].tolist()],
+                    "uv": [round(float(pt_uv[i, 0]), 2), round(float(pt_uv[i, 1]), 2)] if pt_valid[i] else None,
+                    "foot_uv": [round(float(ft_uv[i, 0]), 2), round(float(ft_uv[i, 1]), 2)] if ft_valid[i] else None,
+                    "height_above_plane_mm": round(dz_mm, 2),
+                    "in_frame": _in_frame(pt_uv[i], bool(pt_valid[i])),
+                }
+            )
+
+    # 5. Top-left HUD banner with plane normal & MAD scatter.
+    mad_str = f"MAD={plane_mad_m * 1000.0:.2f}mm  " if plane_mad_m is not None else ""
+    hud = (
+        f"{mad_str}n=[{plane_normal[0]:+.3f}, {plane_normal[1]:+.3f}, {plane_normal[2]:+.3f}]  "
+        f"grid={int(round(step * 1000.0))}mm"
+    )
+    _draw_outlined_text(canvas, hud, (8, 20), (240, 255, 240), scale=0.45)
+
+    out_path = Path(output_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    if not cv2.imwrite(str(out_path), canvas):
+        raise OSError(f"Failed to write overlay image: {out_path}")
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    return {
+        "ok": True,
+        "output_path": str(out_path),
+        "plane_origin_cam_m": [round(float(v), 5) for v in plane_origin],
+        "plane_normal_cam": [round(float(v), 5) for v in plane_normal],
+        "plane_mad_m": round(plane_mad_m, 6) if plane_mad_m is not None else None,
+        "points": points_out,
+        "waypoints": waypoints_out,
+        "latency_ms": round(elapsed_ms, 2),
+    }
 
 
 def register_static_background(
@@ -519,7 +862,10 @@ def _load_camera_rgbd(
         evr_path = (ws / cam["evr_snapshot_path"]).resolve()
         if not evr_path.is_relative_to(ws) or not evr_path.is_file():
             raise FileNotFoundError(f"EVR snapshot missing inside workspace: {cam['evr_snapshot_path']}")
-        evr_meta, evr_bgr, evr_depth = decode_evr1(evr_path.read_bytes())
+        raw = evr_path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != cam.get("evr_sha256"):
+            raise ValueError("Wrist snapshot does not match this observation")
+        evr_meta, evr_bgr, evr_depth = decode_evr1(raw)
         if bgr is None:
             bgr = evr_bgr
         if depth is None:
@@ -556,8 +902,13 @@ def cli_observe(ctx: Any, *, cameras: list[str] | None = None) -> dict[str, Any]
                 "capture_us",
                 "path",
                 "depth_path",
+                "depth_available",
                 "depth_scale_m",
                 "registered",
+                "geometry_validated",
+                "camera_to_base",
+                "camera_in_palm",
+                "fk_joint_map",
                 "serial",
                 "evr_snapshot_path",
             )
@@ -573,17 +924,18 @@ def cli_observe(ctx: Any, *, cameras: list[str] | None = None) -> dict[str, Any]
 
 
 def cli_project(
-    ctx: Any,
+    ctx: Any | None,
     *,
     obs_id: str,
     camera: str,
     pixels: list[list[float]],
     radius: int = 3,
     ray_only: bool = False,
+    workspace: Path | None = None,
 ) -> dict[str, Any]:
     if not pixels:
         raise ValueError("Provide at least one --pixels u,v entry")
-    if not ray_only:
+    if not ray_only and ctx is not None:
         try:
             reply = ctx.value(
                 "evo_pixel_to_position",
@@ -602,6 +954,53 @@ def cli_project(
             }
         except RuntimeError:
             pass
+    # Local fallback for host-attached calibrated wrist RGB-D observations.
+    if not ray_only and workspace is not None:
+        saved = _find_saved_observation(workspace, obs_id)
+        if saved is not None:
+            cam_meta = (saved.get("cameras") or {}).get(camera) or {}
+            if (
+                cam_meta.get("geometry_validated") is True
+                and cam_meta.get("registered") is True
+                and cam_meta.get("camera_to_base") is not None
+                and (cam_meta.get("depth_path") or cam_meta.get("evr_snapshot_path"))
+            ):
+                _, depth, cam = _load_camera_rgbd(workspace, saved, camera)
+                t_base_cam = _pose_to_se3(cam["camera_to_base"])
+                points = []
+                for u, v in pixels:
+                    try:
+                        p_cam = _backproject_pixel_window(
+                            depth,
+                            cam["k"],
+                            cam.get("distortion", ()),
+                            float(cam["depth_scale_m"]),
+                            u,
+                            v,
+                            radius=int(radius),
+                        )
+                        p_base = t_base_cam[:3, :3] @ p_cam + t_base_cam[:3, 3]
+                        points.append(
+                            {
+                                "pixel": [float(u), float(v)],
+                                "position": [float(x) for x in p_base],
+                                "position_cam": [float(x) for x in p_cam],
+                                "ok": True,
+                            }
+                        )
+                    except ValueError as exc:
+                        points.append({"pixel": [float(u), float(v)], "ok": False, "error": str(exc)})
+                return {
+                    "ok": True,
+                    "mode": "local_calibrated_rgbd",
+                    "observation_id": saved.get("observation_id", obs_id),
+                    "camera": camera,
+                    "frame": "base_link",
+                    "geometry_validated": bool(cam.get("geometry_validated", False)),
+                    "points": points,
+                }
+    if ctx is None:
+        raise RuntimeError(f"Unable to project camera {camera!r} locally without an active RAX context")
     rays = []
     frame = "base_link"
     for px in pixels:
@@ -639,7 +1038,7 @@ def cli_plane_fit(
     )
     plane = fit_dominant_plane(pts)
     cam_height = float(height_above_plane(np.zeros(3, dtype=np.float64), plane["origin"], plane["normal"]))
-    return {
+    out: dict[str, Any] = {
         "ok": True,
         "observation_id": obs.get("observation_id", obs_id),
         "camera": camera,
@@ -650,6 +1049,125 @@ def cli_plane_fit(
         "inlier_count": plane["inlier_count"],
         "inlier_fraction": plane["inlier_fraction"],
         "height_camera_above_plane_m": cam_height,
+    }
+    out["geometry_validated"] = cam.get("geometry_validated") is True and cam.get("registered") is True
+    if out["geometry_validated"] and cam.get("camera_to_base") is not None:
+        t_base_cam = _pose_to_se3(cam["camera_to_base"])
+        origin_base = t_base_cam[:3, :3] @ np.asarray(plane["origin"], dtype=np.float64) + t_base_cam[:3, 3]
+        normal_base = t_base_cam[:3, :3] @ np.asarray(plane["normal"], dtype=np.float64)
+        if normal_base[2] < 0.0:
+            normal_base = -normal_base
+        out["origin_base_m"] = [float(x) for x in origin_base]
+        out["normal_base"] = [float(x) for x in normal_base]
+        out["table_z_base_m"] = float(origin_base[2])
+    return out
+
+
+def _parse_labeled_pixel(token: str, default_label: str) -> tuple[str, list[float]]:
+    if ":" in token:
+        label, coords = token.split(":", 1)
+        label = label.strip() or default_label
+    else:
+        label, coords = default_label, token
+    return label, _parse_pixel(coords)
+
+
+def _parse_labeled_xyz(token: str, default_label: str) -> tuple[str, list[float]]:
+    if ":" in token:
+        label, coords = token.split(":", 1)
+        label = label.strip() or default_label
+    else:
+        label, coords = default_label, token
+    parts = coords.split(",")
+    if len(parts) != 3:
+        raise ValueError(f"Expected 3D point '[label:]x,y,z', got {token!r}")
+    vals = [float(p) for p in parts]
+    if not all(math.isfinite(x) for x in vals):
+        raise ValueError(f"Non-finite 3D coordinates: {token!r}")
+    return label, vals
+
+
+def _backproject_pixel_window(
+    depth: np.ndarray,
+    k: Any,
+    distortion: Any,
+    depth_scale_m: float,
+    u: float,
+    v: float,
+    radius: int = 2,
+) -> np.ndarray:
+    h, w = depth.shape[:2]
+    ui, vi = int(round(u)), int(round(v))
+    if not (0 <= ui < w and 0 <= vi < h):
+        raise ValueError(f"Pixel ({u}, {v}) is outside image bounds {w}x{h}")
+    r = max(0, int(radius))
+    patch = depth[max(0, vi - r) : min(h, vi + r + 1), max(0, ui - r) : min(w, ui + r + 1)].astype(np.float64) * depth_scale_m
+    valid = patch[np.isfinite(patch) & (patch > 0.0)]
+    if valid.size == 0:
+        raise ValueError(f"No valid depth near pixel ({u}, {v}) within radius {r}")
+    z_m = float(np.median(valid))
+    k_mat = _as_intrinsics(k)
+    dist = np.asarray(distortion, dtype=np.float64)
+    ray = cv2.undistortPoints(np.array([[[float(u), float(v)]]], dtype=np.float64), k_mat, dist)[0, 0]
+    return np.array([float(ray[0]) * z_m, float(ray[1]) * z_m, z_m], dtype=np.float64)
+
+
+def cli_overlay(
+    ctx: Any | None,
+    *,
+    obs_id: str,
+    camera: str,
+    output_path: Path,
+    workspace: Path,
+    pixels: Sequence[tuple[str, list[float]]] = (),
+    points_cam: Sequence[tuple[str, list[float]]] = (),
+    points_base: Sequence[tuple[str, list[float]]] = (),
+    radius: int = 2,
+    stride: int = 4,
+    z_range_m: tuple[float, float] = (0.10, 0.55),
+    grid_extent_m: float = 0.16,
+    grid_step_m: float = 0.04,
+) -> dict[str, Any]:
+    obs = _resolve_observation(ctx, workspace, obs_id)
+    bgr, depth, cam = _load_camera_rgbd(workspace, obs, camera)
+    depth_scale = float(cam["depth_scale_m"])
+    distortion = cam.get("distortion", ())
+    pts, _, _ = backproject_depth(
+        depth,
+        cam["k"],
+        depth_scale_m=depth_scale,
+        distortion=distortion,
+        stride=int(stride),
+        z_range_m=z_range_m,
+    )
+    plane = fit_dominant_plane(pts)
+
+    cam_map: dict[str, Any] = {label: xyz for label, xyz in points_cam}
+    pixel_errors: dict[str, str] = {}
+    for label, (u, v) in pixels:
+        try:
+            cam_map[label] = _backproject_pixel_window(depth, cam["k"], distortion, depth_scale, u, v, radius=radius)
+        except ValueError as exc:
+            pixel_errors[label] = str(exc)
+
+    base_map: dict[str, Any] = {label: xyz for label, xyz in points_base}
+    rendered = render_table_geometry_overlay(
+        bgr,
+        k=cam["k"],
+        plane=plane,
+        output_path=output_path,
+        distortion=distortion,
+        points_cam=cam_map or None,
+        points_base=base_map or None,
+        camera_to_base=cam.get("camera_to_base") if cam.get("geometry_validated") is True else None,
+        grid_extent_m=grid_extent_m,
+        grid_step_m=grid_step_m,
+    )
+    return {
+        **rendered,
+        "observation_id": obs.get("observation_id", obs_id),
+        "camera": camera,
+        "pixel_errors": pixel_errors,
     }
 
 
@@ -818,6 +1336,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_proj.add_argument("--obs", required=True, help="Observation ID")
     p_proj.add_argument("--camera", required=True, choices=_KNOWN_CAMERAS)
     p_proj.add_argument("--pixels", nargs="+", required=True, help="Pixel coordinates as u,v pairs")
+    p_proj.add_argument("--workspace", type=Path, default=Path.cwd(), help="Agent workspace directory")
     p_proj.add_argument("--radius", type=int, default=3, help="Depth patch radius in pixels (default 3)")
     p_proj.add_argument("--ray-only", action="store_true", help="Always query calibrated camera_ray")
 
@@ -828,6 +1347,24 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_plane.add_argument("--stride", type=int, default=4)
     p_plane.add_argument("--z-min", type=float, default=0.10)
     p_plane.add_argument("--z-max", type=float, default=0.55)
+
+    p_ovl = sub.add_parser(
+        "overlay",
+        help="Render a < 5 ms 3D->2D tabletop plane grid, normal arrow, and height drop-lines onto live RGB.",
+    )
+    p_ovl.add_argument("--obs", required=True, help="Observation ID or frame_id")
+    p_ovl.add_argument("--camera", required=True, choices=_KNOWN_CAMERAS)
+    p_ovl.add_argument("--output", type=Path, required=True, help="Output PNG/JPG path inside workspace")
+    p_ovl.add_argument("--workspace", type=Path, default=Path.cwd(), help="Agent workspace directory")
+    p_ovl.add_argument("--pixels", nargs="*", default=(), help="Labeled image pixels '[label:]u,v' to back-project")
+    p_ovl.add_argument("--points-cam", nargs="*", default=(), help="Labeled camera-frame 3D points '[label:]x,y,z'")
+    p_ovl.add_argument("--points-base", nargs="*", default=(), help="Labeled base_link 3D points '[label:]x,y,z'")
+    p_ovl.add_argument("--radius", type=int, default=2, help="Depth median window radius for --pixels (default 2)")
+    p_ovl.add_argument("--stride", type=int, default=4)
+    p_ovl.add_argument("--z-min", type=float, default=0.10)
+    p_ovl.add_argument("--z-max", type=float, default=0.55)
+    p_ovl.add_argument("--grid-extent-m", type=float, default=0.16)
+    p_ovl.add_argument("--grid-step-m", type=float, default=0.04)
 
     p_diff = sub.add_parser("diff", help="ECC background-compensated RGB + depth change check between two captures.")
     p_diff.add_argument("--before", required=True, help="Before observation ID or frame_id")
@@ -881,6 +1418,27 @@ def main(argv: list[str] | None = None, *, context_factory: Any | None = None) -
                 z_range_m=(args.z_min, args.z_max),
             )
         )
+    elif cmd == "overlay":
+        labeled_pixels = [_parse_labeled_pixel(tok, f"px{i}") for i, tok in enumerate(args.pixels)]
+        labeled_cam = [_parse_labeled_xyz(tok, f"cam{i}") for i, tok in enumerate(args.points_cam)]
+        labeled_base = [_parse_labeled_xyz(tok, f"base{i}") for i, tok in enumerate(args.points_base)]
+        result = _run_with_optional_ctx(
+            lambda ctx: cli_overlay(
+                ctx,
+                obs_id=args.obs,
+                camera=args.camera,
+                output_path=args.output,
+                workspace=args.workspace,
+                pixels=labeled_pixels,
+                points_cam=labeled_cam,
+                points_base=labeled_base,
+                radius=args.radius,
+                stride=args.stride,
+                z_range_m=(args.z_min, args.z_max),
+                grid_extent_m=args.grid_extent_m,
+                grid_step_m=args.grid_step_m,
+            )
+        )
     elif cmd == "diff":
         if args.target_uv:
             tu, tv = _parse_pixel(args.target_uv)
@@ -911,6 +1469,7 @@ def main(argv: list[str] | None = None, *, context_factory: Any | None = None) -
                     pixels=pixels,
                     radius=args.radius,
                     ray_only=args.ray_only,
+                    workspace=args.workspace,
                 )
             elif cmd == "sam":
                 result = cli_sam(

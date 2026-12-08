@@ -1,0 +1,407 @@
+"""Unit tests for tabletop reprojection overlay, one-command pre-flight CLI, and live motion_blocked status."""
+import fcntl
+import json
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pytest
+
+from rax.service import arming, operator_cli
+from rax.workspace.build import build
+from rax.workspace.recipes import recipe_for
+from rax.workspace.setup import Setup
+from sdk import check as preflight_check
+from sdk import perception
+from sdk.policy_contract import fit_bundle
+
+
+def _synthetic_intrinsics(w=160, h=120, f=160.0):
+    return [f, 0.0, w / 2.0, 0.0, f, h / 2.0, 0.0, 0.0, 1.0]
+
+
+def _save_frame(ws: Path, frame_id: str, obs_id: str, cam: str, bgr: np.ndarray, depth_u16: np.ndarray):
+    folder = ws / "runtime" / "frames" / frame_id
+    folder.mkdir(parents=True, exist_ok=True)
+    rgb_file = folder / f"{cam}.jpg"
+    depth_file = folder / f"{cam}_depth.png"
+    assert cv2.imwrite(str(rgb_file), bgr)
+    assert cv2.imwrite(str(depth_file), depth_u16)
+    h, w = depth_u16.shape
+    meta = {
+        "observation_id": obs_id,
+        "frame_id": frame_id,
+        "cameras": {
+            cam: {
+                "width": w,
+                "height": h,
+                "capture_us": 1_700_000_000_000_000,
+                "path": str(rgb_file.relative_to(ws)),
+                "depth_path": str(depth_file.relative_to(ws)),
+                "depth_scale_m": 0.001,
+                "registered": True,
+                "k": _synthetic_intrinsics(w, h),
+                "distortion": [0.0, 0.0, 0.0, 0.0, 0.0],
+                "geometry_validated": True,
+                "camera_to_base": {
+                    "position": [0.0, 0.0, 0.5],
+                    "quaternion_xyzw": [0.0, 0.0, 0.0, 1.0],
+                },
+            }
+        },
+    }
+    (folder / "meta.json").write_text(json.dumps(meta))
+    return meta
+
+
+# ---------------------------------------------------------------------------
+# 1. Pure-OpenCV 3D->2D tabletop geometry overlay (`sdk.perception`)
+# ---------------------------------------------------------------------------
+
+def test_render_table_geometry_overlay_and_cli_offline(tmp_path, capsys):
+    bgr = np.full((120, 160, 3), 120, dtype=np.uint8)
+    k = _synthetic_intrinsics(160, 120, 160.0)
+    # Plane at camera z = 0.320 m with normal pointing toward camera (-Z).
+    plane = {"origin": [0.0, 0.0, 0.320], "normal": [0.0, 0.0, -1.0], "mad_m": 0.0012}
+    out_png = tmp_path / "overlay.png"
+    res = perception.render_table_geometry_overlay(
+        bgr,
+        k=k,
+        plane=plane,
+        output_path=out_png,
+        points_cam={
+            "jaw_tip": [0.0, 0.0, 0.302],      # +18.0 mm above plane
+            "cloth_corner": [0.02, 0.0, 0.319],  # +1.0 mm above plane
+            "below_plane": [-0.02, 0.0, 0.325],  # -5.0 mm below plane
+        },
+        points_base={"fk_pad": [0.0, 0.0, 0.810]},  # base z=0.810 -> cam z=0.310 (+10.0 mm)
+        camera_to_base={"position": [0.0, 0.0, 0.5], "quaternion_xyzw": [0.0, 0.0, 0.0, 1.0]},
+        waypoints_base=[[0.0, 0.0, 0.800], [0.02, 0.0, 0.815]],
+    )
+    assert res["ok"] is True
+    assert out_png.is_file()
+    rendered = cv2.imread(str(out_png), cv2.IMREAD_COLOR)
+    assert rendered is not None and rendered.shape == bgr.shape
+    assert not np.array_equal(rendered, bgr)
+
+    by_label = {p["label"]: p for p in res["points"]}
+    assert by_label["jaw_tip"]["height_above_plane_mm"] == pytest.approx(18.0, abs=0.05)
+    assert by_label["jaw_tip"]["uv"] == pytest.approx([80.0, 60.0], abs=0.5)
+    assert by_label["cloth_corner"]["height_above_plane_mm"] == pytest.approx(1.0, abs=0.05)
+    assert by_label["below_plane"]["height_above_plane_mm"] == pytest.approx(-5.0, abs=0.05)
+    assert by_label["fk_pad"]["height_above_plane_mm"] == pytest.approx(10.0, abs=0.05)
+    assert len(res["waypoints"]) == 2
+    assert res["latency_ms"] < 250.0
+
+    # CLI overlay subcommand works offline against saved workspace frames.
+    ws = tmp_path / "ws"
+    depth = np.full((120, 160), 320, dtype=np.uint16)
+    depth[55:65, 75:85] = 304  # 16 mm raised patch around center pixel (80, 60)
+    _save_frame(ws, "f0", "obs-ovl", "left_arm", bgr, depth)
+    cli_png = ws / "output" / "check.png"
+
+    def _no_socket():
+        raise AssertionError("overlay should resolve saved workspace frames without opening socket")
+
+    rc = perception.main(
+        [
+            "overlay",
+            "--obs", "obs-ovl",
+            "--camera", "left_arm",
+            "--workspace", str(ws),
+            "--output", str(cli_png),
+            "--pixels", "jaw_tip:80,60", "table_ref:20,20",
+            "--points-base", "fk_target:0.0,0.0,0.810",
+            "--stride", "2",
+        ],
+        context_factory=_no_socket,
+    )
+    assert rc == 0
+    cli_res = json.loads(capsys.readouterr().out)
+    assert cli_res["ok"] is True and cli_png.is_file()
+    cli_pts = {p["label"]: p for p in cli_res["points"]}
+    assert cli_pts["jaw_tip"]["height_above_plane_mm"] == pytest.approx(16.0, abs=1.0)
+    assert cli_pts["table_ref"]["height_above_plane_mm"] == pytest.approx(0.0, abs=1.0)
+    assert cli_pts["fk_target"]["height_above_plane_mm"] == pytest.approx(10.0, abs=1.0)
+
+
+# ---------------------------------------------------------------------------
+# 2. One-command pre-flight check CLI (`sdk.check` + `scripts/rax check`)
+# ---------------------------------------------------------------------------
+
+def _make_clean_bundle(bdir: Path) -> Path:
+    bdir.mkdir(parents=True, exist_ok=True)
+    (bdir / "policy.py").write_text(
+        '"""Clean sample policy."""\n'
+        "def run(ctx, parameters, *, execute=False):\n"
+        '    return {"ok": True, "execute": execute, "keys": sorted(parameters)}\n'
+    )
+    fit_bundle(
+        bdir,
+        task="fold_towel",
+        entrypoint="policy.py:run",
+        fit_fn=lambda _: (
+            {
+                "table_normal": [0.0, 0.0, 1.0],
+                "grasp_quaternion_xyzw": [0.0, 0.0, 0.0, 1.0],
+                "camera_R_table": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                "T_base_cam": [
+                    [1.0, 0.0, 0.0, 0.25],
+                    [0.0, 1.0, 0.0, -0.10],
+                    [0.0, 0.0, 1.0, 0.55],
+                    [0.0, 0.0, 0.0, 1.0],
+                ],
+                "k": [600.0, 0.0, 320.0, 0.0, 600.0, 240.0, 0.0, 0.0, 1.0],
+                "rest_pose": {
+                    "left_joint2": 0.45,
+                    "right_joint2": -0.45,
+                    "left_finger_joint1": 0.0,
+                    "carriage_joint": 0.25,
+                },
+                "joint_deltas": {"right_joint2": 0.50},  # ignored because parent is a delta dict
+            },
+            {"method": "unit_test"},
+        ),
+        fit_inputs=None,
+        structure={"steps": ["observe", "grasp", "fold"]},
+    )
+    return bdir
+
+
+def test_preflight_check_passes_clean_bundle_and_via_rax_cli(tmp_path, capsys):
+    bdir = _make_clean_bundle(tmp_path / "clean_policy")
+    rc = preflight_check.main([str(bdir), "--skip-lint", "--skip-types", "--json"])
+    assert rc == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["ok"] is True
+    assert report["summary"]["failed"] == 0
+    by_name = {c["name"]: c for c in report["checks"]}
+    assert by_name["syntax"]["ok"] is True
+    assert by_name["paradigm"]["ok"] is True
+    assert by_name["policy_hashes:clean_policy"]["ok"] is True
+    assert by_name["policy_entrypoint:clean_policy"]["ok"] is True
+    assert by_name["geometry"]["ok"] is True
+    assert by_name["joint_limits"]["ok"] is True
+
+    # Host `scripts/rax check` delegates cleanly to sdk.check.
+    rc_host = operator_cli.main(["check", str(bdir), "--skip-lint", "--skip-types"])
+    assert rc_host == 0
+    out_text = capsys.readouterr().out
+    assert "RAX PRE-FLIGHT CHECK: PASS" in out_text
+
+
+def test_preflight_check_catches_geometry_limits_hashes_and_paradigm(tmp_path):
+    bdir = _make_clean_bundle(tmp_path / "broken_policy")
+
+    # 1. Tamper policy.py to trigger SHA-256 hash mismatch + paradigm bypass import.
+    (bdir / "policy.py").write_text(
+        "import rclpy\n"
+        'SOCK = "~/.local/evo/agent/agent.sock"\n'
+        "def run(ctx, params, *, execute=False):\n"
+        "    return {'ok': True}\n"
+    )
+    # 2. Write bad calibration/geometry JSON (non-unit quat, reflection R, bad SE3, mirrored right_joint2, soft margin).
+    bad_json = bdir / "calibration.json"
+    bad_json.write_text(
+        json.dumps(
+            {
+                "bad_quaternion_xyzw": [1.0, 1.0, 0.0, 0.0],
+                "bad_normal": [0.0, 0.0, 2.0],
+                "bad_rotation": [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                "bad_transform": [
+                    [1.0, 0.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0, 0.0],
+                    [0.0, 0.0, 0.5, 1.0],
+                ],
+                "k": [-100.0, 0.0, 320.0, 0.0, 600.0, 240.0, 0.0, 0.0, 1.0],
+                "targets": {
+                    "right_joint2": 0.50,   # copied left angle -> exceeds right hard limit +0.20
+                    "left_joint2": 1.390,   # inside 0.015 rad soft-limit band of 1.3963
+                },
+            }
+        )
+    )
+
+    report = preflight_check.run_preflight_checks(
+        [bdir],
+        skip_lint=True,
+        skip_types=True,
+    )
+    assert report["ok"] is False
+    by_name = {c["name"]: c for c in report["checks"]}
+    assert by_name["paradigm"]["ok"] is False
+    assert any("rclpy" in d for d in by_name["paradigm"]["details"])
+    assert any(".local/evo/agent" in d for d in by_name["paradigm"]["details"])
+    assert by_name["policy_hashes:broken_policy"]["ok"] is False
+    assert by_name["geometry"]["ok"] is False
+    assert len(by_name["geometry"]["details"]) >= 5
+    assert by_name["joint_limits"]["ok"] is False
+    assert any("right_joint2" in d and "hard limit" in d for d in by_name["joint_limits"]["details"])
+    assert any("left_joint2" in d and "soft-limit margin" in d for d in by_name["joint_limits"]["details"])
+
+
+def test_preflight_check_live_limits_reads_evo_capabilities(tmp_path):
+    cfg_json = tmp_path / "pose.json"
+    cfg_json.write_text(json.dumps({"targets": {"left_joint1": 0.99}}))
+
+    class _FakeCapsCtx:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def value(self, tool):
+            assert tool == "evo_capabilities"
+            return {
+                "motion": {"arm_soft_limit_margin_rad": 0.02},
+                "model": {"limits": {"left_joint1": {"lower": -1.0, "upper": 1.0}}},
+            }
+
+    report = preflight_check.run_preflight_checks(
+        [cfg_json],
+        live_limits=True,
+        skip_lint=True,
+        skip_types=True,
+        context_factory=_FakeCapsCtx,
+    )
+    assert report["ok"] is False
+    jl = {c["name"]: c for c in report["checks"]}["joint_limits"]
+    assert jl["ok"] is False
+    assert any("left_joint1" in d and "0.020 rad" in d for d in jl["details"])
+
+
+# ---------------------------------------------------------------------------
+# 3. Host `rax status` & `rax health` live `motion_blocked` check
+# ---------------------------------------------------------------------------
+
+def test_arming_live_status_surfaces_motion_blocked_and_degrades_offline(tmp_path):
+    evo_dir = tmp_path / "evo"
+    evo_dir.mkdir(mode=0o700)
+    evo_dir.chmod(0o700)
+    run_dir = evo_dir / "motion-run-Ab12Cd"
+    run_dir.mkdir(mode=0o700)
+    run_dir.chmod(0o700)
+    owner_file = run_dir / "owner"
+    owner_file.write_bytes(b"evo")
+
+    session_root = tmp_path / "20261207_fold_towel_demo"
+    (session_root / "operator").mkdir(parents=True)
+    (session_root / "operator-input.json").write_text(json.dumps({"robot": "evo-v3"}))
+
+    with owner_file.open("rb") as lock_fh:
+        fcntl.flock(lock_fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            arming.bind_evo_run(session_root, evo_dir / "agent.sock", run_dir.name)
+            arming.arm_evo_session(session_root)
+            assert arming.read(session_root)["armed"] is True
+
+            # 1. Evo latched motion_blocked=True -> status line MUST warn instead of saying ARMED.
+            blocked_state = arming.read_live_status(
+                session_root,
+                status_reader=lambda _sock: {
+                    "motion_run": run_dir.name,
+                    "motion_blocked": True,
+                    "armed": False,
+                },
+            )
+            assert blocked_state["armed"] is False
+            assert blocked_state["motion_blocked"] is True
+            line_blocked = arming.format_status_line(
+                session_root,
+                status_reader=lambda _sock: {
+                    "motion_run": run_dir.name,
+                    "motion_blocked": True,
+                    "armed": False,
+                },
+            )
+            assert "MOTION_BLOCKED (restart Evo required)" in line_blocked
+            assert session_root.name in line_blocked
+
+            # 2. Healthy live Evo -> ARMED.
+            line_ok = arming.format_status_line(
+                session_root,
+                status_reader=lambda _sock: {
+                    "motion_run": run_dir.name,
+                    "motion_blocked": False,
+                    "armed": True,
+                },
+            )
+            assert line_ok.startswith("ARMED")
+
+            # 3. Socket unreachable -> graceful degradation to file state without raising.
+            def _unreachable(_sock):
+                raise ConnectionRefusedError("evo down")
+
+            line_offline = arming.format_status_line(session_root, status_reader=_unreachable)
+            assert line_offline.startswith("ARMED")
+        finally:
+            fcntl.flock(lock_fh, fcntl.LOCK_UN)
+
+
+def test_health_table_and_inspector_surface_motion_blocked():
+    import importlib.util
+
+    script_path = Path(__file__).resolve().parents[2] / "scripts" / "evo_health_check.py"
+    spec = importlib.util.spec_from_file_location("_evo_health_check_test", script_path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    class _BlockedClient:
+        def read(self, method, **_kw):
+            if method == "capabilities":
+                return {
+                    "robot": "evo-v3",
+                    "control": "exclusive_agent",
+                    "simulated": False,
+                    "depth": False,
+                    "depth_cameras": [],
+                    "sam": {"configured": False},
+                    "scene": {"configured": False},
+                }
+            if method == "status":
+                return {
+                    "armed": False,
+                    "motion_blocked": True,
+                    "feedback_fresh": True,
+                    "recording": True,
+                    "owner": None,
+                    "active_action": None,
+                    "state": {"positions": {"left_joint1": 0.0}},
+                }
+            if method == "observe":
+                return {"observation_id": "o1", "cameras": {}, "ok": False, "errors": {}}
+            raise AssertionError(method)
+
+    report = mod.inspect(_BlockedClient())
+    assert report["ok"] is False
+    assert report["status"]["motion_blocked"] is True
+    assert any("motion_blocked" in err for err in report["errors"])
+    table = operator_cli.format_health_table(report)
+    assert "MOTION_BLOCKED(restart_evo)" in table
+
+
+# ---------------------------------------------------------------------------
+# 4. Workspace prompt rendering (vision latency menu + api/check.py)
+# ---------------------------------------------------------------------------
+
+def test_workspace_renders_vision_latency_menu_conditionally_and_provisions_check(tmp_path):
+    ws_on = tmp_path / "ws_on"
+    build(recipe_for(), Setup("evo-v3", local_vision=True), ws_on)
+    agents_on = (ws_on / "AGENTS.md").read_text()
+    assert "~66 ms" in agents_on
+    assert "~36 ms" in agents_on
+    assert "~3 ms" in agents_on
+    assert "python -m api.check" in agents_on
+    assert "python -m api.perception overlay" in agents_on
+    assert (ws_on / "api" / "check.py").is_file()
+
+    ws_off = tmp_path / "ws_off"
+    build(recipe_for(), Setup("evo-v3", local_vision=False), ws_off)
+    agents_off = (ws_off / "AGENTS.md").read_text()
+    assert "local-vision/SKILL.md" not in agents_off
+    assert "vision_detect" not in agents_off
+    assert "python -m api.check" in agents_off
+    assert (ws_off / "api" / "check.py").is_file()

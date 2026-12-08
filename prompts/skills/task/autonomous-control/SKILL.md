@@ -279,13 +279,16 @@ separate **structure**, **fitted parameters**, and **perception** using
   Park after live motion only when the current state and the path are safe.
   Follow the robot's stop and recovery procedure after a fault.
 
-- **Verify offline before touching hardware:** Test every edit against saved
-  observations or recorded episodes with `api.policy_contract.replay_policy(...)`
-  before running live on the robot.
+- **Verify offline before touching hardware:** Run the one-command ground-truth-free
+  pre-flight validator (`python -m api.check code/<project>_policy`) to verify Python
+  syntax, RAX confinement, lint/types (`ruff`/`ty`), `PolicyBundle` SHA-256 hashes,
+  unit quaternions/normals, SO(3)/SE(3) transforms, and joint-limit margins, then
+  regression-test every edit against saved observations or recorded episodes with
+  `api.policy_contract.replay_policy(...)` before running live on the robot.
 - **Reuse general perception primitives and CLI:** Use `api.perception.fit_dominant_plane`,
-  `api.perception.backproject_depth`, and
+  `api.perception.backproject_depth`, `api.perception.render_table_geometry_overlay`, and
   `api.perception.measure_background_compensated_change` in Python—or invoke the
-  workspace perception CLI (`python -m api.perception observe|project|plane-fit|diff|sam|dynamics`)
+  workspace perception CLI (`python -m api.perception observe|project|plane-fit|overlay|diff|sam|dynamics`)
   over `RAX_MCP_SOCKET` for compact typed JSON instead of re-inventing ad-hoc scripts.
 - **Structured failure bundles:** If an unattended policy run hits a failure,
   inspect its `failure.json` and any saved frames offline. For a learning trial,
