@@ -387,7 +387,8 @@ class Elevator:
                 tip_targets = (pre,
                                add(button.position, scale(button.normal, self.settings.stroke_m)),
                                add(button.position, scale(button.normal, -self.settings.retract_gap_m)))
-                preview = self.context.value("evo_preview", action={"kind": "follow_path", "frame": "base_link",
+                preview = self.context.value("evo_preview", include_trajectory=True,
+                    action={"kind": "follow_path", "frame": "base_link",
                     "waypoints": [{"duration_s": self.settings.segment_s,
                                    side: self._pose_for_tip(side, tip), "carriage_position_m": carriage}
                                   for tip in tip_targets]})

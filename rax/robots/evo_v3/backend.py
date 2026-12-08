@@ -16,6 +16,8 @@ import threading
 import time
 import uuid
 
+from .camera_images import decode_camera_jpeg, inline_jpeg
+
 OPTIONAL_DYNAMICS = {"evo_dynamics", "evo_set_impedance"}
 
 
@@ -53,11 +55,28 @@ MOTION = frozenset(
 DEFAULTS = {
     "control_socket": str(Path.home() / ".local/evo/agent/agent.sock"),
     "socket_timeout_s": 5.0,
+    "inline_image_max_dim": 768,
     "wrist_captures": None,
     "fixed_sim_joints": None,
     "joint_bounds": None,
 }
 MAX_RESPONSE = 40 * 1024 * 1024
+
+
+def _compact_preview(plan):
+    """Keep sample endpoints and counts. Preserve independent safety and timing data."""
+    compact = plan.copy()
+    for key, count in (("points", "point_count"), ("samples", "sample_count"), ("trajectory", "trajectory_count")):
+        samples = plan.get(key)
+        if isinstance(samples, list) and len(samples) > 2:
+            compact[key] = [samples[0], samples[-1]]
+            compact.setdefault(count, len(samples))
+    for key in ("plan", "trajectory"):
+        if isinstance(plan.get(key), dict):
+            compact[key] = _compact_preview(plan[key])
+    if isinstance(plan.get("segments"), list):
+        compact["segments"] = [_compact_preview(item) if isinstance(item, dict) else item for item in plan["segments"]]
+    return compact
 
 
 def validate_value(value, schema):
@@ -140,6 +159,9 @@ class EvoReader:
         if unknown:
             raise ValueError(f"unknown Evo options: {sorted(unknown)}")
         self.options = {**DEFAULTS, **options}
+        max_dim = self.options["inline_image_max_dim"]
+        if max_dim is not None and (type(max_dim) is not int or max_dim < 0):
+            raise ValueError("inline_image_max_dim must be a nonnegative integer or null")
         path = self.options["control_socket"]
         timeout = self.options["socket_timeout_s"]
         if not isinstance(path, str) or not Path(path).is_absolute():
@@ -192,6 +214,8 @@ class EvoReader:
         if (method not in ('status', 'capabilities', 'observe', 'pixel_to_position', 'camera_ray', 'dynamics')
                 or 'evo_' + method not in BY_NAME):
             raise ValueError('Unsupported read-only operation')
+        if "include_images" in params:
+            raise ValueError("include_images applies only to MCP observations")
         validate_value(params, BY_NAME['evo_' + method]['inputSchema'])
         return self._rpc(method, params)
 
@@ -454,7 +478,7 @@ class EvoV3Backend(EvoReader):
                     continue
         return result
 
-    def _save_observation(self, value, *, attach_live_wrists=False):
+    def _save_observation(self, value, *, attach_live_wrists=False, include_images=True, inline_image_max_dim=None):
         value = copy.deepcopy(value)
         workspace = self.config.root / "agent-workspace"
         root = workspace / "runtime" / "frames" / uuid.uuid4().hex
@@ -466,12 +490,9 @@ class EvoV3Backend(EvoReader):
                     raise ValueError("invalid camera identity")
                 encoded = metadata.pop("jpeg")
                 jpeg = base64.b64decode(encoded, validate=True)
-                if (
-                    not 4 <= len(jpeg) <= 8 * 1024 * 1024
-                    or not jpeg.startswith(b"\xff\xd8")
-                    or not jpeg.endswith(b"\xff\xd9")
-                ):
-                    raise ValueError("invalid camera JPEG")
+                with decode_camera_jpeg(jpeg) as pixels:
+                    if include_images:
+                        images.append(inline_jpeg(jpeg, pixels, inline_image_max_dim))
                 target = root / (camera + ".jpg")
                 temporary = target.with_suffix(".tmp")
                 temporary.write_bytes(jpeg)
@@ -479,7 +500,8 @@ class EvoV3Backend(EvoReader):
                 metadata["path"] = str(
                     target.relative_to(self.config.root / "agent-workspace")
                 )
-                images.append({"type": "image", "mimeType": "image/jpeg", "data": encoded})
+                metadata["rgb_sha256"] = hashlib.sha256(jpeg).hexdigest()
+                metadata["rgb_bytes"] = len(jpeg)
                 if "depth_png" in metadata:
                     encoded_depth = metadata.pop("depth_png")
                     if encoded_depth is not None:
@@ -529,8 +551,9 @@ class EvoV3Backend(EvoReader):
                             workspace,
                             root,
                             value,
-                            images,
+                            images if include_images else None,
                             wrists,
+                            inline_image_max_dim=inline_image_max_dim,
                             include_depth_png=self._wrist_captures["include_depth_png"],
                             include_evr_snapshot=self._wrist_captures["include_evr_snapshot"],
                             write_meta=False,
@@ -762,7 +785,12 @@ class EvoV3Backend(EvoReader):
                 rpc_options["timeout"] = 0.2
             elif name == "evo_preview" or name in MOTION:
                 rpc_options["timeout"] = 20.0
-            value = self._rpc(name.removeprefix("evo_"), arguments, **rpc_options)
+            params = arguments
+            if name == "evo_observe":
+                params = {k: v for k, v in arguments.items() if k != "include_images"}
+            elif name == "evo_preview":
+                params = {k: v for k, v in arguments.items() if k != "include_trajectory"}
+            value = self._rpc(name.removeprefix("evo_"), params, **rpc_options)
             if name in MOTION and (
                 value.get("state") != "accepted"
                 or not isinstance(value.get("action_id"), str)
@@ -820,12 +848,15 @@ class EvoV3Backend(EvoReader):
             if value.get("job_id") != arguments["job_id"]:
                 raise ValueError("SAM job identity mismatch")
             return self._save_sam(value)
-        return (
-            self._save_observation(value, attach_live_wrists=(name == "evo_observe"))
-            if name == "evo_observe"
-            or (name == "evo_history" and "observation_id" in arguments)
-            else (value, [])
-        )
+        if name == "evo_observe":
+            return self._save_observation(value, attach_live_wrists=True,
+                                          include_images=arguments.get("include_images", True),
+                                          inline_image_max_dim=self.options["inline_image_max_dim"])
+        if name == "evo_history" and "observation_id" in arguments:
+            return self._save_observation(value)
+        if name == "evo_preview" and not arguments.get("include_trajectory", False):
+            return _compact_preview(value), []
+        return value, []
 
     def close(self):
         if self.closed:

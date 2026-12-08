@@ -14,7 +14,8 @@ import time
 from rax.harness import environment as agent_env
 from rax.harness import launcher, policy_sandbox
 from rax.service.config import (
-    AGENT_HARNESS_PRESETS, CLIS, CODEX_SERVICE_TIERS, DEFAULT_AGENT_EFFORTS, DEFAULT_AGENT_MODELS, Configuration,
+    AGENT_HARNESS_PRESETS, CLIS, CODEX_SERVICE_TIERS, DEFAULT_AGENT_EFFORTS, DEFAULT_AGENT_MODELS,
+    DEFAULT_CODEX_AUTO_COMPACT_TOKENS, Configuration,
 )
 from rax.json_io import write_private_json
 from rax.storage_root import vision_models_dir
@@ -134,7 +135,8 @@ SHELL_ENV_ALLOWLIST = (
 )
 
 
-def codex_settings(sock, campaign=None, *, allow_network=False, workspace=None):
+def codex_settings(sock, campaign=None, *, allow_network=False, workspace=None,
+                   auto_compact_tokens=DEFAULT_CODEX_AUTO_COMPACT_TOKENS):
     # Supply these trusted settings at invocation too. A fresh, non-Git workspace
     # can be untrusted in headless Codex, which skips project configuration.
     server = {'command': json.dumps(sys.executable), 'args': json.dumps(bridge_arguments(sock)),
@@ -165,6 +167,8 @@ def codex_settings(sock, campaign=None, *, allow_network=False, workspace=None):
         {'enabled': 'true', 'allow_unix_sockets': json.dumps([str(sock)]), 'domains': '{}'}
     )
     top = {'default_permissions': '"rax"'}
+    if auto_compact_tokens:
+        top['model_auto_compact_token_limit'] = str(auto_compact_tokens)
     if not allow_network:
         top['web_search'] = '"disabled"'
     settings = {
@@ -188,14 +192,17 @@ def codex_settings(sock, campaign=None, *, allow_network=False, workspace=None):
     return settings
 
 
-def write_mcp_configs(workspace, sock, campaign=None, *, allow_network=False):
+def write_mcp_configs(workspace, sock, campaign=None, *, allow_network=False,
+                      auto_compact_tokens=DEFAULT_CODEX_AUTO_COMPACT_TOKENS):
     for name in ('.codex', '.agents'):
         directory = workspace/name
         if directory.is_symlink():
             raise ValueError(f'Unsafe workspace configuration directory: {name}')
         directory.mkdir(exist_ok=True)
     lines = []
-    for section, entries in codex_settings(sock, campaign, allow_network=allow_network, workspace=workspace).items():
+    settings = codex_settings(sock, campaign, allow_network=allow_network, workspace=workspace,
+                              auto_compact_tokens=auto_compact_tokens)
+    for section, entries in settings.items():
         if section:
             lines.extend(['', f'[{section}]'])
         lines.extend(f'{key} = {value}' for key, value in entries.items())
@@ -246,7 +253,7 @@ def prepare(config, args, *, reattach=False):
         manifest = launcher.populate_workspace(config, workspace, gemini=bool(key))
         write_private_json(root/'workspace-manifest.json', manifest)
     write_mcp_configs(workspace, launcher.socket_path(root), config.towel_station,
-                      allow_network=config.allow_network)
+                      allow_network=config.allow_network, auto_compact_tokens=config.model_auto_compact_token_limit)
     write_private_json(private, runtime)
     write_private_json(root/'configuration.json', config.to_dict())
     return runtime
@@ -275,8 +282,10 @@ def cli_command(config, runtime, prompt, *, interactive, resume):
     if service_tier:
         command.extend(['-c', f'service_tier={json.dumps(service_tier)}'])
     workspace = config.root/launcher.WORKSPACE_NAME
-    for section, entries in codex_settings(launcher.socket_path(config.root), config.towel_station,
-                                           allow_network=config.allow_network, workspace=workspace).items():
+    settings = codex_settings(launcher.socket_path(config.root), config.towel_station,
+                              allow_network=config.allow_network, workspace=workspace,
+                              auto_compact_tokens=config.model_auto_compact_token_limit)
+    for section, entries in settings.items():
         if section:
             table = ', '.join(f'{key} = {value}' for key, value in entries.items())
             command.extend(['-c', f'{section}={{{table}}}'])

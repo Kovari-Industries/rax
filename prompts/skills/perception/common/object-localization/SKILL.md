@@ -12,7 +12,7 @@ description: Locate 3-D targets in `base_link` using Evo v3 registered RGB-D bac
 When `geometry_validated` and `depth_available` are true, pass `observation_id`, camera name, 1–64 full-resolution **captured** pixels `[[u, v], ...]`, and optional `radius` (`0..15`, default `3`):
 
 ```python
-obs = ctx.value("evo_observe")
+obs = ctx.value("evo_observe", include_images=False)
 pts = ctx.value("evo_pixel_to_position", observation_id=obs["observation_id"],
                 camera="left_arm", pixels=[[u1, v1], [u2, v2]], radius=3)
 ```

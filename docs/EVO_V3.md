@@ -10,6 +10,7 @@ model validation, action execution, and measured stops.
 
 - **Supported `backend_options`** (unknown keys are refused by `EvoV3Backend`):
   - `control_socket` (absolute Unix socket path), `socket_timeout_s` (0–30 s)
+  - `inline_image_max_dim` sets the longest edge of an inline `evo_observe` JPEG in pixels (default 768). Set it to `0` or `null` to send the original size. RAX preserves the aspect ratio and never enlarges an image.
   - `wrist_captures` (host EVR1 wrist RGB-D devices, pairing windows, and optional `camera_in_palm` / `fk_joint_map`; exposure-to-state matching requires ≤ 20 ms skew; SDK checks shared EVR digests before use)
   - `fixed_sim_joints` (joint/subsystem names such as `carriage_joint`, `neck_yaw_joint`, `neck_pitch_joint`, `drivetrain` refused before RPC on motion/preview and advertised in `evo_capabilities` / `MCP_CONTRACT.json`; derived automatically from `--towel-profile`)
   - `joint_bounds` (`{joint: [lower, upper]}` enforced before RPC on motion/preview and advertised in `evo_capabilities` / `MCP_CONTRACT.json`)
@@ -49,6 +50,27 @@ flowchart LR
   separate `Context` in Python to cancel while another call is pending.
 
 ## Motion, perception, and task helpers
+
+`evo_observe` saves the original RGB JPEGs, registered 16-bit depth PNGs when available,
+and camera metadata under `runtime/frames/<frame_id>/`. Calibration and pixel coordinates
+refer to these full-resolution files. Use the saved RGB file for crops and pixel projection.
+
+```mermaid
+flowchart LR
+    A[Camera capture] --> B[Full-resolution RGB and depth files]
+    A --> C[Metadata and file paths in MCP text]
+    A -->|include_images is true| D[Inline RGB previews]
+```
+
+Direct MCP calls include RGB previews by default. Send `{"include_images": false}` for
+metadata and paths alone. Workspace scripts that use `python -m api.perception observe`
+request this mode by default. Add `--include-images` to include JPEG blocks in the CLI output.
+Towel campaigns keep original images for metered inspection.
+
+`evo_preview` returns the planning result, including timing, limit margins, and endpoints.
+For a trajectory list with more than two samples, RAX returns the first and last entries
+and the original count (`point_count`, `sample_count`, or `trajectory_count`).
+Set `include_trajectory` to `true` to inspect every sample.
 
 - **General control & cloth skills:** Live tool schemas (`tools.json`), units/frames,
   execution, retained grips, and cloth/towel routines are documented in

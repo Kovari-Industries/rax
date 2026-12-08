@@ -198,7 +198,7 @@ def run(ctx, params):
         frontend.close()
 
 
-def test_session_launcher_run_policy_cli_and_env(tmp_path, monkeypatch):
+def test_session_launcher_run_policy_cli_and_env(tmp_path, monkeypatch, mock_uv_sync):
     from rax.harness import session_launcher
 
     monkeypatch.setenv("RAX_ARTIFACT_ROOT", str(tmp_path / "artifacts"))

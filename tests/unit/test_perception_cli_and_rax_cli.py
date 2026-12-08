@@ -108,6 +108,17 @@ def test_agent_perception_cli_observe_and_project(capsys):
     out = json.loads(capsys.readouterr().out)
     assert out["ok"] is True and out["observation_id"] == "obs-42"
     assert set(out["cameras"]) == {"base", "left_arm"}
+    assert "images" not in out
+    assert ctx.calls == [("evo_observe", {"include_images": False})]
+
+    def call(tool, **arguments):
+        assert (tool, arguments) == ("evo_observe", {"include_images": True})
+        return {"content": [{"type": "text", "text": json.dumps(fake_obs)},
+                            *[{"type": "image", "data": cam} for cam in fake_obs["cameras"]]]}
+
+    ctx.call = call
+    assert perception.main(["observe", "--include-images", "--cameras", "left_arm"], context_factory=lambda: ctx) == 0
+    assert json.loads(capsys.readouterr().out)["images"] == [{"camera": "left_arm", "type": "image", "data": "left_arm"}]
 
     # project via evo_pixel_to_position
     rc = perception.main(

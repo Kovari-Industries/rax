@@ -22,7 +22,7 @@ owned by `evo_agent_backend`. Use MCP tools (or `api.runtime.Context` / `api.evo
 | Purpose | Tool(s) | Arming | Notes |
 |---|---|---|---|
 | Sense & history | `evo_capabilities`, `evo_status`, `evo_action_status`, `rax_wait_action`, `evo_observe`, `evo_history`, `evo_camera_ray`, `evo_pixel_to_position`, `evo_camera_geometry` | No | Read live limits (`model.limits`, `joint_limits`, `workspace`, `base_velocity_limits`, `fixed_sim_joints`, `joint_bounds`). |
-| Kinematics & dry run | `evo_fk`, `evo_ik`, `evo_preview` | No | `evo_preview` runs the same robot-model checks as dispatch (does not check scene obstacles). |
+| Kinematics & dry run | `evo_fk`, `evo_ik`, `evo_preview` | No | `evo_preview` runs the same robot-model checks as dispatch (does not check scene obstacles). Dense trajectories return endpoints and a count. Set `include_trajectory: true` for per-sample checks. |
 | Straight palm path | `evo_follow_path` | Yes | Linear translation + shortest quaternion; interior waypoints blend. Optional ridge-calibrated `contact_stop`. |
 | Open-space endpoint | `evo_move_eef` | Yes | Endpoint IK + joint-space trajectory (palm path can curve). |
 | Coordinated two-hand path | `evo_move_pair` | Yes | Interpolates `midpoint` and nonzero `separation` (`left - right`); add an intermediate waypoint for 180° flips. |
