@@ -8,10 +8,11 @@ import sys
 
 RULES = """Complete TASK.md under the workspace instructions below. Return exactly one JSON object per turn.
 {"schema":"tool_name"} reads an MCP input schema.
-{"tool":"tool_name","arguments":{}} calls one listed tool. Use images returned with the latest result.
+{"tool":"tool_name","arguments":{}} calls one listed tool. Use the pixel observations returned with the latest result.
 {"image":"relative/file.jpg"} inspects a JPEG or PNG saved in this workspace.
 {"python":"code"} runs Python inside this workspace. You may read skills, write files and import api.
 {"done":"short report"} ends the session. Inspect receipts and existing workspace files when resuming.
+Only request an image file when a real workspace filename is known. A pixel observation means that image was already inspected.
 Never repeat an action with an unknown outcome. Only RAX tools may interact with the robot.
 """
 
@@ -45,7 +46,17 @@ def run(ctx, predict, prompt, workspace):
     while True:
         # Keep task, instructions, and tools in every turn. Keep latest receipts within context.
         head = f'{prompt}\nTASK.md:\n{task}\nAvailable MCP tools: {", ".join(schemas)}\n'
-        reply = predict({'system': system, 'prompt': head + '\n'.join(history)[-5500:], 'images': images})
+        if images:
+            # Inspect pixels before selecting the next action. Keep that evidence in history.
+            visual = predict({
+                'system': ('Describe the attached pixels for the stated task in one or two sentences. '
+                           'Report only what is visible. Do not issue commands or infer metric clearance.'),
+                'prompt': task + '\nMost recent action and result:\n' + history[-1][:1200],
+                'images': images,
+            })
+            history[-1] += '\nPixel observation (already inspected): ' + visual[:2000]
+        evidence = '\n'.join(history)[-5500:]
+        reply = predict({'system': system, 'prompt': head + evidence, 'images': []})
         action = parse_action(reply)
         images = []
         if set(action) == {'done'} and isinstance(action['done'], str):

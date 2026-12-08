@@ -66,7 +66,7 @@ def worker(config, deadline, log):
         raise RuntimeError('Unsafe socket directory')
     address.unlink(missing_ok=True)
     proc = subprocess.Popen([str(python), '-I', str(PROJECT / 'rax/harness/qwen_engine.py'), 'serve',
-                             str(home), '--address', str(address), '--ledger', str(config.root / 'qwen-calls'),
+                             str(home), '--address', str(address), '--ledger', str(config.root / 'model-calls.json'),
                              '--budget', str(config.max_model_calls)], cwd=home, stdin=subprocess.DEVNULL,
                             stdout=log, stderr=log, env={'HOME': str(Path.home()), 'HF_HUB_OFFLINE': '1',
                                                         'PATH': '/usr/local/cuda/bin:/usr/bin:/bin'})

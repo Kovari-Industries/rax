@@ -68,7 +68,7 @@ def load(home, build):
 def generate(llm, payload, limit):
     from experimental.server import SamplingParams
     return llm.chat(messages(payload), SamplingParams(max_tokens=limit, temperature=0,
-                                                       enable_thinking=False)).text
+                                                       enable_thinking=False))
 
 
 def export(home):
@@ -78,27 +78,52 @@ def export(home):
     snapshot_download(MODEL, revision=REVISION, local_dir=str(home / 'checkpoint'),
                       allow_patterns=['*.json', '*.safetensors', '*.txt', '*.jinja'])
     llm, stamp = load(home, True)
-    buffer = io.BytesIO()
-    Image.new('RGB', (224, 224), 'red').save(buffer, format='PNG')
-    sample = dict(system='Answer in one word.', prompt='What color is this square?', images=[
-        dict(mimeType='image/png', data=base64.b64encode(buffer.getvalue()).decode())])
     timings = []
-    for _ in range(4):
+    for color in ('red', 'blue', 'green', 'red'):
+        buffer = io.BytesIO()
+        Image.new('RGB', (224, 224), color).save(buffer, format='PNG')
+        sample = dict(system='Answer in one word.', prompt='What color is this square?', images=[
+            dict(mimeType='image/png', data=base64.b64encode(buffer.getvalue()).decode())])
         start = time.perf_counter()
-        reply = generate(llm, sample, 16)
+        reply = generate(llm, sample, 16).text
         timings.append(round(1000 * (time.perf_counter() - start), 1))
-        if 'red' not in reply.lower():
-            raise RuntimeError(f'Vision smoke test failed: {reply!r}')
-    stamp.update(cold_image_ms=timings[0], warm_image_ms=timings[1:])
+        if color not in reply.lower():
+            raise RuntimeError(f'Vision smoke test expected {color}, got {reply!r}')
+    stamp.update(first_image_ms=timings[0], warm_image_ms=timings[1:],
+                 benchmark='224x224 synthetic PNG, one-word color response')
     tmp = home / f'.ready-{os.getpid()}.json'
     tmp.write_text(json.dumps(stamp, indent=2) + '\n')
     tmp.replace(home / 'ready.json')
     print(json.dumps(stamp, indent=2))
 
 
+def complete(llm, raw, ledger, budget):
+    if len(raw) > WIRE_LIMIT or not raw.endswith(b'\n'):
+        raise ValueError('invalid frame')
+    count = json.loads(ledger.read_text())['calls'] if ledger.exists() else 0
+    if count >= budget:
+        raise ValueError('session model call budget exhausted')
+    # Charge before inference so a crash cannot restore an already used call.
+    tmp = ledger.with_suffix('.tmp')
+    tmp.write_text(json.dumps({'calls': count + 1}))
+    tmp.replace(ledger)
+    started = time.perf_counter()
+    usage = {'model': MODEL, 'cost_usd': 0}
+    try:
+        reply = generate(llm, json.loads(raw), 768)
+        usage.update(input_tokens=reply.prompt_tokens, output_tokens=len(reply.token_ids))
+        return {'text': reply.text}
+    except Exception:
+        usage['error_status'] = 'inference_failed'
+        raise
+    finally:
+        usage['latency_ms'] = round(1000 * (time.perf_counter() - started), 1)
+        with (ledger.parent / 'model-usage.jsonl').open('a') as stream:
+            stream.write(json.dumps(usage) + '\n')
+
+
 def serve(home, address, ledger, budget):
     llm, _ = load(home, False)
-    remaining = budget - (int(ledger.read_text()) if ledger.exists() else 0)
     with socket.socket(socket.AF_UNIX) as sock:
         sock.bind(str(address))
         os.chmod(address, 0o600)
@@ -109,15 +134,7 @@ def serve(home, address, ledger, budget):
                 conn.settimeout(60)
                 try:
                     raw = stream.readline(WIRE_LIMIT + 1)
-                    if len(raw) > WIRE_LIMIT or not raw.endswith(b'\n'):
-                        raise ValueError('invalid frame')
-                    if remaining <= 0:
-                        raise ValueError('session model call budget exhausted')
-                    remaining -= 1
-                    tmp = ledger.with_suffix('.tmp')
-                    tmp.write_text(str(budget - remaining))
-                    tmp.replace(ledger)
-                    result = {'text': generate(llm, json.loads(raw), 768)}
+                    result = complete(llm, raw, ledger, budget)
                 except Exception as exc:
                     result = {'error': str(exc)[:512]}
                 try:

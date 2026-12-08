@@ -42,7 +42,7 @@ def main():
     parser.add_argument('--observation-profile', choices=PROFILES, help="Evo v4 defaults to rgb-only")
     parser.add_argument('--agent-provider', choices=PROVIDERS, default='claude-login')
     parser.add_argument('--agent-effort', choices=AGENT_EFFORTS, default=None,
-                        help='Reasoning effort (defaults to xhigh for codex/claude, high for agy)')
+                        help='Reasoning effort (none for qwen, xhigh for codex/claude, high for agy)')
     parser.add_argument('--agent-model', help='Override the default model for the selected CLI')
     parser.add_argument('--allow-network', action='store_true',
                         help='Allow outbound network inside the agent sandbox (private sockets/paths remain hidden)')

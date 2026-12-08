@@ -46,10 +46,11 @@ def test_local_agent_uses_discovered_tools_and_sees_image(tmp_path, capsys):
 
     def infer(req):
         seen.append(req)
-        return json.dumps(next(answers))
+        return 'A red square.' if req['images'] else json.dumps(next(answers))
 
     qwen_agent.run(Fake(), infer, 'start', tmp_path)
     assert 'inputSchema' in seen[1]['prompt'] and seen[2]['images'] == [img]
+    assert 'A red square.' in seen[3]['prompt'] and not seen[3]['images']
     assert capsys.readouterr().out.strip() == 'red'
 
 
@@ -84,3 +85,78 @@ def test_one_action_per_turn():
     assert qwen_agent.parse_action('```json\n{"done": "red"}\n```') == {'done': 'red'}
     with pytest.raises(ValueError):
         qwen_agent.parse_action('{"tool":"a", "arguments":{}} {"tool":"b","arguments":{}}')
+
+
+def test_model_call_budget_persists_across_loads(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    ledger = tmp_path / 'model-calls.json'
+    reply = SimpleNamespace(text='red', prompt_tokens=5, token_ids=[8])
+    monkeypatch.setattr(qwen_engine, 'generate', lambda *args: reply)
+    assert qwen_engine.complete(None, b'{}\n', ledger, 1) == {'text': 'red'}
+    assert json.loads(ledger.read_text()) == {'calls': 1}
+    receipt = json.loads((tmp_path / 'model-usage.jsonl').read_text())
+    assert receipt['output_tokens'] == 1 and receipt['latency_ms'] >= 0
+    with pytest.raises(ValueError, match='budget exhausted'):
+        qwen_engine.complete(None, b'{}\n', ledger, 1)
+
+
+def test_exported_thor_model_over_private_socket(tmp_path):
+    """Opt-in hardware check. Only a synthetic read-only tool can run."""
+    import os
+    from pathlib import Path
+    import socket
+    import subprocess
+    import time
+
+    if 'RAX_TEST_QWEN_EXPORT' not in os.environ:
+        pytest.skip('set RAX_TEST_QWEN_EXPORT to the operator-owned export directory')
+    home = Path(os.environ['RAX_TEST_QWEN_EXPORT']).resolve()
+    address = tmp_path/'model.sock'
+    ledger = tmp_path/'model-calls.json'
+    task = 'Call inspect_fixture with no arguments once. Inspect the attached pixels. Finish with their color.'
+    (tmp_path/'TASK.md').write_text(task)
+    (tmp_path/'AGENTS.md').write_text('Synthetic fixture test. Use only inspect_fixture and report the result.')
+    actions = []
+
+    class Fixture:
+        def request(self, method, params):
+            assert method == 'tools/list'
+            return {'tools': [{'name': 'inspect_fixture', 'inputSchema': {'type': 'object', 'properties': {}}}]}
+
+        def call(self, tool, **kw):
+            assert tool == 'inspect_fixture' and not kw
+            return {'content': [{'type': 'image', **picture()}]}
+
+    def predict(payload):
+        with socket.socket(socket.AF_UNIX) as conn:
+            conn.settimeout(60)
+            conn.connect(str(address))
+            conn.sendall(json.dumps(payload).encode() + b'\n')
+            with conn.makefile('rb') as reader:
+                text = json.loads(reader.readline(1 << 16))['text']
+        if payload['images']:
+            return text  # Only data for the next model turn.
+        action = qwen_agent.parse_action(text)
+        # Never execute model-generated code or file accesses on the host.
+        assert action in ({'schema': 'inspect_fixture'}, {'tool': 'inspect_fixture', 'arguments': {}}) or (
+            set(action) == {'done'} and 'red' in action['done'].lower())
+        actions.append(action)
+        return text
+
+    with (tmp_path/'engine.log').open('wb') as log:
+        proc = subprocess.Popen([str(home/'venv/bin/python'), '-I', qwen_engine.__file__, 'serve', str(home),
+                                 '--address', str(address), '--ledger', str(ledger), '--budget', '4'],
+                                cwd=home, env={'HOME': str(Path.home()), 'HF_HUB_OFFLINE': '1',
+                                               'PATH': '/usr/local/cuda/bin:/usr/bin:/bin'},
+                                stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+        try:
+            deadline = time.monotonic() + 120
+            while not address.is_socket():
+                assert proc.poll() is None and time.monotonic() < deadline, 'engine startup failed'
+                time.sleep(0.1)
+            qwen_agent.run(Fixture(), predict, 'Complete TASK.md.', tmp_path)
+            assert actions.count({'tool': 'inspect_fixture', 'arguments': {}}) == 1
+            assert set(actions[-1]) == {'done'}
+        finally:
+            proc.terminate()
+            proc.wait(timeout=30)

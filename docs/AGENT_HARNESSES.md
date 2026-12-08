@@ -60,7 +60,7 @@ override those settings, and the launcher saves its selections for `--resume`.
 
 ## Local Qwen on Thor
 
-Run `scripts/export_qwen_thor.sh` once on the target GPU with JetPack 7.1, system TensorRT and `uv` installed. Internet access is needed to stage the pinned Qwen checkpoint and NVIDIA runtime. The exporter builds both TensorRT engines and checks image inference. It writes the build profile and cold and warm image timings to `~/.cache/rax/qwen/ready.json`. Set `RAX_QWEN_HOME` to use another operator-owned directory outside all agent workspaces. Rebuild after a TensorRT or GPU change.
+Run `scripts/export_qwen_thor.sh` once on the target GPU with JetPack 7.1, system TensorRT and `uv` installed. Internet access is needed to stage the pinned Qwen checkpoint and NVIDIA runtime. The exporter builds both TensorRT engines and checks image inference. It writes the build profile and first and warm image timings to `~/.cache/rax/qwen/ready.json`. Set `RAX_QWEN_HOME` to use another operator-owned directory outside all agent workspaces. Rebuild after a TensorRT or GPU change.
 
 ```text
 Thor GPU and TensorRT <── private inference socket ── sandboxed Qwen agent
@@ -68,7 +68,25 @@ Thor GPU and TensorRT <── private inference socket ── sandboxed Qwen age
                                                        └── RAX MCP ── Evo
 ```
 
-The launcher keeps the model in memory for the session and disables thinking. The agent can inspect images, call session tools and run workspace Python. It has no network, GPU device or cloud credential. The local harness runs the task without a chat prompt. A missing export or failed Bubblewrap preflight stops startup before the robot service starts. On Ubuntu, the station administrator must permit the trusted Bubblewrap binary to create isolated user and network namespaces under the site AppArmor policy. Keep the global user namespace restriction enabled. Use an explicit cloud preset when you need its interactive CLI. Resuming starts a new inference context with workspace progress and the remaining call budget.
+The launcher keeps the model in memory for the session and disables thinking. The agent can inspect images, call session tools and run workspace Python. Images use a separate local model call to record visible evidence before the next action. Each inference counts against the session budget. The usage log records elapsed time and token counts. It has no network, GPU device or cloud credential. The local harness runs the task without a chat prompt. A missing export or failed Bubblewrap preflight stops startup before the robot service starts. On Ubuntu, the station administrator must permit the trusted Bubblewrap binary to create isolated user and network namespaces under the site AppArmor policy. Keep the global user namespace restriction enabled. Run `python3 -c "from rax.harness.qwen import preflight; preflight()"` from the RAX checkout to test the sandbox without starting a robot service. Use an explicit cloud preset when you need its interactive CLI. Resuming starts a new inference context with workspace progress and the remaining call budget.
+
+### Thor verification
+
+Run the export script to record local latency. To test the model, image bridge and action loop without a robot, run the following command from this checkout with the test dependencies installed.
+
+```sh
+RAX_TEST_QWEN_EXPORT="${RAX_QWEN_HOME:-$HOME/.cache/rax/qwen}" .venv/bin/python -m pytest -q tests/unit/test_qwen.py
+```
+
+The following measurements used the Jetson Thor in `jetson-112`, TensorRT 10.13.3.9 and Edge-LLM 0.11.1. Engine load time and robot I/O are excluded.
+
+| Offline test | Observed inference time |
+|---|---:|
+| First 224 × 224 image, one-word color answer | 154 ms |
+| Three warm color answers, median (range) | 146 ms (142–160 ms) |
+| Select the fixture tool, inspect pixels, report the result | 2.20 s total over three model calls |
+
+Prompt length, image size, output length and other GPU workloads can change the result. A physical room-mapping trial needs separate qualification.
 
 ## Codex CLI
 
