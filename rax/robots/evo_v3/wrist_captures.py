@@ -299,7 +299,7 @@ def attach_wrist_frames(
                 "capture_us": stamp,
                 "serial": decoded_meta["serial"],
                 "registered": bool(decoded_meta.get("registered", False)),
-                "depth_available": False,
+                "depth_available": include_depth_png or include_evr_snapshot,
                 "geometry_validated": False,
                 "path": str(rgb_target.relative_to(workspace)),
             }
@@ -316,8 +316,6 @@ def attach_wrist_frames(
                 depth_stage.write_bytes(bytes(depth_buf))
                 staged_files.append((depth_stage, depth_target))
                 cam_entry["depth_path"] = str(depth_target.relative_to(workspace))
-                cam_entry["depth_available"] = True
-                any_depth = True
 
             if handoff is not None:
                 raw_path = handoff / f"{name}.evr"
@@ -327,6 +325,7 @@ def attach_wrist_frames(
                 cam_entry["evr_snapshot_path"] = str(raw_path.relative_to(workspace))
                 cam_entry["evr_sha256"] = hashlib.sha256(raw).hexdigest()
 
+            any_depth |= cam_entry["depth_available"]
             side = name[:-4] if name.endswith("_arm") else name
             dev_cfg = (devices or {}).get(side) or {}
             if "camera_in_palm" in dev_cfg:

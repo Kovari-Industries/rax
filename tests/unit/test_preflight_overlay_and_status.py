@@ -42,6 +42,7 @@ def _save_frame(ws: Path, frame_id: str, obs_id: str, cam: str, bgr: np.ndarray,
                 "registered": True,
                 "k": _synthetic_intrinsics(w, h),
                 "distortion": [0.0, 0.0, 0.0, 0.0, 0.0],
+                "geometry_validated": True,
                 "camera_to_base": {
                     "position": [0.0, 0.0, 0.5],
                     "quaternion_xyzw": [0.0, 0.0, 0.0, 1.0],

@@ -26,6 +26,7 @@ Agent-facing CLI (strictly over ``RAX_MCP_SOCKET``, emitting compact typed JSON)
 from __future__ import annotations
 
 import argparse
+import hashlib
 from collections.abc import Mapping, Sequence
 import json
 import math
@@ -861,7 +862,10 @@ def _load_camera_rgbd(
         evr_path = (ws / cam["evr_snapshot_path"]).resolve()
         if not evr_path.is_relative_to(ws) or not evr_path.is_file():
             raise FileNotFoundError(f"EVR snapshot missing inside workspace: {cam['evr_snapshot_path']}")
-        evr_meta, evr_bgr, evr_depth = decode_evr1(evr_path.read_bytes())
+        raw = evr_path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != cam.get("evr_sha256"):
+            raise ValueError("Wrist snapshot does not match this observation")
+        evr_meta, evr_bgr, evr_depth = decode_evr1(raw)
         if bgr is None:
             bgr = evr_bgr
         if depth is None:
@@ -955,8 +959,11 @@ def cli_project(
         saved = _find_saved_observation(workspace, obs_id)
         if saved is not None:
             cam_meta = (saved.get("cameras") or {}).get(camera) or {}
-            if cam_meta.get("camera_to_base") is not None and (
-                cam_meta.get("depth_path") or cam_meta.get("evr_snapshot_path")
+            if (
+                cam_meta.get("geometry_validated") is True
+                and cam_meta.get("registered") is True
+                and cam_meta.get("camera_to_base") is not None
+                and (cam_meta.get("depth_path") or cam_meta.get("evr_snapshot_path"))
             ):
                 _, depth, cam = _load_camera_rgbd(workspace, saved, camera)
                 t_base_cam = _pose_to_se3(cam["camera_to_base"])
@@ -1043,7 +1050,8 @@ def cli_plane_fit(
         "inlier_fraction": plane["inlier_fraction"],
         "height_camera_above_plane_m": cam_height,
     }
-    if cam.get("camera_to_base") is not None:
+    out["geometry_validated"] = cam.get("geometry_validated") is True and cam.get("registered") is True
+    if out["geometry_validated"] and cam.get("camera_to_base") is not None:
         t_base_cam = _pose_to_se3(cam["camera_to_base"])
         origin_base = t_base_cam[:3, :3] @ np.asarray(plane["origin"], dtype=np.float64) + t_base_cam[:3, 3]
         normal_base = t_base_cam[:3, :3] @ np.asarray(plane["normal"], dtype=np.float64)
@@ -1052,7 +1060,6 @@ def cli_plane_fit(
         out["origin_base_m"] = [float(x) for x in origin_base]
         out["normal_base"] = [float(x) for x in normal_base]
         out["table_z_base_m"] = float(origin_base[2])
-        out["geometry_validated"] = bool(cam.get("geometry_validated", False))
     return out
 
 
@@ -1152,7 +1159,7 @@ def cli_overlay(
         distortion=distortion,
         points_cam=cam_map or None,
         points_base=base_map or None,
-        camera_to_base=cam.get("camera_to_base"),
+        camera_to_base=cam.get("camera_to_base") if cam.get("geometry_validated") is True else None,
         grid_extent_m=grid_extent_m,
         grid_step_m=grid_step_m,
     )
