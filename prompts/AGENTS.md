@@ -33,8 +33,10 @@ robot tools, then with a controller you write that repeats it from fresh observa
 Read `TASK.md`, then any existing `memory/PROGRESS.md` and `memory/INDEX.md`, and call
 `status` for the budgets and the live robot. Do not redo finished work merely because
 the conversation resumed. Then read `skill-library/INDEX.md`: skills earlier sessions
-learned on this robot, with code and evidence. Reuse the ones that match before
-inventing your own ([continual-learning](.agents/skills/continual-learning/SKILL.md)).
+learned on this robot, with code and evidence. Reuse `verified` skills that match before
+inventing your own, and treat `draft` skills as lightweight reference only—do not burn
+time replaying or re-validating unverified draft sub-skills before solving the live task
+([continual-learning](.agents/skills/continual-learning/SKILL.md)).
 
 The skill links below are entry points. Read the skill for your current step and follow
 its references when needed rather than reading the entire workspace first.
@@ -76,14 +78,16 @@ Use `vision_status` to read the loaded engines and their measured costs.
 {% endif %}
 ## Workflow
 
-1. **Understand and solve the task yourself.** Read
+1. **Understand and solve the task end to end yourself first.** Read
    [manual-robot-control](.agents/skills/manual-robot-control/SKILL.md) and match every
-   condition in `TASK.md` in the current scene. Do not give up or stop the session after
-   a few unsuccessful attempts while the robot is healthy, the target stays reachable, and
-   substantial session budget remains (check `status`): form a distinct new hypothesis
-   (different grasp strategy, edge/corner, wrist orientation, or viewpoint) and keep
-   iterating.
-2. **Automate the motions and verify from fresh observations.** Write a controller under
+   terminal condition in `TASK.md` in the current scene **before** authoring `code/<project>/`
+   policy bundles, offline replays, or calling `skill_library_merge` for partial sub-steps.
+   Prefer multi-waypoint paths and coordinated moves over slow single-step micro-moves.
+   Do not give up or stop the session after a few unsuccessful attempts while the robot is
+   healthy, the target stays reachable, and substantial session budget remains (check
+   `status`): form a distinct new hypothesis (different grasp strategy, edge/corner, wrist
+   orientation, or viewpoint) and keep iterating.
+2. **Automate the motions and verify from fresh observations (after Step 1 succeeds end to end).** Write a controller under
    `code/<project>/` as steps you can run and test cleanly: code re-localizes targets
    from fresh observations, runs the motions, checks measured outcomes and visual or depth
    evidence at key transitions (such as grasp, placement, or release), and reports clearly
@@ -116,11 +120,12 @@ Use `vision_status` to read the loaded engines and their measured costs.
    still healthy and safe, re-observe and continue autonomously with a different approach
    rather than ending the session.
 {% endif %}
-4. **Teach later sessions.** Put every reusable procedure that worked into the skill
-   library as an executable, checked skill with its evidence and images, or improve the
-   library skill you used; commit on your branch and merge it with
-   `skill_library_merge`. Do this as soon as a skill is automated (as `draft`), again
-   when it is verified, and always before the session ends. Follow
+4. **Teach later sessions.** Once you have completed the task end to end at least once,
+   put every reusable procedure that worked into the skill library as an executable,
+   checked skill with its evidence and images, or improve the library skill you used;
+   commit on your branch and merge it with `skill_library_merge`. Do not pause mid-task
+   to package or merge `draft` sub-skills before completing a first full solution. Update
+   the library again when verified, and always before the session ends. Follow
    [continual-learning](.agents/skills/continual-learning/SKILL.md).
 
 ## Tools and code
@@ -131,6 +136,24 @@ Ordinary Python reaches the same tools: `from api.runtime import Context`, then
 `ctx.call(tool, **arguments)` (or `ctx.value(...)` for the decoded JSON reply). Your
 direct tool calls and your scripts share one robot; never run two scripts that move
 the robot at the same time.
+{% if local_vision %}
+
+### Pre-staged local GPU vision tools (offline, zero downloads)
+
+These TensorRT engines are kept warm on the host GPU (measured on Jetson Orin NX 16 GB); prefer them over hand-tuned pixel crops or slow calibration loops ([local-vision](.agents/skills/local-vision/SKILL.md)):
+
+| Tool / CLI | Typical Orin latency | Best use |
+|---|---|---|
+| `vision_detect` / `api.vision detect` (RF-DETR Small) | ~66 ms wall (~33 ms GPU) | Fast object boxes + labels |
+| `vision_segment` / `api.vision segment` (SAM 2.1 Hiera-Tiny) | ~165 ms new / ~36 ms cached | Pixel-accurate cloth, jaw-pad, and flap masks |
+| `vision_dino_match` / `api.vision match` (DINOv3 ViT-S/16) | ~90 ms 2-new (~15 ms GPU) / ~3 ms cached | Dense sub-patch corner, hem, and pad tracking across views |
+| `vision_status` / `api.vision status` | < 5 ms | Inspect loaded engines and embedding cache |
+{% endif %}
+
+### Fast geometric & pre-flight verification CLIs
+
+- **Reprojection self-check (`< 5 ms`, pure OpenCV):** Before tight contact or closing jaws, run `python -m api.perception overlay --obs <id> --camera <cam> --output output/overlay.png --pixels jaw_tip:u,v target:u,v` to inspect the fitted tabletop grid, plane normal arrow, and signed height drop-lines (`dz mm`) on live RGB.
+- **One-command pre-flight check:** Before running new or edited controller/policy code on hardware, run `python -m api.check <path>` to deterministically validate Python syntax, RAX confinement, lint/types (`ruff`/`ty`), `PolicyBundle` SHA-256 hashes, unit quaternions/normals, SO(3)/SE(3) transforms, and joint-limit margins.
 
 ## Workspace and artifacts
 

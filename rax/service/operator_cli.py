@@ -7,6 +7,7 @@ touching Evo's workspace:
   - ``capture``   Read-only host capture saved directly to ``tasks/<task>/references/<label>.jpg``
   - ``digest``    Unified offline multimodal review/failure bundle (RGB-D + ECC diff + telemetry)
   - ``health``    Multimodal stream & calibration summary table (wraps ``scripts/evo_health_check.py``)
+  - ``check``     Fast ground-truth-free pre-flight validator (wraps ``sdk.check``)
   - ``arm | disarm | status | requests | reply | ship`` (delegates to ``scripts/rax-operator``)
   - ``dashboard`` (delegates to ``scripts/run_dashboard.sh``)
 """
@@ -689,10 +690,11 @@ def format_health_table(report: dict[str, Any]) -> str:
     """Format a crisp multimodal stream & calibration table from ``evo_health_check`` JSON."""
     status = report.get("status") or {}
     caps = report.get("capabilities") or {}
+    blocked_tag = " MOTION_BLOCKED(restart_evo)" if status.get("motion_blocked") is True else ""
     lines = [
         f"EVO HEALTH: {'OK' if report.get('ok') else 'FAIL'}  "
         f"robot={caps.get('robot')} simulated={caps.get('simulated')} "
-        f"armed={status.get('armed')} fresh={status.get('feedback_fresh')} "
+        f"armed={status.get('armed')}{blocked_tag} fresh={status.get('feedback_fresh')} "
         f"recording={status.get('recording')} joints={status.get('joint_count')} "
         f"skew_ms={report.get('capture_skew_ms')}",
         f"{'Camera':<12} {'Calibrated':<11} {'Depth':<7} {'Valid%':<8} {'Median(m)':<10} {'Capture(us)'}",
@@ -793,7 +795,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_health.add_argument("--json", action="store_true")
     p_health.add_argument("--supervised-motion", action="store_true")
 
-    # 6. operator passthroughs & dashboard
+    # 6. check
+    p_check = sub.add_parser(
+        "check",
+        help="Run fast ground-truth-free pre-flight validator (syntax, lint/types, policy hashes, geometry, joint limits).",
+    )
+    p_check.add_argument("check_args", nargs=argparse.REMAINDER)
+
+    # 7. operator passthroughs & dashboard
     for op_cmd in OPERATOR_PASSTHROUGH:
         p_op = sub.add_parser(op_cmd, help=f"Delegate to scripts/rax-operator {op_cmd}.")
         p_op.add_argument("extra", nargs=argparse.REMAINDER)
@@ -869,6 +878,11 @@ def main(argv: list[str] | None = None, *, runner=_default_exec, project_root: P
         if proc.stderr:
             print(proc.stderr, file=sys.stderr, end="")
         return proc.returncode
+
+    if cmd == "check":
+        from sdk import check as preflight_check
+
+        return preflight_check.main(args.check_args or [], prog="scripts/rax check")
 
     if cmd in OPERATOR_PASSTHROUGH:
         op_cmd = ["bash", str(project_root / "scripts" / "rax-operator"), cmd, *(args.extra or [])]

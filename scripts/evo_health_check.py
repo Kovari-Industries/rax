@@ -95,12 +95,17 @@ def inspect(client, save_dir=None):
     status = client.read('status')
     summary = {k: status[k] for k in ('armed', 'feedback_fresh', 'recording', 'owner', 'active_action')}
     require(all(type(summary[k]) is bool for k in ('armed', 'feedback_fresh', 'recording')), 'invalid status flags')
+    if 'motion_blocked' in status:
+        require(type(status['motion_blocked']) is bool, 'invalid motion_blocked flag')
+        summary['motion_blocked'] = status['motion_blocked']
     require(summary['owner'] is None or isinstance(summary['owner'], str), 'invalid owner')
     require(summary['active_action'] is None or isinstance(summary['active_action'], dict), 'invalid active action')
     positions = status['state']['positions']
     require(isinstance(positions, dict) and all(finite(v) for v in positions.values()), 'invalid measured joints')
     summary['joint_count'] = len(positions)
     errors = []
+    if summary.get('motion_blocked') is True:
+        errors.append('Evo motion_blocked is latched true after an unverified stop; restart Evo')
     if not (positions and summary['feedback_fresh'] and summary['recording']):
         errors.append('Evo needs measured joints, fresh feedback and a ready recorder')
     obs = client.read('observe')

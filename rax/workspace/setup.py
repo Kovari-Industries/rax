@@ -22,7 +22,7 @@ ROBOT_FACTS = {
              'stream': 'evo_history', 'look_around': 'Use the torso camera and a wrist camera on an empty arm. Inspect fresh observations.',
              'safety': ('Evo owns motion. A supervised Evo start authorizes the run. Check live permission and the client lease. A stop request is not proof of physical stop.',),
              'first_reads': (('robot-interface', 'tools, frames, action results and model limits'), ('whole-body-control', 'hip pitch, carriage, arms, neck, base and reach planning')),
-             'read_tools': ('evo_capabilities', 'evo_status', 'evo_observe', 'evo_history', 'evo_fk', 'evo_ik', 'evo_preview', 'evo_action_status', 'evo_camera_ray', 'evo_pixel_to_position', 'evo_camera_geometry', 'rax_scene', 'rax_base_preview', 'rax_camera_ray', 'rax_detect_buttons', 'evo_sam_segment', 'evo_sam_track', 'evo_sam_result', 'evo_sam_cancel')},
+             'read_tools': ('evo_capabilities', 'evo_status', 'evo_observe', 'evo_history', 'evo_fk', 'evo_ik', 'evo_preview', 'evo_action_status', 'rax_wait_action', 'evo_camera_ray', 'evo_pixel_to_position', 'evo_camera_geometry', 'rax_scene', 'rax_base_preview', 'rax_camera_ray', 'rax_detect_buttons', 'evo_sam_segment', 'evo_sam_track', 'evo_sam_result', 'evo_sam_cancel')},
     'mock': {'name': 'mock robot', 'status': 'status', 'observe': 'mock_observe', 'move': 'mock_move',
              'gripper': 'mock_move', 'pixel': 'mock_observe', 'ray': None, 'calibrated_rays': False, 'tools': ('mock_observe', 'mock_move'),
              'overview_camera': 'none', 'overview': 'no camera', 'cameras': (),
@@ -67,7 +67,9 @@ class Setup:
     @property
     def tools(self):
         """Every MCP tool the session exposes, sorted."""
-        return tuple(sorted({'status', 'request_operator', 'skill_library_merge', *ROBOT_FACTS[self.robot]['tools'],
+        robot_tools = ROBOT_FACTS[self.robot]['tools']
+        return tuple(sorted({'status', 'request_operator', 'skill_library_merge', *robot_tools,
+                             *(('rax_wait_action',) if 'evo_action_status' in robot_tools else ()),
                              *(('towel_cycle_start', 'towel_cycle_finish', 'towel_start', 'towel_finish', 'towel_checkpoint',
                                 'towel_reset_start', 'towel_reset_finish') if self.towel_campaign else ()),
                              *(VISION_TOOL_NAMES if self.local_vision else ()),

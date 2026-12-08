@@ -36,8 +36,9 @@ class Evo:
         self.context = context or Context()
         self._owns_context = context is None
 
-    def wait(self, action, timeout_s=40, cancelled=None):
+    def wait(self, action, timeout_s=40, cancelled=None, *, poll_s=0.2):
         _validate_timeout(timeout_s)
+        _validate_timeout(poll_s)
         action_id = action["action_id"]
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
@@ -47,7 +48,9 @@ class Evo:
             result = self.context.value("evo_action_status", action_id=action_id)
             if result["state"] in ("succeeded", "cancelled", "failed"):
                 return result
-            time.sleep(0.05)
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(min(poll_s, remaining))
         result = self._stop_and_wait(action_id)
         raise TimeoutError(
             f"Evo action {action_id} timed out; physical_stop_verified="

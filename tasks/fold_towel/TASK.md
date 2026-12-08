@@ -40,9 +40,12 @@ or staged moves that work most reliably on this robot from live observations.
   `request_operator` for station calibration or grasp angles while the towel is
   still reachable on the table and session budget remains. Switch strategy (for
   example: draw a near hem 2–4 cm past the table lip for a clear front/under-lip
-  pinch, try a different corner/edge or wrist roll, or close gently on a gathered
-  ridge and test retention with a 20–50 mm proof lift even when the far jaw pad
-  is occluded).
+  pinch and insert 3–5 cm deep onto the hanging flap before closing with
+  `retain=True` so cloth does not slip during lift, try a different corner/edge
+  or wrist roll, or close gently on a gathered ridge and test retention with a
+  20–50 mm proof lift even when the far jaw pad is occluded). Prefer
+  `evo_follow_path` / `evo_move_pair` for multi-waypoint free-space motions and
+  bimanual folds instead of tiny single-step `evo_move_body` loops.
 - **Recover autonomously from partial or crooked folds:** If a grasp slips, an
   edge misses, or the towel ends up partially folded, dog-eared, or bunched on
   the table, recover in place (straighten/complete the fold) or autonomously
@@ -50,11 +53,13 @@ or staged moves that work most reliably on this robot from live observations.
   Ask the operator for help only if the towel leaves the table, moves out of
   reach, or remains tangled after bounded recovery attempts. Stop and ask for
   help if a hardware fault persists or you cannot verify that recovery is safe.
-- Compile repeatable routines into a zero-magic-number manipulation policy bundle
-  inside a dedicated subdirectory (e.g., `code/fold_towel_policy/` containing
-  `policy.json`, `policy.py`, `fit.py`, `structure.json`) derived from live
-  calibration and measurements so trials run cleanly and regression-test offline
-  with `api.policy_contract.replay_policy`.
+- **Solve one complete physical quarter-fold manually first** before compiling a
+  policy bundle (`code/fold_towel_policy/` containing `policy.json`, `policy.py`,
+  `fit.py`, `structure.json`), running offline `replay_policy`, or calling
+  `skill_library_merge`. Once a full fold works reliably on hardware, package
+  the repeatable routine into a zero-magic-number policy bundle so trials pass
+  `python -m api.check <bundle>`, regression-test offline with
+  `api.policy_contract.replay_policy`, and run cleanly.
 
 ## Result
 

@@ -17,11 +17,13 @@ flowchart LR
 
 `jetson-112` runs Kovari Evo v4.3 on Jetson Thor with 122 GiB of unified memory.
 Read the live actuator modes and model limits before selecting a target.
+The current robot has no physical grippers. The manipulation profile expects both.
+See the [proposed base-driving and SLAM runs](JETSON_112_SLAM.md) before bring-up.
 
 | Component | Station configuration and physical limits |
 |---|---|
 | Arms | Two v4.5 hybrid 7-DOF arms. MyActuator drives J1–J4. Damiao drives J5–J7. The CAD geometry is mirrored. The same joint angles give mirrored poses with the same signs. |
-| OpenArm grippers | Each side has a `finger_joint1` (`left_finger_joint1` or `right_finger_joint1`). Travel is −0.9016 to 0.0 rad. |
+| OpenArm grippers | Absent on the current robot. The model on each side has a `finger_joint1` (`left_finger_joint1` or `right_finger_joint1`). Travel is −0.9016 to 0.0 rad. |
 | Hip | `hip_pitch_joint` travels from 0.0 to 1.5708 rad. Positive pitch leans the upper body forward about the base-aligned +Y axis. |
 | Single-stage carriage | `carriage_joint` travels from 0.0 to 0.3634 m (rounded). Physical speed limit 0.15 m/s. The agent profile caps commands at 0.10 m/s. |
 | Base | Holonomic swerve drivetrain with three modules. |
@@ -99,6 +101,18 @@ Carriage position is metres (`position_m`). Cartesian targets name `base_link` o
 collision checks, and general navigation are unavailable. Optional point-cloud
 base control is reported under `scene` in capabilities. Missing camera calibration
 leaves metric image geometry unavailable.
+
+For a host wrist camera, RAX uses the wrist exposure time to select measured
+joint positions. The time difference must be at most 20 ms, even if the image
+pairing window is wider. Set `geometry_validated: true` only for an extrinsic
+verified for the configured camera serial and mounting link. Without matching feedback or validated calibration,
+use the wrist image and camera-frame diagnostics only. If a saved observation
+uses the shared EVR depth file, the SDK checks its digest before use. Capture a
+new observation if the file has changed.
+
+After a heartbeat timeout, RAX can still send a hold or cancel with the previous
+owner ID. Before each attempt to open a new lease, it checks the original Evo
+run, ownership, arming, feedback and stop evidence for its last action.
 
 The operator must start Evo's explicit exclusive agent profile and set its trusted
 `session_root` to the directory that directly contains RAX sessions. The usual RAX

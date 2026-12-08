@@ -12,6 +12,7 @@ writes do not occupy a dispatcher. Without --socket it serves one client on stdi
 import argparse
 from contextlib import nullcontext
 import json
+import math
 import os
 from pathlib import Path
 import signal
@@ -42,6 +43,20 @@ def tool(name, description, properties=None, required=()):
 
 
 STATUS = tool('status', 'Session task, wall-clock and Gemini budgets, and the live robot summary.')
+WAIT_ACTION = tool(
+    'rax_wait_action',
+    'Wait up to wait_s seconds (default 5.0, max 10.0) for an Evo or RAX base action to reach a terminal '
+    'state (succeeded, failed, cancelled), polling evo_action_status internally on a dedicated wait lane '
+    'without blocking evo_observe, evo_status, or evo_cancel. Never cancels or stops the robot on timeout: '
+    'returns the latest status with timed_out=true if still running so you can wait again, observe, or cancel.',
+    {
+        'action_id': {'type': 'string', 'minLength': 1, 'maxLength': 1024,
+                      'description': 'Action ID returned by an evo_* motion tool or rax_move_base.'},
+        'wait_s': {'type': 'number', 'minimum': 0.1, 'maximum': 10.0,
+                   'description': 'Maximum seconds to wait before returning the latest status (default 5.0).'},
+    },
+    ['action_id'],
+)
 OPERATOR = tool('request_operator',
     'Ask the human operator for help or for a scene reset, and wait for the answer. kind "reset": the '
     'operator rearranges the scene (e.g. after a cube fell off the table or to start a new attempt) and '
@@ -90,7 +105,7 @@ GEMINI = {
 
 # A new backend tool needs explicit review before preview sessions can use it.
 PREVIEW_TOOLS = frozenset({
-    'status', 'mock_observe', 'evo_capabilities', 'evo_status', 'evo_action_status',
+    'status', 'mock_observe', 'evo_capabilities', 'evo_status', 'evo_action_status', 'rax_wait_action',
     'evo_observe', 'evo_history', 'evo_preview', 'evo_fk', 'evo_ik',
     'evo_camera_geometry', 'evo_camera_ray', 'evo_pixel_to_position', 'evo_sam_segment',
     'evo_sam_track', 'evo_sam_result', 'evo_sam_cancel', 'rax_scene', 'rax_base_preview',
@@ -115,11 +130,13 @@ class Frontend:
         self._cancel_tools = frozenset(getattr(backend, "cancel_tools", ()))
         self._interrupt_tools = self._stop_tools | self._cancel_tools
         self._backend_tools = {t['name']: t for t in backend.tools()}
+        self._has_wait_action = 'evo_action_status' in self._backend_tools
+        self._wait_tools = frozenset({'rax_wait_action'}) if self._has_wait_action else frozenset()
         self.plugin = load_task_plugin(session.config, backend)
         if self.plugin and self.plugin.disables_gemini:
             self.gemini = None
         plugin_tool_names = {t['name'] for t in (self.plugin.tools() if self.plugin else ())}
-        reserved = {'status', 'gemini_generate', 'request_operator', 'skill_library_merge',
+        reserved = {'status', 'gemini_generate', 'request_operator', 'skill_library_merge', 'rax_wait_action',
                     *VISION_TOOL_NAMES, *plugin_tool_names} & self._backend_tools.keys()
         # The persistent skill library clone, when the launcher created one for this workspace.
         self.workspace = Path(session.config.root)/'agent-workspace'
@@ -131,9 +148,10 @@ class Frontend:
     def tools(self):
         plugin_tools = self.plugin.tools() if self.plugin else ()
         vision_tools = VISION_TOOLS if self.vision else ()
+        wait_tools = (WAIT_ACTION,) if self._has_wait_action else ()
         if self.read_only:
-            return [STATUS, *vision_tools, *(t for n, t in self._backend_tools.items() if n in PREVIEW_TOOLS)]
-        return [STATUS, OPERATOR, *plugin_tools, *vision_tools,
+            return [STATUS, *wait_tools, *vision_tools, *(t for n, t in self._backend_tools.items() if n in PREVIEW_TOOLS)]
+        return [STATUS, OPERATOR, *wait_tools, *plugin_tools, *vision_tools,
                 *self._backend_tools.values(), *([GEMINI] if self.gemini else []),
                 *([SKILL_MERGE] if self.library else [])]
 
@@ -165,14 +183,63 @@ class Frontend:
         value['budget'] = self.s.budget()
         return value, []
 
+    def _wait_action(self, arguments, failure, *, poll_s=0.15):
+        failure['stage'] = 'validation'
+        if set(arguments) - {'action_id', 'wait_s'}:
+            raise ValueError('rax_wait_action accepts only action_id and wait_s')
+        action_id = arguments.get('action_id')
+        if not isinstance(action_id, str) or not 1 <= len(action_id) <= 1024:
+            raise ValueError('action_id must be a nonempty bounded string')
+        raw_wait = arguments.get('wait_s', 5.0)
+        if type(raw_wait) not in (int, float) or not math.isfinite(raw_wait) or not 0.1 <= raw_wait <= 10.0:
+            raise ValueError('wait_s must be a finite number in [0.1, 10.0]')
+        wait_s = float(raw_wait)
+        poll_args = {'action_id': action_id}
+        validate = getattr(self.backend, 'validate', None)
+        if validate:
+            validate('evo_action_status', poll_args)
+
+        started = time.monotonic()
+        deadline = started + wait_s
+        while True:
+            if self._closing.is_set():
+                raise RuntimeError('Frontend is closing')
+            failure['stage'] = 'robot_execution'
+            try:
+                with self._priority_dispatch:
+                    if self._closing.is_set():
+                        raise RuntimeError('Frontend is closing')
+                    value, images = self.backend.call('evo_action_status', poll_args)
+                    if self.plugin:
+                        value, images = self.plugin.after_backend_call('evo_action_status', poll_args, value, images)
+            except Exception as exc:
+                if self.plugin:
+                    self.plugin.on_robot_failure('evo_action_status', poll_args, exc)
+                raise
+            failure['stage'] = 'response'
+            now = time.monotonic()
+            state = value.get('state') if isinstance(value, dict) else None
+            if state in ('succeeded', 'failed', 'cancelled'):
+                return {**value, 'timed_out': False, 'waited_s': round(now - started, 3)}, images
+            remaining = deadline - now
+            if remaining <= 0:
+                return {**value, 'timed_out': True, 'waited_s': round(now - started, 3)}, images
+            if self._closing.wait(min(poll_s, remaining)):
+                raise RuntimeError('Frontend is closing')
+
     def call(self, name, arguments):
         """One tools/call; returns an MCP CallToolResult."""
         call_id = uuid.uuid4().hex
         failure = {'stage': 'request'}
         priority = isinstance(name, str) and name in self._priority_tools
         interrupt_request = isinstance(name, str) and name in self._interrupt_tools
+        wait_request = isinstance(name, str) and name in self._wait_tools
         plugin_request = self.plugin is not None and isinstance(name, str) and self.plugin.handles(name)
-        dispatch = nullcontext() if interrupt_request else (self._priority_dispatch if priority else self._dispatch)
+        dispatch = (
+            nullcontext()
+            if (interrupt_request or wait_request)
+            else (self._priority_dispatch if priority else self._dispatch)
+        )
         with dispatch, self.timings.measure(name if isinstance(name, str) else 'invalid'):
             try:
                 if self._closing.is_set():
@@ -190,6 +257,8 @@ class Frontend:
                     if arguments:
                         raise ValueError('status takes no arguments')
                     value, images = self.status(), []
+                elif wait_request and self._has_wait_action:
+                    value, images = self._wait_action(arguments, failure)
                 elif plugin_request:
                     value, images = self.plugin.call(self, name, arguments, failure)
                 elif name == 'request_operator':
@@ -250,7 +319,7 @@ class Frontend:
                                   'result': result['content'][0]['text'][:65536], 'images': len(images)})
                 return result
             except Exception as exc:
-                if self.plugin and failure['stage'] == 'robot_execution':
+                if self.plugin and failure['stage'] == 'robot_execution' and not wait_request:
                     self.plugin.on_robot_failure(name, arguments, exc)
                 # Expected refusals and handled stops carry their own complete message; anything else
                 # also gets its traceback tail.
@@ -310,6 +379,7 @@ class Frontend:
         # blocked observation: a stop could otherwise overtake and then precede it.
         ordinary = threading.BoundedSemaphore(1 if self._priority_tools else 4)
         priority = threading.BoundedSemaphore(4)
+        waits = threading.BoundedSemaphore(2)
         stops = threading.BoundedSemaphore(4)
         # Perception cancellation must not consume robot-stop admission slots.
         cancels = threading.BoundedSemaphore(4)
@@ -331,8 +401,10 @@ class Frontend:
                     and isinstance(name, str) and name in self._priority_tools)))
             interrupt_request = (isinstance(request, dict) and request.get("method") == "tools/call"
                             and isinstance(name, str) and name in self._interrupt_tools)
+            wait_request = (isinstance(request, dict) and request.get('method') == 'tools/call'
+                            and isinstance(name, str) and name in self._wait_tools)
             admission = ((stops if name in self._stop_tools else cancels) if interrupt_request
-                         else (priority if urgent else ordinary))
+                         else (waits if wait_request else (priority if urgent else ordinary)))
             if not admission.acquire(blocking=False):
                 return None, {'jsonrpc': '2.0',
                               'id': request.get('id') if isinstance(request, dict) else None,

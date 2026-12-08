@@ -48,6 +48,11 @@ Use `scripts/configure_session.py` with one of the four supported harness preset
 | `neon` | `agy` | `gemini-4-neon-high` | `high` | — |
 | `opus` | `claude` | `claude-opus-5-5` (`anthropic/claude-opus-5.5` on OpenRouter) | `xhigh` | — |
 
+## Skill wiring & PR review
+
+- **Deterministic CI gate (`tests/unit/test_workspace.py`):** Verifies every `prompts/skills/**/SKILL.md` is mounted in at least one `Setup`, listed in `prompts/skills/README.md`, has valid YAML frontmatter (`name` matching folder + non-empty `description`), renders with `StrictUndefined`, has valid relative links, only references real `MCP_CONTRACT.json` tools and `sdk/` modules, and wires CLI skill discovery paths (`.agents/skills`, `.claude/skills`).
+- **Semantic LLM review check (PRs touching `prompts/`, `sdk/`, `rax/robots/`, or `tasks/`):** During code review, check for (1) code-vs-skill staleness when Python/tool behavior changes, (2) contradictions across `prompts/AGENTS.md` and skills, (3) clear frontmatter `description` triggers without context bloat, and (4) subtle sandbox/paradigm leaks (see `.github/PULL_REQUEST_TEMPLATE.md`).
+
 ## References
 
 - [Architecture & intended repository layout](docs/ARCHITECTURE.md)

@@ -22,7 +22,7 @@ The exclusive `evo_agent_backend` owns its actuators. Use the registered MCP too
 
 | Level | Tools | Needs arming |
 |---|---|---|
-| Sense | `evo_capabilities`, `evo_status`, `evo_action_status`, `evo_observe`, `evo_history`, `evo_camera_ray`, `evo_pixel_to_position`, `evo_camera_geometry` | No |
+| Sense | `evo_capabilities`, `evo_status`, `evo_action_status`, `rax_wait_action`, `evo_observe`, `evo_history`, `evo_camera_ray`, `evo_pixel_to_position`, `evo_camera_geometry` | No |
 | Plan / dry run | `evo_fk`, `evo_ik`, `evo_preview` | No |
 | Task space | `evo_follow_path`, `evo_move_eef`, `evo_move_pair`, fixture-specific `evo_normal_slide` | Yes |
 | Joint space | `evo_move_body`, `evo_move_joints`, `evo_move_hip`, `evo_move_carriage`, `evo_move_neck` | Yes |
@@ -71,11 +71,14 @@ Every motion tool validates joint bounds, velocity/acceleration limits, self-col
 ## Execution, priority lanes, and recovery
 
 1. **Check status at start:** Call `evo_status` to check `armed`, `feedback_fresh`, `active_action`, and measured joints. A supervised Evo start authorizes motion for the run; otherwise the operator arms through the dashboard or host CLI. The agent cannot arm itself.
-2. **Execute and poll:** Every motion tool returns `action_id` and `state: "accepted"`. Poll `evo_action_status` until `succeeded`, `failed`, or `cancelled`, or use `Evo(ctx).execute(tool, ...)` (which waits for `succeeded` and `physical_stop_verified: true`; pass `preview=True` if you also want a dry run first).
+2. **Execute and wait (avoid tight MCP polling loops):** Every motion tool returns `action_id` and `state: "accepted"`.
+   - In Python scripts or multi-step routines, prefer `Evo(ctx).execute(tool, ...)` (waits in Python with zero extra LLM turns until `succeeded` and `physical_stop_verified: true`; pass `preview=True` if you also want a dry run first).
+   - For direct MCP motion calls, wait with `rax_wait_action(action_id=..., wait_s=5.0)` (up to `10.0 s`) instead of polling `evo_action_status` turn-by-turn. If `timed_out: true` is returned while still `running`, call `rax_wait_action` again, observe, or `evo_cancel` (it never cancels on timeout). Reserve `evo_action_status` for instant non-blocking status checks.
 3. **Concurrency lanes:**
    - `evo_cancel` and `evo_hold` bypass dispatch locks and frontend audit I/O.
    - `evo_sam_cancel` uses separate perception-cancel slots.
    - `evo_status` and `evo_action_status` use the priority lane.
+   - `rax_wait_action` uses its own bounded wait lane and sleeps outside dispatch locks, so it never blocks `evo_observe`, `evo_status`, or `evo_cancel`.
    - Ordinary calls (`evo_observe`, motion tools, `gemini_generate`, harness `status`) share a single slot — competing calls return `"Frontend workers busy"` rather than queuing. Keep a separate `Context` in Python if you need to issue `evo_cancel` / `evo_hold` while another call is pending.
 4. **Handle refusals vs stops:**
    - If Evo refuses a target (IK, joint limit, self-collision, workspace, start drift, or timeout), read the error, inspect a fresh observation/state, adjust the target or duration, and retry.

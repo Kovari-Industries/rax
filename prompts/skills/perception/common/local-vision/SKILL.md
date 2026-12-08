@@ -6,14 +6,15 @@ description: Run locally staged GPU TensorRT vision models (RF-DETR detection, S
 
 When the host has staged TensorRT engines under the local vision cache, the
 RAX frontend keeps them warm on the host GPU and exposes four read-only MCP tools
-(and thin `api.vision` wrappers) with zero network traffic during sessions:
+(and thin `api.vision` wrappers) with **pre-staged offline weights and zero downloads**
+(latencies measured on Jetson Orin NX 16 GB):
 
-| Model | MCP tool | `api.vision` CLI | Typical use |
-|---|---|---|---|
-| **RF-DETR** | `vision_detect` | `python -m api.vision detect <img>` | Fast object bounding boxes + COCO labels |
-| **SAM 2.1** | `vision_segment` | `python -m api.vision segment <img> --points u,v` | Pixel-accurate masks (towel, black jaw pads vs. table, folded flaps) |
-| **DINOv3** | `vision_dino_match` | `python -m api.vision match <ref> <live> --points u,v` | Dense sub-patch pixel correspondence across viewpoints/poses (corners, hems, pad tips) |
-| **Status** | `vision_status` | `python -m api.vision status` | Check loaded engines, input sizes, and cache counts |
+| Model | MCP tool | `api.vision` CLI | Measured Orin latency | Typical use |
+|---|---|---|---|---|
+| **RF-DETR Small** | `vision_detect` | `python -m api.vision detect <img>` | ~66 ms wall (~33 ms GPU) | Fast object bounding boxes + COCO labels |
+| **SAM 2.1 Hiera-Tiny** | `vision_segment` | `python -m api.vision segment <img> --points u,v` | ~165 ms new / ~36 ms cached | Pixel-accurate masks (towel, black jaw pads vs. table, folded flaps) |
+| **DINOv3 ViT-S/16** | `vision_dino_match` | `python -m api.vision match <ref> <live> --points u,v` | ~90 ms 2-new (~15 ms GPU) / ~3 ms cached | Dense sub-patch pixel correspondence across viewpoints/poses (corners, hems, pad tips) |
+| **Status** | `vision_status` | `python -m api.vision status` | < 5 ms | Check loaded engines, input sizes, and cache counts |
 
 {% if vision_menu %}
 ## Host measurements

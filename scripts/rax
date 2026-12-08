@@ -5,6 +5,7 @@
 #   scripts/rax capture <task> --name <label> [--cameras base left_arm right_arm]
 #   scripts/rax digest <trial-or-session> [--output <dir>] [--json]
 #   scripts/rax health [--socket <path>] [--json]
+#   scripts/rax check [target ...] [--bundle <dir>] [--limits <json>] [--json]
 #   scripts/rax arm | disarm | status | requests | reply | ship
 #   scripts/rax dashboard
 set -euo pipefail
