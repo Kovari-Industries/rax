@@ -17,7 +17,7 @@ from importlib import import_module
 
 # registry key -> "module:Class"; the module is imported only when selected.
 BACKENDS = {
-    'evo-v3': 'rax.robots.evo_v3.backend:EvoV3Backend',
+    'evo-v4': 'rax.robots.evo_v4.backend:EvoV4Backend',
     'mock': 'rax.robots.mock:MockBackend',
 }
 

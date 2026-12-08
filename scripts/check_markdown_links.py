@@ -5,7 +5,7 @@ Complement to markdownlint-cli2 (which checks same-file MD051 fragments and link
 - Validates relative file/directory targets and same-file + cross-file GFM #anchors across
   all repository documentation.
 - Rejects empty links, local `file://` URIs, and paths escaping the repository root.
-- Renders agent workspaces via `rax.workspace.build` across all Evo v3 / mock profiles so
+- Renders agent workspaces via `rax.workspace.build` across all Evo v4 / mock profiles so
   flattened cross-layer links under `prompts/skills/` and `prompts/AGENTS.md` are checked
   against their real rendered layout.
 """
@@ -155,9 +155,9 @@ def check_rendered_workspaces() -> tuple[int, list[str]]:
     from rax.workspace import Setup, build, recipe_for
 
     setups = [
-        ("evo-v3/rgbd", Setup("evo-v3", cli="codex", observation_profile="rgbd", subagents=2, gemini=True, task="fold_towel")),
-        ("evo-v3/rgb-only", Setup("evo-v3", cli="codex", observation_profile="rgb-only", subagents=2, gemini=True, task="fold_towel")),
-        ("evo-v3/towel-campaign", Setup("evo-v3", cli="codex", observation_profile="rgbd", subagents=0, gemini=False, towel_campaign=True, task="fold_towel")),
+        ("evo-v4/rgbd", Setup("evo-v4", cli="codex", observation_profile="rgbd", subagents=2, gemini=True, task="fold_towel")),
+        ("evo-v4/rgb-only", Setup("evo-v4", cli="codex", observation_profile="rgb-only", subagents=2, gemini=True, task="fold_towel")),
+        ("evo-v4/towel-campaign", Setup("evo-v4", cli="codex", subagents=0, gemini=False, towel_campaign=True, task="fold_towel")),
         ("mock/rgbd", Setup("mock", cli="codex", observation_profile="rgbd", subagents=2, gemini=True, task="fold_towel")),
     ]
     checked = 0

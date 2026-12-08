@@ -70,6 +70,16 @@ def test_a_valid_draft_merges_into_main_for_the_next_session(tmp_path):
     assert info2['skills'] == 1 and (workspace2/'skill-library'/'skills'/'pick-box'/'code'/'run.py').is_file()
 
 
+def test_object_snapshot_omits_transient_git_maintenance_locks(tmp_path):
+    source, target = tmp_path/'objects', tmp_path/'snapshot'
+    (source/'ab').mkdir(parents=True)
+    (source/'ab'/'cd').write_bytes(b'object')
+    (source/'maintenance.lock').write_text('locked')
+    lib._copy_objects(source, target)
+    assert (target/'ab'/'cd').read_bytes() == b'object'
+    assert not (target/'maintenance.lock').exists()
+
+
 def test_format_and_evidence_problems_are_returned_and_nothing_merges(tmp_path):
     config, workspace, _ = session(tmp_path, 'S1')
     clone = workspace/'skill-library'

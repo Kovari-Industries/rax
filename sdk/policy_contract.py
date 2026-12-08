@@ -16,13 +16,20 @@ Core principles:
 """
 from __future__ import annotations
 
+import argparse
+import ast
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 import hashlib
 import importlib.util
+import inspect
 import json
+import math
 from pathlib import Path
 import shutil
+import string
+import subprocess
+import sys
 import time
 from typing import Any, Callable
 
@@ -37,6 +44,20 @@ def file_sha256(path: str | Path) -> str:
         for chunk in iter(lambda: stream.read(65536), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def _bundle_file(root: Path, rel: str) -> Path:
+    part = Path(rel)
+    if part.is_absolute() or ".." in part.parts:
+        raise ValueError(f"Policy path escapes bundle directory: {rel!r}")
+    path = root
+    for component in part.parts:
+        path = path / component
+        if path.is_symlink():
+            raise ValueError(f"Symlink in policy path: {rel!r}")
+    if not path.is_file():
+        raise FileNotFoundError(f"Policy file missing: {rel!r}")
+    return path
 
 
 def source_manifest(paths: Sequence[str | Path], *, root: Path) -> dict[str, str]:
@@ -106,7 +127,8 @@ class PolicyBundle:
         if not isinstance(self.structure, dict):
             raise ValueError("PolicyBundle.structure must be a JSON object")
         if not isinstance(self.source_hashes, dict) or not all(
-            isinstance(k, str) and isinstance(v, str) and len(v) == 64 for k, v in self.source_hashes.items()
+            isinstance(k, str) and isinstance(v, str) and len(v) == 64 and all(c in string.hexdigits for c in v)
+            for k, v in self.source_hashes.items()
         ):
             raise ValueError("PolicyBundle.source_hashes must map relative paths to 64-char hex SHA-256 digests")
         if self.status not in POLICY_STATUSES:
@@ -151,12 +173,7 @@ class PolicyBundle:
         if self.bundle_dir is None:
             raise ValueError("PolicyBundle has no bundle_dir; load or save it first")
         rel_mod, fn_name = self.entrypoint.split(":", 1)
-        resolved = (self.bundle_dir / rel_mod).resolve()
-        if not resolved.is_relative_to(self.bundle_dir):
-            raise ValueError(f"Policy entrypoint escapes bundle directory: {self.entrypoint!r}")
-        if not resolved.is_file():
-            raise FileNotFoundError(f"Policy entrypoint file missing: {resolved}")
-        return resolved, fn_name
+        return _bundle_file(self.bundle_dir, rel_mod), fn_name
 
     def verify_sources(self) -> dict[str, str]:
         """Verify every recorded source file SHA-256 matches the file on disk."""
@@ -168,11 +185,7 @@ class PolicyBundle:
             raise ValueError(f"Policy entrypoint {entry_rel!r} is missing from source_hashes")
         verified: dict[str, str] = {}
         for rel, expected in self.source_hashes.items():
-            resolved = (self.bundle_dir / rel).resolve()
-            if not resolved.is_relative_to(self.bundle_dir):
-                raise ValueError(f"Policy source path escapes bundle directory: {rel!r}")
-            if not resolved.is_file():
-                raise FileNotFoundError(f"Policy source file missing: {rel!r}")
+            resolved = _bundle_file(self.bundle_dir, rel)
             actual = file_sha256(resolved)
             if actual != expected:
                 raise ValueError(f"Policy source hash mismatch for {rel!r}: expected {expected}, got {actual}")
@@ -323,3 +336,355 @@ def write_failure_bundle(
     tmp.write_text(json.dumps(payload, indent=2, sort_keys=True, allow_nan=False, default=str) + "\n")
     tmp.replace(target)
     return target
+
+
+def policy_call_arguments(fn, ctx, bundle, *, workspace, execute, output_dir) -> tuple[tuple, dict]:
+    """Bind the runner's arguments without calling the policy."""
+    return _bind_policy(inspect.signature(fn), ctx, bundle, workspace=workspace, execute=execute, output_dir=output_dir)
+
+
+def _bind_policy(sig, ctx, bundle, *, workspace, execute, output_dir):
+    params = sig.parameters
+    accepts_kwargs = any(p.kind == p.VAR_KEYWORD for p in params.values())
+    options = dict(workspace=workspace, execute=execute, output_dir=output_dir, bundle=bundle)
+    kwargs = {name: value for name, value in options.items() if accepts_kwargs or name in params}
+    positional = [p for p in params.values() if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
+    second = bundle.parameters
+    if len(positional) >= 2 and positional[1].name == "bundle":
+        kwargs.pop("bundle", None)
+        second = bundle
+    args = (ctx, second)
+    sig.bind(*args, **kwargs)
+    return args, kwargs
+
+
+def _declared_signature(node):
+    """Build a signature from syntax. Annotations and default expressions stay unevaluated."""
+    args = node.args
+    parameter = inspect.Parameter
+    params = []
+    required = len(args.posonlyargs) + len(args.args) - len(args.defaults)
+    for i, arg in enumerate(args.posonlyargs + args.args):
+        kind = parameter.POSITIONAL_ONLY if i < len(args.posonlyargs) else parameter.POSITIONAL_OR_KEYWORD
+        params.append(parameter(arg.arg, kind, default=parameter.empty if i < required else None))
+    if args.vararg:
+        params.append(parameter(args.vararg.arg, parameter.VAR_POSITIONAL))
+    for arg, default in zip(args.kwonlyargs, args.kw_defaults):
+        params.append(parameter(arg.arg, parameter.KEYWORD_ONLY, default=parameter.empty if default is None else None))
+    if args.kwarg:
+        params.append(parameter(args.kwarg.arg, parameter.VAR_KEYWORD))
+    return inspect.Signature(params)
+
+
+def _module_name(root, path):
+    parts = path.relative_to(root).with_suffix("").parts
+    return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
+
+
+def _source_imports(node, package):
+    """Yield the module, optional imported name and local binding for each import."""
+    if isinstance(node, ast.Import):
+        for alias in node.names:
+            yield alias.name, None, alias.asname or alias.name.split(".")[0]
+    elif isinstance(node, ast.ImportFrom):
+        module = node.module or ""
+        if node.level:
+            module = importlib.util.resolve_name("." * node.level + module, package)
+        for alias in node.names:
+            yield module, alias.name, alias.asname or alias.name
+
+
+def _source_bindings(tree, package):
+    bindings = {}
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef):
+            bindings[node.name] = node
+        elif isinstance(node, (ast.ClassDef, ast.AsyncFunctionDef)):
+            bindings.pop(node.name, None)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.Delete)):
+            for target in ast.walk(node):
+                if isinstance(target, ast.Name) and isinstance(target.ctx, (ast.Store, ast.Del)):
+                    bindings.pop(target.id, None)
+        else:
+            for target_module, name, local in _source_imports(node, package):
+                bindings[local] = (target_module, name)
+    return bindings
+
+
+def _entrypoint_signature(bundle, verify_hashes):
+    """Read the local import graph and resolve the declared entrypoint without importing it."""
+    root = bundle.bundle_dir
+    path, name = bundle.entrypoint_path()
+    # Python prefers a package over a same-named .py file.
+    paths = sorted(root.rglob("*.py"), key=lambda p: p.name == "__init__.py")
+    modules = {_module_name(root, p): p for p in paths}
+    local_roots = {key.split(".")[0] for key in modules}
+    definitions = {}
+    pending = [path]
+    while pending:
+        source = pending.pop()
+        module = _module_name(root, source)
+        if module in definitions:
+            continue
+        if verify_hashes and source.relative_to(root).as_posix() not in bundle.source_hashes:
+            raise ValueError(f"Policy helper {source.relative_to(root)!s} is missing from source_hashes")
+        tree = ast.parse(source.read_text(), filename=str(source))
+        # Parsing alone accepts some invalid Python, for example a module-level return.
+        compile(tree, str(source), "exec", dont_inherit=True)
+        package = module if source.name == "__init__.py" else module.rpartition(".")[0]
+        definitions[module] = _source_bindings(tree, package)
+        top_level = set(tree.body)
+        for node in ast.walk(tree):
+            for target, attr, _ in _source_imports(node, package):
+                parts = target.split(".")
+                # An import can load parent packages and the named submodule.
+                names = [".".join(parts[:i]) for i in range(1, len(parts) + 1)]
+                if attr:
+                    names.append(f"{target}.{attr}")
+                pending.extend(modules[key] for key in names if key in modules and key not in definitions)
+                if node in top_level and parts[0] not in local_roots and importlib.util.find_spec(parts[0]) is None:
+                    raise ValueError(f"ModuleNotFoundError: {target}")
+
+    module = _module_name(root, path)
+    visited = set()
+    while (module, name) not in visited:
+        visited.add((module, name))
+        binding = definitions.get(module, {}).get(name)
+        if isinstance(binding, ast.FunctionDef):
+            if binding.decorator_list:
+                raise ValueError(f"Cannot verify decorated entrypoint {name!r} statically")
+            return _declared_signature(binding)
+        if not binding:
+            raise ValueError(f"Entrypoint {name!r} is not callable or has no statically verifiable definition")
+        module, name = binding
+    raise ValueError(f"Cyclic entrypoint import for {name!r}")
+
+
+def _number(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def _vector(value, size):
+    return isinstance(value, (list, tuple)) and len(value) == size and all(_number(v) for v in value)
+
+
+def _rigid_matrix(value, size):
+    if not isinstance(value, list) or len(value) != size or not all(_vector(row, size) for row in value):
+        return False
+    if size == 4 and any(abs(a - b) > 1e-8 for a, b in zip(value[3], (0, 0, 0, 1))):
+        return False
+    a, b, c = (row[:3] for row in value[:3])
+    det = (a[0] * (b[1]*c[2] - b[2]*c[1]) - a[1] * (b[0]*c[2] - b[2]*c[0])
+           + a[2] * (b[0]*c[1] - b[1]*c[0]))
+    residuals = [sum(row[i]*row[j] for row in (a, b, c)) - (i == j) for i in range(3) for j in range(3)]
+    return det > 0.99 and math.hypot(*residuals) <= 1e-3
+
+
+def _bounds(pair, path):
+    if not _vector(pair, 2) or pair[0] > pair[1]:
+        raise ValueError(f"{path}: invalid bounds")
+    return pair
+
+
+def _joint_bounds(caps):
+    limits = {}
+    for source in (caps.get("model", {}).get("limits", {}), caps.get("joint_limits", {})):
+        for joint, spec in source.items():
+            if isinstance(spec, dict):
+                if "min" in spec or "max" in spec:
+                    spec = [spec.get("min"), spec.get("max")]
+                elif "lower" in spec or "upper" in spec:
+                    spec = [spec.get("lower"), spec.get("upper")]
+                else:
+                    continue  # Velocity and tolerance fields do not specify a position bound.
+            low, high = _bounds(spec, f"capabilities limits for {joint}")
+            if joint in limits:
+                lo, hi = limits[joint]
+                low, high = max(lo, low), min(hi, high)
+            limits[joint] = _bounds((low, high), f"capabilities limits for {joint}")
+    return limits
+
+
+def _workspace_bounds(box):
+    if not isinstance(box, dict) or box.get("frame", "base_link") != "base_link":
+        return None
+    if "min" in box and "max" in box:
+        if not all(_vector(box[key], 3) for key in ("min", "max")):
+            raise ValueError("capabilities.workspace: expected min and max XYZ")
+        pairs = zip(box["min"], box["max"])
+    elif all(axis in box for axis in "xyz"):
+        pairs = [box[axis] for axis in "xyz"]
+    elif all("min_" + axis in box and "max_" + axis in box for axis in "xyz"):
+        pairs = [(box["min_" + axis], box["max_" + axis]) for axis in "xyz"]
+    elif all(axis + "_min" in box and axis + "_max" in box for axis in "xyz"):
+        pairs = [(box[axis + "_min"], box[axis + "_max"]) for axis in "xyz"]
+    else:
+        return None
+    return [_bounds(pair, f"capabilities.workspace.{axis}") for axis, pair in zip("xyz", pairs)]
+
+
+def _check_parameters(parameters, caps, summary, errors, warnings):
+    limits = _joint_bounds(caps)
+    box = _workspace_bounds(caps.get("workspace"))
+    if caps.get("workspace") and box is None:
+        warnings.append("capabilities.workspace: no identifiable base_link box")
+
+    def visit(value, path, key="", frame=None):
+        if isinstance(value, float) and not math.isfinite(value):
+            errors.append(f"{path}: non-finite number")
+        if key.endswith(("quaternion_xyzw", "quat_xyzw")):
+            q = [value.get(axis) for axis in "xyzw"] if isinstance(value, dict) and len(value) == 4 else value
+            if not _vector(q, 4) or abs(math.hypot(*q) - 1) > 1e-3:
+                errors.append(f"{path}: expected a unit XYZW quaternion")
+        if key in ("rotation", "R", "transform", "t_cam_from_world") or key.startswith("T_"):
+            size = 3 if key in ("rotation", "R") else 4
+            if not _rigid_matrix(value, size):
+                errors.append(f"{path}: invalid rigid {size}x{size} matrix")
+        if key in limits and not _number(value):
+            errors.append(f"{path}: expected a finite joint position")
+        if key in limits and _number(value):
+            lo, hi = limits[key]
+            margin = min(value - lo, hi - value)
+            if not math.isfinite(margin):
+                raise ValueError(f"{path}: joint margin exceeds numeric range")
+            # The Evo carriage is prismatic. Its clearance is measured in metres.
+            if key == "carriage_joint":
+                previous = summary.get("min_joint_margin_m")
+                if previous is None or margin < previous:
+                    summary["min_joint_margin_m"] = margin
+            elif summary["min_joint_margin_rad"] is None or margin < summary["min_joint_margin_rad"]:
+                summary.update(min_joint_margin_rad=margin, tightest_joint=key)
+            if margin < 0:
+                errors.append(f"{path}: {value} outside joint bounds [{lo}, {hi}]")
+        if key == "position" and frame == "base_link" and box:
+            if not _vector(value, 3):
+                errors.append(f"{path}: expected finite base_link XYZ")
+            else:
+                for axis, v, (lo, hi) in zip("xyz", value, box):
+                    margin = min(v - lo, hi - v)
+                    if not math.isfinite(margin):
+                        raise ValueError(f"{path}.{axis}: workspace margin exceeds numeric range")
+                    previous = summary["min_workspace_margin_m"]
+                    if previous is None or margin < previous:
+                        summary["min_workspace_margin_m"] = margin
+                    if margin < 0:
+                        errors.append(f"{path}.{axis}: {v} outside workspace [{lo}, {hi}]")
+        if isinstance(value, dict):
+            frame = value.get("frame", value.get("frame_id", frame))
+            for name in sorted(value):
+                child = f"{path}.{name}" if name.isidentifier() else f"{path}[{json.dumps(name)}]"
+                visit(value[name], child, name, frame)
+        elif isinstance(value, list):
+            for i, item in enumerate(value):
+                visit(item, f"{path}[{i}]", frame=frame)
+
+    visit(parameters, "$.parameters")
+
+
+def _check_lint(root, report):
+    files = [str(_bundle_file(root, str(p.relative_to(root)))) for p in sorted(root.rglob("*.py"))]
+    for tool in ("ruff", "ty"):
+        binary = shutil.which(tool)
+        if binary is None:
+            report["checks"].append({"name": tool, "status": "skipped"})
+            report["warnings"].append(f"{tool} is not installed")
+            continue
+        options = ["--no-fix", "--no-cache"] if tool == "ruff" else ["--python", sys.executable]
+        proc = subprocess.run([binary, "check", *options, *files], cwd=root,
+                              capture_output=True, text=True, timeout=30)
+        report["checks"].append({"name": tool, "status": "failed" if proc.returncode else "passed",
+                                 "output": (proc.stdout + proc.stderr).strip()})
+        if proc.returncode:
+            report["errors"].append(f"{tool} check failed")
+
+
+def _check_report():
+    return {"ok": False, "checks": [], "errors": [], "warnings": [], "bundle_hash": None,
+            "summary": {"min_joint_margin_rad": None, "tightest_joint": None, "min_workspace_margin_m": None}}
+
+
+def check_policy_bundle(bundle_path, *, capabilities=None, verify_hashes=True, run_lint=False) -> dict:
+    """Validate the manifest, sources, call signature and metric bounds without calling the policy."""
+    report = _check_report()
+    stage = "manifest"
+    try:
+        path = Path(bundle_path).absolute()
+        if any(part.is_symlink() for part in (path, *path.parents)):
+            raise ValueError("Symlink in bundle path")
+        manifest = _bundle_file(path.resolve(), "policy.json") if path.is_dir() else _bundle_file(path.parent, path.name)
+        raw = json.loads(manifest.read_text())
+        if not isinstance(raw, dict) or not {"schema", "status"} <= raw.keys():
+            raise ValueError("policy.json must declare schema and status")
+        root = manifest.resolve().parent
+        bundle = PolicyBundle(**raw, bundle_dir=root)
+        try:
+            report["bundle_hash"] = bundle.content_hash()
+        except ValueError:
+            pass  # The recursive scan below reports the paths to non-finite parameters.
+        report["checks"].append({"name": stage, "status": "passed"})
+
+        stage = "sources"
+        # An imported helper can be reached even when only the entrypoint is listed.
+        for candidate in root.rglob("*"):
+            if candidate.is_symlink():
+                raise ValueError(f"Symlink in bundle: {candidate.relative_to(root)}")
+        if verify_hashes:
+            bundle.verify_sources()
+        else:
+            bundle.entrypoint_path()
+            for rel in bundle.source_hashes:
+                _bundle_file(root, rel)
+        report["checks"].append({"name": stage, "status": "passed", "hashes_verified": verify_hashes})
+
+        stage = "parameters"
+        if capabilities is not None and not isinstance(capabilities, dict):
+            raise ValueError("capabilities must be an object")
+        _check_parameters(bundle.parameters, capabilities or {}, report["summary"], report["errors"], report["warnings"])
+        report["checks"].append({"name": stage, "status": "failed" if report["errors"] else "passed"})
+        if report["bundle_hash"] is None and not report["errors"]:
+            report["errors"].append("Manifest has a non-finite value outside parameters")
+        if report["bundle_hash"]:
+            stage = "entrypoint"
+            signature = _entrypoint_signature(bundle, verify_hashes)
+            _bind_policy(signature, None, bundle, workspace=root, execute=False, output_dir=root)
+            report["checks"].append({"name": stage, "status": "passed"})
+        if run_lint:
+            stage = "lint"
+            _check_lint(root, report)
+    except (OSError, ValueError, AttributeError, TypeError, OverflowError, SyntaxError, ImportError, subprocess.SubprocessError) as exc:
+        report["checks"].append({"name": stage, "status": "failed"})
+        report["errors"].append(f"{stage}: {type(exc).__name__}: {exc}")
+    report["ok"] = not report["errors"]
+    return report
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m api.policy_contract")
+    sub = parser.add_subparsers(dest="command", required=True)
+    check = sub.add_parser("check", help="Check a policy bundle without calling its entrypoint.")
+    check.add_argument("bundle_dir", type=Path)
+    source = check.add_mutually_exclusive_group()
+    source.add_argument("--capabilities", type=Path, help="Saved evo_capabilities JSON")
+    source.add_argument("--live", action="store_true", help="Read capabilities from the managed session")
+    check.add_argument("--no-verify-hashes", action="store_true")
+    check.add_argument("--lint", action="store_true")
+    args = parser.parse_args(argv)
+    try:
+        caps = None
+        if args.live:
+            from .runtime import Context
+            with Context() as ctx:
+                caps = ctx.value("evo_capabilities")
+        elif args.capabilities:
+            caps = json.loads(args.capabilities.read_text())
+        report = check_policy_bundle(args.bundle_dir, capabilities=caps, verify_hashes=not args.no_verify_hashes,
+                                     run_lint=args.lint)
+    except (OSError, RuntimeError, ValueError) as exc:
+        report = _check_report()
+        report["errors"].append(f"capabilities: {exc}")
+    print(json.dumps(report, separators=(",", ":"), allow_nan=False))
+    return int(not report["ok"])
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

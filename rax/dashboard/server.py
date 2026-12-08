@@ -184,7 +184,7 @@ class Handler(BaseHTTPRequestHandler):
 def make_server(host, port, sessions=None, token=None):
     if sessions is None:
         sessions = Sessions()
-        if sessions.robot_kind == 'evo-v3':
+        if sessions.robot_kind == 'evo-v4':
             sessions.telemetry = EvoTelemetry()
     handler = type('BoundHandler', (Handler,), {'sessions': sessions,
                                                 'token': token or secrets.token_urlsafe(24)})

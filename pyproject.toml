@@ -7,14 +7,16 @@ dependencies = [
     "scipy==1.18.1",
     "opencv-python-headless==5.1.0.95",
     "pillow==13.0.0",
-    "mcap>=1.2,<2",
     "PyYAML>=6,<7",
-    "mcap-ros2-support>=0.5,<1",
     "osqp>=1.0,<2",
     "daqp>=0.12,<1",
     "pydantic>=2.10,<3",
     "ty>=1.0,<2",
     "ruff>=0.15,<1",
+    "scikit-image>=0.26.0",
+    "scikit-learn>=1.9.1",
+    "matplotlib>=3.11.2",
+    "trimesh>=5.2.2",
 ]
 
 [dependency-groups]

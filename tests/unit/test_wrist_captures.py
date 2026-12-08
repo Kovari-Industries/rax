@@ -1,4 +1,4 @@
-"""Unit tests for host-side unified wrist RGB-D captures in EvoV3Backend."""
+"""Unit tests for host-side unified wrist RGB-D captures in EvoV4Backend."""
 import base64
 import json
 from pathlib import Path
@@ -10,8 +10,8 @@ import cv2
 import numpy as np
 import pytest
 
-from rax.robots.evo_v3.backend import EvoV3Backend
-from rax.robots.evo_v3.wrist_captures import validate_wrist_captures
+from rax.robots.evo_v4.backend import EvoV4Backend
+from rax.robots.evo_v4.wrist_captures import validate_wrist_captures
 
 
 def _write_evr1(path: Path, *, serial: str, capture_ns: int, width: int = 8, height: int = 6,
@@ -65,7 +65,7 @@ def test_validate_wrist_captures_rules(tmp_path):
         validate_wrist_captures({"left": {"file": str(tmp_path / "l.evr"), "serial": "SN-L"}, "bogus": 1})
 
 
-def test_evo_v3_backend_attaches_unified_wrist_rgbd_on_live_observe(tmp_path):
+def test_evo_v4_backend_attaches_unified_wrist_rgbd_on_live_observe(tmp_path):
     left_file = tmp_path / "host_shm" / "left.evr"
     right_file = tmp_path / "host_shm" / "right.evr"
     left_file.parent.mkdir(parents=True)
@@ -75,7 +75,7 @@ def test_evo_v3_backend_attaches_unified_wrist_rgbd_on_live_observe(tmp_path):
     _write_evr1(right_file, serial="SN-R", capture_ns=now_mono - 4_000_000, depth_mm=345)
 
     session_root = tmp_path / "session"
-    backend = EvoV3Backend(SimpleNamespace(
+    backend = EvoV4Backend(SimpleNamespace(
         root=session_root,
         backend_options={
             "wrist_captures": {
@@ -121,9 +121,9 @@ def test_evo_v3_backend_attaches_unified_wrist_rgbd_on_live_observe(tmp_path):
     assert set(hist_obs["cameras"]) == {"base"} and len(hist_images) == 1
 
 
-def test_evo_v3_backend_optional_wrist_captures_records_error_instead_of_raising(tmp_path):
+def test_evo_v4_backend_optional_wrist_captures_records_error_instead_of_raising(tmp_path):
     session_root = tmp_path / "session_opt"
-    backend = EvoV3Backend(SimpleNamespace(
+    backend = EvoV4Backend(SimpleNamespace(
         root=session_root,
         backend_options={
             "wrist_captures": {
@@ -147,3 +147,207 @@ def test_evo_v3_backend_optional_wrist_captures_records_error_instead_of_raising
     obs, images = backend._save_observation(head_payload, attach_live_wrists=True)
     assert set(obs["cameras"]) == {"base"} and len(images) == 1
     assert "wrist_captures" in obs.get("errors", {})
+
+
+def test_wrist_captures_clears_stale_errors_and_publishes_calibrated_extrinsics(tmp_path, monkeypatch):
+    from scipy.spatial.transform import Rotation
+    from rax.robots.evo_v4.wrist_captures import compose_pose
+    from sdk.perception import cli_plane_fit, cli_project
+
+    left_file = tmp_path / "host_shm" / "left.evr"
+    right_file = tmp_path / "host_shm" / "right.evr"
+    left_file.parent.mkdir(parents=True)
+    now_mono = time.monotonic_ns()
+    now_us = time.time_ns() // 1000
+    _write_evr1(left_file, serial="SN-L", capture_ns=now_mono - 5_000_000, width=20, height=16, depth_mm=400)
+    _write_evr1(right_file, serial="SN-R", capture_ns=now_mono - 4_000_000, width=20, height=16, depth_mm=350)
+
+    # Verify default tolerances widened and calibrated extrinsics validated.
+    cfg = {
+        "left": {
+            "file": str(left_file),
+            "serial": "SN-L",
+            "fk_joint_map": {
+                "left_joint5": {"scale": -1.0, "offset": 0.0},
+                "left_joint7": {"scale": -1.0, "offset": 0.205116},
+            },
+            "geometry_validated": True,
+            "camera_in_palm": {
+                "position": [0.04, 0.0, -0.02],
+                "quaternion_xyzw": [0.0, 0.0, 0.70710678, 0.70710678],
+            },
+        },
+        "right": {
+            "file": str(right_file),
+            "serial": "SN-R",
+            "geometry_validated": True,
+            "camera_in_palm": {
+                "position": [0.0, -0.01, 0.01],
+                "quaternion_xyzw": [0.0, 0.0, 0.0, 1.0],
+            },
+        },
+    }
+    norm = validate_wrist_captures(cfg)
+    assert norm["max_age_ms"] == 500.0
+    assert norm["max_skew_ms"] == 200.0
+    assert norm["timeout_s"] == 0.8
+
+    # Cross-check compose_pose against scipy Rotation matrix composition.
+    palm_l = {"position": [0.5, 0.2, 1.1], "quaternion_xyzw": [0.0, 1.0, 0.0, 0.0]}
+    palm_r = {"position": [0.5, -0.2, 1.0], "quaternion_xyzw": [0.0, 0.70710678, 0.0, 0.70710678]}
+    composed = compose_pose(palm_l, norm["devices"]["left"]["camera_in_palm"])
+    T_bp = np.eye(4)
+    T_bp[:3, :3] = Rotation.from_quat(palm_l["quaternion_xyzw"]).as_matrix()
+    T_bp[:3, 3] = palm_l["position"]
+    T_pc = np.eye(4)
+    T_pc[:3, :3] = Rotation.from_quat(norm["devices"]["left"]["camera_in_palm"]["quaternion_xyzw"]).as_matrix()
+    T_pc[:3, 3] = norm["devices"]["left"]["camera_in_palm"]["position"]
+    T_exp = T_bp @ T_pc
+    assert np.allclose(composed["position"], T_exp[:3, 3], atol=1e-9)
+    assert np.allclose(Rotation.from_quat(composed["quaternion_xyzw"]).as_matrix(), T_exp[:3, :3], atol=1e-9)
+
+    session_root = tmp_path / "session_cal"
+    backend = EvoV4Backend(SimpleNamespace(root=session_root, backend_options={"wrist_captures": cfg}))
+    fk_calls = []
+
+    positions = {f"{side}_joint{i}": 0.0 for side in ("left", "right") for i in range(1, 8)}
+    positions.update(hip_pitch_joint=0.0, carriage_joint=0.0, left_joint5=0.25, left_joint7=0.1, right_joint5=-0.3)
+
+    def fake_rpc(method, params=None, **kwargs):
+        assert method == "fk"
+        assert params["links"] == ["left_palm", "right_palm"]
+        fk_calls.append(params["joints"])
+        return {"frame": "base_link", "poses": {"left_palm": palm_l, "right_palm": palm_r}}
+
+    monkeypatch.setattr(backend, "_rpc", fake_rpc)
+
+    head_payload = {
+        "ok": False,
+        "depth_available": False,
+        "errors": {"left_arm": "camera unavailable", "right_arm": "camera unavailable"},
+        "observation_id": "obs-cal-1",
+        "cameras": {
+            "base": {
+                "width": 8,
+                "height": 6,
+                "capture_us": now_us,
+                "jpeg": base64.b64encode(b"\xff\xd8head\xff\xd9").decode("ascii"),
+                "capture_time_state": {
+                    "source_us": now_us, "positions": positions,
+                },
+            }
+        },
+    }
+    obs, _ = backend._save_observation(head_payload, attach_live_wrists=True)
+    assert obs["ok"] is True
+    assert obs["depth_available"] is True
+    assert obs["errors"] == {}
+    assert len(fk_calls) == 1
+    assert fk_calls[0]["left_joint5"] == pytest.approx(-0.25)
+    assert fk_calls[0]["left_joint7"] == pytest.approx(0.205116 - 0.1)
+    assert fk_calls[0]["right_joint5"] == pytest.approx(-0.3)
+
+    left_cam = obs["cameras"]["left_arm"]
+    assert left_cam["depth_available"] is True
+    assert left_cam["geometry_validated"] is True
+    assert np.allclose(left_cam["camera_to_base"]["position"], T_exp[:3, 3], atol=1e-9)
+    from sdk.perception import camera_to_base
+    extrinsic = camera_to_base(None, obs, "left_arm")
+    assert "SN-L" in extrinsic["provenance"]
+    assert np.allclose(extrinsic["t_base_from_optical"], T_exp)
+    assert "fk_joint_map" in left_cam
+
+    # Verify api.perception local calibrated projection and base-frame plane-fit work out of the box.
+    ws = session_root / "agent-workspace"
+    proj = cli_project(None, obs_id="obs-cal-1", camera="left_arm", pixels=[[10.0, 8.0]], workspace=ws)
+    assert proj["ok"] is True and proj["mode"] == "local_calibrated_rgbd"
+    assert proj["points"][0]["ok"] is True
+    # Optical +Z=0.4m mapped through T_exp (left palm flipped upside down: z = 1.1 + 0.02 - 0.4 = 0.72m).
+    assert proj["points"][0]["position"][2] == pytest.approx(0.72, abs=1e-3)
+
+    plane = cli_plane_fit(None, obs_id="obs-cal-1", camera="left_arm", workspace=ws, stride=1)
+    assert plane["ok"] is True
+    assert plane["table_z_base_m"] == pytest.approx(0.72, abs=1e-3)
+    assert plane["normal_base"][2] == pytest.approx(1.0, abs=1e-3)
+
+
+def test_validate_wrist_captures_rejects_bad_extrinsics(tmp_path):
+    base = {"file": str(tmp_path / "l.evr"), "serial": "SN-L"}
+    pose = {"position": [0, 0, 0], "quaternion_xyzw": [0, 0, 0, 1]}
+    unverified = validate_wrist_captures({"left": {**base, "camera_in_palm": pose}})
+    assert unverified["devices"]["left"]["geometry_validated"] is False
+    with pytest.raises(ValueError, match="on that wrist"):
+        validate_wrist_captures({"left": {**base, "camera_in_palm": pose, "palm_link": "right_palm"}})
+    with pytest.raises(ValueError, match="unit quaternion"):
+        validate_wrist_captures({
+            "left": {**base, "camera_in_palm": {"position": [0, 0, 0], "quaternion_xyzw": [1, 1, 1, 1]}},
+        })
+    with pytest.raises(ValueError, match="nonzero"):
+        validate_wrist_captures({
+            "left": {**base, "fk_joint_map": {"left_joint5": {"scale": 0.0, "offset": 0.0}}},
+        })
+
+
+def test_each_wrist_uses_feedback_at_its_exposure(tmp_path, monkeypatch):
+    pose = {"position": [0, 0, 0], "quaternion_xyzw": [0, 0, 0, 1]}
+    devices = {s: {"palm_link": s + "_palm", "geometry_validated": True, "camera_in_palm": pose}
+               for s in ("left", "right")}
+    backend = EvoV4Backend(SimpleNamespace(root=tmp_path, backend_options={}))
+    q = {f"{s}_joint{i}": 0.0 for s in devices for i in range(1, 8)} | {"hip_pitch_joint": 0.0, "carriage_joint": 0.0}
+    obs = {"cameras": {"base": {"capture_time_state": {"source_us": 1_000_000, "positions": q}}}}
+    wrists = {"left_arm": ({}, 820_000, b""), "right_arm": ({}, 995_000, b"")}
+    history = [{"source_us": 820_001, "positions": q | {"left_joint1": 1.0}}]
+
+    frame = "base_link"
+
+    def rpc(method, params, **kwargs):
+        if method == "history":
+            return {"states": history}
+        assert method == "fk"
+        link, = params["links"]
+        return {"frame": frame, "poses": {link: pose | {"position": [params["joints"]["left_joint1"], 0, 0]}}}
+
+    monkeypatch.setattr(backend, "_rpc", rpc)
+    measured = backend._resolve_wrist_camera_to_base(obs, devices, wrists)
+    assert measured["left_arm"]["position"][0] == 1.0
+    assert measured["right_arm"]["position"][0] == 0.0
+    history.clear()
+    assert set(backend._resolve_wrist_camera_to_base(obs, devices, wrists)) == {"right_arm"}
+    frame = "carriage_link"
+    assert backend._resolve_wrist_camera_to_base(obs, devices, wrists) == {}
+    frame = "base_link"
+    q.pop("hip_pitch_joint")
+    assert backend._resolve_wrist_camera_to_base(obs, devices, wrists) == {}
+
+
+def test_saved_wrist_requires_matching_depth_and_validated_geometry(tmp_path):
+    from rax.robots.evo_v4.wrist_captures import attach_wrist_frames
+    from sdk.perception import cli_plane_fit, cli_project
+    from sdk.evo_wrist_capture import parse_evr1_header
+
+    def save(obs_id, depth_mm):
+        folder = tmp_path / "runtime" / "frames" / obs_id
+        folder.mkdir(parents=True)
+        raw = _write_evr1(tmp_path / "camera.evr", serial="L", capture_ns=1, width=20, height=16, depth_mm=depth_mm)
+        meta, *_ = parse_evr1_header(raw)
+        obs = {"observation_id": obs_id, "cameras": {}, "depth_available": False}
+        pose = {"position": [0, 0, 0], "quaternion_xyzw": [0, 0, 0, 1]}
+        attach_wrist_frames(tmp_path, folder, obs, [], {"left_arm": (meta, 1, raw)}, include_depth_png=False,
+                            devices={"left": {"geometry_validated": True}}, camera_to_base_by_name={"left_arm": pose})
+        assert obs["depth_available"] and obs["cameras"]["left_arm"]["depth_available"]
+        return folder / "meta.json"
+
+    args = {"camera": "left_arm", "pixels": [[10, 8]], "workspace": tmp_path}
+    save("first", 250)
+    assert cli_project(None, obs_id="first", **args)["points"][0]["position"][2] == pytest.approx(.25)
+    metadata = save("second", 450)
+    with pytest.raises(ValueError, match="does not match"):
+        cli_project(None, obs_id="first", **args)
+    saved = json.loads(metadata.read_text())
+    saved["cameras"]["left_arm"]["geometry_validated"] = False
+    metadata.write_text(json.dumps(saved))
+    with pytest.raises((ValueError, RuntimeError)):
+        cli_project(None, obs_id="second", **args)
+    plane = cli_plane_fit(None, obs_id="second", camera="left_arm", workspace=tmp_path, stride=1)
+    assert plane["ok"] and plane["geometry_validated"] is False
+    assert not ({"origin_base_m", "normal_base", "table_z_base_m"} & plane.keys())

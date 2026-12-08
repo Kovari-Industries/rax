@@ -29,6 +29,14 @@ Human operator            --> starts/arms Evo, runs scripts/rax-operator, launch
    - Physical Evo bring-up, `scripts/rax` (`run`, `learn`, `capture`, `digest`, `health`, `arm|disarm|status|requests|reply|ship`, `dashboard`), launching/resuming sessions via `scripts/start_session.sh`, and host maintenance stay separate from the coding interface.
    - Never couple RAX code, tests, or agent sessions to `/home/benson/evo_ws/src/evo` binaries or Bazel targets.
 
+## Station profile
+
+Use backend `evo-v4` for Kovari Evo v4.3 on `jetson-112` (Jetson Thor).
+Use the default `rgb-only` workspace for its three Waveshare cameras.
+Select `rgbd` when the station supplies registered depth.
+For a contract update, copy the static JSON schemas and fixtures and test offline.
+See the [station hardware and motion limits](docs/EVO_V4.md#station-hardware).
+
 ## Coding agent harness models
 
 Use `scripts/configure_session.py` with one of the four supported harness presets (**`sol` is the default**):
@@ -40,11 +48,16 @@ Use `scripts/configure_session.py` with one of the four supported harness preset
 | `neon` | `agy` | `gemini-4-neon-high` | `high` | — |
 | `opus` | `claude` | `claude-opus-5-5` (`anthropic/claude-opus-5.5` on OpenRouter) | `xhigh` | — |
 
+## Skill wiring & PR review
+
+- **Deterministic CI gate (`tests/unit/test_workspace.py`):** Verifies every `prompts/skills/**/SKILL.md` is mounted in at least one `Setup`, listed in `prompts/skills/README.md`, has valid YAML frontmatter (`name` matching folder + non-empty `description`), renders with `StrictUndefined`, has valid relative links, only references real `MCP_CONTRACT.json` tools and `sdk/` modules, and wires CLI skill discovery paths (`.agents/skills`, `.claude/skills`).
+- **Semantic LLM review check (PRs touching `prompts/`, `sdk/`, `rax/robots/`, or `tasks/`):** During code review, check for (1) code-vs-skill staleness when Python/tool behavior changes, (2) contradictions across `prompts/AGENTS.md` and skills, (3) clear frontmatter `description` triggers without context bloat, and (4) subtle sandbox/paradigm leaks (see `.github/PULL_REQUEST_TEMPLATE.md`).
+
 ## References
 
 - [Architecture & intended repository layout](docs/ARCHITECTURE.md)
 - [RAX overview and session launch](README.md)
 - [Agent harnesses, sandbox confinement, and MCP setup](docs/AGENT_HARNESSES.md)
-- [Evo v3 backend and operator arming](docs/EVO_V3.md)
+- [Evo v4 backend and operator arming](docs/EVO_V4.md)
 - [Real-robot adaptation guide](docs/REAL_ROBOT_ADAPTATION.md)
 - [Session workspace agent template](prompts/AGENTS.md)

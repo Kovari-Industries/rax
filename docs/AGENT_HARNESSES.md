@@ -34,6 +34,10 @@ with the same command and omit `--prepare-only`. Use `--resume` after a run
 stops. Codex resumes its last conversation for that workspace. Antigravity
 receives the resume prompt in the same workspace and reads the saved progress.
 
+The default Evo workspace on `jetson-112` uses `evo-v4` and `rgb-only`.
+All harness presets use the same RAX tool contract. Select
+`--observation-profile rgbd` when the station supplies registered depth.
+
 ## Coding agent harness models
 
 RAX standardizes on four coding-agent harness configurations. **By default, RAX
@@ -225,7 +229,7 @@ The optional `gemini_generate` tool uses an OpenRouter key at
 `--gemini-key-file` to select a different credential file. Add
 `--gemini-provider google` for Google's endpoint. Use `--no-gemini` to omit
 the tool. When changing providers on resume, select the new provider's key file.
-Only the host frontend needs the key. [Evo Gemini notes](EVO_V3.md#google-gemini)
+Only the host frontend needs the key. [Evo Gemini notes](EVO_V4.md#google-gemini)
 
 Both providers use Gemini 4 Neon. OpenRouter uses `google/gemini-4-neon`.
 The Google endpoint uses `gemini-4-neon`. The tool has a separate session

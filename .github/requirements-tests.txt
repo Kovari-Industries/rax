@@ -3,7 +3,6 @@ Jinja2==3.1.6
 numpy==2.5.5
 scipy==1.18.1
 opencv-python-headless==5.1.0.95
-mcap-ros2-support==0.6.0
 pillow==13.0.0
 pytest==9.1.1
 PyYAML==6.0.4

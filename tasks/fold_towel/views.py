@@ -6,7 +6,7 @@ from pathlib import Path
 import time
 
 from rax.json_io import write_private_json
-from rax.robots.evo_v3.wrist_captures import attach_wrist_frames, read_paired_wrists
+from rax.robots.evo_v4.wrist_captures import attach_wrist_frames, read_paired_wrists
 
 
 def paired_wrists(devices, head_us):

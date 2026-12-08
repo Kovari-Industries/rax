@@ -8,8 +8,8 @@ from PIL import Image
 import pytest
 
 from scripts import evo_health_check as health
-from rax.robots.evo_v3.backend import CAMERAS, DEFAULTS, EvoReader
-from test_evo_v3_backend import service
+from rax.robots.evo_v4.backend import CAMERAS, DEFAULTS, EvoReader
+from test_evo_v4_backend import service
 
 
 def encoded(image, fmt):
@@ -21,7 +21,7 @@ def encoded(image, fmt):
 class EvoFixture:
     def __init__(self):
         self.calls = []
-        self.caps = {'robot': 'evo-v3', 'control': 'exclusive_agent', 'simulated': True,
+        self.caps = {'robot': 'evo-v4', 'control': 'exclusive_agent', 'simulated': True,
                      'depth': True, 'depth_cameras': ['left_arm'], 'scene': {'configured': False},
                      'sam': {'configured': False}}
         self.status = {'armed': False, 'feedback_fresh': True, 'recording': True,
@@ -109,7 +109,7 @@ def test_supervised_hold_requires_armed_idle_and_measured_stop(tmp_path, monkeyp
         def close(self):
             calls.append('closed')
 
-    monkeypatch.setattr(health, 'EvoV3Backend', Backend)
+    monkeypatch.setattr(health, 'EvoV4Backend', Backend)
     if ok:
         assert health.supervised_hold(DEFAULTS)['physical_stop_verified'] is True
     else:

@@ -279,14 +279,27 @@ separate **structure**, **fitted parameters**, and **perception** using
   Park after live motion only when the current state and the path are safe.
   Follow the robot's stop and recovery procedure after a fault.
 
+- Run `python -m api.policy_contract check <bundle_dir> --capabilities caps.json`
+  to check source hashes, the call signature, rotations, and physical margins.
+  Read `errors` for the parameter paths that failed. Use `--live` to read current
+  limits through the managed session.
 - **Verify offline before touching hardware:** Test every edit against saved
   observations or recorded episodes with `api.policy_contract.replay_policy(...)`
   before running live on the robot.
 - **Reuse general perception primitives and CLI:** Use `api.perception.fit_dominant_plane`,
-  `api.perception.backproject_depth`, and
+  `api.perception.backproject_depth`, `api.perception.render_table_geometry_overlay`, and
   `api.perception.measure_background_compensated_change` in Python—or invoke the
-  workspace perception CLI (`python -m api.perception observe|project|plane-fit|diff|sam|dynamics`)
+  workspace perception CLI (`python -m api.perception observe|project|overlay|plane-fit|diff|sam`)
   over `RAX_MCP_SOCKET` for compact typed JSON instead of re-inventing ad-hoc scripts.
+- Before dispatch, project capture-time FK palms, jaw tips, the support plane and planned 3D waypoints onto brightened calibrated images. Compare against observed pixels in another view, especially with RGB-only wrists.
+  Use `python -m api.perception overlay --image frame.jpg --calibration cam.json --geometry scene.json --output overlay.png`.
+  Supply `k` and optional `distortion` and `t_cam_from_world` in `cam.json`.
+  For example, `{"points":[{"xyz":[0,0,0.4],"label":"target"}]}` draws one point.
+  Select `"frame":"optical"` or `"frame":"base_link"` when using `--obs <id> --camera <camera>`.
+- For staged vision tools, use the measured warm latency in the workspace tool
+  menu to select a check that fits the control interval. Use a second view when
+  the first leaves metric scale ambiguous. Keep the calibrated scale until
+  a reprojection residual or independent measurement confirms the error.
 - **Structured failure bundles:** If an unattended policy run hits a failure,
   inspect its `failure.json` and any saved frames offline. For a learning trial,
   also inspect the trial's `digest.json`. Update code or refit parameters inside

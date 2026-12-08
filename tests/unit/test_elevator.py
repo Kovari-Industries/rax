@@ -127,6 +127,8 @@ class RobotContext:
                 if not args["targets"] or set(args["targets"]) - arm_joints:
                     raise RuntimeError("move_joints accepts named arm joints only")
                 self.joints.update(args["targets"])
+            if tool == "evo_move_hip":
+                self.joints["hip_pitch_joint"] = args["pitch_rad"]
             if tool == "evo_move_carriage":
                 delta = args["position_m"]-self.joints["carriage_joint"]
                 self.joints["carriage_joint"] += delta
@@ -164,6 +166,15 @@ def test_complete_press_uses_fresh_views_and_reports_unconfirmed_activation():
     side = result.measured["arm"]
     assert context.palms[side]["position"][0] == pytest.approx(0.75-settings().retract_gap_m)
     assert not any(t == "evo_drive" for t, _ in context.calls)
+
+
+def test_stow_reaches_configured_hip_pitch():
+    context = RobotContext()
+    context.scene_cfg["travel_joints"]["hip_pitch_joint"] = 0.03
+    context.joints["hip_pitch_joint"] = 0.1
+    context.capabilities["joint_limits"]["hip_pitch_joint"] = {"tolerance": 0.01}
+    Elevator(context, settings()).stow_arms()
+    assert context.joints["hip_pitch_joint"] == 0.03
 
 
 def test_arm_selection_checks_approach_press_and_retract_and_rejects_unreachable_arm():
@@ -381,7 +392,7 @@ def test_press_entry_and_exit_through_real_rax_frontend_and_adapter(tmp_path, mo
 
     monkeypatch.setattr(socket.socket, "connect", local_only)
     from sdk.runtime import Context
-    from tests.unit.test_evo_v3_backend import service, frontend_socket
+    from tests.unit.test_evo_v4_backend import service, frontend_socket
 
     robot = RobotContext()
     goal = {}
@@ -433,19 +444,19 @@ def test_elevator_api_and_scene_reads_reach_generated_workspace(tmp_path):
     import json
 
     workspace = tmp_path / "agent"
-    build(recipe_for(), Setup("evo-v3", "elevator", "claude", "rgb-only"), workspace)
+    build(recipe_for(), Setup("evo-v4", "elevator", "claude", "rgb-only"), workspace)
     assert (workspace / "api/evo.py").is_file()
     assert (workspace / "api/base.py").is_file()
     assert not (workspace / "api/elevator.py").exists()
     contract = json.loads((workspace / "MCP_CONTRACT.json").read_text())
-    from rax.robots.evo_v3.backend import CLIENT_TOOLS
+    from rax.robots.evo_v4.backend import CLIENT_TOOLS
     from rax.workspace import ROBOT_FACTS
 
     names = {tool["name"] for tool in CLIENT_TOOLS}
-    assert names == set(ROBOT_FACTS["evo-v3"]["tools"])
+    assert names == set(ROBOT_FACTS["evo-v4"]["tools"])
     assert names <= set(contract["tools"])
     assert {"rax_move_base", "rax_scene", "rax_detect_buttons", "evo_sam_result", "evo_sam_cancel"} <= names
-    assert {"rax_scene", "rax_detect_buttons", "evo_sam_result", "evo_sam_cancel"} <= set(ROBOT_FACTS["evo-v3"]["read_tools"])
+    assert {"rax_scene", "rax_detect_buttons", "evo_sam_result", "evo_sam_cancel"} <= set(ROBOT_FACTS["evo-v4"]["read_tools"])
     skills = workspace / ".agents/skills"
     interface = (skills / "robot-interface/SKILL.md").read_text()
     assert "## Elevator primitives" in interface and "## SAM perception" in interface

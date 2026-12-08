@@ -111,8 +111,8 @@ def test_configure_and_list(dashboard, artifact_root):
     value = configure(base)
     config = json.loads(Path(value['config_path']).read_text())
     assert config['agent_effort'] == 'xhigh' and config['agent_provider'] == 'claude-login'
-    assert config['task'] == 'fold_towel' and config['observation_profile'] == 'rgbd'
-    assert config['robot'] == 'evo-v3'
+    assert config['task'] == 'fold_towel' and config['observation_profile'] == 'rgb-only'
+    assert config['robot'] == 'evo-v4'
     assert value['commands']['interactive'].endswith(f"--config {value['config_path']}")
     assert '--non-interactive' in value['commands']['headless']
     status, listing = call(base, '/api/sessions')
@@ -198,7 +198,7 @@ def test_operator_controls_in_a_mixed_session_directory(dashboard):
     assert selected.stdout.strip() == f'session: {evo.name}'
     assert selected.returncode != 0 and not arming.arm_file(other).exists()
     (evo/'operator-input.json').write_text('{}')
-    assert 'no Evo v3 sessions' in cli('arm').stderr
+    assert 'no Evo v4 sessions' in cli('arm').stderr
     with pytest.raises(PermissionError):
         arming.arm_evo_session(evo)
 
@@ -241,7 +241,7 @@ def test_resume_needs_a_previous_launch(dashboard):
 def test_robot_reports_evo_telemetry_availability(dashboard):
     base, _, _ = dashboard
     status, value = call(base, '/api/robot')
-    assert status == 200 and value['kind'] == 'evo-v3'
+    assert status == 200 and value['kind'] == 'evo-v4'
     assert value['ok'] is False and 'no telemetry' in value['error']
 
 
@@ -300,13 +300,13 @@ def test_frames_and_activity(dashboard):
 
 def test_evo_telemetry_socket(tmp_path, monkeypatch):
     from rax.dashboard.telemetry import EvoTelemetry
-    from test_evo_v3_backend import service
+    from test_evo_v4_backend import service
     from test_evo_health_check import EvoFixture
     fixture = EvoFixture()
     with service(tmp_path, lambda r: fixture.read(r['method'], **r['params'])) as (backend, received):
         monkeypatch.setenv('EVO_AGENT_SOCKET', backend.options['control_socket'])
         snapshot = EvoTelemetry().snapshot()
-        assert snapshot['kind'] == 'evo-v3' and snapshot['ok'] and snapshot['joint_count'] == 1
+        assert snapshot['kind'] == 'evo-v4' and snapshot['ok'] and snapshot['joint_count'] == 1
         assert snapshot['depth_cameras'] == ['left_arm'] and not snapshot['armed']
         assert [(r['method'], r['session_id']) for r in received] == [('status', None), ('capabilities', None)]
 
@@ -314,7 +314,7 @@ def test_evo_telemetry_socket(tmp_path, monkeypatch):
 def test_evo_telemetry_missing_socket(tmp_path):
     from rax.dashboard.telemetry import EvoTelemetry
     report = EvoTelemetry(tmp_path/'missing.sock').snapshot()
-    assert report['kind'] == 'evo-v3' and report['ok'] is False and report['error']
+    assert report['kind'] == 'evo-v4' and report['ok'] is False and report['error']
 
 
 def test_configured_cli_partial_frame_and_depth(tmp_path):
@@ -365,7 +365,7 @@ def test_telemetry_uses_only_read_calls(monkeypatch, tmp_path):
         if method == 'status':
             return {'state': {'positions': {'j': .1}}, 'armed': False, 'feedback_fresh': True,
                     'recording': True, 'owner': None, 'active_action': None}
-        return {'robot': 'evo-v3', 'depth': False, 'depth_cameras': [], 'simulated': True}
+        return {'robot': 'evo-v4', 'depth': False, 'depth_cameras': [], 'simulated': True}
     monkeypatch.setattr(telemetry.EvoReader, 'read', read)
     assert telemetry.EvoTelemetry(tmp_path/'evo.sock').snapshot()['positions'] == {'j': .1}
     assert calls == ['status', 'capabilities']

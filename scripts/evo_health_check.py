@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the Evo v3 connection, measured state, cameras and calibrated geometry."""
+"""Check the Evo v4 connection, measured state, cameras and calibrated geometry."""
 import argparse
 import base64
 from io import BytesIO
@@ -15,7 +15,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from rax.service.config import Configuration
-from rax.robots.evo_v3.backend import BY_NAME, CAMERAS, DEFAULTS, EvoReader, EvoV3Backend
+from rax.robots.evo_v4.backend import BY_NAME, CAMERAS, DEFAULTS, EvoReader, EvoV4Backend
 from rax.storage_root import artifact_root
 
 
@@ -84,7 +84,7 @@ def check_camera(client, name, cam, ident, depth_expected, save_dir):
 
 def inspect(client, save_dir=None):
     caps = client.read('capabilities')
-    require(caps['robot'] == 'evo-v3' and caps['control'] == 'exclusive_agent', 'unexpected robot or control mode')
+    require(caps['robot'] == 'evo-v4' and caps['control'] == 'exclusive_agent', 'unexpected robot or control mode')
     depth = caps['depth_cameras']
     require(isinstance(depth, list) and set(depth) <= set(CAMERAS) and len(depth) == len(set(depth))
             and caps['depth'] is bool(depth), 'invalid depth capabilities')
@@ -95,12 +95,17 @@ def inspect(client, save_dir=None):
     status = client.read('status')
     summary = {k: status[k] for k in ('armed', 'feedback_fresh', 'recording', 'owner', 'active_action')}
     require(all(type(summary[k]) is bool for k in ('armed', 'feedback_fresh', 'recording')), 'invalid status flags')
+    if 'motion_blocked' in status:
+        require(type(status['motion_blocked']) is bool, 'invalid motion_blocked flag')
+        summary['motion_blocked'] = status['motion_blocked']
     require(summary['owner'] is None or isinstance(summary['owner'], str), 'invalid owner')
     require(summary['active_action'] is None or isinstance(summary['active_action'], dict), 'invalid active action')
     positions = status['state']['positions']
     require(isinstance(positions, dict) and all(finite(v) for v in positions.values()), 'invalid measured joints')
     summary['joint_count'] = len(positions)
     errors = []
+    if summary.get('motion_blocked') is True:
+        errors.append('Evo motion_blocked is latched true after an unverified stop; restart Evo')
     if not (positions and summary['feedback_fresh'] and summary['recording']):
         errors.append('Evo needs measured joints, fresh feedback and a ready recorder')
     obs = client.read('observe')
@@ -131,7 +136,7 @@ def supervised_hold(options):
     sessions.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='health-', dir=sessions) as directory:
         config = Configuration(root=Path(directory), task='health_check', backend_options=options)
-        backend = EvoV3Backend(config)
+        backend = EvoV4Backend(config)
         try:
             status = backend.status()
             require(status['armed'] is True and status['active_action'] is None, 'hold requires an armed, idle Evo')

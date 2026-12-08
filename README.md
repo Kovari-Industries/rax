@@ -1,10 +1,12 @@
-# RAX for Kovari Evo v3
+# RAX for Kovari Evo v4
 
-This branch runs RAX on Kovari Evo v3. An agent or a Python program can read the
-head and wrist cameras (RGB plus registered wrist depth PNGs when configured),
-preview arm and body motion, and check the measured result of each action. The
-robot backend is `evo-v3`. Sessions default to the `rgbd` observation profile
-(`--observation-profile rgb-only` remains available for setups without depth).
+This branch runs RAX on Kovari Evo v4.3 (`evo-v4`) on `jetson-112`, a Jetson Thor
+with 122 GiB of unified memory. Managed sessions can move the hybrid arms,
+OpenArm grippers, hip, carriage, swerve base and neck. The three Waveshare cameras
+(`base`, `left_arm`, `right_arm`) supply RGB, so sessions default to `rgb-only`.
+Select `--observation-profile rgbd` for a station with registered depth. The four
+base-shroud Orbbec cameras and three ME450 LiDARs await backend integration.
+See the [station hardware and limits](docs/EVO_V4.md#station-hardware).
 
 ```mermaid
 flowchart LR
@@ -19,7 +21,7 @@ flowchart LR
 The launcher prepares the workspace, starts the host MCP service and records the session lifecycle. RAX logs tool calls. The managed Claude launcher
 also runs a model relay. Evo owns motion, arming checks, action limits, and
 measured stop results. For first use
-on hardware, follow the [Evo v3 adaptation guide](docs/REAL_ROBOT_ADAPTATION.md).
+on hardware, follow the [Evo v4 adaptation guide](docs/REAL_ROBOT_ADAPTATION.md).
 
 ## Mandatory RAX paradigm
 
@@ -39,7 +41,7 @@ The coding interface must interact with the robot **only through the RAX tool in
    `~/.local/share/rax`. Keep it outside the checkout and Evo's private runtime directory.
    For Claude Code, set `RAX_PROTECTED_PATHS` to the absolute paths
    of additional robot software or services to hide. For Antigravity, apply the host sandbox settings before launch. See the
-   [Evo configuration](docs/EVO_V3.md) for the socket and simulation settings.
+   [Evo configuration](docs/EVO_V4.md) for the socket and simulation settings.
 3. Sign in with your chosen CLI. Claude Code uses the RAX host relay. Codex
    and Antigravity use their own sign-in. See the
    [harness and credential guide](docs/AGENT_HARNESSES.md).
@@ -62,15 +64,39 @@ scripts/rax arm | disarm | status | requests | reply | ship | dashboard
 
 # Or configure and launch directly:
 session_config=$("${RAX_PYTHON:-python3}" scripts/configure_session.py \
-  --robot evo-v3 --task fold_towel \
+  --robot evo-v4 --task fold_towel \
   --task-file tasks/fold_towel/TASK.md)
 bash scripts/start_session.sh --config "$session_config"
 ```
 
-Inside a launched session workspace, the sandboxed agent accesses perception and
-dynamics strictly over `RAX_MCP_SOCKET` via `python -m api.perception`
-(`observe`, `project`, `plane-fit`, `diff`, `sam`, `dynamics`). See
+Inside a launched session workspace, the sandboxed agent accesses robot perception over `RAX_MCP_SOCKET` via `python -m api.perception`
+(`observe`, `project`, `overlay`, `plane-fit`, `diff`, `sam`). See
 [Architecture](docs/ARCHITECTURE.md#strict-two-cli-separation-agent-vs-host-operator).
+
+To inspect geometry on a saved frame, run the overlay command in the workspace.
+
+```bash
+python -m api.perception overlay --image frame.jpg --calibration camera.json \
+  --geometry scene.json --output output/overlay.png
+```
+
+```text
+3-D vertices → optional world-to-camera transform → calibrated pixels → annotated image
+```
+
+Supply `k` in the calibration JSON. Add `distortion` for a distorted pinhole image.
+Geometry uses metres. Supply `t_cam_from_world` for world coordinates.
+For a saved observation, use `--obs <id> --camera <camera>` in place of `--image`.
+Set `"frame": "optical"` in the geometry JSON for camera coordinates or
+`"frame": "base_link"` for robot coordinates. Add `--links left_palm right_palm`
+to draw FK frames. For saved observations, the overlay uses the joint sample
+from the selected camera capture, or the recorded observation state for older
+files. The result gives the joint source, projected vertices, and visibility counts.
+
+An operator can run `python3 scripts/stage_vision_models.py --benchmark-only` on the staging host.
+This refreshes warm inference times and engine sizes in the staged manifest.
+The workspace tool menu shows median inference time per image. `vision_status`
+also reports the 95th percentile and the device I/O buffer size at warm-up.
 
 ### Compiled policies and repeated trials
 
@@ -79,6 +105,15 @@ Bubblewrap gives the policy read access to that directory and the session worksp
 It gives write access to the run output directory and private temporary storage.
 The policy connects to the session MCP socket. The host must permit user namespaces.
 Prepare a new session if an older workspace manifest lacks `python_base`.
+
+In the workspace, run `python -m api.policy_contract check <bundle_dir>` for a
+pre-flight report. Use `--capabilities caps.json` to check joint and workspace
+margins against saved limits. Use `--live` to read limits from the managed session.
+The checker reads Python source without importing the policy. Use a module-level
+function for the entrypoint. A bundle module can also re-export that function
+from a helper recorded in `source_hashes`. The checker reports an error when
+it cannot determine the signature from source. Add `--lint` to include Ruff
+and ty results. A missing lint tool appears as skipped.
 
 The frontend permits observation and preview by default for compiled policies.
 Use `--policy-execute` to permit motion under the usual operator and campaign checks.
@@ -91,12 +126,12 @@ Prepare workspace → Run policy → Save receipt and evidence
                           └── Revise after failure, if another trial remains
 ```
 
-The optional `--thermal-trip-c` limit requires a monitored towel station.
+The optional `--thermal-trip-c` limit requires a monitored towel station with a verified temperature source for the hybrid arms and grippers.
 It can lower each joint's trip and restart thresholds. During a cooldown,
 send one `evo_move_body` request with the configured rest targets.
 
 For another Evo socket, add `--control-socket /absolute/path/to/agent.sock`.
-Use `--observation-profile rgb-only` for an RGB-only session.
+The default observation profile on `jetson-112` is `rgb-only`.
 
 ### Coding agent harness models
 
@@ -142,10 +177,10 @@ launcher refreshes the harness and the library's `origin/main` on resume.
 Run the operator commands in another terminal with the same `RAX_ARTIFACT_ROOT`.
 Ordinary Evo startup permits observation. If motion is needed, clear the
 workspace and have a person at the emergency stop. After the adapter connects,
-`arm` selects the most recently configured Evo v3 session. Check the printed
+`arm` selects the most recently configured Evo v4 session. Check the printed
 session ID before you confirm. Permission applies to its **Evo backend run**,
 including later sessions on that run. A supervised Evo startup can grant this
-permission at startup. See [Evo motion permission](docs/EVO_V3.md).
+permission at startup. See [Evo motion permission](docs/EVO_V4.md).
 
 ```bash
 scripts/rax-operator status
@@ -159,8 +194,8 @@ root. Check the measured stop on Evo. Use `scripts/rax-operator reply "done"`
 to answer the oldest pending Evo request. To select a session, run
 `bash scripts/run_dashboard.sh` and open the printed URL. The dashboard shows
 the latest complete capture. If only partial captures exist, it shows the latest
-one and lists the missing cameras. Look under `runtime/frames/` for the registered
-depth PNGs.
+one and lists the missing cameras. Look under `runtime/frames/` for registered
+depth PNGs when a depth source is configured.
 
 ## Session data
 
@@ -168,7 +203,7 @@ The session directory holds the agent workspace, saved observations, and tool
 logs. The managed Claude launcher also writes model logs. The agent uses
 `evo_history` to retrieve recent captures from Evo. Evo manages the robot
 recording. The RAX skill library is stored by
-default under `~/.local/share/rax/skill-library/evo-v3/`.
+default under `~/.local/share/rax/skill-library/evo-v4/`.
 
 | Environment variable | Use |
 |---|---|
@@ -187,9 +222,9 @@ Use `scripts/rax-operator ship --dry-run` to preview a manual shipping run.
 | Topic | Guide |
 |---|---|
 | Intended repository layout, dependency DAG, and Evo decoupling | [Architecture](docs/ARCHITECTURE.md) |
-| Bring-up, calibration, and physical qualification | [Adapt RAX to Evo v3](docs/REAL_ROBOT_ADAPTATION.md) |
+| Bring-up, calibration, and physical qualification | [Adapt RAX to Evo v4](docs/REAL_ROBOT_ADAPTATION.md) |
 | CLI sign-in, sandbox settings, and managed MCP setup | [Agent harnesses](docs/AGENT_HARNESSES.md) |
-| Evo tools, simulation, and stops | [Evo v3 backend](docs/EVO_V3.md) |
+| Evo tools, simulation, and stops | [Evo v4 backend](docs/EVO_V4.md) |
 | Towel folding declarative task spec | [Fold towel task](tasks/fold_towel/TASK.md) |
 | Elevator perception and measured base control | [Elevator primitives](docs/evo/ELEVATOR_PRIMITIVES.md) |
 | Agent workspace and skills | [Agent skills](prompts/skills/README.md) |

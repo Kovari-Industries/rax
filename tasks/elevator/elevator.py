@@ -193,6 +193,8 @@ class Elevator:
         arm_targets = {k: v for k, v in travel.items() if k.startswith(("left_joint", "right_joint"))}
         if arm_targets:
             self._run("evo_move_joints", targets=arm_targets)
+        if "hip_pitch_joint" in travel:
+            self._run("evo_move_hip", pitch_rad=travel["hip_pitch_joint"])
         if "carriage_joint" in travel:
             self._run("evo_move_carriage", position_m=travel["carriage_joint"])
         if "neck_yaw_joint" in travel or "neck_pitch_joint" in travel:

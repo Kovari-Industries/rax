@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Download and compile local TensorRT vision models (RF-DETR, DINOv3, SAM 2.1).
 
-Run once on the robot host (e.g. Jetson Orin) so agent sessions use warm GPU
+Run once on the robot host (e.g. Jetson Thor) so agent sessions use warm GPU
 TensorRT engines with zero downloads during runs:
 
     .venv/bin/python scripts/stage_vision_models.py
@@ -9,6 +9,7 @@ TensorRT engines with zero downloads during runs:
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
 from pathlib import Path
@@ -17,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import time
+from uuid import uuid4
 import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -284,6 +286,30 @@ def build_engines(root: Path, selected: list[str], *, force: bool = False) -> di
     return metrics
 
 
+def benchmark_staged_engines(root: Path, selected: list[str], *, warmup: int = 3, iterations: int = 15) -> dict:
+    """Measure staged engines under the host TensorRT Python. No model downloads or builds."""
+    if warmup < 1 or iterations < 1:
+        raise ValueError("warmup and iterations must be positive")
+    python = find_tensorrt_python()
+    if not python:
+        return {'models': {}, 'warning': 'Warm benchmark skipped: host TensorRT Python unavailable'}
+    cmd = [python, '-m', 'rax.service.vision_worker', '--benchmark', str(root.resolve()),
+           str(warmup), str(iterations), *selected]
+    proc = subprocess.run(cmd, cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True)
+    if proc.returncode:
+        raise RuntimeError(f"Vision benchmark failed: {proc.stderr.strip()[-2000:]}")
+    return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
+def _save_manifest(path, manifest):
+    tmp = path.with_name(f'.{path.name}.{uuid4().hex}.tmp')
+    try:
+        tmp.write_text(json.dumps(manifest, indent=2, allow_nan=False) + '\n')
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def write_manifest(root: Path, metrics: dict | None = None) -> Path:
     manifest_path = root / 'manifest.json'
     existing = json.loads(manifest_path.read_text()) if manifest_path.is_file() else {}
@@ -311,6 +337,10 @@ def write_manifest(root: Path, metrics: dict | None = None) -> Path:
                 **({'id2label': cfg['id2label']} if 'id2label' in cfg else {}),
                 **(metrics.get(key) or {}),
             }
+            previous = models.get(key, {})
+            if previous.get('engine_sha256') == entry['engine_sha256']:
+                entry = {**previous, **entry}
+            entry['engine_mb'] = entry['engine_bytes'] / 1e6
             models[key] = entry
             if key == 'dinov3':
                 models.pop('dinov2', None)
@@ -319,7 +349,8 @@ def write_manifest(root: Path, metrics: dict | None = None) -> Path:
             dec = root / spec['decoder_engine']
             if not (enc.is_file() and dec.is_file()):
                 continue
-            models['sam'] = {
+            previous = models.get('sam', {})
+            entry = {
                 'name': spec['name'],
                 'repo': spec['repo'],
                 'encoder_engine': spec['encoder_engine'],
@@ -334,12 +365,22 @@ def write_manifest(root: Path, metrics: dict | None = None) -> Path:
                 **(metrics.get('sam') or {}),
             }
 
+            if all(previous.get(k) == entry[k] for k in ('encoder_sha256', 'decoder_sha256')):
+                entry = {**previous, **entry}
+            # Either half can be rebuilt independently. Retain build timings for the other half.
+            for part in ('encoder', 'decoder'):
+                if previous.get(part + '_sha256') == entry[part + '_sha256'] and part in previous:
+                    entry[part] = {**previous[part], **entry.get(part, {})}
+            entry['engine_mb'] = (entry['encoder_bytes'] + entry['decoder_bytes']) / 1e6
+            models['sam'] = entry
+
     manifest = {
+        **existing,
         'schema': 'rax.vision-models/1',
         'staged_at_unix_s': round(time.time(), 3),
         'models': models,
     }
-    manifest_path.write_text(json.dumps(manifest, indent=2) + '\n')
+    _save_manifest(manifest_path, manifest)
     return manifest_path
 
 
@@ -347,18 +388,51 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dir', type=Path, default=vision_models_dir(),
                         help='Target staging directory (default: RAX_VISION_MODELS_DIR or ~/.local/share/rax/vision-models)')
-    parser.add_argument('--models', nargs='+', choices=tuple(MODEL_SOURCES), default=list(MODEL_SOURCES))
+    parser.add_argument('--models', nargs='+', choices=(*MODEL_SOURCES, 'dinov2'))
     parser.add_argument('--skip-download', action='store_true')
     parser.add_argument('--skip-build', action='store_true')
+    parser.add_argument('--benchmark-only', action='store_true', help='Refresh host metrics for staged engines')
     parser.add_argument('--force', action='store_true', help='Re-download and/or rebuild existing engines')
     args = parser.parse_args(argv)
+    if args.models and 'dinov2' in args.models and not args.benchmark_only:
+        parser.error('Legacy dinov2 engines support --benchmark-only')
 
     root = args.dir.expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True)
-    if not args.skip_download:
-        download_sources(root, args.models, force=args.force)
-    metrics = {} if args.skip_build else build_engines(root, args.models, force=args.force)
-    manifest = write_manifest(root, metrics)
+    with (root / '.stage.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _stage(root, args, parser)
+
+
+def _stage(root, args, parser):
+    manifest = root / 'manifest.json'
+    selected = args.models or list(MODEL_SOURCES)
+    if not args.benchmark_only:
+        if not args.skip_download:
+            download_sources(root, selected, force=args.force)
+        metrics = {} if args.skip_build else build_engines(root, selected, force=args.force)
+        write_manifest(root, metrics)
+    if not manifest.is_file():
+        parser.error('--benchmark-only requires a staged manifest')
+    data = json.loads(manifest.read_text())
+    if args.benchmark_only and not args.models:
+        selected = [*MODEL_SOURCES, 'dinov2']
+    if args.models and args.benchmark_only and set(selected) - data['models'].keys():
+        parser.error('Requested model is missing from the staged manifest')
+    staged = [key for key in selected if key in data['models']]
+    if staged:
+        result = benchmark_staged_engines(root, staged)
+        if result.get('warning'):
+            print(result['warning'], file=sys.stderr)
+            if args.benchmark_only:
+                return 1
+        else:
+            data['host'] = result['host']
+            for key, measured in result['models'].items():
+                data['models'][key].update(measured, benchmark_host=result['host'])
+            _save_manifest(manifest, data)
+    elif args.benchmark_only:
+        parser.error('No staged engines to benchmark')
     print(f'Staged manifest: {manifest}')
     return 0
 

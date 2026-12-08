@@ -10,19 +10,23 @@ PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 PYTHONPATH= python -m pytest tests/unit -q -ra
 
 The suite uses temporary session directories, fake model responses, and local
 TCP and Unix sockets. It exercises the Evo adapter (including host-side unified
-wrist RGB-D and `evo_pixel_to_position`), the generated workspace and promoted
+optional wrist RGB-D and `evo_pixel_to_position`), the generated workspace and promoted
 skills, the agent perception CLI (`api.perception`), the host operator CLI
 (`scripts/rax`), Pixel-Code-Policy bundles (`sdk.policy_contract`), elevator
 primitives, towel campaign/guard/review plugins, and stop requests during
 blocked calls. It needs no robot or model credentials.
 
-GitHub Actions runs the same suite on pushes to `real/evo-v3` and pull requests
+The v4 suite checks the robot identity at session open. It exercises the SDK
+and sends all 13 PR 2 action fixtures through preview and owned dispatch.
+Both RGB-only and RGB-D workspaces render offline.
+
+GitHub Actions runs the same suite on pushes to `real/evo-v4` and pull requests
 that target that branch.
 
 ## Evo runtime integration
 
 The Evo complete-path check requires the dedicated mock runtime described in
-[EVO_V3.md](../docs/EVO_V3.md). It checks the runtime's simulation flag before it arms a test session.
+[EVO_V4.md](../docs/EVO_V4.md). It checks the runtime's simulation flag before it arms a test session.
 Run it with the isolated socket and session root:
 
 ```bash

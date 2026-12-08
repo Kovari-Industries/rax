@@ -13,7 +13,7 @@ from tasks.fold_towel.campaign import ATTEMPT_SECONDS, JOINTS, RESET_SECONDS, Ca
 from tasks.fold_towel.campaign import validate_station_settings
 from tasks.fold_towel.campaign import QUERY_ALLOWANCE, QUERY_LIMIT, QUERY_RESERVE, TOKEN_LIMIT, TOKEN_RESERVE
 from tasks.fold_towel.guard import TowelGuard, physical_profile
-from rax.robots.evo_v3.backend import EvoRefused, EvoV3Backend
+from rax.robots.evo_v4.backend import EvoRefused, EvoV4Backend
 
 
 REST = {side: {f'{side}_joint{i}': i / 10 for i in range(1, 8)} for side in ('left', 'right')}
@@ -192,7 +192,7 @@ def test_query_reserve_and_concurrent_owner(ledger):
 
 
 def profile():
-    body = {k: {'mode':'real'} for k in ('left_arm','right_arm','left_gripper','right_gripper','carriage','neck','drivetrain')}
+    body = {k: {'mode':'real'} for k in ('left_arm','right_arm','left_gripper','right_gripper','hip','carriage','neck','drivetrain')}
     body['evo_agent_backend'] = {'mode':'exclusive'}
     return body
 
@@ -234,8 +234,10 @@ def station(ledger, monkeypatch):
     config.towel_profile = config.root.parent/'profile.yaml'
     config.towel_profile.write_text(json.dumps({**profile(), 'neck': {'mode': 'sim'}}))
     config.backend_options = {}
-    backend = EvoV3Backend(config)
-    backend.read = Mock(return_value=dict(robot='evo-v3', simulated=False, control='exclusive_agent'))
+    backend = EvoV4Backend(config)
+    modes = {name: spec['mode'] for name, spec in profile().items() if name != 'evo_agent_backend'}
+    backend.read = Mock(return_value=dict(robot='evo-v4', simulated=False, control='exclusive_agent',
+                                          actuator_modes={**modes, 'neck': 'sim'}))
     backend.status = Mock(return_value=dict(armed=True, recording=True, feedback_fresh=True, active_action=None,
                                            state=dict(positions={'left_joint1': 0., 'carriage_joint': .1})))
     backend.call = Mock()
@@ -505,7 +507,7 @@ def timeout(ident, **fields):
 @pytest.mark.parametrize(('name', 'arguments'), [
     ('evo_move_neck', dict(yaw_rad=0., pitch_rad=0.)),
     ('evo_move_joints', dict(targets={'neck_yaw_joint': 0.})),
-    ('evo_follow_path', dict(frame='base_link', waypoints=[{'duration_s': 1},
+    ('evo_follow_path', dict(frame='base_link', waypoints=[{'duration_s': 1, 'neck_yaw_pitch_rad': [0.1, 0.]},
                               {'duration_s': 1, 'neck_yaw_pitch_rad': [0., 0.]}])),
 ])
 def test_simulated_neck_refuses_dispatch_and_preview(station, name, arguments):
@@ -528,6 +530,14 @@ def test_inactive_joint_in_body_target(station, joint, subsystem):
     for name, args in [('evo_preview', dict(action=dict(kind='move_body', **move))),
                        ('evo_move_body', move)]:
         assert subsystem + ' is simulated/inactive' in refusal(station, name, args)['reason']
+    station.backend.call.assert_not_called()
+
+
+@pytest.mark.parametrize('group', ['hip', 'left_arm', 'right_gripper'])
+def test_towel_profile_must_match_live_physical_actuators(station, group):
+    station.backend.read.return_value['actuator_modes'][group] = 'sim'
+    with pytest.raises(ValueError, match=f'physical {group}'):
+        station.plugin.guard.dispatch('evo_move_hip', {'pitch_rad': 0.1})
     station.backend.call.assert_not_called()
 
 
@@ -636,7 +646,7 @@ def test_verified_sensor_stops_reset_on_success_and_pause_on_fourth(station):
     start_observed(guard)
     events = [('Stale or unsynchronized motor effort', 1), ('motor effort unavailable for left', 2),
               ('healthy arm feedback unavailable for force control', 3), ('success', 0),
-              ('normal force outside range_n', 1), ('slide: normal force uncertainty exceeds max_uncertainty_n', 2),
+              ('normal force outside model or calibration support', 1), ('motor effort unavailable', 2),
               ('normal force unobservable or unavailable', 3), ('missing new force sample', 4)]
     for i, (reason, streak) in enumerate(events):
         ident = f'move-{i}'
@@ -735,8 +745,7 @@ def test_monitor_allows_only_authorized_park_and_verifies_completion(cooling, le
     ('evo_move_body', dict(targets={**PARK['targets'], 'right_joint1': .1})),
     ('evo_move_body', dict(targets={**PARK['targets'], 'left_finger_joint1': 0})),
     ('evo_move_body', dict(targets={**PARK['targets'], 'carriage_joint': .2})),
-    ('evo_move_body', dict(PARK, contact_stop=dict(side='left', normal_base=[0, 0, -1], min_z_score=2,
-                                                   max_normal_n=3, debounce_ticks=2))),
+    ('evo_move_body', dict(targets={**PARK['targets'], 'hip_pitch_joint': .03})),
     ('evo_set_grip', dict(side='left', position_rad=0, retain=True)), ('evo_drive', dict(velocity=[0, .1, 0])),
 ])
 def test_cooldown_refuses_other_motion(cooling, tool, args):
@@ -1036,7 +1045,7 @@ def test_capture_retries_prestart_head_and_skewed_wrists_in_one_frame_folder(tmp
     import struct
     from tasks.fold_towel import views as towel_views
 
-    backend = EvoV3Backend(SimpleNamespace(root=tmp_path, backend_options={}))
+    backend = EvoV4Backend(SimpleNamespace(root=tmp_path, backend_options={}))
     clock = SimpleNamespace(now=20., sleeps=[])
     devices = {side: dict(file=str(tmp_path/side), serial=side) for side in ('left', 'right')}
 
@@ -1158,6 +1167,8 @@ def test_towel_guard_allows_sim_carriage_and_drivetrain_and_blocks_their_motion(
     assert guard.neck_simulated and guard.carriage_simulated and guard.drivetrain_simulated
 
     for tool, args in [
+        ("evo_move_hip", {"pitch_rad": 0.03}),
+        ("evo_move_body", {"targets": {"hip_pitch_joint": 0.03}}),
         ("evo_move_carriage", {"position_m": 0.25}),
         ("evo_move_body", {"targets": {"carriage_joint": 0.25}, "duration_s": 1}),
         ("evo_move_joints", {"targets": {"carriage_joint": 0.25}}),

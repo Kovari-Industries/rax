@@ -1,5 +1,9 @@
 # Elevator primitives
 
+On `jetson-112`, the current Evo v4.3 agent profile supplies three RGB cameras.
+The ME450 LiDARs await backend integration. The lidar-dependent procedures below
+require a station that advertises a configured scene and supplies fresh point clouds.
+
 The Python API composes measured actions through the Evo motion owner. It adds
 base alignment, wrist viewing, arm selection, carriage alignment, button pressing,
 and local elevator entry and exit. The Rust library in Evo supplies point-cloud geometry, lidar pose feedback, detector
@@ -84,7 +88,7 @@ the carriage is refused until an explicit retraction has completed.
 Doorway methods (`observe_doorway`, `wait_for_door_open`, `align_to_doorway`,
 `navigate_into_elevator`, and `navigate_out_of_elevator`) work even when
 `button_detection` is not configured; button detection is required lazily only by
-button methods. `stow_arms()` dispatches configured arm joints, carriage, neck,
+button methods. `stow_arms()` dispatches configured arm joints, hip, carriage, neck,
 and gripper targets onto their respective Evo tools.
 
 The travel methods perform local doorway traversal. They do not identify an
@@ -174,9 +178,7 @@ Use `/button_recognition/detect` for the existing detector when that service is
 running. The elevator perception pipeline uses lidar point clouds (`PointCloud2`)
 and RGB captures rather than wrist RGB-D depth images—do not assume
 `rax_detect_buttons` captures include depth, and do not add an unqualified RGB-D
-point-cloud source to `elevator.scene`. The current lidar configuration uses
-`/unilidar/cloud`; verify the topic, frame, coverage, and sensor-to-robot transform
-on the selected robot.
+point-cloud source to `elevator.scene`. For each configured point-cloud source, verify the topic, frame, coverage and sensor-to-robot transform on the selected station.
 
 The current press primitive requires local point-cloud support at the press pixel,
 in addition to a calibrated RGB ray and panel plane. Lidar must supply that support
