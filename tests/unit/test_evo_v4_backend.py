@@ -1,6 +1,8 @@
 """The RAX adapter talks only to the versioned Evo service."""
 import base64
 import contextlib
+from io import BytesIO
+import hashlib
 import json
 from pathlib import Path
 import socket
@@ -10,6 +12,8 @@ from types import SimpleNamespace
 from unittest.mock import ANY, Mock, call, patch
 
 import pytest
+from PIL import Image
+from conftest import camera_jpeg
 from rax.robots.evo_v4.backend import EvoV4Backend, EvoRefused, TOOLS
 
 
@@ -126,6 +130,9 @@ def test_artifact_store_requires_a_real_workspace_directory(tmp_path, store):
 
 @pytest.mark.parametrize("name,args", [
     pytest.param("evo_status", {"speed": 1}, id="unknown-status-argument"),
+    pytest.param("evo_observe", {"include_images": 0}, id="nonboolean-include-images"),
+    pytest.param("evo_preview", {"action": {"kind": "move_body", "targets": {"left_joint1": 0}},
+                                "include_trajectory": "false"}, id="nonboolean-include-trajectory"),
     pytest.param("evo_towel_align", {}, id="unknown-tool"),
     pytest.param("evo_drive", {"velocity": [1, 2], "duration_s": 1}, id="short-velocity"),
     pytest.param("evo_drive", {"velocity": [0, 0, 0], "duration_s": 11}, id="long-drive"),
@@ -313,7 +320,7 @@ def test_confirmed_refusal_preserves_session(tmp_path):
 
 
 def test_partial_observation_is_saved_without_invented_geometry(tmp_path):
-    jpeg = b"\xff\xd8fixture\xff\xd9"
+    jpeg = camera_jpeg(960, 540)
     observation = {
         "ok": False,
         "observation_id": "capture-a",
@@ -345,6 +352,96 @@ def test_partial_observation_is_saved_without_invented_geometry(tmp_path):
         assert not value["cameras"]["base"]["geometry_validated"]
 
 
+@pytest.mark.parametrize("limit", [-1, True, 32.5, "768"])
+def test_inline_image_limit_requires_nonnegative_integer_or_null(tmp_path, limit):
+    with pytest.raises(ValueError, match="inline_image_max_dim"):
+        EvoV4Backend(SimpleNamespace(root=tmp_path, backend_options={"inline_image_max_dim": limit}))
+
+
+@pytest.mark.parametrize("limit,expected", [(96, (60, 96)), (0, (800, 1280)), (None, (800, 1280)),
+                                            (1280, (800, 1280)), (1600, (800, 1280))])
+@pytest.mark.parametrize("include_images", [True, False])
+def test_native_wrist_rgbd_keeps_original_files_and_coordinates(tmp_path, limit, expected, include_images):
+    from rax.service.frontend import Frontend
+
+    jpeg = camera_jpeg(800, 1280)
+    output = BytesIO()
+    Image.new("I;16", (800, 1280), 1000).save(output, format="PNG")
+    depth = output.getvalue()
+    camera = {"width": 800, "height": 1280, "k": [100, 0, 400, 0, 100, 640, 0, 0, 1],
+              "jpeg": base64.b64encode(jpeg).decode(), "depth_png": base64.b64encode(depth).decode()}
+    backend = EvoV4Backend(SimpleNamespace(root=tmp_path, backend_options={"inline_image_max_dim": limit}))
+    backend._rpc = Mock(return_value={"observation_id": "wrist", "cameras": {"right_arm": camera}})
+    with contextlib.closing(Frontend(SimpleNamespace(config=backend.config, audit=Mock(), close=Mock()), backend)) as frontend:
+        reply = frontend.call("evo_observe", {"include_images": include_images})
+    assert not reply.get("isError"), reply["content"][0]
+    metadata, *images = reply["content"]
+    obs = json.loads(metadata["text"])
+    backend._rpc.assert_called_once_with("observe", {})
+    saved = obs["cameras"]["right_arm"]
+    assert (saved["width"], saved["height"], saved["k"]) == (800, 1280, camera["k"])
+    workspace = tmp_path / "agent-workspace"
+    assert (workspace / saved["path"]).read_bytes() == jpeg
+    assert (saved["rgb_bytes"], saved["rgb_sha256"]) == (len(jpeg), hashlib.sha256(jpeg).hexdigest())
+    assert (workspace / saved["depth_path"]).read_bytes() == depth
+    assert json.loads((workspace / saved["path"]).with_name("meta.json").read_text()) == obs
+    if include_images:
+        block, = images
+        inline = base64.b64decode(block["data"], validate=True)
+        assert block["type"] == "image" and block["mimeType"] == "image/jpeg"
+        with Image.open(BytesIO(inline)) as image:
+            assert image.size == expected
+        if expected == (800, 1280):
+            assert inline == jpeg
+    else:
+        assert images == []
+
+
+@pytest.mark.parametrize("include_images", [True, False])
+def test_observe_rejects_corrupt_original_before_publication(tmp_path, include_images):
+    client = EvoV4Backend(SimpleNamespace(root=tmp_path, backend_options={}))
+    client._rpc = Mock(return_value={"cameras": {"base": {"jpeg": base64.b64encode(b"\xff\xd8bad\xff\xd9").decode()}}})
+    with pytest.raises(ValueError, match="camera JPEG"):
+        client.call("evo_observe", {"include_images": include_images})
+    assert not list((tmp_path / "agent-workspace/runtime/frames").iterdir())
+    client._rpc.reset_mock()
+    with pytest.raises(ValueError, match="MCP"):
+        client.read("observe", include_images=include_images)
+    client._rpc.assert_not_called()
+
+
+@pytest.mark.parametrize("field,count", [("points", "point_count"), ("trajectory", "trajectory_count"),
+                                         ("samples", "sample_count")])
+@pytest.mark.parametrize("length", [0, 1, 2, 30])
+def test_preview_preserves_summaries_and_offers_full_samples(tmp_path, field, count, length):
+    client = EvoV4Backend(SimpleNamespace(root=tmp_path, backend_options={}))
+    samples = [{"t": i, "positions": {"left_joint1": i / 100}} for i in range(length)]
+    action = {"kind": "move_body", "targets": {"left_joint1": 0.1}}
+    safety = {"valid": True, "min_duration_s": 2, "min_limit_margin_rad": 0.01, "tightest_joint": "left_joint1",
+              "collision": {"points": [1, 2, 3]}, "endpoint": [1, 2, 3]}
+    full = {**safety, "plan": {"duration_s": 4, "trajectory": {field: samples}}}
+    client._rpc = Mock(return_value=full)
+    for options in ({}, {"include_trajectory": False}, {"include_trajectory": True}):
+        args = {"action": action, **options}
+        value, images = client.call("evo_preview", args)
+        client._rpc.assert_called_with("preview", {"action": action}, timeout=20.0)
+        assert args == {"action": action, **options} and images == []
+        expected = {field: samples}
+        if length > 2 and not options.get("include_trajectory"):
+            expected = {field: [samples[0], samples[-1]], count: length}
+        assert value == {**safety, "plan": {"duration_s": 4, "trajectory": expected}}
+        assert full["plan"]["trajectory"] == {field: samples}
+
+
+def test_preview_keeps_reported_counts_and_segment_safety_data(tmp_path):
+    backend = EvoV4Backend(SimpleNamespace(root=tmp_path, backend_options={}))
+    segment = {"trajectory": {"samples": [0, 1, 2]}, "collision": {"points": [3, 4, 5]}}
+    backend._rpc = Mock(return_value={"plan": {"points": [0, 5, 10], "point_count": 101, "segments": [segment]}})
+    value, _ = backend.call("evo_preview", {"action": {"kind": "move_joints", "targets": {"left_joint1": 0}}})
+    assert value["plan"] == {"points": [0, 10], "point_count": 101, "segments": [
+        {"trajectory": {"samples": [0, 2], "sample_count": 3}, "collision": {"points": [3, 4, 5]}}]}
+
+
 def test_rgbd_observation_saves_depth_png_and_validates_format(tmp_path):
     import struct
     import zlib
@@ -363,7 +460,7 @@ def test_rgbd_observation_saves_depth_png_and_validates_format(tmp_path):
         raw = b"".join(b"\x00" + b"\x01\xf4" * (row_bytes // 2) for _ in range(height))
         return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
 
-    jpeg = b"\xff\xd8fixture\xff\xd9"
+    jpeg = camera_jpeg(4, 3)
     depth_png = make_png(4, 3, bit_depth=16, color_type=0)
     observation = {
         "ok": True,
@@ -724,9 +821,12 @@ def test_frontend_socket_stop_bypasses_blocked_image_write(tmp_path):
     from sdk.runtime import Context
 
     observed = threading.Event()
-    encoded = base64.b64encode(
-        b"\xff\xd8" + b"a" * (2 * 1024 * 1024) + b"\xff\xd9"
-    ).decode()
+    import numpy as np
+    # Keep the real response larger than the socket buffer, even with the default inline cap.
+    output = BytesIO()
+    noise = np.random.default_rng(0).integers(0, 256, (768, 768, 3), dtype=np.uint8)
+    Image.fromarray(noise).save(output, format="JPEG", quality=95)
+    encoded = base64.b64encode(output.getvalue()).decode()
 
     def handler(request):
         if request["method"] == "observe":
@@ -930,11 +1030,12 @@ def test_move_body_rejects_invalid_requests_before_preview(args):
 
 
 def test_image_history_retrieval_saves_artifact_and_keeps_capture_identity(tmp_path):
+    original = camera_jpeg(960, 540)
     capture = {
         "observation_id": "old-capture",
         "cameras": {
             "base": {
-                "jpeg": base64.b64encode(b"\xff\xd8jpeg fixture\xff\xd9").decode(),
+                "jpeg": base64.b64encode(original).decode(),
                 "capture_us": 42,
                 "geometry_validated": False,
             }
@@ -949,7 +1050,7 @@ def test_image_history_retrieval_saves_artifact_and_keeps_capture_identity(tmp_p
             and (
                 tmp_path / "agent-workspace" / value["cameras"]["base"]["path"]
             ).read_bytes()
-            == b"\xff\xd8jpeg fixture\xff\xd9"
+            == original
         )
         assert received[0]["params"] == {"observation_id": "old-capture"}
 

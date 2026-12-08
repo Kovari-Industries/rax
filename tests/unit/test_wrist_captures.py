@@ -1,5 +1,6 @@
 """Unit tests for host-side unified wrist RGB-D captures in EvoV4Backend."""
 import base64
+import hashlib
 import json
 from pathlib import Path
 import struct
@@ -9,6 +10,7 @@ from types import SimpleNamespace
 import cv2
 import numpy as np
 import pytest
+from conftest import camera_jpeg
 
 from rax.robots.evo_v4.backend import EvoV4Backend
 from rax.robots.evo_v4.wrist_captures import validate_wrist_captures
@@ -65,14 +67,15 @@ def test_validate_wrist_captures_rules(tmp_path):
         validate_wrist_captures({"left": {"file": str(tmp_path / "l.evr"), "serial": "SN-L"}, "bogus": 1})
 
 
-def test_evo_v4_backend_attaches_unified_wrist_rgbd_on_live_observe(tmp_path):
+@pytest.mark.parametrize("include_images", [True, False])
+def test_evo_v4_backend_attaches_unified_wrist_rgbd_on_live_observe(tmp_path, monkeypatch, include_images):
     left_file = tmp_path / "host_shm" / "left.evr"
     right_file = tmp_path / "host_shm" / "right.evr"
     left_file.parent.mkdir(parents=True)
     now_mono = time.monotonic_ns()
     now_us = time.time_ns() // 1000
-    _write_evr1(left_file, serial="SN-L", capture_ns=now_mono - 5_000_000, depth_mm=310)
-    _write_evr1(right_file, serial="SN-R", capture_ns=now_mono - 4_000_000, depth_mm=345)
+    for path, serial, depth in ((left_file, "SN-L", 310), (right_file, "SN-R", 345)):
+        _write_evr1(path, serial=serial, capture_ns=now_mono, width=1280, height=800, depth_mm=depth)
 
     session_root = tmp_path / "session"
     backend = EvoV4Backend(SimpleNamespace(
@@ -84,32 +87,43 @@ def test_evo_v4_backend_attaches_unified_wrist_rgbd_on_live_observe(tmp_path):
             },
         },
     ))
-    head_jpeg = b"\xff\xd8head\xff\xd9"
+    head_jpeg = camera_jpeg(1920, 1080)
     head_payload = {
         "observation_id": "obs-unified-1",
         "cameras": {
             "base": {
-                "width": 8,
-                "height": 6,
+                "width": 1920,
+                "height": 1080,
                 "capture_us": now_us,
                 "jpeg": base64.b64encode(head_jpeg).decode("ascii"),
             }
         },
     }
 
-    obs, images = backend._save_observation(head_payload, attach_live_wrists=True)
+    def observe(method, params):
+        assert method == "observe" and params == {}
+        return head_payload
+
+    monkeypatch.setattr(backend, "_rpc", observe)
+    obs, images = backend.call("evo_observe", {} if include_images else {"include_images": False})
     ws = session_root / "agent-workspace"
     assert set(obs["cameras"]) == {"base", "left_arm", "right_arm"}
-    assert len(images) == 3
+    shapes = [cv2.imdecode(np.frombuffer(base64.b64decode(block["data"]), np.uint8),
+                           cv2.IMREAD_COLOR).shape[:2] for block in images]
+    assert shapes == ([(432, 768), (480, 768), (480, 768)] if include_images else [])
+    assert (ws / obs["cameras"]["base"]["path"]).read_bytes() == head_jpeg
+    assert json.loads((ws / "runtime/frames" / obs["frame_id"] / "meta.json").read_text()) == obs
 
     for side, expected_mm in (("left_arm", 310), ("right_arm", 345)):
         cam = obs["cameras"][side]
-        assert (ws / cam["path"]).is_file()
+        jpeg = (ws / cam["path"]).read_bytes()
+        assert (cam["rgb_bytes"], cam["rgb_sha256"]) == (len(jpeg), hashlib.sha256(jpeg).hexdigest())
+        assert cv2.imread(str(ws / cam["path"])).shape[:2] == (800, 1280)
         depth_file = ws / cam["depth_path"]
         assert depth_file.is_file()
         decoded_depth = cv2.imread(str(depth_file), cv2.IMREAD_UNCHANGED)
         assert decoded_depth.dtype == np.uint16
-        assert decoded_depth.shape == (6, 8)
+        assert decoded_depth.shape == (800, 1280)
         assert int(decoded_depth[0, 0]) == expected_mm
         assert (ws / cam["evr_snapshot_path"]).is_file()
         assert len(cam["evr_sha256"]) == 64
@@ -140,7 +154,7 @@ def test_evo_v4_backend_optional_wrist_captures_records_error_instead_of_raising
                 "width": 8,
                 "height": 6,
                 "capture_us": time.time_ns() // 1000,
-                "jpeg": base64.b64encode(b"\xff\xd8head\xff\xd9").decode("ascii"),
+                "jpeg": base64.b64encode(camera_jpeg(8, 6)).decode("ascii"),
             }
         },
     }
@@ -231,7 +245,7 @@ def test_wrist_captures_clears_stale_errors_and_publishes_calibrated_extrinsics(
                 "width": 8,
                 "height": 6,
                 "capture_us": now_us,
-                "jpeg": base64.b64encode(b"\xff\xd8head\xff\xd9").decode("ascii"),
+                "jpeg": base64.b64encode(camera_jpeg(8, 6)).decode("ascii"),
                 "capture_time_state": {
                     "source_us": now_us, "positions": positions,
                 },

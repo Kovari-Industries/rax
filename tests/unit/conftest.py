@@ -8,6 +8,15 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 
+def camera_jpeg(width, height, color=(30, 60, 90)):
+    from io import BytesIO
+    from PIL import Image
+
+    stream = BytesIO()
+    Image.new('RGB', (width, height), color).save(stream, format='JPEG')
+    return stream.getvalue()
+
+
 @pytest.fixture(autouse=True)
 def artifact_root(tmp_path, monkeypatch):
     """Every test session lives under its own temporary artifact root."""

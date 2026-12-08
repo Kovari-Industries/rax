@@ -41,7 +41,7 @@ Measured on `jetson-112` (Jetson Thor, TensorRT 10.13.3.9, Edge-LLM 0.11.1, excl
 
 ## Codex CLI
 
-Run `codex login` (or `codex login --device-auth` over SSH; check `codex login status`). The launcher writes `.codex/config.toml` with the `robot` MCP server and `permissions.rax` filesystem/Unix-socket confinement (disabling outbound web access unless `--allow-network`).
+Run `codex login` (or `codex login --device-auth` over SSH; check `codex login status`). The launcher writes `.codex/config.toml` with the `robot` MCP server and `permissions.rax` filesystem/Unix-socket confinement (disabling outbound web access unless `--allow-network`), and sets `model_auto_compact_token_limit` to `150000` (override with `--codex-auto-compact-tokens <N>`, or `0` for Codex default; persisted on resume).
 
 ## Antigravity CLI (`agy`)
 

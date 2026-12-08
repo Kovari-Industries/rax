@@ -15,7 +15,7 @@ and inside generated agent workspaces (``api.perception``):
   verification without task-specific magic numbers).
 
 Workspace CLI (saved files and read-only RAX tools, emitting typed JSON):
-    python -m api.perception observe [--cameras base left_arm right_arm]
+    python -m api.perception observe [--cameras base left_arm right_arm] [--include-images]
     python -m api.perception project --obs <id> --camera <cam> --pixels u,v ...
     python -m api.perception overlay --image frame.jpg --calibration cam.json --geometry scene.json --output view.png
     python -m api.perception plane-fit --obs <id> --camera <cam>
@@ -1144,8 +1144,16 @@ def _load_camera_rgbd(
     return bgr, depth, cam
 
 
-def cli_observe(ctx: Any, *, cameras: list[str] | None = None) -> dict[str, Any]:
-    obs = ctx.value("evo_observe")
+def cli_observe(ctx: Any, *, cameras: list[str] | None = None, include_images: bool = False) -> dict[str, Any]:
+    image_blocks = {}
+    if include_images:
+        reply = ctx.call("evo_observe", include_images=True)
+        obs = json.loads(next(block["text"] for block in reply["content"] if block["type"] == "text"))
+        images = [block for block in reply["content"] if block["type"] == "image"]
+        if images:
+            image_blocks = dict(zip(obs["cameras"], images, strict=True))
+    else:
+        obs = ctx.value("evo_observe", include_images=False)
     selected = list(cameras) if cameras else list((obs.get("cameras") or {}).keys())
     unknown = [c for c in selected if c not in _KNOWN_CAMERAS]
     if unknown:
@@ -1176,13 +1184,16 @@ def cli_observe(ctx: Any, *, cameras: list[str] | None = None) -> dict[str, Any]
             )
             if k in meta
         }
-    return {
+    result = {
         "ok": True,
         "observation_id": obs.get("observation_id"),
         "frame_id": obs.get("frame_id"),
         "cameras": out_cams,
         "errors": obs.get("errors") or {},
     }
+    if include_images:
+        result["images"] = [{"camera": name, **image_blocks[name]} for name in out_cams if name in image_blocks]
+    return result
 
 
 def cli_project(
@@ -1775,6 +1786,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
 
     p_obs = sub.add_parser("observe", help="Capture a fresh observation and return compact camera metadata.")
     p_obs.add_argument("--cameras", nargs="+", choices=_KNOWN_CAMERAS, help="Subset of cameras to report")
+    p_obs.add_argument("--include-images", action="store_true", help="Include inline MCP JPEG blocks in the JSON output")
 
     p_proj = sub.add_parser("project", help="Project image pixel(s) to 3D base_link position or calibrated ray.")
     p_proj.add_argument("--obs", required=True, help="Observation ID")
@@ -1909,7 +1921,7 @@ def main(argv: list[str] | None = None, *, context_factory: Any | None = None) -
     else:
         with context_factory() as ctx:
             if cmd == "observe":
-                result = cli_observe(ctx, cameras=args.cameras)
+                result = cli_observe(ctx, cameras=args.cameras, include_images=args.include_images)
             elif cmd == "project":
                 pixels = [_parse_pixel(tok) for tok in args.pixels]
                 result = cli_project(
