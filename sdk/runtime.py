@@ -8,12 +8,35 @@ direct tool calls by the host robot service.
     with Context() as ctx:
         state = ctx.call('status')
 """
+import importlib.util
 import json
 import os
+from pathlib import Path
 import socket
 import threading
+from types import ModuleType
 
 PROTOCOL_VERSION = '2025-06-18'
+
+
+def load_module(path: str | Path, *, name: str | None = None) -> ModuleType:
+    """Load a workspace Python helper or skill script by path without copying it."""
+    target = Path(path).resolve()
+    if not target.is_file():
+        raise FileNotFoundError(target)
+    mod_name = name or f'_rax_mod_{target.parent.name}_{target.stem}'.replace('-', '_')
+    spec = importlib.util.spec_from_file_location(mod_name, target)
+    if spec is None or spec.loader is None:
+        raise ImportError(f'Cannot load Python module from {target}')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def load_skill(slug: str, module: str = 'run', *, root: str | Path = 'skill-library/skills') -> ModuleType:
+    """Load `skill-library/skills/<slug>/code/<module>.py` without importlib boilerplate."""
+    path = Path(root) / slug / 'code' / f'{module}.py'
+    return load_module(path, name=f'{slug.replace("-", "_")}_{module}')
 
 
 class Context:

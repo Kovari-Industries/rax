@@ -13,13 +13,26 @@ def describe(setup) -> str:
     listing = ('Tools: ' + ', '.join(f'`{name}`' for name in setup.tools)
                + '. The live tool schemas give arguments and limits. `status` reports the session budgets '
                'and the live robot; `request_operator` asks the human operator for help or a scene reset.')
+    guards = []
+    if setup.fixed_sim_joints:
+        joints = ', '.join(f'`{j}`' for j in setup.fixed_sim_joints)
+        guards.append(f'Fixed/simulated (refused on motion/preview): {joints}.')
+    if setup.joint_bounds:
+        bounds = ', '.join(f'`{j}` in `[{lo:+.3f}, {hi:+.3f}]`' for j, lo, hi in setup.joint_bounds)
+        guards.append(f'Configured joint bounds (enforced on motion/preview): {bounds}.')
+    guard_block = ('\n\n' + ' '.join(guards)) if guards else ''
     return (f'# Session tools\n\nRobot: {setup.context()["robot"]["name"]} (real hardware). '
-            f'Observation profile: {setup.observation_profile}.\n\n{geometry}\n\n{listing}\n')
+            f'Observation profile: {setup.observation_profile}.\n\n{geometry}\n\n{listing}{guard_block}\n')
 
 
 def manifest(setup):
-    return {'robot': setup.robot, 'observation_profile': setup.observation_profile,
+    data = {'robot': setup.robot, 'observation_profile': setup.observation_profile,
             'subagents': setup.subagents, 'tools': list(setup.tools)}
+    if setup.fixed_sim_joints:
+        data['fixed_sim_joints'] = list(setup.fixed_sim_joints)
+    if setup.joint_bounds:
+        data['joint_bounds'] = {j: [lo, hi] for j, lo, hi in setup.joint_bounds}
+    return data
 
 
 def write_contract(workspace, setup):

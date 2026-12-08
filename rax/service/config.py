@@ -32,6 +32,18 @@ PROVIDERS = ('claude-login', 'openrouter', 'anthropic')
 PROFILES = ('rgbd', 'rgb-only')
 
 
+def format_harness_presets() -> str:
+    """Format supported coding-agent harness presets directly from AGENT_HARNESS_PRESETS."""
+    lines = []
+    for name, spec in AGENT_HARNESS_PRESETS.items():
+        parts = [spec['cli'], spec['model'], spec['effort']]
+        if spec.get('service_tier'):
+            parts.append(spec['service_tier'])
+        tag = ' (default)' if name == DEFAULT_AGENT_PRESET else ''
+        lines.append(f"  --preset {name:<6s} {' / '.join(parts)}{tag}")
+    return '\n'.join(lines)
+
+
 @dataclass(frozen=True)
 class Configuration:
     root: Path                      # session directory under the artifact root

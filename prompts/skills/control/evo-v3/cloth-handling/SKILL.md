@@ -4,44 +4,63 @@ description: Pick up, fold, release, and autonomously recover or flatten towels 
 ---
 # Towels and other cloth
 
-Evo owns motion and stops; RAX owns cloth perception and task logic. Inspect `evo_observe` head/wrist RGB-D frames directly, and use `python -m api.perception` (`observe`, `plane-fit`, `project`, `diff`, `sam`, `dynamics`) or `api.sam.Sam` alongside `Evo(ctx)` (`evo_move_body`, `evo_follow_path`, `evo_move_pair`, `evo_set_grip`, `safe_park`).
+Inspect `evo_observe` RGB-D frames alongside `python -m api.perception --help`,
+`api.sam.Sam`, and `Evo(ctx)`.
 
 ## Flat-cloth pickup with bulky OpenArm / Yubi jaws
 
-Each Evo v3 hand has one actuated finger and one fixed finger with a wide jaw housing ([grasping](../grasping/SKILL.md)). Approaching a single flat cloth layer from inside the tabletop leaves only a few millimetres between pinching air and the jaw housing contacting the table. Choose the pickup strategy that fits the cloth geometry:
+Each hand has one actuated finger and one fixed finger with a wide jaw housing
+([grasping](../grasping/SKILL.md)), leaving only millimetres between pinching air and
+table contact on flat cloth. Pick the strategy that fits the cloth geometry:
 
-1. **Edge-overhang draw + front/under-lip pinch (preferred whenever a hem lies within ~10–15 cm of a table lip):**
-   - Gently seat the rubber tip or pad onto the cloth near the near/side hem and draw the flat towel 2–4 cm past the table lip so the hem hangs slightly free.
-   - Approach the overhanging hem from the front/below with open jaws so the bulky jaw housing stays completely clear of the tabletop, close with `evo_set_grip(side=..., position_rad=..., retain=True)`, and verify lift in a fresh view.
-2. **Shallow ridge gather (when cloth lies far from a table lip or edge-overhang draw is impractical):**
-   - Aim the opposite empty arm's wrist camera at the contact zone ([visual-servoing](../visual-servoing/SKILL.md)).
-   - **Verify flush jaw seating before closing (do not hover 14–18 mm above support):** Downward-pitched rubber pads hovering `14–18 mm` above the tabletop compress a soft cloth ridge underneath the tips instead of letting cloth enter the jaw gap. Use `python -m api.perception overlay` to check jaw-tip `dz mm` against the verified tabletop plane and seat flush at the true hem corner so the cloth enters cleanly between the opposing pads.
-   - Seat the open rubber tip onto the cloth and sweep 20–30 mm inward along a verified Cartesian `evo_follow_path` to bunch a standing ridge against the pad.
-   - **Close under partial occlusion and let the proof lift decide:** Once tabletop clearance is safe (open jaw housing clear of the table) and a raised cloth ridge or lip is seated against the visible pad (confirmed in the wrist view or `api.perception diff`), **do not abort closure just because the gripper housing occludes the far pad or inner gap**. Close gently with `evo_set_grip(side=..., position_rad=..., retain=True)` and run a short, low-risk **proof lift (20–50 mm)** to test actual capture. An empty close + short lift is cheap and non-destructive; refusing to close leaves the grasp untested.
-   - If the proof lift comes up empty, open the jaw, change strategy (switch to edge-overhang draw, shift grasp offset/roll, or try another corner/edge), and retry.
-3. **Verify retention before carrying:** A closed jaw angle or joint torque spike never proves cloth is held. The **proof lift** is the decisive retention gate: confirm the same corner/edge rises with the hand in fresh wrist and head images (or positive `api.perception diff` at the hem) before starting a carry.
+1. **Edge-overhang draw + front/under-lip pinch (preferred when a hem is within ~10–15 cm of a table lip):**
+   Seat the rubber pad on the cloth near the hem, draw the flat towel 2–4 cm past the
+   table lip so it hangs slightly free, approach the overhang from the front/below with
+   open jaws clear of the tabletop, insert 3–5 cm onto the hanging flap, close with
+   `evo_set_grip(..., retain=True)`, and verify lift.
+2. **Shallow ridge gather (when cloth lies far from a table lip):**
+   - Position the opposite empty arm as a side observer ([visual-servoing](../visual-servoing/SKILL.md))
+     and check jaw-tip `dz mm` with `python -m api.perception overlay` so downward-pitched
+     pads seat flush at the hem rather than hovering 14–18 mm above the surface and
+     compressing the ridge underneath.
+   - Sweep 20–30 mm inward along a Cartesian `evo_follow_path` to bunch a standing ridge.
+   - **Close under partial occlusion and let the proof lift decide:** Once tabletop
+     clearance is safe and a raised ridge/lip meets the visible pad (confirmed visually or
+     via `api.perception diff`), **do not abort closure just because the gripper housing
+     occludes the far pad**. Close gently (`retain=True`) and run a 20–50 mm **proof lift**
+     — an empty close + short lift is cheap; refusing to close leaves the grasp untested.
+   - If the proof lift comes up empty, open, switch strategy (overhang draw, different
+     corner/edge, wrist roll), and retry.
+3. **Verify retention before carrying:** A closed jaw angle or torque spike never proves
+   cloth is held. Confirm the corner/edge rises with the hand in fresh wrist + head images
+   before carrying.
 
 ## Bimanual folding and clean release
 
-- **Use both arms for straight folds:** Carrying only one corner of a flat towel drags a diagonal flap and leaves the far side unfolded. Grasp both near corners (or anchor one edge while moving the opposite corner) and move synchronously with `evo_move_pair` or one coordinated `evo_move_body(targets=...)` endpoint.
-- Use `evo_follow_path` or `evo_move_pair` for cleared intermediate waypoints. End the action and check the stop at each decision that requires a stationary pose (grasp, proof lift, lay-down, or release).
-- **Asymmetric-jaw release:** Because one finger is fixed, opening the jaw with the fixed toe pointing upward leaves cloth draped over the finger. Keep the folded cloth supported on the table, rotate the open fixed toe downward toward the tabletop, withdraw along the direction opposite the toe, and confirm the cloth remains settled in two consecutive post-withdrawal observations.
-- **Stage multi-fold targets (e.g., quarter-fold):** Verify fold #1 lies flat, aligned (~50% of unfolded area), and cleanly released before starting perpendicular fold #2 (~25% of unfolded area). Folded double-layer cloth is thicker and easier to grasp at a folded crease or drawn over the table lip.
+- **Use both arms for straight folds** (`evo_move_pair` or one coordinated `evo_move_body`);
+  carrying one corner drags a diagonal flap. Verify the stop before stationary grasp,
+  proof-lift, lay-down, or release decisions.
+- **Asymmetric-jaw release:** Keep folded cloth supported on the table, rotate the open
+  fixed toe downward toward the tabletop, withdraw opposite the toe so cloth cannot snag,
+  and confirm settled cloth in two consecutive observations.
+- **Multi-fold targets (e.g. quarter-fold):** Verify fold #1 lies flat (~50% area) and
+  cleanly released before perpendicular fold #2 (~25% area).
 
-## Autonomous self-recovery from partially folded or bunched cloth
+## Autonomous self-recovery from partial or bunched cloth
 
-Do **not** default to requesting an operator reset when a fold stops short, produces a diagonal flap, or leaves the towel partially folded or crumpled on the table. Partially folded cloth already has raised edges and double-layer flaps that are easier to grasp than flat single-layer cloth:
+Do not request an operator reset when a fold stops short or leaves cloth partially folded
+or bunched — raised double-layer flaps are easier to grasp than flat single layers:
 
 | Observed cloth state | Autonomous recovery strategy |
 |---|---|
-| **Minor corner misalignment / small overhang** | **Repair in place:** light anchor on the aligned half with one hand, slide or pick-and-place only the misaligned corner rather than undoing the whole fold. |
-| **Partial half-fold / dog-ear / turned flap** | **Peel back and re-lay:** grasp the raised top-layer corner or standing flap, lift gently clear of the lower layer, carry back to the uncovered quadrant, lower onto the table, and release with the downward-toe roll. |
-| **Ripples / bunched hem / off-center cloth** | **Pin-and-sweep or bimanual spread:** lightly pin the stable side while sweeping the bunched edge outward along the tabletop, or pinch two adjacent corners and pull gently apart with `evo_move_pair` until taut and flat. |
-| **Twisted or heavily crumpled heap** | **Lift, spread, and drape-flatten:** grasp two separated edges/corners, lift clear above the table, spread to span with `evo_move_pair`, lower the hanging bottom hem onto the far side of the tabletop, and draw smoothly backward across the table so surface friction irons the cloth flat as it settles. |
+| **Minor corner misalignment / small overhang** | Anchor the aligned half lightly with one hand and adjust only the misaligned corner. |
+| **Partial half-fold / dog-ear / turned flap** | Grasp the raised top corner/flap, lift clear of the lower layer, re-lay, and release with downward-toe roll. |
+| **Ripples / bunched hem / off-center cloth** | Pin the stable side and sweep the bunched edge outward, or pinch two adjacent corners and spread with `evo_move_pair`. |
+| **Twisted or heavily crumpled heap** | Grasp two separated edges/corners, lift clear, spread with `evo_move_pair`, lower the bottom hem onto the far side, and draw backward across the table to iron flat. |
 
-**Recovery completion check & operator escalation:**
-- Treat autonomous flattening as ready when fresh head/wrist views confirm a flat, roughly rectangular footprint (near full unfolded area, e.g., ≥ ~90% of initial flat area) with all four corners inside reachable tabletop bounds.
-- Bound recovery attempts (e.g., 2–3 recovery cycles) and check joint temperatures before continuing so shoulders do not overheat.
-- Request operator help/reset (`request_operator`) only when the cloth falls off the table, moves outside fixed-base reach, or remains tangled after bounded self-recovery attempts. Do **not** call `request_operator` or end the session after a few missed pickup attempts while the towel is still flat/reachable on the table and session budget remains—switch grasp strategy (e.g., edge-overhang draw, different corner/edge, wrist roll, or close + short proof lift) and keep iterating.
+Treat flattening as ready once fresh views show a flat rectangle (~≥ 90% unfolded area)
+with all corners inside reach. Bound recovery to 2–3 cycles and watch drive temperatures;
+escalate to `request_operator` only if cloth leaves the table, moves out of reach, or
+stays tangled after bounded recovery attempts.
 
 See [visual-servoing](../visual-servoing/SKILL.md), [grasping](../grasping/SKILL.md), [whole-body-control](../whole-body-control/SKILL.md), and [object-localization](../object-localization/SKILL.md).

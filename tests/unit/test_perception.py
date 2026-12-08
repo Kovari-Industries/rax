@@ -56,10 +56,33 @@ def test_backproject_and_dominant_plane_fit():
     assert abs(float(np.dot(n, expected_n))) > 0.999
     assert plane["mad_m"] < 0.0015
     assert plane["inlier_fraction"] > 0.85
+    assert plane["broad_support"] is True
+    assert plane["warnings"] == []
+    assert plane["span_minor_m"] >= 0.08
+    assert plane["grazing_angle_deg"] > 20.0
 
     # A point 20 mm closer to the camera along normal has +0.020 m signed height.
     raised = p0 + 0.020 * n
     assert float(height_above_plane(raised, p0, n)) == pytest.approx(0.020, abs=1e-6)
+
+
+def test_dominant_plane_flags_narrow_strip_and_grazing_angle():
+    rng = np.random.default_rng(123)
+    # Construct a narrow, shallowly viewed strip: 24 cm wide x 2 cm deep at ~10 deg grazing angle.
+    u = rng.uniform(-0.12, 0.12, size=500)
+    v = rng.uniform(-0.01, 0.01, size=500)
+    theta = np.deg2rad(10.0)
+    # Plane normal tilted ~80 deg from viewing ray [0, 0, -1] => ~10 deg grazing angle.
+    normal = np.array([0.0, np.cos(theta), -np.sin(theta)])
+    t1 = np.array([1.0, 0.0, 0.0])
+    t2 = np.cross(normal, t1)
+    origin = np.array([0.0, 0.0, 0.40])
+    pts = origin + u[:, None] * t1 + v[:, None] * t2 + rng.normal(0.0, 0.0004, size=(500, 1)) * normal
+    plane = fit_dominant_plane(pts)
+    assert plane["broad_support"] is False
+    assert any(w.startswith("narrow_support:") for w in plane["warnings"])
+    assert any(w.startswith("grazing_angle:") for w in plane["warnings"])
+    assert plane["grazing_angle_deg"] < 20.0
 
 
 def test_register_static_background_recovers_shift():

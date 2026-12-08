@@ -5,135 +5,53 @@ description: Use Gemini 4 Neon through MCP for text/image prompts, structured JS
 
 # Gemini
 
-Write your own prompts and response-processing code. The tool adds no perception
-instructions, task-solving logic or action selection.
-Use the `gemini_generate` tool for interactive calls; in your own Python, connect
-with `ctx = Context()` (`from api.runtime import Context`) and call
-`ctx.call("gemini_generate", ...)`.
+Use `gemini_generate` directly or via `ctx.call("gemini_generate", ...)` (`from api.runtime import Context`). It adds no perception instructions or action logic.
 
-## Recommended practice
+## Helper module (`scripts/vlm.py`)
 
-Use Gemini for visual and spatial perception: identifying objects, locating them in
-images, and interpreting spatial relationships. Keep a hard-coded rule only where it
-is verified across layouts; colour, size and dark-pixel rules have broken on new
-views. Gemini calls add cost and latency, and outputs can vary between calls.
-Test other uses, such as structured decisions, before relying on them.
-
-### Helper module
-
-Start from [`scripts/vlm.py`](scripts/vlm.py) instead of writing your own calls. It
-applies the principles below and returns `{ok, ..., why}` instead of raising:
-
-- `check(ctx, image, question)`: a yes / no / unsure question.
-- `point(ctx, image, prompt, {name: description})`: named points, as pixels.
-- `segment(ctx, image, what)`: masks, as pixel polygons and a full-size mask.
-- `usage()`: the calls, time and cost so far.
-
-`image` is an image file, a BGR array, or an observation frame directory (pass
-`camera=`). Load the module by path; do not copy it:
+Prefer loading [`scripts/vlm.py`](scripts/vlm.py) via `api.runtime.load_module` (do not
+copy it) — it automatically handles 640 px JPEG downscaling, `max_tokens=16384`, low
+reasoning effort (dropping `reasoning` on Google endpoints), `[y, x]` 0–1000 pixel
+decoding, polygon coordinate ordering, budget floor checks, and `{ok, ..., why}` error
+wrapping:
 
 ```python
-import importlib.util
-spec = importlib.util.spec_from_file_location("vlm", ".agents/skills/gemini/scripts/vlm.py")
-vlm = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(vlm)
+from api.runtime import Context, load_module
+
+vlm = load_module(".agents/skills/gemini/scripts/vlm.py")
+# vlm.check(ctx, image, question)
+# vlm.point(ctx, image, prompt, {name: description})
+# vlm.segment(ctx, image, what)
+# vlm.usage()
 ```
 
-### Principles
+`image` accepts a file path, BGR array, or observation frame directory (with `camera=`).
 
-- **Send small images.** Downscale to about 640 px wide JPEG. A full-size request
-  timed out after about 65 s and held a large budget reservation.
-- **Use Gemini for 2-D questions; use calibrated geometry for 3-D ones.** Gemini is reliable for
-  identity, visibility, gross state, points and masks. It is not reliable for small
-  3-D changes such as "lifted?" or "touching?"; measure those with calibrated rays,
-  measured surfaces, depth (when available), or small visually checked motions.
-- **Know the coordinate format.** Points and `box_2d` come back as [y, x],
-  normalized to 0-1000 over the full image. Polygon masks usually come back as
-  [y, x] too, even when the prompt asks for [x, y]; decide the order per answer by
-  which reading falls inside `box_2d`. Draw a new prompt's output on the image once
-  before trusting it.
-- **Ask for more geometry, not less.** Several points or a segmentation mask
-  survive a hard view better than two points.
-- **Calls are serialized with robot calls.** A pending Gemini call delays robot
-  tools, so ask between motions.
-- **Treat a failure as no answer.** A timeout, a refusal or a truncated reply means
-  no answer. Check `budget` and stop calling when little remains.
+## Practice and limits
 
+- **2-D semantics via Gemini, 3-D geometry via calibrated tools:** Use Gemini for object
+  identity, visibility, gross state, points, and masks (not small 3-D changes like
+  "lifted?" or "touching?"). Draw a new prompt's points/polygons on the image once before
+  trusting it; ask for several points or a mask rather than two sparse points.
+- **Calls share the ordinary MCP lane:** Ask between robot motions so a slow call does not
+  delay robot tools.
+- **Treat failures as no answer:** Check `finish_reason == "stop"`, `refusal`, and
+  remaining `budget`; never act on truncated (`finish_reason == "length"`) output.
 {% if robot.cameras %}
-### Pointing for triangulation
-
-Ask for the same named, distinctive point on the target in each camera view.
+- **Multi-view triangulation:** Ask for the same distinctive feature across views and
 {% if camera_geometry %}
-Accept the answers only when `{{ robot.pixel }}` places them at the same base-frame
-point (small spread between views and in the local depth). For RGB-only views, fall back
-to `{{ robot.ray }}` triangulation ([object-localization](../object-localization/SKILL.md)).
+  accept only when `{{ robot.pixel }}` (or `{{ robot.ray }}` triangulation on RGB-only views) agrees in `base_link` ([object-localization](../object-localization/SKILL.md)).
 {% elif robot.calibrated_rays %}
-Pass each full-resolution pixel to `{{ robot.ray }}` and triangulate the two rays
-(see [object-localization](../object-localization/SKILL.md)); check that the ray
-residual is reasonable before trusting the correspondence.
+  triangulate full-resolution pixels with `{{ robot.ray }}` and check `residual_m` ([object-localization](../object-localization/SKILL.md)).
 {% else %}
-Accept the answers only when every view marks the same physical feature, and
-confirm with measured motion as in [object-localization](../object-localization/SKILL.md).
-Keep a non-Gemini fallback.
-
+  confirm across views and measured motion ([object-localization](../object-localization/SKILL.md)); keep a non-Gemini fallback.
 {% endif %}
 {% endif %}
-## MCP usage
 
-The tool uses an OpenAI/OpenRouter-style **chat-completions** format (routed via
-OpenRouter or Google's OpenAI-compatible endpoint depending on host config), not the
-Google SDK's `contents`/`generationConfig` format. Read [API reference](references/api.md) for
-request fields, structured-output schemas, conversation history and a complete
-function-calling round trip. Supply only fields you need. The model and credentials
-are fixed for you.
+## Raw MCP calls
 
-For a visual prompt from Python:
-
-```python
-import base64
-import json
-from pathlib import Path
-
-png_bytes = Path("output/crop.png").read_bytes()  # Or in-memory PNG bytes.
-image = {"type": "image", "mimeType": "image/png",
-         "data": base64.b64encode(png_bytes).decode("ascii")}
-reply = ctx.call("gemini_generate", messages=[{
-    "role": "user",
-    "content": [
-        {"type": "text", "text": "Describe the visible objects and their relative positions."},
-        image,
-    ],
-}], max_tokens=256)
-result = json.loads(reply["content"][0]["text"])
-print(result["message"], result["usage"], result["budget"])
-```
-
-`max_tokens` covers reasoning as well as the visible answer; even a one-word reply
-spends tokens on reasoning, and 2048 has truncated a pointing answer. Set
-`max_tokens` high (up to 16384). On the OpenRouter transport you can control speed
-with `reasoning.effort` (use `low` for segmentation, pointing and checks).
-The Google transport rejects `reasoning`, and `scripts/vlm.py` drops it automatically.
-`finish_reason="length"` means the answer is incomplete: retry; never act on a
-partial answer.
-
-Use ordinary Python for file reads, image processing and base64 encoding. For JPEG,
-set `mimeType` to `image/jpeg`.
-Any readable workspace image works.
-The tool accepts image bytes, not file paths or remote URLs. No SDK helper is needed.
-Do not print large base64 payloads into agent context just to pass them back.
-
-For a live image, reuse an image content block returned by `ctx.call("{{ robot.observe }}")`
-directly (select the intended camera from the response order/metadata).
-
-Limits: eight images per call, 4 MiB per image, 8 MiB total, at most 4096×4096
-pixels per image; PNG/JPEG only, no animation. Resize or compress locally if needed.
-Supplied images are controller input, not trusted evidence of task success.
-The tool calls Gemini 4 Neon through the host-configured provider (OpenRouter or
-Google); credentials stay with the host robot service. Results contain `message`,
-`finish_reason`, `usage`, `cost_usd` and cumulative/remaining `budget`; missing
-provider cost is `null`.
-Spending is capped; see [Spending limit](references/api.md#spending-limit), and check
-the returned `budget` before further calls. Function requests in
-`message.tool_calls` are data, never automatically executed. Validate and dispatch
-them in your script; robot actions still go through robot MCP. Preserve the whole
-assistant message, including `reasoning_details`, when returning tool results.
+`gemini_generate` uses the OpenAI/OpenRouter chat-completions schema (see the live MCP
+tool schema and [API reference](references/api.md) for structured outputs, function
+calling, conversation history, and spending limits). Pass inline image blocks (or reuse
+blocks returned by `ctx.call("{{ robot.observe }}")`) rather than paths or URLs; never
+print large base64 payloads into agent context.
