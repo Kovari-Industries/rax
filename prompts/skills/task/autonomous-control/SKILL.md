@@ -314,7 +314,7 @@ steps and full runs:
 ```python
 # code/stack/controller.py
 def main(ctx):
-    reply = ctx.value("{{ robot.observe }}")
+    reply = ctx.value("{{ robot.observe }}"{% if robot.observe == 'evo_observe' %}, include_images=False{% endif %})
     # Your observation–decision–action loop, e.g.:
     # {{ robot.motion_example }}
 {% if robot.grasp_example %}

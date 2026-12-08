@@ -24,7 +24,13 @@
     "description": "Read fresh RGB images, registered wrist depth PNGs when configured, and capture-time state. Missing calibration or depth is explicit.",
     "inputSchema": {
       "type": "object",
-      "properties": {},
+      "properties": {
+        "include_images": {
+          "type": "boolean",
+          "default": true,
+          "description": "Include inline RGB previews. Use the saved full-resolution files for pixel coordinates. Files and metadata are available in either mode."
+        }
+      },
       "required": [],
       "additionalProperties": false
     }
@@ -231,6 +237,11 @@
     "inputSchema": {
       "type": "object",
       "properties": {
+        "include_trajectory": {
+          "type": "boolean",
+          "default": false,
+          "description": "Return all trajectory samples. By default, dense sample lists contain the first and last samples and have an adjacent count."
+        },
         "action": {
           "oneOf": [
             {

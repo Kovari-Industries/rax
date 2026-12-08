@@ -146,6 +146,8 @@ def cmd_run(args: argparse.Namespace, *, runner=_default_exec, project_root: Pat
             task_text=args.task_text,
             robot=args.robot,
             allow_network=args.allow_network,
+            agent_limits=({"model_auto_compact_token_limit": args.codex_auto_compact_tokens}
+                          if args.codex_auto_compact_tokens is not None else None),
             control_socket=args.control_socket,
             backend_options=args.backend_options,
             towel_station=args.towel_station,
@@ -220,6 +222,8 @@ def cmd_learn(
         "learn_mode": args.mode,
         "reset_mode": args.reset_mode,
     }
+    if args.codex_auto_compact_tokens is not None:
+        agent_limits["model_auto_compact_token_limit"] = args.codex_auto_compact_tokens
     if args.max_trial_min is not None:
         if args.max_trial_min <= 0:
             raise ValueError("--max-trial-min must be > 0")
@@ -769,6 +773,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_learn.add_argument("--session-hours", type=float)
     p_learn.add_argument("--non-interactive", action="store_true")
     p_learn.add_argument("--dry-run", action="store_true")
+
+    for command in (p_run, p_learn):
+        command.add_argument("--codex-auto-compact-tokens", type=int,
+                             help="Codex auto-compaction threshold in tokens (0 omits the override)")
 
     # 3. capture
     p_cap = sub.add_parser("capture", help="Read-only host capture saved to tasks/<task>/references/<label>.jpg.")

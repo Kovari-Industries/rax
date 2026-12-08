@@ -6,7 +6,8 @@ description: Locate 3-D targets in `base_link` using calibrated Evo v4 RGB rays,
 
 `evo_observe` saves full-resolution RGB images (`base.jpg`, `left_arm.jpg`, `right_arm.jpg`) and `meta.json` under `runtime/frames/<frame_id>/`. In an `rgb-only` session, localize from calibrated RGB rays or visual servoing. Check `evo_capabilities.depth` / `depth_cameras` and `meta.json` (`observation_id`, per-camera `capture_us`, `geometry_validated`, `depth_available`, and capture-time state).
 
-Pick the method that fits what is available in your session:
+Use `ctx.value("evo_observe", include_images=False)` to get the saved file paths.
+Select ray pixels on the saved RGB images. Inline previews can have fewer pixels.
 
 ```mermaid
 flowchart LR

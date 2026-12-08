@@ -60,6 +60,8 @@ Read live `evo_capabilities` for the active profile:
 
 Every motion tool validates joint bounds, velocity/acceleration limits, self-collision, and the palm workspace box from fresh state before moving. Use `evo_preview` for a dry run. Check scene clearance visually. Verify touchdown in fresh views. Use the bounded `evo_normal_slide` only with an independently calibrated arm and fixture.
 
+`evo_preview` returns timing and limit margins. For trajectories with more than two samples, it returns the endpoints and a count. Set `include_trajectory` to `true` for checks that use intermediate samples.
+
 | Runtime contract | Backend behavior |
 |---|---|
 | Heartbeat lease | 500 ms. Lease loss triggers a measured stop. |

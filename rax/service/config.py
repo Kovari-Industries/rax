@@ -9,6 +9,7 @@ import re
 AGENT_EFFORTS = ('high', 'xhigh', 'max')
 CLIS = ('codex', 'agy', 'claude')
 DEFAULT_AGENT_CLI = 'codex'
+DEFAULT_CODEX_AUTO_COMPACT_TOKENS = 150_000
 DEFAULT_AGENT_MODELS = {
     'codex': 'gpt-6.2-sol',
     'agy': 'gemini-4-neon-high',
@@ -79,6 +80,9 @@ class Configuration:
             raise ValueError('allow_network must be a boolean')
         if not isinstance(self.agent_limits, dict):
             raise ValueError('agent_limits must be an object')
+        limit = self.model_auto_compact_token_limit
+        if type(limit) is not int or not 0 <= limit <= 2**63 - 1:
+            raise ValueError('model_auto_compact_token_limit must be a nonnegative 64-bit integer')
         if self.agent_limits.get('thermal_trip_c') is not None and (
                 not self.towel_station or self.task_plugin not in (None, 'tasks.fold_towel.plugin:TowelTaskPlugin')):
             raise ValueError('thermal_trip_c requires a monitored towel station')
@@ -112,6 +116,10 @@ class Configuration:
             raise ValueError('max_model_calls must be positive')
         if type(self.subagents) is not int or not 0 <= self.subagents <= 8:
             raise ValueError('subagents must be 0..8')
+
+    @property
+    def model_auto_compact_token_limit(self):
+        return self.agent_limits.get('model_auto_compact_token_limit', DEFAULT_CODEX_AUTO_COMPACT_TOKENS)
 
     @property
     def camera_geometry(self):

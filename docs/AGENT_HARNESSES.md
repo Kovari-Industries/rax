@@ -60,6 +60,12 @@ override those settings, and the launcher saves its selections for `--resume`.
 
 ## Codex CLI
 
+RAX sets `model_auto_compact_token_limit` to 150,000 tokens in the workspace
+configuration and on the Codex command line. To set a different limit for a
+new session, pass `--codex-auto-compact-tokens 100000` to `scripts/rax run`,
+`scripts/rax learn`, or `scripts/configure_session.py`. Use `0` to let Codex
+select its threshold. The launcher uses the saved setting on resume.
+
 Install the Codex CLI and run `codex login` as the CLI user. On a headless
 host, use `codex login --device-auth` if your account supports device sign-in.
 Use `codex login status` to check the login. [Codex CLI setup](https://developers.openai.com/codex/cli/)
