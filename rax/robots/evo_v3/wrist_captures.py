@@ -9,6 +9,7 @@ agent sandbox access to host ``/dev/shm`` paths.
 from __future__ import annotations
 
 import base64
+import copy
 import hashlib
 import math
 from pathlib import Path
@@ -20,6 +21,14 @@ from rax.json_io import write_private_json
 from sdk.evo_wrist_capture import decode_evr1, parse_evr1_header
 
 WRIST_SIDES = ("left", "right")
+DEVICE_KEYS = frozenset({
+    "file",
+    "serial",
+    "camera_in_palm",
+    "palm_link",
+    "fk_joint_map",
+    "geometry_validated",
+})
 OPTION_KEYS = frozenset({
     "left",
     "right",
@@ -40,6 +49,98 @@ def _finite_in_range(value: Any, lo: float, hi: float) -> bool:
     )
 
 
+def _validate_pose(value: Any, label: str) -> dict[str, list[float]]:
+    if not isinstance(value, dict) or set(value) != {"position", "quaternion_xyzw"}:
+        raise ValueError(f"{label} must have exact keys position and quaternion_xyzw")
+    pos = value["position"]
+    quat = value["quaternion_xyzw"]
+    if not isinstance(pos, list) or len(pos) != 3 or not all(
+        type(v) in (int, float) and math.isfinite(v) for v in pos
+    ):
+        raise ValueError(f"{label}.position must be 3 finite numbers")
+    if not isinstance(quat, list) or len(quat) != 4 or not all(
+        type(v) in (int, float) and math.isfinite(v) for v in quat
+    ):
+        raise ValueError(f"{label}.quaternion_xyzw must be 4 finite numbers")
+    norm = math.sqrt(sum(float(v) * float(v) for v in quat))
+    if not math.isfinite(norm) or abs(norm - 1.0) > 1e-2:
+        raise ValueError(f"{label}.quaternion_xyzw must be a unit quaternion")
+    return {
+        "position": [float(v) for v in pos],
+        "quaternion_xyzw": [float(v) / norm for v in quat],
+    }
+
+
+def _validate_fk_joint_map(value: Any, label: str) -> dict[str, dict[str, float]]:
+    if not isinstance(value, dict) or not value:
+        raise ValueError(f"{label} must be a nonempty object")
+    out: dict[str, dict[str, float]] = {}
+    for joint, rule in value.items():
+        if not isinstance(joint, str) or not joint.strip():
+            raise ValueError(f"{label} joint names must be nonempty strings")
+        if not isinstance(rule, dict) or set(rule) - {"scale", "offset"}:
+            raise ValueError(f"{label}.{joint} accepts only scale and offset")
+        scale = rule.get("scale", 1.0)
+        offset = rule.get("offset", 0.0)
+        if type(scale) not in (int, float) or not math.isfinite(scale) or float(scale) == 0.0:
+            raise ValueError(f"{label}.{joint}.scale must be a finite nonzero number")
+        if type(offset) not in (int, float) or not math.isfinite(offset):
+            raise ValueError(f"{label}.{joint}.offset must be a finite number")
+        out[joint] = {"scale": float(scale), "offset": float(offset)}
+    return out
+
+
+def apply_fk_joint_map(
+    positions: dict[str, Any],
+    joint_map: dict[str, dict[str, float]] | None,
+) -> dict[str, float]:
+    """Map measured joint angles into Evo FK model coordinates without mutating input."""
+    mapped = {k: float(v) for k, v in positions.items() if type(v) in (int, float) and math.isfinite(v)}
+    for joint, rule in (joint_map or {}).items():
+        if joint in mapped:
+            mapped[joint] = float(rule["scale"]) * mapped[joint] + float(rule["offset"])
+    return mapped
+
+
+def compose_pose(
+    parent_pose: dict[str, Any],
+    child_in_parent: dict[str, Any],
+) -> dict[str, list[float]]:
+    """Compose ``T_base_parent @ T_parent_child`` using xyzw unit quaternions."""
+    px, py, pz = (float(v) for v in parent_pose["position"])
+    qx, qy, qz, qw = (float(v) for v in parent_pose["quaternion_xyzw"])
+    pnorm = math.sqrt(qx * qx + qy * qy + qz * qz + qw * qw)
+    if pnorm <= 1e-8:
+        raise ValueError("Invalid parent quaternion")
+    qx, qy, qz, qw = qx / pnorm, qy / pnorm, qz / pnorm, qw / pnorm
+
+    cx, cy, cz = (float(v) for v in child_in_parent["position"])
+    rx, ry, rz, rw = (float(v) for v in child_in_parent["quaternion_xyzw"])
+    cnorm = math.sqrt(rx * rx + ry * ry + rz * rz + rw * rw)
+    if cnorm <= 1e-8:
+        raise ValueError("Invalid child quaternion")
+    rx, ry, rz, rw = rx / cnorm, ry / cnorm, rz / cnorm, rw / cnorm
+
+    # Rotate child translation by parent quaternion: v' = v + qw * t + cross(q_vec, t), t = 2 * cross(q_vec, v)
+    tx = 2.0 * (qy * cz - qz * cy)
+    ty = 2.0 * (qz * cx - qx * cz)
+    tz = 2.0 * (qx * cy - qy * cx)
+    out_x = px + cx + qw * tx + (qy * tz - qz * ty)
+    out_y = py + cy + qw * ty + (qz * tx - qx * tz)
+    out_z = pz + cz + qw * tz + (qx * ty - qy * tx)
+
+    # Hamilton product q_parent * q_child in xyzw order
+    ox = qw * rx + qx * rw + qy * rz - qz * ry
+    oy = qw * ry - qx * rz + qy * rw + qz * rx
+    oz = qw * rz + qx * ry - qy * rx + qz * rw
+    ow = qw * rw - qx * rx - qy * ry - qz * rz
+    onorm = math.sqrt(ox * ox + oy * oy + oz * oz + ow * ow)
+    return {
+        "position": [out_x, out_y, out_z],
+        "quaternion_xyzw": [ox / onorm, oy / onorm, oz / onorm, ow / onorm],
+    }
+
+
 def validate_wrist_captures(config: Any) -> dict[str, Any]:
     """Validate and normalize ``backend_options['wrist_captures']``."""
     if not isinstance(config, dict):
@@ -47,7 +148,7 @@ def validate_wrist_captures(config: Any) -> dict[str, Any]:
     unknown = set(config) - OPTION_KEYS
     if unknown:
         raise ValueError(f"unknown wrist_captures options: {sorted(unknown)}")
-    devices: dict[str, dict[str, str]] = {}
+    devices: dict[str, dict[str, Any]] = {}
     serials: set[str] = set()
     for side in WRIST_SIDES:
         if side not in config:
@@ -55,8 +156,9 @@ def validate_wrist_captures(config: Any) -> dict[str, Any]:
         entry = config[side]
         if not isinstance(entry, dict):
             raise ValueError(f"wrist_captures.{side} must be an object")
-        if set(entry) - {"file", "serial"}:
-            raise ValueError(f"wrist_captures.{side} accepts only file and serial")
+        extra = set(entry) - DEVICE_KEYS
+        if extra:
+            raise ValueError(f"wrist_captures.{side} has unknown options: {sorted(extra)}")
         serial = entry.get("serial")
         path = entry.get("file")
         if not isinstance(serial, str) or not serial.strip():
@@ -66,12 +168,33 @@ def validate_wrist_captures(config: Any) -> dict[str, Any]:
         if serial in serials:
             raise ValueError("wrist_captures sides must have distinct serial numbers")
         serials.add(serial)
-        devices[side] = {"file": path, "serial": serial}
+        dev: dict[str, Any] = {"file": path, "serial": serial}
+        if "camera_in_palm" in entry and entry["camera_in_palm"] is not None:
+            dev["camera_in_palm"] = _validate_pose(
+                entry["camera_in_palm"], f"wrist_captures.{side}.camera_in_palm"
+            )
+            palm_link = entry.get("palm_link", f"{side}_palm")
+            if not isinstance(palm_link, str) or not palm_link.strip():
+                raise ValueError(f"wrist_captures.{side}.palm_link must be a nonempty string")
+            dev["palm_link"] = palm_link
+            geom_ok = entry.get("geometry_validated", True)
+            if not isinstance(geom_ok, bool):
+                raise ValueError(f"wrist_captures.{side}.geometry_validated must be a boolean")
+            dev["geometry_validated"] = geom_ok
+        elif "geometry_validated" in entry:
+            if not isinstance(entry["geometry_validated"], bool):
+                raise ValueError(f"wrist_captures.{side}.geometry_validated must be a boolean")
+            dev["geometry_validated"] = entry["geometry_validated"]
+        if "fk_joint_map" in entry and entry["fk_joint_map"] is not None:
+            dev["fk_joint_map"] = _validate_fk_joint_map(
+                entry["fk_joint_map"], f"wrist_captures.{side}.fk_joint_map"
+            )
+        devices[side] = dev
     if not devices:
         raise ValueError("wrist_captures must configure at least one wrist side (left/right)")
-    max_age_ms = config.get("max_age_ms", 300.0)
-    max_skew_ms = config.get("max_skew_ms", 100.0)
-    timeout_s = config.get("timeout_s", 0.35)
+    max_age_ms = config.get("max_age_ms", 500.0)
+    max_skew_ms = config.get("max_skew_ms", 200.0)
+    timeout_s = config.get("timeout_s", 0.8)
     required = config.get("required", True)
     include_depth_png = config.get("include_depth_png", True)
     include_evr_snapshot = config.get("include_evr_snapshot", True)
@@ -144,6 +267,8 @@ def attach_wrist_frames(
     include_depth_png: bool = True,
     include_evr_snapshot: bool = True,
     write_meta: bool = True,
+    devices: dict[str, dict[str, Any]] | None = None,
+    camera_to_base_by_name: dict[str, dict[str, Any]] | None = None,
 ) -> None:
     """Decode and atomically write wrist RGB JPEGs, 16-bit depth PNGs, and EVR1 snapshots."""
     import cv2
@@ -154,6 +279,7 @@ def attach_wrist_frames(
     else:
         handoff = None
 
+    any_depth = False
     with tempfile.TemporaryDirectory(dir=frame_dir) as staging:
         staged_files: list[tuple[Path, Path]] = []
         for name, (meta, stamp, raw) in wrists.items():
@@ -173,6 +299,8 @@ def attach_wrist_frames(
                 "capture_us": stamp,
                 "serial": decoded_meta["serial"],
                 "registered": bool(decoded_meta.get("registered", False)),
+                "depth_available": False,
+                "geometry_validated": False,
                 "path": str(rgb_target.relative_to(workspace)),
             }
             for optional_key in ("depth_scale_m", "k", "distortion", "sequence"):
@@ -188,6 +316,8 @@ def attach_wrist_frames(
                 depth_stage.write_bytes(bytes(depth_buf))
                 staged_files.append((depth_stage, depth_target))
                 cam_entry["depth_path"] = str(depth_target.relative_to(workspace))
+                cam_entry["depth_available"] = True
+                any_depth = True
 
             if handoff is not None:
                 raw_path = handoff / f"{name}.evr"
@@ -197,7 +327,21 @@ def attach_wrist_frames(
                 cam_entry["evr_snapshot_path"] = str(raw_path.relative_to(workspace))
                 cam_entry["evr_sha256"] = hashlib.sha256(raw).hexdigest()
 
+            side = name[:-4] if name.endswith("_arm") else name
+            dev_cfg = (devices or {}).get(side) or {}
+            if "camera_in_palm" in dev_cfg:
+                cam_entry["camera_in_palm"] = copy.deepcopy(dev_cfg["camera_in_palm"])
+                cam_entry["palm_link"] = dev_cfg.get("palm_link", f"{side}_palm")
+            if "fk_joint_map" in dev_cfg:
+                cam_entry["fk_joint_map"] = copy.deepcopy(dev_cfg["fk_joint_map"])
+            cam_to_base = (camera_to_base_by_name or {}).get(name)
+            if cam_to_base is not None:
+                cam_entry["camera_to_base"] = copy.deepcopy(cam_to_base)
+                cam_entry["geometry_validated"] = bool(dev_cfg.get("geometry_validated", True))
+
             observation.setdefault("cameras", {})[name] = cam_entry
+            if isinstance(observation.get("errors"), dict):
+                observation["errors"].pop(name, None)
             images.append(
                 {
                     "type": "image",
@@ -208,6 +352,11 @@ def attach_wrist_frames(
 
         for src, dst in staged_files:
             src.replace(dst)
+
+    if any_depth and "depth_available" in observation:
+        observation["depth_available"] = True
+    if observation.get("ok") is False and isinstance(observation.get("errors"), dict) and not observation["errors"]:
+        observation["ok"] = True
 
     if write_meta:
         write_private_json(frame_dir / "meta.json", observation)

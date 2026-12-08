@@ -147,3 +147,128 @@ def test_evo_v3_backend_optional_wrist_captures_records_error_instead_of_raising
     obs, images = backend._save_observation(head_payload, attach_live_wrists=True)
     assert set(obs["cameras"]) == {"base"} and len(images) == 1
     assert "wrist_captures" in obs.get("errors", {})
+
+
+def test_wrist_captures_clears_stale_errors_and_publishes_calibrated_extrinsics(tmp_path, monkeypatch):
+    from scipy.spatial.transform import Rotation
+    from rax.robots.evo_v3.wrist_captures import compose_pose
+    from sdk.perception import cli_plane_fit, cli_project
+
+    left_file = tmp_path / "host_shm" / "left.evr"
+    right_file = tmp_path / "host_shm" / "right.evr"
+    left_file.parent.mkdir(parents=True)
+    now_mono = time.monotonic_ns()
+    now_us = time.time_ns() // 1000
+    _write_evr1(left_file, serial="SN-L", capture_ns=now_mono - 5_000_000, width=20, height=16, depth_mm=400)
+    _write_evr1(right_file, serial="SN-R", capture_ns=now_mono - 4_000_000, width=20, height=16, depth_mm=350)
+
+    # Verify default tolerances widened and calibrated extrinsics validated.
+    cfg = {
+        "left": {
+            "file": str(left_file),
+            "serial": "SN-L",
+            "fk_joint_map": {
+                "left_joint5": {"scale": -1.0, "offset": 0.0},
+                "left_joint7": {"scale": -1.0, "offset": 0.205116},
+            },
+            "camera_in_palm": {
+                "position": [0.04, 0.0, -0.02],
+                "quaternion_xyzw": [0.0, 0.0, 0.70710678, 0.70710678],
+            },
+        },
+        "right": {
+            "file": str(right_file),
+            "serial": "SN-R",
+            "camera_in_palm": {
+                "position": [0.0, -0.01, 0.01],
+                "quaternion_xyzw": [0.0, 0.0, 0.0, 1.0],
+            },
+        },
+    }
+    norm = validate_wrist_captures(cfg)
+    assert norm["max_age_ms"] == 500.0
+    assert norm["max_skew_ms"] == 200.0
+    assert norm["timeout_s"] == 0.8
+
+    # Cross-check compose_pose against scipy Rotation matrix composition.
+    palm_l = {"position": [0.5, 0.2, 1.1], "quaternion_xyzw": [0.0, 1.0, 0.0, 0.0]}
+    palm_r = {"position": [0.5, -0.2, 1.0], "quaternion_xyzw": [0.0, 0.70710678, 0.0, 0.70710678]}
+    composed = compose_pose(palm_l, norm["devices"]["left"]["camera_in_palm"])
+    T_bp = np.eye(4)
+    T_bp[:3, :3] = Rotation.from_quat(palm_l["quaternion_xyzw"]).as_matrix()
+    T_bp[:3, 3] = palm_l["position"]
+    T_pc = np.eye(4)
+    T_pc[:3, :3] = Rotation.from_quat(norm["devices"]["left"]["camera_in_palm"]["quaternion_xyzw"]).as_matrix()
+    T_pc[:3, 3] = norm["devices"]["left"]["camera_in_palm"]["position"]
+    T_exp = T_bp @ T_pc
+    assert np.allclose(composed["position"], T_exp[:3, 3], atol=1e-9)
+    assert np.allclose(Rotation.from_quat(composed["quaternion_xyzw"]).as_matrix(), T_exp[:3, :3], atol=1e-9)
+
+    session_root = tmp_path / "session_cal"
+    backend = EvoV3Backend(SimpleNamespace(root=session_root, backend_options={"wrist_captures": cfg}))
+    fk_calls = []
+
+    def fake_rpc(method, params=None, **kwargs):
+        assert method == "fk"
+        assert params["links"] == ["left_palm", "right_palm"]
+        fk_calls.append(params["joints"])
+        return {"poses": {"left_palm": palm_l, "right_palm": palm_r}}
+
+    monkeypatch.setattr(backend, "_rpc", fake_rpc)
+
+    head_payload = {
+        "ok": False,
+        "depth_available": False,
+        "errors": {"left_arm": "camera unavailable", "right_arm": "camera unavailable"},
+        "observation_id": "obs-cal-1",
+        "cameras": {
+            "base": {
+                "width": 8,
+                "height": 6,
+                "capture_us": now_us,
+                "jpeg": base64.b64encode(b"\xff\xd8head\xff\xd9").decode("ascii"),
+                "capture_time_state": {
+                    "positions": {"left_joint5": 0.25, "left_joint7": 0.1, "right_joint5": -0.3},
+                },
+            }
+        },
+    }
+    obs, _ = backend._save_observation(head_payload, attach_live_wrists=True)
+    assert obs["ok"] is True
+    assert obs["depth_available"] is True
+    assert obs["errors"] == {}
+    assert len(fk_calls) == 1
+    assert fk_calls[0]["left_joint5"] == pytest.approx(-0.25)
+    assert fk_calls[0]["left_joint7"] == pytest.approx(0.205116 - 0.1)
+    assert fk_calls[0]["right_joint5"] == pytest.approx(-0.3)
+
+    left_cam = obs["cameras"]["left_arm"]
+    assert left_cam["depth_available"] is True
+    assert left_cam["geometry_validated"] is True
+    assert np.allclose(left_cam["camera_to_base"]["position"], T_exp[:3, 3], atol=1e-9)
+    assert "fk_joint_map" in left_cam
+
+    # Verify api.perception local calibrated projection and base-frame plane-fit work out of the box.
+    ws = session_root / "agent-workspace"
+    proj = cli_project(None, obs_id="obs-cal-1", camera="left_arm", pixels=[[10.0, 8.0]], workspace=ws)
+    assert proj["ok"] is True and proj["mode"] == "local_calibrated_rgbd"
+    assert proj["points"][0]["ok"] is True
+    # Optical +Z=0.4m mapped through T_exp (left palm flipped upside down: z = 1.1 + 0.02 - 0.4 = 0.72m).
+    assert proj["points"][0]["position"][2] == pytest.approx(0.72, abs=1e-3)
+
+    plane = cli_plane_fit(None, obs_id="obs-cal-1", camera="left_arm", workspace=ws, stride=1)
+    assert plane["ok"] is True
+    assert plane["table_z_base_m"] == pytest.approx(0.72, abs=1e-3)
+    assert plane["normal_base"][2] == pytest.approx(1.0, abs=1e-3)
+
+
+def test_validate_wrist_captures_rejects_bad_extrinsics(tmp_path):
+    base = {"file": str(tmp_path / "l.evr"), "serial": "SN-L"}
+    with pytest.raises(ValueError, match="unit quaternion"):
+        validate_wrist_captures({
+            "left": {**base, "camera_in_palm": {"position": [0, 0, 0], "quaternion_xyzw": [1, 1, 1, 1]}},
+        })
+    with pytest.raises(ValueError, match="nonzero"):
+        validate_wrist_captures({
+            "left": {**base, "fk_joint_map": {"left_joint5": {"scale": 0.0, "offset": 0.0}}},
+        })

@@ -54,6 +54,7 @@ DEFAULTS = {
     "control_socket": str(Path.home() / ".local/evo/agent/agent.sock"),
     "socket_timeout_s": 5.0,
     "wrist_captures": None,
+    "fixed_sim_joints": None,
 }
 MAX_RESPONSE = 40 * 1024 * 1024
 
@@ -154,6 +155,16 @@ class EvoReader:
             self._wrist_captures = validate_wrist_captures(wrist_cfg)
         else:
             self._wrist_captures = None
+        fixed_sim = self.options.get("fixed_sim_joints")
+        if fixed_sim is not None:
+            if (
+                not isinstance(fixed_sim, (list, tuple))
+                or not all(isinstance(j, str) and j.strip() for j in fixed_sim)
+            ):
+                raise ValueError("fixed_sim_joints must be a list of nonempty joint names")
+            self._fixed_sim_joints = frozenset(fixed_sim)
+        else:
+            self._fixed_sim_joints = frozenset()
         self.session_id = None
 
     def read(self, method, **params):
@@ -233,6 +244,7 @@ class EvoV3Backend(EvoReader):
         self._stop = threading.Event()
         self._heartbeat_thread = None
         self._failure = None
+        self._lease_lost = None
         self._last_action_id = None
         from .elevator import ElevatorRuntime
         self.elevator = ElevatorRuntime(self)
@@ -247,12 +259,49 @@ class EvoV3Backend(EvoReader):
         if self.closed:
             raise RuntimeError("Evo adapter closed")
 
+    def _can_reopen_after_lease_loss(self):
+        """Confirm Evo is idle, armed, healthy, and unowned before re-opening a lost lease."""
+        try:
+            status = self._rpc("status", {}, timeout=1.0)
+        except Exception as error:
+            return False, f"status probe failed: {error}"
+        if status.get("active_action") is not None:
+            return False, "active action still running"
+        if status.get("owner") is not None:
+            return False, f"session owned by {status.get('owner')}"
+        if status.get("armed") is not True:
+            return False, "robot is not armed"
+        if status.get("feedback_fresh") is not True:
+            return False, "robot feedback is not fresh"
+        if status.get("motion_blocked") is True:
+            return False, "motion is blocked"
+        state = status.get("state")
+        if isinstance(state, dict) and state.get("fault") is not None:
+            return False, f"robot fault: {state.get('fault')}"
+        last = status.get("last_action")
+        if isinstance(last, dict) and last.get("physical_stop_verified") is not True:
+            return False, "last action physical stop is not verified"
+        return True, ""
+
     def _ensure_session(self):
         with self._session_lock:
             if self._failure:
                 raise ConnectionError(
                     f"Evo session lost; start a new session: {self._failure}"
                 )
+            if self._lease_lost:
+                thread = self._heartbeat_thread
+                self._heartbeat_thread = None
+                self.session_id = None
+                if thread is not None and thread is not threading.current_thread():
+                    thread.join(timeout=0.5)
+                ok, detail = self._can_reopen_after_lease_loss()
+                if not ok:
+                    raise ConnectionError(
+                        f"Evo session lost ({self._lease_lost}); cannot reconnect yet: {detail}"
+                    )
+                self._lease_lost = None
+                self._stop.clear()
             if self.session_id:
                 return
             operator = self.config.root / "operator"
@@ -289,17 +338,96 @@ class EvoV3Backend(EvoReader):
                 try:
                     self._rpc("heartbeat", {"sequence": sequence}, timeout=0.48)
                 except Exception as retry_error:
-                    self._failure = str(retry_error or error)
-                    self._stop.set()
+                    if not self._stop.is_set():
+                        self._lease_lost = str(retry_error or error)
+                        self.session_id = None
+                        self._stop.set()
                     return  # Evo's own lease watchdog withdraws motion.
             except Exception as error:
-                self._failure = str(error)
-                self._stop.set()
+                if not self._stop.is_set():
+                    self._lease_lost = str(error)
+                    self.session_id = None
+                    self._stop.set()
                 return  # Evo's own lease watchdog withdraws motion.
             self._stop.wait(max(0.0, 0.1 - (time.monotonic() - sent)))
 
     def status(self):
         return self._rpc("status", {})
+
+    def _resolve_wrist_camera_to_base(self, observation, devices):
+        """Compute capture-time ``camera_to_base`` poses for configured wrist mounts via Evo FK."""
+        calibrated = {
+            side: dev for side, dev in devices.items() if "camera_in_palm" in dev
+        }
+        if not calibrated:
+            return {}
+        base_cam = (observation.get("cameras") or {}).get("base") or {}
+        state = base_cam.get("capture_time_state")
+        positions = state.get("positions") if isinstance(state, dict) else None
+        if not isinstance(positions, dict) or not positions:
+            return {}
+        from .wrist_captures import apply_fk_joint_map, compose_pose
+
+        # Batch non-overlapping fk_joint_map rules into one fast FK RPC call.
+        combined_map = {}
+        overlap = False
+        for dev in calibrated.values():
+            jmap = dev.get("fk_joint_map") or {}
+            for joint, rule in jmap.items():
+                if joint in combined_map and combined_map[joint] != rule:
+                    overlap = True
+                    break
+                combined_map[joint] = rule
+            if overlap:
+                break
+
+        result = {}
+        if not overlap:
+            links = sorted({dev.get("palm_link", f"{side}_palm") for side, dev in calibrated.items()})
+            try:
+                fk = self._rpc(
+                    "fk",
+                    {
+                        "joints": apply_fk_joint_map(positions, combined_map),
+                        "links": links,
+                    },
+                    timeout=1.0,
+                )
+            except Exception:
+                return {}
+            poses = fk.get("poses") if isinstance(fk, dict) else None
+            if not isinstance(poses, dict):
+                return {}
+            for side, dev in calibrated.items():
+                palm = poses.get(dev.get("palm_link", f"{side}_palm"))
+                if isinstance(palm, dict) and "position" in palm and "quaternion_xyzw" in palm:
+                    try:
+                        result[f"{side}_arm"] = compose_pose(palm, dev["camera_in_palm"])
+                    except (TypeError, ValueError, KeyError):
+                        pass
+            return result
+
+        for side, dev in calibrated.items():
+            palm_link = dev.get("palm_link", f"{side}_palm")
+            try:
+                fk = self._rpc(
+                    "fk",
+                    {
+                        "joints": apply_fk_joint_map(positions, dev.get("fk_joint_map")),
+                        "links": [palm_link],
+                    },
+                    timeout=1.0,
+                )
+            except Exception:
+                continue
+            poses = fk.get("poses") if isinstance(fk, dict) else None
+            palm = poses.get(palm_link) if isinstance(poses, dict) else None
+            if isinstance(palm, dict) and "position" in palm and "quaternion_xyzw" in palm:
+                try:
+                    result[f"{side}_arm"] = compose_pose(palm, dev["camera_in_palm"])
+                except (TypeError, ValueError, KeyError):
+                    pass
+        return result
 
     def _save_observation(self, value, *, attach_live_wrists=False):
         value = copy.deepcopy(value)
@@ -371,6 +499,7 @@ class EvoV3Backend(EvoReader):
                             max_skew_ms=self._wrist_captures["max_skew_ms"],
                             timeout_s=self._wrist_captures["timeout_s"],
                         )
+                        camera_to_base_by_name = self._resolve_wrist_camera_to_base(value, missing)
                         attach_wrist_frames(
                             workspace,
                             root,
@@ -380,6 +509,8 @@ class EvoV3Backend(EvoReader):
                             include_depth_png=self._wrist_captures["include_depth_png"],
                             include_evr_snapshot=self._wrist_captures["include_evr_snapshot"],
                             write_meta=False,
+                            devices=missing,
+                            camera_to_base_by_name=camera_to_base_by_name,
                         )
                     except (OSError, ValueError) as exc:
                         if self._wrist_captures["required"]:
@@ -471,8 +602,41 @@ class EvoV3Backend(EvoReader):
             # Missing evidence or an accepted request leaves the outcome unknown.
             return False
 
+    def _check_fixed_sim_joints(self, name, arguments):
+        if not self._fixed_sim_joints:
+            return
+        if name == "evo_preview":
+            action = arguments.get("action")
+            if isinstance(action, dict) and isinstance(action.get("kind"), str):
+                self._check_fixed_sim_joints("evo_" + action["kind"], action)
+            return
+        blocked = set()
+        if name == "evo_move_carriage" and "carriage_joint" in self._fixed_sim_joints:
+            blocked.add("carriage_joint")
+        elif name == "evo_move_neck":
+            blocked |= {"neck_yaw_joint", "neck_pitch_joint"} & self._fixed_sim_joints
+        elif name in ("evo_move_body", "evo_move_joints"):
+            targets = arguments.get("targets")
+            if isinstance(targets, dict):
+                blocked |= set(targets) & self._fixed_sim_joints
+        elif name in ("evo_follow_path", "evo_move_pair"):
+            for wp in arguments.get("waypoints") or ():
+                if not isinstance(wp, dict):
+                    continue
+                if "carriage_position_m" in wp and "carriage_joint" in self._fixed_sim_joints:
+                    blocked.add("carriage_joint")
+                if "neck_yaw_pitch_rad" in wp and ({"neck_yaw_joint", "neck_pitch_joint"} & self._fixed_sim_joints):
+                    blocked |= {"neck_yaw_joint", "neck_pitch_joint"} & self._fixed_sim_joints
+        if blocked:
+            names = ", ".join(sorted(blocked))
+            raise EvoRefused(
+                f"{names} configured as fixed/simulated on this station "
+                "(backend_options.fixed_sim_joints); do not command simulated joints"
+            )
+
     def call(self, name, arguments):
         self.validate(name, arguments)
+        self._check_fixed_sim_joints(name, arguments)
         if name.startswith("rax_"):
             if self.elevator is None:
                 raise EvoRefused("elevator adapter is unavailable")
@@ -532,6 +696,11 @@ class EvoV3Backend(EvoReader):
             if name in self.stop_tools:
                 self._failure = str(error)
                 self._stop.set()
+            elif self.session_id and "no active session" in str(error).lower():
+                with self._session_lock:
+                    self._lease_lost = str(error)
+                    self.session_id = None
+                    self._stop.set()
             raise
         except Exception as error:
             if (isinstance(error, TimeoutError) and name in MOTION
