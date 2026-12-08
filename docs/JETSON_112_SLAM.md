@@ -61,3 +61,38 @@ supported color distortion model. A successful tool exit alone does not show
 that it tracked the route. Review rejected steps and measured error. A live
 localizer publishing a timestamped pose, confidence and tracking-loss state
 is a separate milestone before any closed-loop navigation.
+
+## Room-mapping workflow (implemented opt-in profile)
+
+An opt-in room-mapping profile is available for `jetson-112` (no physical grippers,
+front Orbbec Gemini 335Lg RGB-D live mapping + optional ME450 LiDARs, and
+`allowed_actions: [drive, move_neck]` enforced in `evo_agent_backend`).
+
+1. **Start Evo (operator on host):**
+   Launch `evo_orchestrator` with `config/agent.mapping.manifest.yaml` and
+   `config/agent.mapping.config.yaml` (set `stereo_camera.serial_number` if
+   multiple Orbbec cameras share the host; add `me450_lidars.mode: real` and
+   matching `evo_agent_backend.mapping.sources` entries when ME450 LiDARs are
+   commissioned). Arm the run only after verifying stationary feedback and
+   clear floor around the robot.
+2. **Launch a managed RAX session (operator on host):**
+   ```bash
+   scripts/rax run map_room --robot evo-v4
+   ```
+   Inside the sandboxed session, RAX uses `rax_map_state`, `rax_map_plan`,
+   `rax_map_preview`, `rax_map_move`, and `rax_map_export` (or `api.mapping.RoomExplorer`
+   / `tasks/map_room/policy`) to run an initial 360° in-place scan, explore
+   frontiers while avoiding obstacles continuously, return toward `[0, 0]` for
+   loop closure, and export `maps/room_map/room_map.{pgm,yaml,ply}`,
+   `room_map_preview.png`, and `room_map_metadata.json`.
+3. **Offline loop-closed refinement with `evo_slam` (operator on host):**
+   ```bash
+   buck2 run //packages/evo_slam:vis_odometry -- -gtsam --with_ins --loop_closure -mcap <recording.mcap>
+   buck2 run //packages/evo_slam:map_builder -- -mcap <recording.mcap> -vo <recording>/visual_odometry.csv -o <recording>_map
+   ```
+   `map_builder` projects the recorded RGB-D frames using the loop-closed poses
+   and `/tf_static` `base_link -> stereo_camera_color_optical_frame` into a
+   colored binary little-endian `.ply` (compatible with `scripts/maps/publish_cloud.py`
+   and Ansatz Atlas) plus ROS `.pgm`/`.yaml`, `_preview.png`, and `_summary.json`.
+   Pass `--odom-only` to `map_builder` for a quick wheel-odometry-only rebuild
+   without running `vis_odometry`.

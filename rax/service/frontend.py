@@ -45,13 +45,13 @@ def tool(name, description, properties=None, required=()):
 STATUS = tool('status', 'Session task, wall-clock and Gemini budgets, and the live robot summary.')
 WAIT_ACTION = tool(
     'rax_wait_action',
-    'Wait up to wait_s seconds (default 5.0, max 10.0) for an Evo or RAX base action to reach a terminal '
-    'state (succeeded, failed, cancelled), polling evo_action_status internally on a dedicated wait lane '
+    'Wait up to wait_s seconds (default 5.0, max 10.0) for an Evo or RAX base/mapping action to reach a terminal '
+    'state (succeeded, blocked, failed, cancelled), polling evo_action_status internally on a dedicated wait lane '
     'without blocking evo_observe, evo_status, or evo_cancel. Never cancels or stops the robot on timeout: '
     'returns the latest status with timed_out=true if still running so you can wait again, observe, or cancel.',
     {
         'action_id': {'type': 'string', 'minLength': 1, 'maxLength': 1024,
-                      'description': 'Action ID returned by an evo_* motion tool or rax_move_base.'},
+                      'description': 'Action ID returned by an evo_* motion tool, rax_move_base, or rax_map_move.'},
         'wait_s': {'type': 'number', 'minimum': 0.1, 'maximum': 10.0,
                    'description': 'Maximum seconds to wait before returning the latest status (default 5.0).'},
     },
@@ -109,7 +109,9 @@ PREVIEW_TOOLS = frozenset({
     'evo_observe', 'evo_history', 'evo_preview', 'evo_fk', 'evo_ik',
     'evo_camera_geometry', 'evo_camera_ray', 'evo_pixel_to_position', 'evo_sam_segment',
     'evo_sam_track', 'evo_sam_result', 'evo_sam_cancel', 'rax_scene', 'rax_base_preview',
-    'rax_detect_buttons', 'rax_camera_ray', *VISION_TOOL_NAMES,
+    'rax_detect_buttons', 'rax_camera_ray',
+    'rax_map_state', 'rax_map_plan', 'rax_map_preview', 'rax_map_export',
+    *VISION_TOOL_NAMES,
 })
 
 
@@ -219,7 +221,7 @@ class Frontend:
             failure['stage'] = 'response'
             now = time.monotonic()
             state = value.get('state') if isinstance(value, dict) else None
-            if state in ('succeeded', 'failed', 'cancelled'):
+            if state in ('succeeded', 'blocked', 'failed', 'cancelled'):
                 return {**value, 'timed_out': False, 'waited_s': round(now - started, 3)}, images
             remaining = deadline - now
             if remaining <= 0:

@@ -46,7 +46,7 @@ class Evo:
                 result = self._stop_and_wait(action_id)
                 raise EvoActionFailed({**result, "state": "cancelled", "reason": "caller cancelled"})
             result = self.context.value("evo_action_status", action_id=action_id)
-            if result["state"] in ("succeeded", "cancelled", "failed"):
+            if result["state"] in ("succeeded", "blocked", "cancelled", "failed"):
                 return result
             remaining = deadline - time.monotonic()
             if remaining > 0:
@@ -58,7 +58,7 @@ class Evo:
         )
 
     def _stop_and_wait(self, action_id):
-        terminal = ("succeeded", "cancelled", "failed")
+        terminal = ("succeeded", "blocked", "cancelled", "failed")
         result = self.context.value("evo_action_status", action_id=action_id)
         if result.get("state") in terminal:
             if result.get("physical_stop_verified") is not True:
@@ -75,7 +75,7 @@ class Evo:
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline:
             result = self.context.value("evo_action_status", action_id=action_id)
-            if result.get("state") in ("succeeded", "cancelled", "failed"):
+            if result.get("state") in terminal:
                 if result.get("physical_stop_verified") is not True:
                     raise EvoActionFailed(result)
                 return result

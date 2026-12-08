@@ -85,7 +85,10 @@ preview, calibrated camera rays, depth back-projection (`evo_pixel_to_position`)
 arm motion, grippers, hip pitch, carriage, neck, bounded base velocity, action status,
 cancellation, and hold. Optional calibrated scene control adds measured base moves,
 button detections, and local doorway traversal. See [elevator primitives](evo/ELEVATOR_PRIMITIVES.md)
-for the API, configuration, and qualification limits. RAX task schemas are in `rax/robots/evo_v4/elevator_tools.json`.
+for the API, configuration, and qualification limits. Optional live room mapping adds
+`rax_map_state`, `rax_map_plan`, `rax_map_preview`, `rax_map_move`, and `rax_map_export`
+(`rax/robots/evo_v4/mapping_tools.json`, `api.mapping`); see [jetson-112 SLAM and room mapping](JETSON_112_SLAM.md).
+RAX task schemas are in `rax/robots/evo_v4/elevator_tools.json` and `rax/robots/evo_v4/mapping_tools.json`.
 RAX ships byte-for-byte copies of Evo's tool schemas and protocol fixtures in
 `rax/robots/evo_v4/`. Offline tests use these files and a local protocol peer.
 

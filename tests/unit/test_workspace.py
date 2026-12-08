@@ -277,7 +277,8 @@ def test_rendered_skills_reference_valid_contract_tools_and_sdk_modules(workspac
     ws = workspace_for(setup)
     contract_tools = set(json.loads((ws/'MCP_CONTRACT.json').read_text())['tools'])
     elevator_tools = {t['name'] for t in json.loads((ROOT/'rax/robots/evo_v4/elevator_tools.json').read_text())}
-    known_tools = contract_tools | elevator_tools | {'evo_agent_backend'}
+    mapping_tools = {t['name'] for t in json.loads((ROOT/'rax/robots/evo_v4/mapping_tools.json').read_text())}
+    known_tools = contract_tools | elevator_tools | mapping_tools | {'evo_agent_backend'}
 
     sdk_modules = {p.stem for p in (ROOT/'sdk').glob('*.py') if p.stem != '__init__'}
     known_api_modules = sdk_modules | {'elevator'}

@@ -22,7 +22,7 @@ ROBOT_FACTS = {
              'stream': 'evo_history', 'look_around': 'Use the torso camera and a wrist camera on an empty arm. Inspect fresh observations.',
              'safety': ('Evo owns motion. A supervised Evo start authorizes the run. Check live permission and the client lease. A stop request is not proof of physical stop.',),
              'first_reads': (('robot-interface', 'tools, frames, action results and model limits'), ('whole-body-control', 'hip pitch, carriage, arms, neck, base and reach planning')),
-             'read_tools': ('evo_capabilities', 'evo_status', 'evo_observe', 'evo_history', 'evo_fk', 'evo_ik', 'evo_preview', 'evo_action_status', 'rax_wait_action', 'evo_camera_ray', 'evo_pixel_to_position', 'evo_camera_geometry', 'rax_scene', 'rax_base_preview', 'rax_camera_ray', 'rax_detect_buttons', 'evo_sam_segment', 'evo_sam_track', 'evo_sam_result', 'evo_sam_cancel')},
+             'read_tools': ('evo_capabilities', 'evo_status', 'evo_observe', 'evo_history', 'evo_fk', 'evo_ik', 'evo_preview', 'evo_action_status', 'rax_wait_action', 'evo_camera_ray', 'evo_pixel_to_position', 'evo_camera_geometry', 'rax_scene', 'rax_base_preview', 'rax_camera_ray', 'rax_detect_buttons', 'rax_map_state', 'rax_map_plan', 'rax_map_preview', 'rax_map_export', 'evo_sam_segment', 'evo_sam_track', 'evo_sam_result', 'evo_sam_cancel')},
     'mock': {'name': 'mock robot', 'status': 'status', 'observe': 'mock_observe', 'move': 'mock_move',
              'gripper': 'mock_move', 'pixel': 'mock_observe', 'ray': None, 'calibrated_rays': False, 'tools': ('mock_observe', 'mock_move'),
              'overview_camera': 'none', 'overview': 'no camera', 'cameras': (),

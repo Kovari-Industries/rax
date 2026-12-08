@@ -16,7 +16,7 @@ skill, and an absent layer is skipped:
 | `perception/common/` | Evo `live-stream`, `camera-inspection`, and `local-vision` (when staged GPU models are present) |
 | `perception/depth-evo-v4/` | Evo RGB-D `object-localization` (optional `rgbd` observation profile) |
 | `perception/rgb-only-evo-v4/` | Evo RGB-only `object-localization` (default `rgb-only` observation profile) |
-| `control/evo-v4/` | `robot-interface`, `whole-body-control`, `grasping`, `visual-servoing`, `base-navigation`, `elevator-button-pressing`, `doorway-traversal`, `cloth-handling`, `fold-towel-in-half` |
+| `control/evo-v4/` | `robot-interface`, `whole-body-control`, `grasping`, `visual-servoing`, `base-navigation`, `room-mapping`, `elevator-button-pressing`, `doorway-traversal`, `cloth-handling`, `fold-towel-in-half` |
 | `auto-research/` | `gemini` when enabled |
 
 Evo v4 sessions default to `rgb-only` for the three Waveshare cameras on

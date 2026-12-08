@@ -1,0 +1,22 @@
+{
+  "kind": "frontier_room_mapping",
+  "stages": [
+    "verify_fresh_sensors",
+    "initial_360_in_place_scan",
+    "frontier_selection_and_astar_plan",
+    "obstacle_checked_waypoint_drive",
+    "reactive_block_scan_and_replan",
+    "loop_closure_return_to_start",
+    "export_pgm_yaml_ply_preview"
+  ],
+  "tools_used": [
+    "evo_capabilities",
+    "evo_action_status",
+    "evo_cancel",
+    "rax_map_state",
+    "rax_map_plan",
+    "rax_map_preview",
+    "rax_map_move",
+    "rax_map_export"
+  ]
+}

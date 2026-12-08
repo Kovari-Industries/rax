@@ -1,0 +1,184 @@
+[
+  {
+    "name": "rax_map_state",
+    "description": "Read the live 2D/3D room map state: robot pose in map frame, sensor freshness, coverage area, 36-sector polar obstacle clearance, and ranked exploration frontiers. Set include_png=true to render and save a top-down occupancy map PNG (free=white, obstacle=black, unknown=gray, frontiers=cyan, trajectory=blue, robot=green).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "include_png": {
+          "type": "boolean"
+        },
+        "planned_path": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "minItems": 1,
+          "maxItems": 64
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "rax_map_plan",
+    "description": "Plan an obstacle-avoiding collision-checked path across known-free map cells to either a map-frame [x, y] goal or a frontier_id from rax_map_state. Returns simplified waypoints and minimum obstacle clearance without moving the robot.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "goal": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "frontier_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "goal"
+          ]
+        },
+        {
+          "required": [
+            "frontier_id"
+          ]
+        }
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "rax_map_preview",
+    "description": "Dry-run an obstacle-avoiding mapping drive (either base-frame delta [dx, dy, yaw_rad] or map-frame waypoints [[x, y], ...]) against live obstacle scans and the occupancy grid without commanding motion.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "delta": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "waypoints": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "minItems": 1,
+          "maxItems": 64
+        },
+        "final_yaw_rad": {
+          "type": "number"
+        },
+        "align_heading_first": {
+          "type": "boolean"
+        },
+        "require_known_free": {
+          "type": "boolean"
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "delta"
+          ]
+        },
+        {
+          "required": [
+            "waypoints"
+          ]
+        }
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "rax_map_move",
+    "description": "Drive the swerve base along either a base-frame delta [dx, dy, yaw_rad] or map-frame waypoints [[x, y], ...] with continuous live obstacle and unknown-space checking before every bounded drive pulse. Poll via evo_action_status or rax_wait_action; returns terminal state succeeded, blocked (clean verified stop with obstacle telemetry for replanning), cancelled, or failed.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "delta": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "waypoints": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "minItems": 1,
+          "maxItems": 64
+        },
+        "final_yaw_rad": {
+          "type": "number"
+        },
+        "align_heading_first": {
+          "type": "boolean"
+        },
+        "require_known_free": {
+          "type": "boolean"
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "delta"
+          ]
+        },
+        {
+          "required": [
+            "waypoints"
+          ]
+        }
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "rax_map_export",
+    "description": "Export the accumulated room map into agent-workspace/maps/<name>/ as ROS map_server PGM + YAML, binary little-endian 3D PLY point cloud, top-down preview PNG, and JSON metadata (including trajectory and coverage).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  }
+]

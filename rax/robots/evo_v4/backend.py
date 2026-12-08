@@ -18,7 +18,8 @@ from rax.service.vision_files import new_output_directory, write_bytes
 
 TOOLS = json.loads(Path(__file__).with_name("tools.json").read_text())
 ELEVATOR_TOOLS = json.loads(Path(__file__).with_name("elevator_tools.json").read_text())
-CLIENT_TOOLS = TOOLS + ELEVATOR_TOOLS
+MAPPING_TOOLS = json.loads(Path(__file__).with_name("mapping_tools.json").read_text())
+CLIENT_TOOLS = TOOLS + ELEVATOR_TOOLS + MAPPING_TOOLS
 CAMERAS = ("base", "left_arm", "right_arm")
 BY_NAME = {tool["name"]: tool for tool in CLIENT_TOOLS}
 MOTION = frozenset(
@@ -225,7 +226,7 @@ class EvoReader:
 class EvoV4Backend(EvoReader):
     stop_tools = frozenset({"evo_cancel", "evo_hold"})
     cancel_tools = frozenset({"evo_sam_cancel"})
-    mutating = MOTION | {"rax_move_base"}
+    mutating = MOTION | {"rax_move_base", "rax_map_move"}
     priority_tools = frozenset(
         {"evo_cancel", "evo_hold", "evo_action_status", "evo_status", "evo_sam_cancel"}
     )
@@ -242,7 +243,9 @@ class EvoV4Backend(EvoReader):
         self._motion_run = None
         self._last_action_id = None
         from .elevator import ElevatorRuntime
+        from .mapping import MappingRuntime
         self.elevator = ElevatorRuntime(self)
+        self.mapping = MappingRuntime(self)
 
     def tools(self):
         return copy.deepcopy(CLIENT_TOOLS)
@@ -622,28 +625,69 @@ class EvoV4Backend(EvoReader):
     def call(self, name, arguments):
         self.validate(name, arguments)
         self._check_fixed_sim_joints(name, arguments)
+        if name.startswith("rax_map_"):
+            if self.mapping is None:
+                raise EvoRefused("room mapping adapter is unavailable")
+            if name == "rax_map_move":
+                if self.elevator is not None and self.elevator.active:
+                    raise EvoRefused("RAX base goal is active; cancel and verify stop first")
+                self._ensure_session()
+                return self.mapping.start(arguments), []
+            if name == "rax_map_state":
+                return self.mapping.state(arguments)
+            if name == "rax_map_plan":
+                return self.mapping.plan(arguments)
+            if name == "rax_map_preview":
+                return self.mapping.preview(arguments)
+            if name == "rax_map_export":
+                return self.mapping.export(arguments)
+            raise EvoRefused(f"unknown mapping tool: {name}")
         if name.startswith("rax_"):
             if self.elevator is None:
                 raise EvoRefused("elevator adapter is unavailable")
             if name == "rax_move_base":
+                if self.mapping is not None and self.mapping.active:
+                    raise EvoRefused("RAX mapping goal is active; cancel and verify stop first")
                 self._ensure_session()
                 return self.elevator.start(arguments), []
             method = {"rax_scene":"scene", "rax_base_preview":"preview",
                       "rax_detect_buttons":"detect", "rax_camera_ray":"ray"}[name]
             value = self.elevator.rpc(method, arguments, timeout=5 if method == "detect" else 0.5)
             return self._save_observation(value) if method == "detect" else (value, [])
-        local_id = arguments.get("action_id", "").startswith("rax-base-")
-        if local_id and name in {"evo_action_status", "evo_cancel"}:
-            if self.elevator is None:
-                raise EvoRefused("unknown RAX base action")
+        action_id = arguments.get("action_id", "")
+        if action_id.startswith("rax-map-") and name in {"evo_action_status", "evo_cancel"}:
+            if self.mapping is None:
+                raise EvoRefused("unknown RAX mapping action")
             if name == "evo_action_status":
-                return self.elevator.result(arguments["action_id"]), []
+                return self.mapping.result(action_id), []
             try:
-                return self.elevator.cancel(arguments["action_id"]), []
+                return self.mapping.cancel(action_id), []
             except Exception as error:
                 self._failure = str(error)
                 self._stop.set()
                 raise
+        local_id = action_id.startswith("rax-base-")
+        if local_id and name in {"evo_action_status", "evo_cancel"}:
+            if self.elevator is None:
+                raise EvoRefused("unknown RAX base action")
+            if name == "evo_action_status":
+                return self.elevator.result(action_id), []
+            try:
+                return self.elevator.cancel(action_id), []
+            except Exception as error:
+                self._failure = str(error)
+                self._stop.set()
+                raise
+        if self.mapping is not None and self.mapping.active:
+            if name in self.mutating:
+                raise EvoRefused("RAX mapping goal is active; cancel and verify stop first")
+            if name == "evo_hold":
+                try:
+                    return self.mapping.cancel(), []
+                except Exception as error:
+                    self._failure = str(error)
+                    self._stop.set()
+                    raise
         if self.elevator is not None and self.elevator.active:
             if name in self.mutating:
                 raise EvoRefused("RAX base goal is active; cancel and verify stop first")
@@ -726,6 +770,8 @@ class EvoV4Backend(EvoReader):
         self.closed = True
         if self.elevator is not None:
             self.elevator.close()
+        if self.mapping is not None:
+            self.mapping.close()
         try:
             if self.session_id or self._stop_owner:
                 self._rpc("close_session", {}, timeout=0.2)

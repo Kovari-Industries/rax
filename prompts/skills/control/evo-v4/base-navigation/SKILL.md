@@ -47,4 +47,4 @@ the planned path with landmarks in calibrated frames before dispatch.
 
 Wait for `evo_action_status` to reach a terminal state with `physical_stop_verified: true`. Because `base_link` moves with the robot, **discard prior `base_link` target coordinates and rays** after any base move and re-observe.
 
-See [whole-body-control](../whole-body-control/SKILL.md), [object-localization](../object-localization/SKILL.md), and [doorway-traversal](../doorway-traversal/SKILL.md).
+See [whole-body-control](../whole-body-control/SKILL.md), [room-mapping](../room-mapping/SKILL.md), [object-localization](../object-localization/SKILL.md), and [doorway-traversal](../doorway-traversal/SKILL.md).
