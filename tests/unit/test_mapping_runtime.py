@@ -8,7 +8,7 @@ import zlib
 
 import pytest
 
-from rax.robots.evo_v4.backend import BY_NAME, EvoV4Backend, validate_value
+from rax.robots.evo_v4.backend import BY_NAME, EvoRefused, EvoV4Backend, validate_value
 from rax.robots.evo_v4.mapping import MappingRuntime
 from rax.service.config import Configuration
 from rax.service.frontend import Frontend
@@ -332,3 +332,44 @@ def test_frontend_read_only_allows_map_reads_and_refuses_map_move_and_wait_handl
     assert payload["state"] == "blocked"
     assert payload["timed_out"] is False
     assert payload["waited_s"] < 1.0
+
+
+def test_mapping_runtime_retarget_promotes_after_clean_success_and_refuses_after_block(tmp_path):
+    # Case 1: Prior segment finished cleanly (`succeeded`) right before retarget arrived ->
+    # MappingRuntime promotes retarget seamlessly into a fresh navigate without wasting a VLM turn.
+    def refuse_ended(_):
+        raise EvoRefused("active mapping navigation ended before retarget")
+
+    worker, calls = _runtime(
+        tmp_path,
+        [
+            {"state": "succeeded", "physical_stop_verified": True},
+            {"state": "running", "physical_stop_verified": False},
+        ],
+        on_retarget=refuse_ended,
+    )
+    first = worker.start({"waypoints": [[1.5, 0.0]]})
+    promoted = worker.start({"waypoints": [[2.5, 0.3]], "retarget": True})
+    assert promoted["state"] == "accepted"
+    assert promoted["retargeted"] is False
+    assert promoted["previous_state"] == "succeeded"
+    assert promoted["action_id"] != first["action_id"]
+    assert [p["operation"] for m, p in calls if m == "mapping"] == ["navigate", "retarget", "navigate"]
+
+    # Case 2: Prior segment ended because it was BLOCKED by an obstacle ->
+    # retarget MUST refuse rather than auto-starting past an uninspected obstacle.
+    worker_blk, calls_blk = _runtime(
+        tmp_path,
+        [
+            {
+                "state": "blocked",
+                "physical_stop_verified": True,
+                "block": {"kind": "obstacle", "message": "scooter ahead"},
+            }
+        ],
+        on_retarget=refuse_ended,
+    )
+    worker_blk.start({"waypoints": [[1.5, 0.0]]})
+    with pytest.raises(EvoRefused, match="state=blocked.*scooter ahead"):
+        worker_blk.start({"waypoints": [[2.5, 0.0]], "retarget": True})
+    assert [p["operation"] for m, p in calls_blk if m == "mapping"] == ["navigate", "retarget"]

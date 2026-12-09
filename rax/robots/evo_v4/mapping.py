@@ -30,9 +30,21 @@ _TRANSIENT_START_REFUSALS = (
 _TERMINAL_STATES = frozenset({"succeeded", "blocked", "cancelled", "failed"})
 
 
+_RETARGET_ENDED_MARKERS = (
+    "no active mapping base goal",
+    "ended before retarget",
+    "changed or invalidated",
+)
+
+
 def _is_transient_refusal(error: EvoRefused) -> bool:
     text = str(error).lower()
     return any(marker in text for marker in _TRANSIENT_START_REFUSALS)
+
+
+def _is_retarget_ended_refusal(error: EvoRefused) -> bool:
+    text = str(error).lower()
+    return any(marker in text for marker in _RETARGET_ENDED_MARKERS)
 
 
 class MappingRuntime:
@@ -42,6 +54,7 @@ class MappingRuntime:
         self._active = None  # (rax_ident, evo_action_id)
         self._native = {}    # rax_ident -> evo_action_id
         self._results = {}   # rax_ident -> cached terminal result
+        self._last_terminal = None  # most recent terminal status dict
 
     def rpc(self, method, params, timeout=2.0):
         return self.backend._rpc("mapping", {"operation": method, "params": params}, timeout=timeout)
@@ -89,20 +102,50 @@ class MappingRuntime:
     def start(self, arguments):
         retarget = bool(arguments.get("retarget", False))
         goal_args = {k: v for k, v in arguments.items() if k != "retarget"}
+        promoted_from_succeeded = False
         if retarget:
             with self._lock:
                 active = self._active
+                last_terminal = self._last_terminal
             if active is None:
-                raise RuntimeError("no active RAX mapping base goal to retarget")
-            try:
-                response = self.rpc("retarget", goal_args, timeout=2.0)
-                if response.get("retargeted") is not True:
-                    raise ValueError("invalid Evo continuous navigation retarget reply")
-            except EvoRefused:
-                raise
-            except Exception as error:
-                raise self._unknown_motion_outcome("retarget", error) from error
-            return {"action_id": active[0], "state": "running", "retargeted": True}
+                if (
+                    last_terminal is not None
+                    and last_terminal.get("state") == "succeeded"
+                    and last_terminal.get("physical_stop_verified") is True
+                ):
+                    promoted_from_succeeded = True
+                else:
+                    raise RuntimeError("no active RAX mapping base goal to retarget")
+            else:
+                try:
+                    response = self.rpc("retarget", goal_args, timeout=2.0)
+                    if response.get("retargeted") is not True:
+                        raise ValueError("invalid Evo continuous navigation retarget reply")
+                except EvoRefused as error:
+                    if not _is_retarget_ended_refusal(error):
+                        raise
+                    # Prior move ended in Evo right before retarget arrived: inspect its terminal state.
+                    # Only promote to a fresh navigate if it succeeded cleanly with verified stop;
+                    # never auto-start past a block or failure without letting the caller observe first.
+                    prev = self.result(active[0])
+                    if (
+                        prev.get("state") == "succeeded"
+                        and prev.get("physical_stop_verified") is True
+                    ):
+                        promoted_from_succeeded = True
+                    else:
+                        prev_state = prev.get("state", "unknown")
+                        reason = prev.get("reason") or (prev.get("block") or {}).get("message") or str(error)
+                        raise EvoRefused(
+                            f"cannot retarget because previous move ended with state={prev_state}: {reason}"
+                        ) from error
+                except Exception as error:
+                    raise self._unknown_motion_outcome("retarget", error) from error
+                else:
+                    reply = {"action_id": active[0], "state": "running", "retargeted": True}
+                    if isinstance(response.get("navigation"), dict):
+                        reply["navigation"] = response["navigation"]
+                    return reply
 
         if self.active:
             raise RuntimeError("RAX mapping base goal is already active")
@@ -128,8 +171,13 @@ class MappingRuntime:
         with self._lock:
             self._active = (ident, evo_action_id)
             self._native[ident] = evo_action_id
+            self._last_terminal = None
             self._trim_maps()
-        return {"action_id": ident, "state": "accepted", "continuous": True}
+        reply = {"action_id": ident, "state": "accepted", "continuous": True}
+        if promoted_from_succeeded:
+            reply["retargeted"] = False
+            reply["previous_state"] = "succeeded"
+        return reply
 
     def result(self, ident):
         with self._lock:
@@ -151,6 +199,7 @@ class MappingRuntime:
                 self.backend._stop.set()
             with self._lock:
                 self._results[ident] = status
+                self._last_terminal = dict(status)
                 if self._active is not None and self._active[0] == ident:
                     self._active = None
                 self._trim_maps()
