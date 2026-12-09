@@ -1,4 +1,4 @@
-"""Offline tests for MappingRuntime, EvoV4Backend mapping routing, and Frontend preview gates."""
+"""Offline tests for continuous MappingRuntime, EvoV4Backend mapping routing, and Frontend preview gates."""
 import base64
 import json
 import struct
@@ -31,8 +31,9 @@ def _minimal_png() -> bytes:
     )
 
 
-def _runtime(tmp_path, step, *, stopped=True, drive=None):
+def _runtime(tmp_path, status_seq, *, on_navigate=None, on_retarget=None, on_cancel=None):
     calls = []
+    statuses = list(status_seq)
     root = tmp_path / "session"
     (root / "agent-workspace").mkdir(parents=True, exist_ok=True)
     backend = SimpleNamespace(
@@ -42,50 +43,49 @@ def _runtime(tmp_path, step, *, stopped=True, drive=None):
     )
 
     def rpc(method, params, **kwargs):
+        del kwargs
         calls.append((method, params))
-        if method == "drive":
-            if drive:
-                drive()
-            return {"state": "accepted", "action_id": "pulse-1"}
-        if method == "hold":
-            return {"state": "accepted", "action_id": "stop-1"}
+        if method == "mapping":
+            op = params["operation"]
+            if op == "navigate":
+                if on_navigate is not None:
+                    return on_navigate(params["params"])
+                return {
+                    "state": "accepted",
+                    "action_id": "evo-nav-1",
+                    "goal_id": "mapping-nav-0",
+                    "continuous": True,
+                }
+            if op == "retarget":
+                if on_retarget is not None:
+                    return on_retarget(params["params"])
+                return {"retargeted": True, "goal_id": "mapping-nav-0"}
+            raise AssertionError((method, params))
         if method == "action_status":
-            return {
-                "state": "succeeded",
-                "physical_stop_verified": stopped,
-                "final_state": {"source_us": 456789},
-            }
-        raise AssertionError(method)
+            assert params["action_id"] == "evo-nav-1"
+            cur = statuses.pop(0) if len(statuses) > 1 else statuses[0]
+            return dict(cur)
+        if method == "cancel":
+            if on_cancel is not None:
+                return on_cancel(params)
+            return {"action_id": params["action_id"], "state": "stopping", "physical_stop_verified": False}
+        if method == "hold":
+            return {"action_id": "hold-1", "state": "stopping", "physical_stop_verified": False}
+        raise AssertionError((method, params))
 
     backend._rpc = rpc
-    worker = MappingRuntime(backend)
-
-    def local(method, params, timeout=2.0):
-        del timeout
-        if method == "begin":
-            return {"goal_id": "map-goal-1"}
-        if method == "abort":
-            return {"aborted": True}
-        if method == "step":
-            return step(params)
-        raise AssertionError(method)
-
-    worker.rpc = local
-    return worker, calls
-
-
-def _finish(worker, ident):
-    worker._thread.join(timeout=2)
-    assert not worker._thread.is_alive()
-    return worker.result(ident)
+    return MappingRuntime(backend), calls
 
 
 def test_mapping_tool_schemas_enforce_oneof_and_strict_fields():
     validate_value({"include_png": True, "planned_path": [[0.0, 0.0], [1.0, 0.5]]}, BY_NAME["rax_map_state"]["inputSchema"])
     validate_value({"goal": [1.0, 2.0]}, BY_NAME["rax_map_plan"]["inputSchema"])
     validate_value({"frontier_id": "f0"}, BY_NAME["rax_map_plan"]["inputSchema"])
-    validate_value({"delta": [0.5, 0.0, 0.0]}, BY_NAME["rax_map_move"]["inputSchema"])
+    validate_value({"delta": [0.5, 0.0, 0.0], "speed_mps": 0.28}, BY_NAME["rax_map_move"]["inputSchema"])
     validate_value({"waypoints": [[1.0, 0.0]], "final_yaw_rad": 0.0}, BY_NAME["rax_map_move"]["inputSchema"])
+    validate_value({"velocity": [0.25, 0.0, 0.1], "duration_s": 5.0}, BY_NAME["rax_map_move"]["inputSchema"])
+    validate_value({"velocity": [0.25, 0.0, 0.0], "duration_s": 5.0, "retarget": True}, BY_NAME["rax_map_move"]["inputSchema"])
+    validate_value({"velocity": [0.25, 0.0, 0.0], "duration_s": 5.0}, BY_NAME["rax_map_preview"]["inputSchema"])
     validate_value({"name": "lab_room_1"}, BY_NAME["rax_map_export"]["inputSchema"])
 
     for tool, bad in [
@@ -93,88 +93,95 @@ def test_mapping_tool_schemas_enforce_oneof_and_strict_fields():
         ("rax_map_plan", {"goal": [1.0, 0.0], "frontier_id": "f0"}),
         ("rax_map_move", {}),
         ("rax_map_move", {"delta": [1.0, 0.0, 0.0], "waypoints": [[1.0, 0.0]]}),
+        ("rax_map_move", {"velocity": [0.25, 0.0, 0.0]}),
+        ("rax_map_move", {"delta": [0.5, 0.0, 0.0], "velocity": [0.25, 0.0, 0.0], "duration_s": 5.0}),
+        ("rax_map_move", {"delta": [0.5, 0.0, 0.0], "speed_mps": 0.50}),
         ("rax_map_move", {"delta": [0.5, 0.0, 0.0], "require_known_free": False}),
         ("rax_map_move", {"delta": [0.5, 0.0, 0.0], "align_heading_first": False}),
         ("rax_map_preview", {"delta": [0.5, 0.0, 0.0], "require_known_free": False}),
         ("rax_map_preview", {"delta": [0.5, 0.0, 0.0], "align_heading_first": False}),
+        ("rax_map_preview", {"velocity": [0.25, 0.0, 0.0], "duration_s": 5.0, "retarget": True}),
         ("rax_map_state", {"unknown": 1}),
     ]:
         with pytest.raises(ValueError):
             validate_value(bad, BY_NAME[tool]["inputSchema"])
 
 
-def test_mapping_runtime_executes_bounded_pulses_and_succeeds(tmp_path):
-    steps = []
-    pulse = {"velocity": [0.1, 0.0, 0.0], "duration_s": 0.1, "valid_until_us": 999999}
+def test_mapping_runtime_dispatches_continuous_navigate_and_retarget(tmp_path):
+    worker, calls = _runtime(
+        tmp_path,
+        [
+            {"state": "running", "physical_stop_verified": False},
+            {
+                "state": "succeeded",
+                "physical_stop_verified": True,
+                "map_result": {"final_pose": [1.2, 0.0, 0.0], "distance_travelled_m": 1.2, "angle_travelled_rad": 0.0},
+            },
+        ],
+    )
+    accepted = worker.start({"velocity": [0.25, 0.0, 0.0], "duration_s": 5.0})
+    ident = accepted["action_id"]
+    assert ident.startswith("rax-map-") and accepted["continuous"] is True
 
-    def step(params):
-        steps.append(params)
-        if len(steps) == 1:
-            return pulse
-        return {
-            "done": True,
-            "map_result": {"final_pose": [0.5, 0.0, 0.0], "distance_travelled_m": 0.5, "angle_travelled_rad": 0.0},
-        }
+    # Mid-flight retarget seamlessly updates active Evo goal without stopping.
+    rt = worker.start({"delta": [1.2, 0.0, 0.0], "speed_mps": 0.28, "retarget": True})
+    assert rt == {"action_id": ident, "state": "running", "retargeted": True}
 
-    worker, calls = _runtime(tmp_path, step)
-    ident = worker.start({"delta": [0.5, 0.0, 0.0]})["action_id"]
-    assert ident.startswith("rax-map-")
-    result = _finish(worker, ident)
-    assert result["state"] == "succeeded"
-    assert result["physical_stop_verified"] is True
-    assert result["map_result"]["distance_travelled_m"] == 0.5
-    assert steps == [{"goal_id": "map-goal-1", "after_us": 0}, {"goal_id": "map-goal-1", "after_us": 456789}]
-    assert [p for m, p in calls if m == "drive"] == [pulse]
+    running = worker.result(ident)
+    assert running["state"] == "running" and running["action_id"] == ident
+    done = worker.result(ident)
+    assert done["state"] == "succeeded"
+    assert done["physical_stop_verified"] is True
+    assert done["map_result"]["distance_travelled_m"] == 1.2
+    assert not worker.active
+    assert [p["operation"] for m, p in calls if m == "mapping"] == ["navigate", "retarget"]
 
 
 def test_mapping_runtime_handles_dynamic_obstacle_block_cleanly(tmp_path):
-    block_info = {"kind": "obstacle", "message": "obstacle within footprint clearance", "nearest_obstacle_m": 0.35}
+    block_info = {"kind": "obstacle", "message": "obstacle in swept robot footprint", "nearest_obstacle_m": 0.35}
     worker, _ = _runtime(
         tmp_path,
-        lambda _: {
-            "blocked": True,
-            "block": block_info,
-            "map_result": {"final_pose": [0.2, 0.0, 0.0], "distance_travelled_m": 0.2, "angle_travelled_rad": 0.0},
-        },
+        [
+            {
+                "state": "blocked",
+                "reason": block_info["message"],
+                "physical_stop_verified": True,
+                "block": block_info,
+                "map_result": {"final_pose": [0.4, 0.0, 0.0], "distance_travelled_m": 0.4, "angle_travelled_rad": 0.0},
+            }
+        ],
     )
-    ident = worker.start({"waypoints": [[1.0, 0.0]]})["action_id"]
-    result = _finish(worker, ident)
+    ident = worker.start({"waypoints": [[1.5, 0.0]]})["action_id"]
+    result = worker.result(ident)
     assert result["state"] == "blocked"
     assert result["physical_stop_verified"] is True
     assert result["block"] == block_info
     assert not worker.backend._stop.is_set()
+    assert not worker.active
 
 
 def test_mapping_runtime_cancel_and_unverified_stop_safety(tmp_path):
-    entered, release = threading.Event(), threading.Event()
-
-    def drive():
-        entered.set()
-        assert release.wait(2)
-
     worker, calls = _runtime(
         tmp_path,
-        lambda _: {"velocity": [0.1, 0.0, 0.0], "duration_s": 0.1, "valid_until_us": 999999},
-        stopped=True,
-        drive=drive,
+        [
+            {"state": "cancelled", "physical_stop_verified": True},
+        ],
     )
-    ident = worker.start({"delta": [0.5, 0.0, 0.0]})["action_id"]
-    assert entered.wait(2)
-    worker.cancel(ident)
-    release.set()
-    result = _finish(worker, ident)
+    ident = worker.start({"delta": [1.5, 0.0, 0.0]})["action_id"]
+    cancelling = worker.cancel(ident)
+    assert cancelling["action_id"] == ident and cancelling["state"] == "stopping"
+    result = worker.result(ident)
     assert result["state"] == "cancelled"
     assert result["physical_stop_verified"] is True
-    assert sum(m == "hold" for m, _ in calls) >= 2
+    assert any(m == "cancel" and p["action_id"] == "evo-nav-1" for m, p in calls)
 
     # Unverified stop latches backend failure & stops heartbeat lease.
     worker_bad, _ = _runtime(
         tmp_path,
-        lambda _: {"velocity": [0.1, 0.0, 0.0], "duration_s": 0.1, "valid_until_us": 999999},
-        stopped=False,
+        [{"state": "failed", "physical_stop_verified": False, "reason": "stop timeout"}],
     )
     ident2 = worker_bad.start({"delta": [0.5, 0.0, 0.0]})["action_id"]
-    result2 = _finish(worker_bad, ident2)
+    result2 = worker_bad.result(ident2)
     assert result2["state"] == "failed"
     assert result2["physical_stop_verified"] is False
     assert worker_bad.backend._stop.is_set()

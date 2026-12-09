@@ -115,7 +115,23 @@ class SyntheticRoomContext:
         if tool == "rax_map_move":
             self._seq += 1
             aid = f"rax-map-{self._seq}"
-            if "delta" in kwargs:
+            if "velocity" in kwargs:
+                vx, vy, wz = kwargs["velocity"]
+                dur = kwargs["duration_s"]
+                dx, dy, dyaw = vx * dur, vy * dur, wz * dur
+                c, s = math.cos(self.pose[2]), math.sin(self.pose[2])
+                self.pose = [self.pose[0] + c * dx - s * dy, self.pose[1] + s * dx + c * dy, self.pose[2] + dyaw]
+                self._actions[aid] = {
+                    "action_id": aid,
+                    "state": "succeeded",
+                    "physical_stop_verified": True,
+                    "map_result": {
+                        "final_pose": list(self.pose),
+                        "distance_travelled_m": math.hypot(dx, dy),
+                        "angle_travelled_rad": abs(dyaw),
+                    },
+                }
+            elif "delta" in kwargs:
                 dx, dy, dyaw = kwargs["delta"]
                 c, s = math.cos(self.pose[2]), math.sin(self.pose[2])
                 self.pose = [self.pose[0] + c * dx - s * dy, self.pose[1] + s * dx + c * dy, self.pose[2] + dyaw]
@@ -344,6 +360,22 @@ def test_explorer_respects_distance_and_deadline_on_each_leg(monkeypatch):
     assert not any(t == "rax_map_move" for t, _ in ctx.calls)
 
 
+def test_budget_stops_exploration_if_blocked_travel_cannot_be_measured():
+    ctx = SyntheticRoomContext()
+    value = ctx.value
+
+    def missing_report(tool, **kwargs):
+        result = value(tool, **kwargs)
+        if tool == "evo_action_status" and result["state"] == "blocked":
+            result.pop("map_result")
+            result["map_result_error"] = "map state unavailable"
+        return result
+
+    ctx.value = missing_report
+    with pytest.raises(MappingError, match="cannot measure travel after braking"):
+        RoomExplorer(RoomMap(ctx), settle_s=0).explore()
+
+
 def test_return_uses_measured_home_and_chunks_long_routes():
     ctx = SyntheticRoomContext(block_once_on_frontier=None)
     ctx.pose = [4., 1., 0.7]
@@ -366,12 +398,7 @@ def test_mapping_runtime_retries_transient_pre_motion_refusals(tmp_path):
     from types import SimpleNamespace
     from rax.robots.evo_v4.mapping import MappingRuntime
 
-    steps = [
-        {"velocity": [0.0, 0.0, 0.2], "duration_s": 0.35, "valid_until_us": 1000},
-        {"velocity": [0.0, 0.0, 0.2], "duration_s": 0.35, "valid_until_us": 2000},
-        {"done": True, "map_result": {"outcome": "reached"}},
-    ]
-    drive_calls = []
+    nav_calls = []
 
     class FakeBackend:
         config = SimpleNamespace(root=tmp_path)
@@ -379,36 +406,47 @@ def test_mapping_runtime_retries_transient_pre_motion_refusals(tmp_path):
         _stop = __import__("threading").Event()
 
         def _rpc(self, method, params, timeout=1.0):
-            if method == "mapping":
-                sub = params["operation"]
-                if sub == "begin":
-                    return {"goal_id": "g1"}
-                if sub == "step":
-                    return steps.pop(0)
-                if sub == "abort":
-                    return {"aborted": True}
-            if method == "drive":
-                drive_calls.append(params)
-                if len(drive_calls) == 1:
+            del timeout
+            if method == "mapping" and params["operation"] == "navigate":
+                nav_calls.append(params["params"])
+                if len(nav_calls) == 1:
                     raise RuntimeError("robot moved during preparation; observe and retry")
-                return {"action_id": "pulse-1", "state": "accepted"}
+                return {
+                    "action_id": "nav-1",
+                    "state": "accepted",
+                    "goal_id": "g1",
+                    "continuous": True,
+                }
             if method == "action_status":
                 return {
                     "action_id": params["action_id"],
                     "state": "succeeded",
                     "physical_stop_verified": True,
-                    "final_state": {"source_us": 123456},
+                    "map_result": {"outcome": "reached"},
                 }
             raise AssertionError((method, params))
 
     runtime = MappingRuntime(FakeBackend())
     started = runtime.start({"delta": [0.0, 0.0, 0.5]})
-    runtime._thread.join(timeout=5.0)
     res = runtime.result(started["action_id"])
     assert res["state"] == "succeeded"
     assert res["physical_stop_verified"] is True
-    assert res["pulse_actions"] == ["pulse-1"]
-    assert len(drive_calls) == 2
+    assert len(nav_calls) == 2
+
+
+def test_mapless_move_cli_dispatches_continuous_velocity_and_delta(monkeypatch, capsys):
+    ctx = SyntheticRoomContext(block_once_on_frontier=None)
+    monkeypatch.setattr("sdk.mapping.Context", lambda: ctx)
+
+    assert mapping_main(["move", "--velocity", "0.28", "0.0", "0.1", "--duration", "5.0"]) == 0
+    out_vel = json.loads(capsys.readouterr().out)
+    assert out_vel["state"] == "succeeded"
+    assert ("rax_map_move", {"velocity": [0.28, 0.0, 0.1], "duration_s": 5.0}) in ctx.calls
+
+    assert mapping_main(["move", "--delta", "1.5", "0.0", "0.0", "--speed", "0.30", "--no-preview"]) == 0
+    out_delta = json.loads(capsys.readouterr().out)
+    assert out_delta["state"] == "succeeded"
+    assert ("rax_map_move", {"delta": [1.5, 0.0, 0.0], "speed_mps": 0.30}) in ctx.calls
 
 
 def test_room_explorer_enforces_room_bounds_and_doorway_exclude_zones(monkeypatch, capsys):
@@ -446,3 +484,36 @@ def test_room_explorer_enforces_room_bounds_and_doorway_exclude_zones(monkeypatc
     assert ctx.visited == {"f0"}
     assert "f1" not in ctx.visited
     assert "f2" not in ctx.visited
+
+
+def test_room_map_safety_status_reports_semantic_and_safe_sage_fields():
+    class SafetyCtx(SyntheticRoomContext):
+        def value(self, tool, **kwargs):
+            res = super().value(tool, **kwargs)
+            if tool == "rax_map_state":
+                res["semantic"] = {
+                    "configured": True,
+                    "detector_fresh": True,
+                    "speed_cap_mps": None,
+                    "active_humans_pets": [
+                        {"camera": "base", "label": "person", "score": 0.85, "weight": 1.0, "range_m": 1.2, "bearing_rad": 0.1, "virtual_arc": False}
+                    ],
+                }
+                res["safe_sage"] = {
+                    "enabled": True,
+                    "available": True,
+                    "h_robot": 0.42,
+                    "min_clearance_m": 0.85,
+                    "solve_ms": 12.4,
+                }
+            return res
+
+    rm = RoomMap(SafetyCtx(block_once_on_frontier=None))
+    st = rm.safety_status()
+    assert st["sensors_fresh"] is True
+    assert st["detector_configured"] is True
+    assert st["detector_fresh"] is True
+    assert st["safe_sage_available"] is True
+    assert st["h_robot"] == 0.42
+    assert len(st["active_humans_pets"]) == 1
+    assert st["active_humans_pets"][0]["label"] == "person"
