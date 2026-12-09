@@ -160,6 +160,50 @@ def test_mapping_runtime_handles_dynamic_obstacle_block_cleanly(tmp_path):
     assert not worker.active
 
 
+@pytest.mark.parametrize("operation", ["navigate", "retarget"])
+@pytest.mark.parametrize("fault", ["lost_reply", "invalid_reply", "lost_hold_reply"])
+def test_unknown_mapping_motion_withdraws_lease_and_requests_priority_hold(tmp_path, operation, fault):
+    cfg = Configuration(
+        root=tmp_path / "session",
+        task="map_room",
+        robot="evo-v4",
+        backend_options={"control_socket": str(tmp_path / "unused.sock")},
+    )
+    backend = EvoV4Backend(cfg)
+    backend.session_id = "mock-owner"
+    calls = []
+
+    def rpc(method, params, *, timeout):
+        if method == "hold":
+            calls.append("hold")
+            assert backend._stop.is_set() and timeout == 0.2
+            if fault == "lost_hold_reply":
+                raise TimeoutError("hold reply missing")
+            return {"state": "stopping", "action_id": "evo-nav-1"}
+        assert method == "mapping"
+        op = params["operation"]
+        calls.append(op)
+        if op != operation:
+            return {"state": "accepted", "action_id": "evo-nav-1"}
+        if fault == "invalid_reply":
+            return {"state": "accepted"}
+        # A transport error is not a confirmed refusal, even if its text matches.
+        raise TimeoutError("scan too old")
+
+    backend._rpc = rpc
+    goal = {"delta": [0.5, 0.0, 0.0]}
+    if operation == "retarget":
+        backend.call("rax_map_move", goal)
+        goal["retarget"] = True
+    with pytest.raises(ConnectionError, match=f"{operation} outcome unknown"):
+        backend.call("rax_map_move", goal)
+    assert backend._stop.is_set()
+    assert ("priority hold failed" in backend._failure) == (fault == "lost_hold_reply")
+    with pytest.raises(ConnectionError, match="start a new session"):
+        backend.call("rax_map_move", goal)
+    assert calls == (["navigate"] if operation == "retarget" else []) + [operation, "hold"]
+
+
 def test_mapping_runtime_cancel_and_unverified_stop_safety(tmp_path):
     worker, calls = _runtime(
         tmp_path,
