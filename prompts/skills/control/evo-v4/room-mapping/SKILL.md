@@ -13,6 +13,8 @@ Use the live room-mapping subsystem (`rax_map_state`, `rax_map_plan`, `rax_map_p
 
 ## Exploration workflow
 
+The front depth sensor points down at 60° and mainly sees surfaces at or below about 0.20 m in the base frame. Before translating, inspect `base.jpg` from `evo_observe` for people and furniture overhangs above that band. Choose a path away from them.
+
 1. **Initial 360° in-place scan:** Save the measured start pose, then rotate 360° in bounded in-place steps before any translation so the front RGB-D sensor observes surrounding obstacles. If the initial sweep is blocked, stop and export the partial map.
 2. **Frontier exploration & reactive obstacle avoidance:** Pick a top-scoring frontier inside the target room from `rax_map_state(include_png=true)` (use `evo_observe` to spot doorways/openings into adjacent rooms and constrain `RoomExplorer` with `bounds_xy` / `exclude_zones` or CLI `--bounds` / `--exclude-zone`), plan with `rax_map_plan`, and drive with `rax_map_move`. When a move ends with `state == "blocked"` (`physical_stop_verified == true`), make bounded base turns in place (if clearance permits) to map the obstruction, blacklist that approach, and replan.
 3. **Loop-closure return and export:** When no reachable frontiers remain (or coverage plateaus), plan back to the measured starting position and heading for closed-loop MCAP overlap, then call `rax_map_export(name="room_map")`.

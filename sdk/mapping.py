@@ -73,6 +73,8 @@ class _MotionBudget:
         return {"max_distance_m": meters, "max_duration_s": seconds}
 
     def record(self, outcome: MoveOutcome) -> None:
+        if "map_result_error" in outcome.raw:
+            raise MappingError(f"cannot measure travel after braking: {outcome.raw['map_result_error']}")
         self.distance += outcome.distance_m
         kind = (outcome.block or {}).get("kind")
         if kind in ("max_duration", "max_distance"):
@@ -146,6 +148,25 @@ class RoomMap:
             args["planned_path"] = [_finite_vec(p, 2, "planned_path item") for p in planned_path]
         return self.context.value("rax_map_state", **args)
 
+    def safety_status(self) -> dict[str, Any]:
+        """Summarize live sensor freshness, human/pet semantic detections, and Safe-SAGE field status."""
+        st = self.state()
+        raw_semantic = st.get("semantic")
+        raw_safe_sage = st.get("safe_sage")
+        semantic: dict[str, Any] = raw_semantic if isinstance(raw_semantic, dict) else {}
+        safe_sage: dict[str, Any] = raw_safe_sage if isinstance(raw_safe_sage, dict) else {}
+        return {
+            "sensors_fresh": bool(st.get("sensors_fresh")),
+            "detector_configured": bool(semantic.get("configured", False)),
+            "detector_fresh": bool(semantic.get("detector_fresh", True)),
+            "speed_cap_mps": semantic.get("speed_cap_mps"),
+            "active_humans_pets": list(semantic.get("active_humans_pets") or []),
+            "safe_sage_available": bool(safe_sage.get("available", False)),
+            "h_robot": safe_sage.get("h_robot"),
+            "min_clearance_m": safe_sage.get("min_clearance_m"),
+            "solve_ms": safe_sage.get("solve_ms"),
+        }
+
     def plan(
         self,
         *,
@@ -164,18 +185,42 @@ class RoomMap:
         *,
         delta: list[float] | tuple[float, float, float] | None = None,
         waypoints: list[list[float]] | tuple[tuple[float, float], ...] | None = None,
+        velocity: list[float] | tuple[float, float, float] | None = None,
+        duration_s: float | None = None,
+        speed_mps: float | None = None,
         final_yaw_rad: float | None = None,
     ) -> dict[str, Any]:
-        if (delta is None) == (waypoints is None):
-            raise ValueError("specify exactly one of delta=[dx, dy, yaw] or waypoints=[[x, y], ...]")
+        modes = sum(x is not None for x in (delta, waypoints, velocity))
+        if modes != 1:
+            raise ValueError(
+                "specify exactly one of delta=[dx, dy, yaw], waypoints=[[x, y], ...], or velocity=[vx, vy, wz]"
+            )
         args: dict[str, Any] = {}
         if delta is not None:
             args["delta"] = _finite_vec(delta, 3, "delta")
-        else:
-            assert waypoints is not None
+        elif waypoints is not None:
             if not 1 <= len(waypoints) <= 32:
                 raise ValueError("waypoints must contain between 1 and 32 points")
             args["waypoints"] = [_finite_vec(p, 2, "waypoint") for p in waypoints]
+        else:
+            assert velocity is not None
+            args["velocity"] = _finite_vec(velocity, 3, "velocity")
+            if (
+                duration_s is None
+                or type(duration_s) not in (int, float)
+                or not math.isfinite(duration_s)
+                or not 0 < duration_s <= 10.0
+            ):
+                raise ValueError("velocity requires duration_s in (0, 10] seconds")
+            args["duration_s"] = float(duration_s)
+        if velocity is None and duration_s is not None:
+            raise ValueError("duration_s requires velocity")
+        if speed_mps is not None:
+            if velocity is not None:
+                raise ValueError("speed_mps cannot be combined with velocity")
+            if type(speed_mps) not in (int, float) or not math.isfinite(speed_mps) or not 0.05 <= speed_mps <= 0.35:
+                raise ValueError("speed_mps must be in [0.05, 0.35]")
+            args["speed_mps"] = float(speed_mps)
         if final_yaw_rad is not None:
             if type(final_yaw_rad) not in (int, float) or not math.isfinite(final_yaw_rad):
                 raise ValueError("final_yaw_rad must be finite")
@@ -187,12 +232,18 @@ class RoomMap:
         *,
         delta: list[float] | tuple[float, float, float] | None = None,
         waypoints: list[list[float]] | tuple[tuple[float, float], ...] | None = None,
+        velocity: list[float] | tuple[float, float, float] | None = None,
+        duration_s: float | None = None,
+        speed_mps: float | None = None,
         final_yaw_rad: float | None = None,
     ) -> dict[str, Any]:
         self._check_cancel()
         args = self._goal_args(
             delta=delta,
             waypoints=waypoints,
+            velocity=velocity,
+            duration_s=duration_s,
+            speed_mps=speed_mps,
             final_yaw_rad=final_yaw_rad,
         )
         return self.context.value("rax_map_preview", **args)
@@ -202,6 +253,9 @@ class RoomMap:
         *,
         delta: list[float] | tuple[float, float, float] | None = None,
         waypoints: list[list[float]] | tuple[tuple[float, float], ...] | None = None,
+        velocity: list[float] | tuple[float, float, float] | None = None,
+        duration_s: float | None = None,
+        speed_mps: float | None = None,
         final_yaw_rad: float | None = None,
         timeout_s: float = 95.0,
         preview_first: bool = True,
@@ -214,6 +268,9 @@ class RoomMap:
         args = self._goal_args(
             delta=delta,
             waypoints=waypoints,
+            velocity=velocity,
+            duration_s=duration_s,
+            speed_mps=speed_mps,
             final_yaw_rad=final_yaw_rad,
         )
         if preview_first:
@@ -298,16 +355,55 @@ class RoomMap:
         self,
         waypoints: list[list[float]] | tuple[tuple[float, float], ...],
         *,
+        speed_mps: float | None = None,
         final_yaw_rad: float | None = None,
         timeout_s: float = 95.0,
         preview_first: bool = True,
     ) -> MoveOutcome:
         return self.move(
             waypoints=waypoints,
+            speed_mps=speed_mps,
             final_yaw_rad=final_yaw_rad,
             timeout_s=timeout_s,
             preview_first=preview_first,
         )
+
+    def drive_velocity(
+        self,
+        velocity: list[float] | tuple[float, float, float],
+        duration_s: float = 5.0,
+        *,
+        timeout_s: float | None = None,
+        preview_first: bool = True,
+    ) -> MoveOutcome:
+        return self.move(
+            velocity=velocity,
+            duration_s=float(duration_s),
+            timeout_s=float(duration_s) + 10.0 if timeout_s is None else timeout_s,
+            preview_first=preview_first,
+        )
+
+    def retarget(
+        self,
+        *,
+        delta: list[float] | tuple[float, float, float] | None = None,
+        waypoints: list[list[float]] | tuple[tuple[float, float], ...] | None = None,
+        velocity: list[float] | tuple[float, float, float] | None = None,
+        duration_s: float | None = None,
+        speed_mps: float | None = None,
+        final_yaw_rad: float | None = None,
+    ) -> dict[str, Any]:
+        self._check_cancel()
+        args = self._goal_args(
+            delta=delta,
+            waypoints=waypoints,
+            velocity=velocity,
+            duration_s=duration_s,
+            speed_mps=speed_mps,
+            final_yaw_rad=final_yaw_rad,
+        )
+        args["retarget"] = True
+        return self.context.value("rax_map_move", **args)
 
     def export(self, name: str = "room_map") -> dict[str, Any]:
         self._check_cancel()
@@ -679,6 +775,19 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_export = sub.add_parser("export", help="Export PGM/YAML/PLY/PNG/JSON room map artifacts.")
     p_export.add_argument("--name", default="room_map")
 
+    p_move = sub.add_parser(
+        "move",
+        help="Run one smooth continuous obstacle-avoiding base move (delta, velocity+duration, or waypoints) without requiring an online map.",
+    )
+    mgrp = p_move.add_mutually_exclusive_group(required=True)
+    mgrp.add_argument("--delta", nargs=3, type=float, metavar=("DX", "DY", "YAW_RAD"))
+    mgrp.add_argument("--velocity", nargs=3, type=float, metavar=("VX", "VY", "WZ"))
+    mgrp.add_argument("--waypoint", nargs=2, type=float, action="append", metavar=("X", "Y"))
+    p_move.add_argument("--duration", type=float, default=None, help="Seconds (0, 10] when using --velocity (default 5.0)")
+    p_move.add_argument("--speed", type=float, default=None, help="Cruise speed in [0.05, 0.35] m/s for --delta/--waypoint")
+    p_move.add_argument("--final-yaw", type=float, default=None)
+    p_move.add_argument("--no-preview", action="store_true")
+
     p_explore = sub.add_parser("explore", help="Autonomously explore and map the room while avoiding obstacles.")
     p_explore.add_argument("--name", default="room_map")
     p_explore.add_argument("--initial-scan-steps", type=int, default=6)
@@ -717,6 +826,22 @@ def main(argv: list[str] | None = None) -> int:
             out = room_map.plan(goal=args.goal, frontier_id=args.frontier)
         elif args.command == "export":
             out = room_map.export(name=args.name)
+        elif args.command == "move":
+            if args.velocity is not None:
+                outcome = room_map.drive_velocity(
+                    args.velocity,
+                    5.0 if args.duration is None else args.duration,
+                    preview_first=not args.no_preview,
+                )
+            else:
+                outcome = room_map.move(
+                    delta=args.delta,
+                    waypoints=args.waypoint,
+                    speed_mps=args.speed,
+                    final_yaw_rad=args.final_yaw,
+                    preview_first=not args.no_preview,
+                )
+            out = outcome.to_dict()
         else:
             explorer = RoomExplorer(
                 room_map,

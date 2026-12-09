@@ -16,7 +16,7 @@ Evo v4 has a three-wheel holonomic swerve base (`base_link`: **+X forward, +Y le
 
 - **`evo_drive`:** Open-loop `velocity: [vx, vy, yaw_rate]` (`0 < duration_s <= 10`, optional `valid_until_us` <= 200 ms ahead for closed-loop callers). Start with conservative speeds and short durations; judge travel from fresh images.
 - **`rax_move_base` (when `evo_capabilities.scene.configured` is true):** Closed-loop lidar `delta: [dx_m, dy_m, yaw_rad]` (pure rotation OR pure translation, optional `doorway_id`). Dry-run with `rax_base_preview`, or use `api.base.Base(ctx)` (`observe_scene`, `rotate_base`, `translate_base`, `align_base_angle`, `align_base_distance`, `align_base_lateral`).
-- **Live occupancy mapping:** When `evo_capabilities.mapping.configured` is true, use [room-mapping](../room-mapping/SKILL.md) (`rax_map_*` / `api.mapping`).
+- **`rax_map_move` (when `evo_capabilities.mapping.configured` is true):** Continuous 50 Hz obstacle-avoiding navigation that works **without building an online map** — pass base-frame `delta: [dx_m, dy_m, yaw_rad]`, `waypoints: [[x, y], ...]`, or a timed `velocity: [vx, vy, wz]` + `duration_s` (e.g. `5.0 s` exploratory/search moves at `0.25–0.30 m/s`, optional `speed_mps`, and `retarget: true` to blend consecutive moves without stopping). For custom room-search tasks (e.g. finding an object), combine `evo_observe` (`base` 180° view) with `rax_map_move` (or `python -m api.mapping move`); for full room mapping see [room-mapping](../room-mapping/SKILL.md).
 
 ## After motion
 
