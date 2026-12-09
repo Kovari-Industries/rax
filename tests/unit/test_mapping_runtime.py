@@ -84,7 +84,7 @@ def test_mapping_tool_schemas_enforce_oneof_and_strict_fields():
     validate_value({"delta": [0.5, 0.0, 0.0], "speed_mps": 0.28}, BY_NAME["rax_map_move"]["inputSchema"])
     validate_value({"waypoints": [[1.0, 0.0]], "final_yaw_rad": 0.0}, BY_NAME["rax_map_move"]["inputSchema"])
     validate_value({"velocity": [0.25, 0.0, 0.1], "duration_s": 5.0}, BY_NAME["rax_map_move"]["inputSchema"])
-    validate_value({"velocity": [0.25, 0.0, 0.0], "duration_s": 5.0, "retarget": True}, BY_NAME["rax_map_move"]["inputSchema"])
+    validate_value({"velocity": [0.25, 0.0, 0.0], "duration_s": 5.0, "retarget": True, "action_id": "rax-map-abc"}, BY_NAME["rax_map_move"]["inputSchema"])
     validate_value({"velocity": [0.25, 0.0, 0.0], "duration_s": 5.0}, BY_NAME["rax_map_preview"]["inputSchema"])
     validate_value({"name": "lab_room_1"}, BY_NAME["rax_map_export"]["inputSchema"])
 
@@ -100,7 +100,7 @@ def test_mapping_tool_schemas_enforce_oneof_and_strict_fields():
         ("rax_map_move", {"delta": [0.5, 0.0, 0.0], "align_heading_first": False}),
         ("rax_map_preview", {"delta": [0.5, 0.0, 0.0], "require_known_free": False}),
         ("rax_map_preview", {"delta": [0.5, 0.0, 0.0], "align_heading_first": False}),
-        ("rax_map_preview", {"velocity": [0.25, 0.0, 0.0], "duration_s": 5.0, "retarget": True}),
+        ("rax_map_preview", {"velocity": [0.25, 0.0, 0.0], "duration_s": 5.0, "retarget": True, "action_id": "rax-map-abc"}),
         ("rax_map_state", {"unknown": 1}),
     ]:
         with pytest.raises(ValueError):
@@ -124,8 +124,13 @@ def test_mapping_runtime_dispatches_continuous_navigate_and_retarget(tmp_path):
     assert ident.startswith("rax-map-") and accepted["continuous"] is True
 
     # Mid-flight retarget seamlessly updates active Evo goal without stopping.
-    rt = worker.start({"delta": [1.2, 0.0, 0.0], "speed_mps": 0.28, "retarget": True})
+    rt = worker.start({"delta": [1.2, 0.0, 0.0], "speed_mps": 0.28, "retarget": True, "action_id": ident})
     assert rt == {"action_id": ident, "state": "running", "retargeted": True}
+    assert calls[-1] == ("mapping", {
+        "operation": "retarget", "params": {"action_id": "evo-nav-1", "goal": {
+            "delta": [1.2, 0.0, 0.0], "speed_mps": 0.28,
+        }},
+    })
 
     running = worker.result(ident)
     assert running["state"] == "running" and running["action_id"] == ident
@@ -193,8 +198,8 @@ def test_unknown_mapping_motion_withdraws_lease_and_requests_priority_hold(tmp_p
     backend._rpc = rpc
     goal = {"delta": [0.5, 0.0, 0.0]}
     if operation == "retarget":
-        backend.call("rax_map_move", goal)
-        goal["retarget"] = True
+        started, _ = backend.call("rax_map_move", goal)
+        goal.update(retarget=True, action_id=started["action_id"])
     with pytest.raises(ConnectionError, match=f"{operation} outcome unknown"):
         backend.call("rax_map_move", goal)
     assert backend._stop.is_set()
@@ -334,42 +339,33 @@ def test_frontend_read_only_allows_map_reads_and_refuses_map_move_and_wait_handl
     assert payload["waited_s"] < 1.0
 
 
-def test_mapping_runtime_retarget_promotes_after_clean_success_and_refuses_after_block(tmp_path):
-    # Case 1: Prior segment finished cleanly (`succeeded`) right before retarget arrived ->
-    # MappingRuntime promotes retarget seamlessly into a fresh navigate without wasting a VLM turn.
+@pytest.mark.parametrize("terminal", ["succeeded", "blocked", "cancelled"])
+def test_retarget_never_promotes_an_ended_move_to_navigate(tmp_path, terminal):
     def refuse_ended(_):
-        raise EvoRefused("active mapping navigation ended before retarget")
+        raise EvoRefused("requested mapping action is no longer active")
 
     worker, calls = _runtime(
-        tmp_path,
-        [
-            {"state": "succeeded", "physical_stop_verified": True},
-            {"state": "running", "physical_stop_verified": False},
-        ],
+        tmp_path, [{"state": terminal, "physical_stop_verified": True}],
         on_retarget=refuse_ended,
     )
-    first = worker.start({"waypoints": [[1.5, 0.0]]})
-    promoted = worker.start({"waypoints": [[2.5, 0.3]], "retarget": True})
-    assert promoted["state"] == "accepted"
-    assert promoted["retargeted"] is False
-    assert promoted["previous_state"] == "succeeded"
-    assert promoted["action_id"] != first["action_id"]
+    first = worker.start({"delta": [1.5, 0, 0]})
+    retarget = {"delta": [1.0, 0, 0], "retarget": True, "action_id": first["action_id"]}
+    with pytest.raises(EvoRefused, match="no longer active"):
+        worker.start(retarget)
+    assert worker.result(first["action_id"])["state"] == terminal
+    worker.backend._rpc("hold", {}, timeout=0.2)
+    with pytest.raises(EvoRefused, match="not active"):
+        worker.start(retarget)
+    worker.start({"delta": [1.0, 0, 0]})
+    with pytest.raises(EvoRefused, match="not active"):
+        worker.start(retarget)
     assert [p["operation"] for m, p in calls if m == "mapping"] == ["navigate", "retarget", "navigate"]
 
-    # Case 2: Prior segment ended because it was BLOCKED by an obstacle ->
-    # retarget MUST refuse rather than auto-starting past an uninspected obstacle.
-    worker_blk, calls_blk = _runtime(
-        tmp_path,
-        [
-            {
-                "state": "blocked",
-                "physical_stop_verified": True,
-                "block": {"kind": "obstacle", "message": "scooter ahead"},
-            }
-        ],
-        on_retarget=refuse_ended,
-    )
-    worker_blk.start({"waypoints": [[1.5, 0.0]]})
-    with pytest.raises(EvoRefused, match="state=blocked.*scooter ahead"):
-        worker_blk.start({"waypoints": [[2.5, 0.0]], "retarget": True})
-    assert [p["operation"] for m, p in calls_blk if m == "mapping"] == ["navigate", "retarget"]
+
+def test_mapping_requires_an_action_id_only_for_retarget(tmp_path):
+    worker, calls = _runtime(tmp_path, [])
+    with pytest.raises(ValueError, match="requires.*action_id"):
+        worker.start({"delta": [1.0, 0, 0], "retarget": True})
+    with pytest.raises(ValueError, match="only valid for retarget"):
+        worker.start({"delta": [1.0, 0, 0], "action_id": "rax-map-unrelated"})
+    assert calls == []

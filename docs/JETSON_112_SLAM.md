@@ -2,9 +2,9 @@
 
 Opt-in room-mapping profile for `jetson-112` (Evo v4.3, no physical grippers, front Orbbec Gemini 335Lg RGB-D + optional commissioned ME450 LiDARs, `allowed_actions: [drive]` enforced in both `evo_agent_backend` and `EvoV4Backend`). Do **not** arm the manipulation profile without grippers installed.
 
-## Physical restraints (before startup)
+## Physical setup before startup
 
-The physical mapping profile fixes carriage at 0.0 m and hip, and simulates arms and neck (Evo does not hold or measure those joints). Before starting Evo, mechanically support the carriage at homed bottom, secure the torso upright, restrain both arms inside the mapping footprint, and secure the head forward and level. Stop the run if any restraint shifts. The exclusive RAX backend owns the base (the standalone Evo keyboard controller cannot drive this profile).
+Mechanically support the carriage at its homed bottom. Secure the torso upright and the head forward and level. The mapping profile uses real arm feedback and enables the arm controllers. It does not run the startup pose publishers. Keep the full arm workspace clear before activation. Do not restrain the powered arms. Confirm a stationary travel pose before you arm RAX. This profile allows only agent base motion.
 
 ## Operator workflow
 

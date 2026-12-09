@@ -141,7 +141,7 @@
   },
   {
     "name": "rax_map_move",
-    "description": "Drive the swerve base continuously along an Evo-scheduled SE(2) twist spline (~7 Hz nominal replan, ~18 Hz when humans/pets detected) tracked at 50 Hz with velocity/TTC-coupled Safe-SAGE Poisson CBF-QP and physical braking checks. Accepts a base-frame delta [dx, dy, yaw_rad], map-frame waypoints [[x, y], ...], or a timed velocity [vx, vy, wz] + duration_s (up to 10 s, e.g. 5 s exploratory sweeps without an online map). Optional speed_mps sets cruise speed (0.25-0.30 m/s). For smooth receding-horizon navigation, poll evo_observe + rax_map_state every ~1.5-2.5 s while moving and call rax_map_move(..., retarget=true) with updated waypoints BEFORE the current segment ends to stitch smoothly without stopping (if the prior segment just succeeded cleanly, retarget=true starts the next move automatically; if it blocked, retarget refuses so you observe first). Poll terminal stop via evo_action_status or rax_wait_action.",
+    "description": "Drive the swerve base continuously along an Evo-scheduled SE(2) twist spline (~7 Hz nominal replan, ~18 Hz when humans/pets detected) tracked at 50 Hz with velocity/TTC-coupled Safe-SAGE Poisson CBF-QP and physical braking checks. Accepts a base-frame delta [dx, dy, yaw_rad], map-frame waypoints [[x, y], ...], or a timed velocity [vx, vy, wz] + duration_s (up to 10 s, e.g. 5 s exploratory sweeps without an online map). Optional speed_mps sets cruise speed (0.25-0.30 m/s). For smooth receding-horizon navigation, poll evo_observe + rax_map_state every ~1.5-2.5 s while moving and call rax_map_move with retarget=true, the active action_id, and an updated goal before the segment ends. Retarget refuses a stopped, finished, or different action; start a new move explicitly after a verified stop and fresh observation. Poll terminal stop via evo_action_status or rax_wait_action.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -197,6 +197,10 @@
         },
         "retarget": {
           "type": "boolean"
+        },
+        "action_id": {
+          "type": "string",
+          "description": "RAX action ID required when retarget is true. Do not supply it for a new move."
         }
       },
       "oneOf": [

@@ -258,6 +258,7 @@ class RoomMap:
         speed_mps: float | None = None,
         final_yaw_rad: float | None = None,
         retarget: bool = False,
+        action_id: str | None = None,
         preview_first: bool = False,
         max_distance_m: float | None = None,
         max_duration_s: float | None = None,
@@ -272,6 +273,22 @@ class RoomMap:
             speed_mps=speed_mps,
             final_yaw_rad=final_yaw_rad,
         )
+        if retarget:
+            if not isinstance(action_id, str) or not action_id:
+                raise ValueError("retarget requires an active mapping action_id")
+        elif action_id is not None:
+            raise ValueError("action_id is only valid for retarget")
+        for name, value, allow_zero in (
+            ("max_distance_m", max_distance_m, True),
+            ("max_duration_s", max_duration_s, False),
+        ):
+            if value is not None:
+                if (
+                    type(value) not in (int, float) or not math.isfinite(value)
+                    or value < 0 or (not allow_zero and value == 0)
+                ):
+                    raise ValueError(f"invalid {name}")
+                args[name] = float(value)
         if preview_first and not retarget:
             prev = self.context.value("rax_map_preview", **args)
             if prev.get("valid") is not True:
@@ -283,12 +300,9 @@ class RoomMap:
                     "block": prev.get("block") or {"kind": "preview_blocked", "message": prev.get("reason", "blocked")},
                     "raw": prev,
                 }
-        if max_distance_m is not None:
-            args["max_distance_m"] = _finite(max_distance_m, "max_distance_m")
-        if max_duration_s is not None:
-            args["max_duration_s"] = _finite(max_duration_s, "max_duration_s")
+        self._check_cancel()
         if retarget:
-            args["retarget"] = True
+            args.update(retarget=True, action_id=action_id)
         return self.context.value("rax_map_move", **args)
 
     def action_status(self, action_id: str) -> dict[str, Any]:
@@ -348,22 +362,7 @@ class RoomMap:
         final_yaw_rad: float | None = None,
         active_action_id: str | None = None,
     ) -> dict[str, Any]:
-        """Receding-horizon steering step: hot-retarget an active move or start cleanly if idle/succeeded.
-
-        Raises MappingError if `active_action_id` ended in a non-succeeded state (e.g. blocked)
-        so the caller inspects camera frames before issuing a new move.
-        """
-        retarget = False
-        if active_action_id:
-            status = self.action_status(active_action_id)
-            state = status.get("state")
-            if state in ("accepted", "running"):
-                retarget = True
-            elif state != "succeeded":
-                reason = status.get("reason") or (status.get("block") or {}).get("message") or str(state)
-                raise MappingError(
-                    f"previous move {active_action_id} ended with state={state}: {reason}"
-                )
+        """Update the specified active move, or explicitly start one when no ID is supplied."""
         return self.start_move(
             delta=delta,
             waypoints=waypoints,
@@ -371,7 +370,8 @@ class RoomMap:
             duration_s=duration_s,
             speed_mps=speed_mps,
             final_yaw_rad=final_yaw_rad,
-            retarget=retarget,
+            retarget=active_action_id is not None,
+            action_id=active_action_id,
             preview_first=False,
         )
 
@@ -478,6 +478,7 @@ class RoomMap:
     def retarget(
         self,
         *,
+        action_id: str,
         delta: list[float] | tuple[float, float, float] | None = None,
         waypoints: list[list[float]] | tuple[tuple[float, float], ...] | None = None,
         velocity: list[float] | tuple[float, float, float] | None = None,
@@ -485,17 +486,16 @@ class RoomMap:
         speed_mps: float | None = None,
         final_yaw_rad: float | None = None,
     ) -> dict[str, Any]:
-        self._check_cancel()
-        args = self._goal_args(
+        return self.start_move(
             delta=delta,
             waypoints=waypoints,
             velocity=velocity,
             duration_s=duration_s,
             speed_mps=speed_mps,
             final_yaw_rad=final_yaw_rad,
+            retarget=True,
+            action_id=action_id,
         )
-        args["retarget"] = True
-        return self.context.value("rax_map_move", **args)
 
     def export(self, name: str = "room_map") -> dict[str, Any]:
         self._check_cancel()
@@ -880,6 +880,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_move.add_argument("--final-yaw", type=float, default=None)
     p_move.add_argument("--no-preview", action="store_true")
     p_move.add_argument("--retarget", action="store_true", help="Hot-retarget an active continuous move without stopping.")
+    p_move.add_argument("--action-id", help="Action ID required by --retarget.")
     p_move.add_argument("--no-wait", action="store_true", help="Return immediately after dispatching instead of waiting for stop.")
 
     p_explore = sub.add_parser("explore", help="Autonomously explore and map the room while avoiding obstacles.")
@@ -911,6 +912,8 @@ def build_cli_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_cli_parser()
     args = parser.parse_args(argv)
+    if args.command == "move" and args.retarget != bool(args.action_id):
+        parser.error("--retarget and --action-id must be used together")
     with RoomMap() as room_map:
         if args.command == "check":
             out = room_map.check_ready(require_armed=not args.allow_disarmed, include_png=args.include_png)
@@ -931,6 +934,7 @@ def main(argv: list[str] | None = None) -> int:
                     speed_mps=args.speed,
                     final_yaw_rad=args.final_yaw,
                     retarget=args.retarget,
+                    action_id=args.action_id,
                     preview_first=not args.no_preview,
                 )
             elif args.velocity is not None:
