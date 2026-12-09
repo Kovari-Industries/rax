@@ -518,3 +518,48 @@ def test_room_map_safety_status_reports_semantic_and_safe_sage_fields():
     assert st["h_robot"] == 0.42
     assert len(st["active_humans_pets"]) == 1
     assert st["active_humans_pets"][0]["label"] == "person"
+
+
+def test_room_map_receding_horizon_steer_and_cli_no_wait_retarget(monkeypatch, capsys):
+    class RecedingCtx(SyntheticRoomContext):
+        def __init__(self):
+            super().__init__(block_once_on_frontier=None)
+            self.status_by_id = {}
+
+        def value(self, tool, **kwargs):
+            if tool == "evo_action_status":
+                aid = kwargs["action_id"]
+                return dict(self.status_by_id[aid])
+            res = super().value(tool, **kwargs)
+            if tool == "rax_map_move":
+                aid = res["action_id"]
+                self.status_by_id.setdefault(aid, {"action_id": aid, "state": "running", "physical_stop_verified": False})
+            return res
+
+    ctx = RecedingCtx()
+    rm = RoomMap(ctx)
+    # 1. Start move non-blockingly and hot-retarget while running.
+    first = rm.steer(waypoints=[[1.5, 0.0]], speed_mps=0.28)
+    aid = first["action_id"]
+    assert ("rax_map_move", {"waypoints": [[1.5, 0.0]], "speed_mps": 0.28}) in ctx.calls
+    rm.steer(waypoints=[[2.5, 0.4]], speed_mps=0.28, active_action_id=aid)
+    assert ("rax_map_move", {"waypoints": [[2.5, 0.4]], "speed_mps": 0.28, "retarget": True}) in ctx.calls
+
+    # 2. If prior move already succeeded, steer starts cleanly without retarget.
+    ctx.status_by_id[aid] = {"action_id": aid, "state": "succeeded", "physical_stop_verified": True}
+    rm.steer(delta=[1.0, 0.0, 0.0], active_action_id=aid)
+    assert ctx.calls[-1] == ("rax_map_move", {"delta": [1.0, 0.0, 0.0]})
+
+    # 3. If prior move blocked, steer raises MappingError so caller inspects before moving.
+    ctx.status_by_id[aid] = {"action_id": aid, "state": "blocked", "physical_stop_verified": True, "reason": "human ahead"}
+    with pytest.raises(MappingError, match="state=blocked.*human ahead"):
+        rm.steer(delta=[1.0, 0.0, 0.0], active_action_id=aid)
+
+    # 4. CLI --no-wait and --retarget dispatch directly without blocking on wait.
+    monkeypatch.setattr("sdk.mapping.Context", lambda: ctx)
+    assert mapping_main(["move", "--delta", "2.0", "0.0", "0.0", "--no-wait", "--no-preview"]) == 0
+    out_start = json.loads(capsys.readouterr().out)
+    assert out_start["state"] == "accepted"
+    assert mapping_main(["move", "--waypoint", "2.5", "0.3", "--retarget"]) == 0
+    _ = json.loads(capsys.readouterr().out)
+    assert ctx.calls[-1] == ("rax_map_move", {"waypoints": [[2.5, 0.3]], "retarget": True})

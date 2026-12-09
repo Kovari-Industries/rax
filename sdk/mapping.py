@@ -248,6 +248,133 @@ class RoomMap:
         )
         return self.context.value("rax_map_preview", **args)
 
+    def start_move(
+        self,
+        *,
+        delta: list[float] | tuple[float, float, float] | None = None,
+        waypoints: list[list[float]] | tuple[tuple[float, float], ...] | None = None,
+        velocity: list[float] | tuple[float, float, float] | None = None,
+        duration_s: float | None = None,
+        speed_mps: float | None = None,
+        final_yaw_rad: float | None = None,
+        retarget: bool = False,
+        preview_first: bool = False,
+        max_distance_m: float | None = None,
+        max_duration_s: float | None = None,
+    ) -> dict[str, Any]:
+        """Dispatch or hot-retarget a continuous Evo move without blocking until completion."""
+        self._check_cancel()
+        args = self._goal_args(
+            delta=delta,
+            waypoints=waypoints,
+            velocity=velocity,
+            duration_s=duration_s,
+            speed_mps=speed_mps,
+            final_yaw_rad=final_yaw_rad,
+        )
+        if preview_first and not retarget:
+            prev = self.context.value("rax_map_preview", **args)
+            if prev.get("valid") is not True:
+                return {
+                    "state": "blocked",
+                    "action_id": None,
+                    "physical_stop_verified": True,
+                    "pose": prev.get("pose"),
+                    "block": prev.get("block") or {"kind": "preview_blocked", "message": prev.get("reason", "blocked")},
+                    "raw": prev,
+                }
+        if max_distance_m is not None:
+            args["max_distance_m"] = _finite(max_distance_m, "max_distance_m")
+        if max_duration_s is not None:
+            args["max_duration_s"] = _finite(max_duration_s, "max_duration_s")
+        if retarget:
+            args["retarget"] = True
+        return self.context.value("rax_map_move", **args)
+
+    def action_status(self, action_id: str) -> dict[str, Any]:
+        """Poll the live state of an active continuous move non-blockingly."""
+        self._check_cancel()
+        return self.context.value("evo_action_status", action_id=str(action_id))
+
+    def wait_move(self, accepted: dict[str, Any], *, timeout_s: float = 95.0) -> MoveOutcome:
+        """Wait for a started or retargeted move to finish with physical_stop_verified=True."""
+        _validate_timeout(timeout_s)
+        self._check_cancel()
+        result = self.evo.wait(accepted, timeout_s=timeout_s, cancelled=self.cancelled)
+        state = result.get("state")
+        if result.get("physical_stop_verified") is not True:
+            raise EvoActionFailed(result)
+        map_result = result.get("map_result") if isinstance(result.get("map_result"), dict) else None
+        pose = None
+        distance_m = 0.0
+        angle_rad = 0.0
+        if map_result:
+            raw_pose = map_result.get("final_pose")
+            if isinstance(raw_pose, list) and len(raw_pose) == 3:
+                pose = (float(raw_pose[0]), float(raw_pose[1]), float(raw_pose[2]))
+            distance_m = float(map_result.get("distance_travelled_m", 0.0))
+            angle_rad = float(map_result.get("angle_travelled_rad", 0.0))
+        if state in ("succeeded", "blocked"):
+            self.evidence.append(
+                {
+                    "action_id": result.get("action_id"),
+                    "state": state,
+                    "distance_m": distance_m,
+                    "angle_rad": angle_rad,
+                    "block": result.get("block"),
+                }
+            )
+            return MoveOutcome(
+                state=state,
+                action_id=result.get("action_id"),
+                physical_stop_verified=True,
+                pose=pose,
+                distance_m=distance_m,
+                angle_rad=angle_rad,
+                block=result.get("block"),
+                map_result=map_result,
+                raw=result,
+            )
+        raise EvoActionFailed(result)
+
+    def steer(
+        self,
+        *,
+        delta: list[float] | tuple[float, float, float] | None = None,
+        waypoints: list[list[float]] | tuple[tuple[float, float], ...] | None = None,
+        velocity: list[float] | tuple[float, float, float] | None = None,
+        duration_s: float | None = None,
+        speed_mps: float | None = None,
+        final_yaw_rad: float | None = None,
+        active_action_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Receding-horizon steering step: hot-retarget an active move or start cleanly if idle/succeeded.
+
+        Raises MappingError if `active_action_id` ended in a non-succeeded state (e.g. blocked)
+        so the caller inspects camera frames before issuing a new move.
+        """
+        retarget = False
+        if active_action_id:
+            status = self.action_status(active_action_id)
+            state = status.get("state")
+            if state in ("accepted", "running"):
+                retarget = True
+            elif state != "succeeded":
+                reason = status.get("reason") or (status.get("block") or {}).get("message") or str(state)
+                raise MappingError(
+                    f"previous move {active_action_id} ended with state={state}: {reason}"
+                )
+        return self.start_move(
+            delta=delta,
+            waypoints=waypoints,
+            velocity=velocity,
+            duration_s=duration_s,
+            speed_mps=speed_mps,
+            final_yaw_rad=final_yaw_rad,
+            retarget=retarget,
+            preview_first=False,
+        )
+
     def move(
         self,
         *,
@@ -297,42 +424,7 @@ class RoomMap:
             # Evo bounds every pulse. Allow time to receive the verified stop.
             timeout_s = min(timeout_s, limits["max_duration_s"] + 3)
         accepted = self.context.value("rax_map_move", **args)
-        result = self.evo.wait(accepted, timeout_s=timeout_s, cancelled=self.cancelled)
-        state = result.get("state")
-        if result.get("physical_stop_verified") is not True:
-            raise EvoActionFailed(result)
-        map_result = result.get("map_result") if isinstance(result.get("map_result"), dict) else None
-        pose = None
-        distance_m = 0.0
-        angle_rad = 0.0
-        if map_result:
-            raw_pose = map_result.get("final_pose")
-            if isinstance(raw_pose, list) and len(raw_pose) == 3:
-                pose = (float(raw_pose[0]), float(raw_pose[1]), float(raw_pose[2]))
-            distance_m = float(map_result.get("distance_travelled_m", 0.0))
-            angle_rad = float(map_result.get("angle_travelled_rad", 0.0))
-        if state in ("succeeded", "blocked"):
-            self.evidence.append(
-                {
-                    "action_id": result.get("action_id"),
-                    "state": state,
-                    "distance_m": distance_m,
-                    "angle_rad": angle_rad,
-                    "block": result.get("block"),
-                }
-            )
-            return MoveOutcome(
-                state=state,
-                action_id=result.get("action_id"),
-                physical_stop_verified=True,
-                pose=pose,
-                distance_m=distance_m,
-                angle_rad=angle_rad,
-                block=result.get("block"),
-                map_result=map_result,
-                raw=result,
-            )
-        raise EvoActionFailed(result)
+        return self.wait_move(accepted, timeout_s=timeout_s)
 
     def rotate(self, angle_rad: float, *, timeout_s: float = 45.0, preview_first: bool = True) -> MoveOutcome:
         return self.move(delta=[0.0, 0.0, float(angle_rad)], timeout_s=timeout_s, preview_first=preview_first)
@@ -787,6 +879,8 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_move.add_argument("--speed", type=float, default=None, help="Cruise speed in [0.05, 0.35] m/s for --delta/--waypoint")
     p_move.add_argument("--final-yaw", type=float, default=None)
     p_move.add_argument("--no-preview", action="store_true")
+    p_move.add_argument("--retarget", action="store_true", help="Hot-retarget an active continuous move without stopping.")
+    p_move.add_argument("--no-wait", action="store_true", help="Return immediately after dispatching instead of waiting for stop.")
 
     p_explore = sub.add_parser("explore", help="Autonomously explore and map the room while avoiding obstacles.")
     p_explore.add_argument("--name", default="room_map")
@@ -827,12 +921,25 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "export":
             out = room_map.export(name=args.name)
         elif args.command == "move":
-            if args.velocity is not None:
+            dur = 5.0 if (args.velocity is not None and args.duration is None) else args.duration
+            if args.retarget or args.no_wait:
+                out = room_map.start_move(
+                    delta=args.delta,
+                    waypoints=args.waypoint,
+                    velocity=args.velocity,
+                    duration_s=dur,
+                    speed_mps=args.speed,
+                    final_yaw_rad=args.final_yaw,
+                    retarget=args.retarget,
+                    preview_first=not args.no_preview,
+                )
+            elif args.velocity is not None:
                 outcome = room_map.drive_velocity(
                     args.velocity,
                     5.0 if args.duration is None else args.duration,
                     preview_first=not args.no_preview,
                 )
+                out = outcome.to_dict()
             else:
                 outcome = room_map.move(
                     delta=args.delta,
@@ -841,7 +948,7 @@ def main(argv: list[str] | None = None) -> int:
                     final_yaw_rad=args.final_yaw,
                     preview_first=not args.no_preview,
                 )
-            out = outcome.to_dict()
+                out = outcome.to_dict()
         else:
             explorer = RoomExplorer(
                 room_map,

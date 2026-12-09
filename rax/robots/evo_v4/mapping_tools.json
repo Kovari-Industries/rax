@@ -141,7 +141,7 @@
   },
   {
     "name": "rax_map_move",
-    "description": "Drive the swerve base continuously at 50 Hz with Safe-SAGE Laplace-modulated Poisson safety functions, 12-step MPC, human/pet avoidance, and geometric braking checks along a base-frame delta [dx, dy, yaw_rad], map-frame waypoints [[x, y], ...], or a timed velocity [vx, vy, wz] + duration_s (up to 10 s, e.g. 5 s exploratory/search moves without requiring an online map). Optional speed_mps sets cruise speed (0.25-0.30 m/s); retarget=true seamlessly updates an active move without stopping. Poll via evo_action_status or rax_wait_action; returns succeeded, blocked (clean verified stop with obstacle telemetry for replanning), cancelled, or failed.",
+    "description": "Drive the swerve base continuously along an Evo-scheduled SE(2) twist spline (~7 Hz nominal replan, ~18 Hz when humans/pets detected) tracked at 50 Hz with velocity/TTC-coupled Safe-SAGE Poisson CBF-QP and physical braking checks. Accepts a base-frame delta [dx, dy, yaw_rad], map-frame waypoints [[x, y], ...], or a timed velocity [vx, vy, wz] + duration_s (up to 10 s, e.g. 5 s exploratory sweeps without an online map). Optional speed_mps sets cruise speed (0.25-0.30 m/s). For smooth receding-horizon navigation, poll evo_observe + rax_map_state every ~1.5-2.5 s while moving and call rax_map_move(..., retarget=true) with updated waypoints BEFORE the current segment ends to stitch smoothly without stopping (if the prior segment just succeeded cleanly, retarget=true starts the next move automatically; if it blocked, retarget refuses so you observe first). Poll terminal stop via evo_action_status or rax_wait_action.",
     "inputSchema": {
       "type": "object",
       "properties": {
