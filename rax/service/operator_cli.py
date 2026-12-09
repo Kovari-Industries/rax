@@ -50,6 +50,7 @@ def _build_configure_cmd(
     preset: str = DEFAULT_AGENT_PRESET,
     task_file: Path | None = None,
     task_text: str | None = None,
+    goal: str | None = None,
     robot: str = "evo-v4",
     allow_network: bool = False,
     agent_limits: dict[str, Any] | None = None,
@@ -81,6 +82,8 @@ def _build_configure_cmd(
         default_tf = _default_task_file(task, project_root=project_root)
         if default_tf is not None:
             cmd.extend(["--task-file", str(default_tf)])
+    if goal:
+        cmd.extend(["--goal", goal])
     if allow_network:
         cmd.append("--allow-network")
     if agent_limits:
@@ -146,6 +149,7 @@ def cmd_run(args: argparse.Namespace, *, runner=_default_exec, project_root: Pat
             preset=args.preset,
             task_file=args.task_file,
             task_text=args.task_text,
+            goal=args.goal,
             robot=args.robot,
             allow_network=args.allow_network,
             agent_limits=({"model_auto_compact_token_limit": args.codex_auto_compact_tokens}
@@ -240,6 +244,7 @@ def cmd_learn(
         preset=args.preset,
         task_file=args.task_file,
         task_text=args.task_text,
+        goal=args.goal,
         robot=args.robot,
         allow_network=args.allow_network,
         agent_limits=agent_limits,
@@ -746,6 +751,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--resume", type=Path, help="Existing operator-input.json to resume")
     p_run.add_argument("--task-file", type=Path)
     p_run.add_argument("--task-text")
+    p_run.add_argument("--goal", help="Mission goal prepended to the task's base TASK.md (e.g. for 'navigate')")
     p_run.add_argument("--robot", default="evo-v4")
     p_run.add_argument("--control-socket", type=Path)
     p_run.add_argument("--backend-options", type=Path)
@@ -775,6 +781,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_learn.add_argument("--stop-on-success", action="store_true")
     p_learn.add_argument("--task-file", type=Path)
     p_learn.add_argument("--task-text")
+    p_learn.add_argument("--goal", help="Mission goal prepended to the task's base TASK.md")
     p_learn.add_argument("--robot", default="evo-v4")
     p_learn.add_argument("--control-socket", type=Path)
     p_learn.add_argument("--backend-options", type=Path)

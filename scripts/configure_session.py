@@ -28,6 +28,7 @@ def main():
     parser.add_argument('--task', required=True, help='Short task id, e.g. stack_cups')
     parser.add_argument('--task-file', type=Path, help='Markdown task description (TASK.md body)')
     parser.add_argument('--task-text', help='Task description text, instead of --task-file')
+    parser.add_argument('--goal', help='Specific mission goal prepended to --task-file / default TASK.md')
     parser.add_argument('--robot', choices=BACKENDS, default='evo-v4')
     parser.add_argument('--preset', choices=tuple(AGENT_HARNESS_PRESETS),
                         help=f'Named harness preset (default: {DEFAULT_AGENT_PRESET})')
@@ -110,6 +111,14 @@ def main():
             existing = list(options.get('fixed_sim_joints') or [])
             options['fixed_sim_joints'] = sorted(set(existing) | set(inferred_sim))
     description = args.task_file.read_text() if args.task_file else (args.task_text or '')
+    if args.goal:
+        goal_text = args.goal.strip()
+        if goal_text:
+            description = (
+                f"## Mission goal\n\n{goal_text}\n\n---\n\n{description}"
+                if description.strip()
+                else f"## Mission goal\n\n{goal_text}\n"
+            )
     stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
     root = artifact_root()/'sessions'/f'{stamp}_{args.task}_{secrets.token_hex(3)}'
     config = Configuration(

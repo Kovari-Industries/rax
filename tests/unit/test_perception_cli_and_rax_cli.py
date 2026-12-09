@@ -234,6 +234,43 @@ def test_rax_cli_run_dry_run_interactive_and_policy(tmp_path, capsys):
     res = json.loads(capsys.readouterr().out)
     assert "--run-policy" in res["start_cmd"] and "--policy-execute" in res["start_cmd"]
 
+    # Built-in navigate task composed with a custom --goal
+    rc = operator_cli.main(["run", "navigate", "--goal", "Find a scooter in the current room", "--dry-run"])
+    assert rc == 0
+    res = json.loads(capsys.readouterr().out)
+    assert any("tasks/navigate/TASK.md" in arg for arg in res["configure_cmd"])
+    assert "--goal" in res["configure_cmd"]
+    assert "Find a scooter in the current room" in res["configure_cmd"]
+
+
+def test_configure_session_composes_goal_with_base_navigate_task_file(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+    from rax.service.config import Configuration
+
+    monkeypatch.setenv("RAX_ARTIFACT_ROOT", str(tmp_path / "artifacts"))
+    project = Path(__file__).resolve().parents[2]
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(project / "scripts" / "configure_session.py"),
+            "--task",
+            "navigate",
+            "--task-file",
+            str(project / "tasks" / "navigate" / "TASK.md"),
+            "--goal",
+            "Find a scooter in the current room",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    cfg_path = Path(proc.stdout.strip().splitlines()[-1])
+    cfg = Configuration.load(cfg_path)
+    assert cfg.task_description.startswith("## Mission goal\n\nFind a scooter in the current room\n\n---\n\n")
+    assert "# Navigate (`navigate`)" in cfg.task_description
+    assert "rax_map_move" in cfg.task_description
+
 
 def test_rax_cli_learn_revise_between_full_loop(tmp_path, capsys):
     session_root = tmp_path / "session-learn"
