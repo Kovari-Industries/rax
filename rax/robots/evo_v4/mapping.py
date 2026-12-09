@@ -14,6 +14,8 @@ import uuid
 
 from rax.service.vision_files import new_output_directory, write_bytes
 
+from .backend import EvoRefused
+
 _NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _PNG_SIG = b"\x89PNG\r\n\x1a\n"
 _MAX_ARTIFACT_BYTES = 24 * 1024 * 1024
@@ -28,7 +30,7 @@ _TRANSIENT_START_REFUSALS = (
 _TERMINAL_STATES = frozenset({"succeeded", "blocked", "cancelled", "failed"})
 
 
-def _is_transient_refusal(error: Exception) -> bool:
+def _is_transient_refusal(error: EvoRefused) -> bool:
     text = str(error).lower()
     return any(marker in text for marker in _TRANSIENT_START_REFUSALS)
 
@@ -74,6 +76,16 @@ class MappingRuntime:
         value = self.rpc("export", {"name": name}, timeout=15.0)
         return self._save_export(name, value)
 
+    def _unknown_motion_outcome(self, operation, error):
+        failure = f"Evo mapping {operation} outcome unknown: {error or type(error).__name__}"
+        self.backend._failure = failure
+        self.backend._stop.set()  # Withdraw the lease even if the priority hold cannot reach Evo.
+        try:
+            self.backend._rpc("hold", {}, timeout=0.2)
+        except Exception as hold_error:
+            self.backend._failure = f"{failure}; priority hold failed: {hold_error}"
+        return ConnectionError(self.backend._failure + "; check the measured stop before a new session")
+
     def start(self, arguments):
         retarget = bool(arguments.get("retarget", False))
         goal_args = {k: v for k, v in arguments.items() if k != "retarget"}
@@ -82,7 +94,14 @@ class MappingRuntime:
                 active = self._active
             if active is None:
                 raise RuntimeError("no active RAX mapping base goal to retarget")
-            self.rpc("retarget", goal_args, timeout=2.0)
+            try:
+                response = self.rpc("retarget", goal_args, timeout=2.0)
+                if response.get("retargeted") is not True:
+                    raise ValueError("invalid Evo continuous navigation retarget reply")
+            except EvoRefused:
+                raise
+            except Exception as error:
+                raise self._unknown_motion_outcome("retarget", error) from error
             return {"action_id": active[0], "state": "running", "retargeted": True}
 
         if self.active:
@@ -92,16 +111,18 @@ class MappingRuntime:
         for attempt in range(_MAX_TRANSIENT_START_RETRIES + 1):
             try:
                 accepted = self.rpc("navigate", goal_args, timeout=5.0)
+                evo_action_id = accepted.get("action_id")
+                if accepted.get("state") != "accepted" or not isinstance(evo_action_id, str) or not evo_action_id:
+                    raise ValueError("invalid Evo continuous navigation acceptance")
                 break
-            except Exception as error:
+            except EvoRefused as error:
                 if _is_transient_refusal(error) and attempt < _MAX_TRANSIENT_START_RETRIES:
                     time.sleep(0.15)
                     continue
                 raise
+            except Exception as error:
+                raise self._unknown_motion_outcome("navigate", error) from error
         assert accepted is not None
-        evo_action_id = accepted.get("action_id")
-        if accepted.get("state") != "accepted" or not isinstance(evo_action_id, str) or not evo_action_id:
-            raise RuntimeError("invalid Evo continuous navigation acceptance")
 
         ident = "rax-map-" + uuid.uuid4().hex
         with self._lock:

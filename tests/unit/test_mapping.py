@@ -396,6 +396,7 @@ def test_return_uses_measured_home_and_chunks_long_routes():
 
 def test_mapping_runtime_retries_transient_pre_motion_refusals(tmp_path):
     from types import SimpleNamespace
+    from rax.robots.evo_v4.backend import EvoRefused
     from rax.robots.evo_v4.mapping import MappingRuntime
 
     nav_calls = []
@@ -410,7 +411,7 @@ def test_mapping_runtime_retries_transient_pre_motion_refusals(tmp_path):
             if method == "mapping" and params["operation"] == "navigate":
                 nav_calls.append(params["params"])
                 if len(nav_calls) == 1:
-                    raise RuntimeError("robot moved during preparation; observe and retry")
+                    raise EvoRefused("robot moved during preparation; observe and retry")
                 return {
                     "action_id": "nav-1",
                     "state": "accepted",
