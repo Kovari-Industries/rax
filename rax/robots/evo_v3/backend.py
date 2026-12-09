@@ -293,6 +293,7 @@ class EvoV3Backend(EvoReader):
         self._heartbeat_thread = None
         self._failure = None
         self._lease_lost = None
+        self._lost_session_id = None
         self._motion_run = None
         self._last_action_id = None
         from .elevator import ElevatorRuntime
@@ -308,35 +309,76 @@ class EvoV3Backend(EvoReader):
         if self.closed:
             raise RuntimeError("Evo adapter closed")
 
-    def _can_reopen_after_lease_loss(self):
+    @staticmethod
+    def _session_action_sequence(action_id, session_id):
+        if not isinstance(action_id, str) or not isinstance(session_id, str) or not session_id:
+            return None
+        prefix = session_id + "-"
+        if not action_id.startswith(prefix):
+            return None
+        suffix = action_id[len(prefix):]
+        if not suffix.isascii() or not suffix.isdigit():
+            return None
+        return int(suffix)
+
+    def _is_own_lease_expiry_stop(self, last):
+        """Accept Evo's verified synthetic stop action created when a retained-grip lease expires."""
+        owner = self._lost_session_id or self._stop_owner
+        if not isinstance(last, dict) or not owner:
+            return False
+        if last.get("state") != "failed" or last.get("reason") != "client lease expired":
+            return False
+        if last.get("physical_stop_verified") is not True:
+            return False
+        last_seq = self._session_action_sequence(last.get("action_id"), owner)
+        if last_seq is None:
+            return False
+        prev_seq = self._session_action_sequence(self._last_action_id, owner)
+        if prev_seq is not None and last_seq <= prev_seq:
+            return False
+        return True
+
+    def _probe_reopen_after_lease_loss(self):
         """Confirm Evo is idle, armed, healthy, and unowned before re-opening a lost lease."""
         try:
             status = self._rpc("status", {}, timeout=1.0)
         except Exception as error:
-            return False, f"status probe failed: {error}"
+            return False, f"status probe failed: {error}", None
         if not self._motion_run or status.get("motion_run") != self._motion_run:
-            return False, "cannot verify the original Evo motion run"
+            return False, "cannot verify the original Evo motion run", None
         if "active_action" not in status or status["active_action"] is not None:
-            return False, "active action still running"
+            return False, "active action still running", None
         if "owner" not in status or status["owner"] is not None:
-            return False, f"session owned by {status.get('owner')}"
+            return False, f"session owned by {status.get('owner')}", None
         if status.get("armed") is not True:
-            return False, "robot is not armed"
+            return False, "robot is not armed", None
         if status.get("feedback_fresh") is not True:
-            return False, "robot feedback is not fresh"
+            return False, "robot feedback is not fresh", None
         if status.get("motion_blocked") is not False:
-            return False, "motion is blocked"
+            return False, "motion is blocked", None
         state = status.get("state")
         if not isinstance(state, dict) or "fault" not in state or state["fault"] is not None:
-            return False, "cannot verify fault-free feedback"
+            return False, "cannot verify fault-free feedback", None
         last = status.get("last_action")
         if "last_action" not in status or (last is not None and not isinstance(last, dict)):
-            return False, "missing action history"
-        if self._last_action_id and (last is None or last.get("action_id") != self._last_action_id):
-            return False, "missing stop evidence for the last accepted action"
+            return False, "missing action history", None
+        if self._last_action_id and (
+            last is None
+            or (
+                last.get("action_id") != self._last_action_id
+                and not self._is_own_lease_expiry_stop(last)
+            )
+        ):
+            return False, "missing stop evidence for the last accepted action", None
         if last is not None and last.get("physical_stop_verified") is not True:
-            return False, "last action physical stop is not verified"
-        return True, ""
+            return False, "last action physical stop is not verified", None
+        verified_id = last.get("action_id") if isinstance(last, dict) else None
+        return True, "", verified_id
+
+    def _can_reopen_after_lease_loss(self):
+        """Confirm Evo is idle, armed, healthy, and unowned before re-opening a lost lease."""
+        ok, detail, _ = self._probe_reopen_after_lease_loss()
+        return ok, detail
 
     def _ensure_session(self):
         with self._session_lock:
@@ -344,13 +386,14 @@ class EvoV3Backend(EvoReader):
                 raise ConnectionError(
                     f"Evo session lost; start a new session: {self._failure}"
                 )
+            verified_last_id = None
             if self._lease_lost:
                 thread = self._heartbeat_thread
                 if thread is not None and thread is not threading.current_thread():
                     thread.join(timeout=0.5)
                     if thread.is_alive():
                         raise ConnectionError("previous heartbeat has not exited")
-                ok, detail = self._can_reopen_after_lease_loss()
+                ok, detail, verified_last_id = self._probe_reopen_after_lease_loss()
                 if not ok:
                     raise ConnectionError(
                         f"Evo session lost ({self._lease_lost}); cannot reconnect yet: {detail}"
@@ -374,7 +417,10 @@ class EvoV3Backend(EvoReader):
                 raise ConnectionError("Evo adapter stopped during session open")
             self._motion_run = value["motion_run"]
             self.session_id = ident
+            if self._lease_lost and isinstance(verified_last_id, str):
+                self._last_action_id = verified_last_id
             self._stop_owner = None
+            self._lost_session_id = None
             self._lease_lost = None
             self._stop.clear()
             self._heartbeat_thread = threading.Thread(
@@ -387,6 +433,7 @@ class EvoV3Backend(EvoReader):
             # A lost reply does not prove Evo released the owner. Keep its ID
             # exclusively for priority stops while the watchdog expires.
             self._stop_owner = self.session_id
+            self._lost_session_id = self.session_id
             self._lease_lost = str(error) or type(error).__name__
             self.session_id = None
             self._stop.set()
@@ -803,11 +850,16 @@ class EvoV3Backend(EvoReader):
             if name in self.stop_tools:
                 self._failure = str(error)
                 self._stop.set()
-            elif self.session_id and "no active session" in str(error).lower():
+            elif self.session_id and (
+                "no active session" in str(error).lower()
+                or "lease expired" in str(error).lower()
+            ):
                 with self._session_lock:
-                    self._lease_lost = str(error)
-                    self.session_id = None
-                    self._stop.set()
+                    if self.session_id:
+                        self._lost_session_id = self.session_id
+                        self._lease_lost = str(error)
+                        self.session_id = None
+                        self._stop.set()
             raise
         except Exception as error:
             if (isinstance(error, TimeoutError) and name in MOTION

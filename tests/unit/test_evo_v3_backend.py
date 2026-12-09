@@ -1344,3 +1344,151 @@ def test_recovery_stays_pending_if_new_session_cannot_bind(tmp_path, monkeypatch
         backend._ensure_session()
     assert bind.call_count == (failure == "bind_failed")
     assert backend.session_id is None and backend._lease_lost and backend._stop.is_set()
+
+
+def test_heartbeat_lease_loss_recovers_after_synthetic_retained_grip_stop(monkeypatch, tmp_path):
+    monkeypatch.setattr("rax.service.arming.bind_evo_run", lambda *args, **kwargs: None)
+    backend = EvoV3Backend(SimpleNamespace(root=tmp_path, backend_options={"control_socket": str(tmp_path / "evo.sock")}))
+    backend.session_id = "old-session"
+    backend._motion_run = "motion-run-test01"
+    backend._last_action_id = "old-session-97"
+    monkeypatch.setattr(backend, "_rpc", Mock(side_effect=TimeoutError("timed out")))
+    backend._heartbeat()
+    assert backend._lease_lost is not None
+    assert backend._lost_session_id == "old-session"
+
+    synthetic_stop = {
+        "action_id": "old-session-98",
+        "state": "failed",
+        "reason": "client lease expired",
+        "physical_stop_verified": True,
+    }
+    open_ids = []
+
+    def rpc(method, params=None, **kwargs):
+        if method == "status":
+            return {
+                "motion_run": "motion-run-test01",
+                "active_action": None,
+                "owner": None,
+                "armed": True,
+                "feedback_fresh": True,
+                "motion_blocked": False,
+                "state": {"fault": None},
+                "last_action": synthetic_stop,
+            }
+        if method == "open_session":
+            open_ids.append(params["session_id"])
+            return {"session_id": params["session_id"], "lease_s": 0.5, "motion_run": "motion-run-test01"}
+        if method == "heartbeat":
+            backend._stop.set()
+            return {"lease_s": 0.5}
+        if method == "action_status":
+            return synthetic_stop
+        if method == "close_session":
+            return {}
+        raise AssertionError(f"unexpected rpc {method}")
+
+    monkeypatch.setattr(backend, "_rpc", rpc)
+    res, _ = backend.call("evo_action_status", {"action_id": "old-session-98"})
+    assert res == synthetic_stop
+    assert len(open_ids) == 1
+    assert backend._last_action_id == "old-session-98"
+    assert backend._lost_session_id is None
+    assert backend._lease_lost is None
+
+    # A second lease loss before dispatching any new motion still recovers because
+    # _last_action_id advanced to the verified synthetic stop id.
+    backend._heartbeat_thread.join(timeout=1.0)
+    backend._stop.clear()
+    backend._heartbeat_lost(TimeoutError("timed out again"))
+    assert backend._lease_lost is not None and backend.session_id is None
+    res2, _ = backend.call("evo_action_status", {"action_id": "old-session-98"})
+    backend.close()
+    assert res2 == synthetic_stop
+    assert len(open_ids) == 2
+
+
+@pytest.mark.parametrize("bad_last", [
+    {"action_id": "other-session-98", "state": "failed", "reason": "client lease expired", "physical_stop_verified": True},
+    {"action_id": "old-session-96", "state": "failed", "reason": "client lease expired", "physical_stop_verified": True},
+    {"action_id": "old-session-98", "state": "succeeded", "reason": "completed", "physical_stop_verified": True},
+    {"action_id": "old-session-98", "state": "failed", "reason": "client lease expired", "physical_stop_verified": False},
+    {"action_id": "old-session-bad", "state": "failed", "reason": "client lease expired", "physical_stop_verified": True},
+])
+def test_synthetic_lease_expiry_stop_rejects_untrusted_last_action(monkeypatch, tmp_path, bad_last):
+    backend = EvoV3Backend(SimpleNamespace(root=tmp_path, backend_options={"control_socket": str(tmp_path / "evo.sock")}))
+    backend._motion_run = "motion-run-test01"
+    backend._last_action_id = "old-session-97"
+    backend._stop_owner = "old-session"
+    backend._lost_session_id = "old-session"
+    backend._lease_lost = "timed out"
+    backend._stop.set()
+    status = {
+        "motion_run": "motion-run-test01",
+        "active_action": None,
+        "owner": None,
+        "armed": True,
+        "feedback_fresh": True,
+        "motion_blocked": False,
+        "state": {"fault": None},
+        "last_action": bad_last,
+    }
+    monkeypatch.setattr(backend, "_rpc", lambda method, params=None, **kw: status)
+    with pytest.raises(ConnectionError, match="cannot reconnect yet"):
+        backend._ensure_session()
+    assert backend._last_action_id == "old-session-97"
+    assert backend._lost_session_id == "old-session"
+
+
+def test_lease_expired_refusal_preserves_lost_session_for_recovery(monkeypatch, tmp_path):
+    monkeypatch.setattr("rax.service.arming.bind_evo_run", lambda *args, **kwargs: None)
+    backend = EvoV3Backend(SimpleNamespace(root=tmp_path, backend_options={"control_socket": str(tmp_path / "evo.sock")}))
+    backend.session_id = "stale-session"
+    backend._motion_run = "motion-run-test01"
+    backend._last_action_id = "stale-session-12"
+    monkeypatch.setattr(
+        backend,
+        "_rpc",
+        Mock(side_effect=EvoRefused('Evo refused operation: {"code": "refused", "message": "client lease expired"}')),
+    )
+    with pytest.raises(EvoRefused, match="client lease expired"):
+        backend.call("evo_set_grip", {"side": "left", "position_rad": 0.0, "retain": False})
+    assert backend._failure is None
+    assert backend._lease_lost is not None
+    assert backend._lost_session_id == "stale-session"
+    assert backend.session_id is None
+
+    def rpc(method, params=None, **kwargs):
+        if method == "status":
+            return {
+                "motion_run": "motion-run-test01",
+                "active_action": None,
+                "owner": None,
+                "armed": True,
+                "feedback_fresh": True,
+                "motion_blocked": False,
+                "state": {"fault": None},
+                "last_action": {
+                    "action_id": "stale-session-13",
+                    "state": "failed",
+                    "reason": "client lease expired",
+                    "physical_stop_verified": True,
+                },
+            }
+        if method == "open_session":
+            return {"session_id": params["session_id"], "lease_s": 0.5, "motion_run": "motion-run-test01"}
+        if method == "heartbeat":
+            backend._stop.set()
+            return {"lease_s": 0.5}
+        if method == "set_grip":
+            return {"action_id": f"{params['side']}-ok", "state": "accepted"}
+        if method == "close_session":
+            return {}
+        raise AssertionError(f"unexpected rpc {method}")
+
+    monkeypatch.setattr(backend, "_rpc", rpc)
+    res, _ = backend.call("evo_set_grip", {"side": "left", "position_rad": 0.0, "retain": False})
+    backend.close()
+    assert res == {"action_id": "left-ok", "state": "accepted"}
+    assert backend._last_action_id == "left-ok"
