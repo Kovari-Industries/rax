@@ -161,10 +161,11 @@ def codex_settings(sock, campaign=None, *, allow_network=False, workspace=None,
     # while keeping outbound web access/search disabled unless allow_network=True.
     # Host-side `sol_inspect` and `gemini_generate` run in rax.service.frontend outside
     # this sandbox and keep their own API connectivity.
+    unix_sockets = '{' + f'{json.dumps(str(sock))} = "allow"' + '}'
     network = (
-        {'enabled': 'true', 'allow_unix_sockets': json.dumps([str(sock)])}
+        {'enabled': 'true', 'unix_sockets': unix_sockets}
         if allow_network else
-        {'enabled': 'true', 'allow_unix_sockets': json.dumps([str(sock)]), 'domains': '{}'}
+        {'enabled': 'true', 'unix_sockets': unix_sockets, 'domains': '{}'}
     )
     top = {'default_permissions': '"rax"'}
     if auto_compact_tokens:

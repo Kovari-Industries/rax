@@ -169,7 +169,7 @@ def test_prepared_launch_and_resume(tmp_path, monkeypatch, cli):
             'inherit': 'all', 'include_only': list(session.SHELL_ENV_ALLOWLIST)}
         assert toml['permissions']['rax'] == {
             'filesystem': expected_fs,
-            'network': {'enabled': True, 'allow_unix_sockets': [str(sock)], 'domains': {}}}
+            'network': {'enabled': True, 'unix_sockets': {str(sock): 'allow'}, 'domains': {}}}
         bridge = session.bridge_arguments(sock)
         assert toml['mcp_servers']['robot'] == {'command': sys.executable, 'args': bridge,
                                                'tool_timeout_sec': 3660, 'required': True,
@@ -361,7 +361,7 @@ def test_towel_launcher_astra_and_parent_directory_permissions(towel_inputs, mon
     assert fs == expected_fs
     assert '/dev/shm/left' not in fs and '/dev/shm/right' not in fs
     assert toml['permissions']['rax']['network'] == {
-        'enabled': True, 'allow_unix_sockets': [str(sock)], 'domains': {}}
+        'enabled': True, 'unix_sockets': {str(sock): 'allow'}, 'domains': {}}
     assert toml['web_search'] == 'disabled'
     assert toml['mcp_servers']['robot']['default_tools_approval_mode'] == 'approve'
     assert {'towel_reset_start', 'towel_reset_finish'} <= set(Setup.from_config(config).tools)
