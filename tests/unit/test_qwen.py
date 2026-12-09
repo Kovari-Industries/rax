@@ -6,7 +6,7 @@ import json
 import pytest
 from PIL import Image
 
-from rax.harness import qwen, qwen_agent, qwen_engine
+from rax.harness import bwrap, qwen, qwen_agent, qwen_engine
 from rax.service.config import Configuration
 
 
@@ -73,6 +73,7 @@ def test_sandbox_and_missing_export(tmp_path, monkeypatch):
 def test_sandbox_preflight_rejects_namespace_failure(monkeypatch):
     import subprocess
     monkeypatch.setattr(qwen.shutil, 'which', lambda _: '/usr/bin/bwrap')
+    monkeypatch.setattr(bwrap, 'apparmor_hint', lambda: '')
     def failed(argv, **kwargs):
         assert '--unshare-all' in argv
         return subprocess.CompletedProcess(argv, 1, '', 'namespace denied')
@@ -83,7 +84,6 @@ def test_sandbox_preflight_rejects_namespace_failure(monkeypatch):
 
 def test_bwrap_apparmor_hint_and_preflight_surface_remediation(tmp_path, monkeypatch):
     import subprocess
-    from rax.harness import bwrap
 
     sysctl = tmp_path / 'sysctl'
     src = tmp_path / 'extra-bwrap'
