@@ -3,11 +3,12 @@ from dataclasses import dataclass
 from functools import cached_property
 from rax.service.config import CLIS, PROFILES, default_observation_profile
 from rax.service.plugins import towel_inspection_enabled
-from rax.service.vision import VISION_TOOL_NAMES, staged_models_ready, staged_vision_menu
-from rax.robots.evo_v4.backend import CAMERAS, CLIENT_TOOLS as EVO_TOOLS
+from rax.vision.tools import VISION_TOOL_NAMES
+from rax.vision.discovery import staged_models_ready, staged_vision_menu
+from rax.robots.evo_v4.contract import CAMERAS, CLIENT_TOOLS as EVO_TOOLS
 
 # Words shared sources use for the robot instead of branching on it. Tool names are the
-# backend's MCP tools (services/backends.py); keep them in sync with the backend.
+# backend's MCP tools. Evo names come from the checked-in contract.
 ROBOT_FACTS = {
     'evo-v4': {'name': 'Kovari Evo v4', 'status': 'evo_status', 'observe': 'evo_observe',
              'move': 'evo_follow_path', 'gripper': 'evo_set_grip',
@@ -74,8 +75,9 @@ class Setup:
             if isinstance(raw_bounds, dict)
             else ()
         )
+        local = config.agent_cli == 'opencode'
         return cls(config.robot, config.task, config.agent_cli, config.observation_profile,
-                   0 if config.agent_cli == 'qwen' else config.subagents, gemini and not campaign and config.agent_cli != 'qwen', campaign, has_vision,
+                   0 if local else config.subagents, gemini and not campaign and not local, campaign, has_vision,
                    fixed, bounds, campaign and towel_inspection_enabled())
 
     @property

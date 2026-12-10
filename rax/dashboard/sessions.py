@@ -16,13 +16,13 @@ import sys
 import threading
 import time
 
-from rax.service import arming
+from rax.operator import arming
 from rax.robots.registry import BACKENDS
 from rax.service import operator
 from rax.service.config import (
-    CODEX_SERVICE_TIERS, DEFAULT_AGENT_CLI, DEFAULT_AGENT_EFFORTS, DEFAULT_AGENT_MODELS, Configuration,
+    CLAUDE_API_PROVIDERS, CODEX_SERVICE_TIERS, DEFAULT_AGENT_CLI, DEFAULT_AGENT_EFFORTS, DEFAULT_AGENT_MODELS, Configuration,
 )
-from rax.robots.evo_v4.backend import CAMERAS
+from rax.robots.evo_v4.contract import CAMERAS
 from rax.storage_root import PROJECT, artifact_root
 
 SESSION_ID = re.compile(r'[A-Za-z0-9_-]+')
@@ -196,7 +196,7 @@ class Sessions:
         if not lifecycle:
             if not model:
                 if cli == 'claude' and config.get('agent_provider') == 'openrouter':
-                    model = 'anthropic/claude-opus-5.5'
+                    model = CLAUDE_API_PROVIDERS['openrouter']['default_model']
                 else:
                     model = DEFAULT_AGENT_MODELS.get(cli)
             if cli == 'codex':
@@ -246,7 +246,7 @@ class Sessions:
         command = [self.python, str(self.project/'scripts/configure_session.py'), '--task', task,
                    '--task-text', str(form.get('task_text', '')), '--robot', self.robot_kind,
                    '--cli', cli, '--agent-effort', effort,
-                   '--agent-provider', str(form.get('provider') or 'claude-login'),
+                   '--agent-provider', str(form.get('provider') or Configuration.agent_provider),
                    '--session-hours', str(float(form.get('session_hours') or 4)),
                    '--subagents', str(int(form['subagents']) if form.get('subagents') not in (None, '') else 2)]
         if form.get('observation_profile'):
@@ -408,6 +408,14 @@ class Sessions:
         return path.read_bytes()
 
     def transcript_file(self, root):
+        runtime = read_json(root/'session-runtime.json', {}) or {}
+        if runtime.get('provider') == 'claude-login' and runtime.get('session_id'):
+            from rax.harness.launcher import native_transcript
+            path = native_transcript(root, runtime['session_id'])
+            if path.is_file():
+                return path
+            archived = root/HOME_NAME/'projects'/'rax'/path.name
+            return archived if archived.is_file() else None
         projects = root/HOME_NAME/'projects'
         files = sorted(projects.glob('*/*.jsonl'), key=lambda p: p.stat().st_mtime) if projects.is_dir() else []
         return files[-1] if files else None

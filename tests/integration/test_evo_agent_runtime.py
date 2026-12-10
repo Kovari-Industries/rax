@@ -19,7 +19,7 @@ import pytest
 
 from sdk.runtime import Context
 from sdk.evo import Evo
-from rax.service import arming
+from rax.operator import arming
 from rax.service.config import Configuration
 from rax.service.frontend import Frontend
 from rax.service.session import Session
@@ -290,7 +290,7 @@ def test_all_actuators_and_stop_paths(monkeypatch):
         ):
             blocked = threading.Event()
             release = threading.Event()
-            original_rpc = backend._rpc
+            original_rpc = backend.lease.rpc
 
             def slow_observation(method, params, **kwargs):
                 if method == "observe":
@@ -340,7 +340,7 @@ def test_all_actuators_and_stop_paths(monkeypatch):
                 with monkeypatch.context() as patch, ThreadPoolExecutor(
                     max_workers=1
                 ) as pool:
-                    patch.setattr(backend, "_rpc", slow_observation)
+                    patch.setattr(backend.lease, "rpc", slow_observation)
                     pending = pool.submit(observer.value, "evo_observe")
                     try:
                         assert blocked.wait(1)
@@ -364,7 +364,7 @@ def test_all_actuators_and_stop_paths(monkeypatch):
                             not pending.done()
                         ), "stop must complete before ordinary work is released"
                         assert (
-                            not backend._stop.is_set()
+                            not backend.lease._stop.is_set()
                         ), "cancellation must not depend on lease expiry"
                         socket_stops.append(
                             {"tool": stop_tool, "motion": moving_tool, "result": result}
@@ -375,7 +375,7 @@ def test_all_actuators_and_stop_paths(monkeypatch):
                 assert program.value("evo_status")["active_action"] is None
         # A lost client stops renewing its lease; no reconnect may replay its action.
         action = call("evo_drive", velocity=[0.03, 0, 0], duration_s=2)
-        backend._stop.set()
+        backend.lease._stop.set()
         deadline = time.monotonic() + 4
         while time.monotonic() < deadline:
             status = call("evo_status")

@@ -59,7 +59,8 @@ def test_autoresearch_model_selection(tmp_path, monkeypatch, cli, selected_model
 
 @pytest.mark.parametrize(('extra_args', 'expected'), [
     ([], ('codex', None, 'xhigh')),
-    (['--preset', 'qwen'], ('qwen', 'Qwen/Qwen3.5-4B', 'none')),
+    (['--preset', 'opencode'], ('opencode', 'Qwen/Qwen3.5-4B', 'none')),
+    (['--preset', 'qwen'], ('opencode', 'Qwen/Qwen3.5-4B', 'none')),
     (['--preset', 'sol'], ('codex', 'gpt-6.2-sol', 'xhigh')),
     (['--preset', 'astra'], ('codex', 'gpt-6.2-astra', 'xhigh')),
     (['--preset', 'neon'], ('agy', 'gemini-4-neon-high', 'high')),
@@ -93,7 +94,9 @@ def test_configure_session_auto_compact_flag_preserves_other_limits(tmp_path):
 @pytest.mark.parametrize('limit', [None, 72_000, 0])
 def test_auto_compact_limit_from_operator_cli_to_codex(tmp_path, command, limit):
     from rax.service.config import Configuration
-    from rax.service.operator_cli import build_parser, cmd_learn, cmd_run
+    from rax.operator.cli import build_parser
+    from rax.operator.learn import cmd_learn
+    from rax.operator.run import cmd_run
 
     flags = ['--trials', '2'] if command == 'learn' else []
     if limit is not None:
@@ -422,7 +425,7 @@ def test_codex_gpu_sandbox_and_vision_models_paths(tmp_path, monkeypatch):
     monkeypatch.setenv('RAX_VISION_MODELS_DIR', str(models))
     paths = session.gpu_sandbox_paths()
     assert models.resolve() in paths
-    env = session.gpu_environment()
+    env = session.agent_env.gpu_environment()
     assert env['RAX_VISION_MODELS_DIR'] == str(models.resolve())
     for key in ('CUDA_HOME', 'CUDA_VISIBLE_DEVICES', 'LD_LIBRARY_PATH', 'RAX_VISION_MODELS_DIR'):
         assert key in session.SHELL_ENV_ALLOWLIST

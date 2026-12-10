@@ -5,7 +5,7 @@ import os
 import sys
 from typing import Any
 
-from rax.robots.evo_v4.backend import validate_value
+from rax.robots.evo_v4.contract import validate_value
 from rax.service import operator
 from rax.service.plugins import TaskPlugin, towel_inspection_enabled
 from tasks.fold_towel import sol, views as towel_views

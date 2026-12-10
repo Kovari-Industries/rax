@@ -1,29 +1,10 @@
-"""Run Claude Code on the host as the robot agent, separated from the robot infrastructure.
+"""Run native Claude Code with RAX workspace permissions and the session robot MCP server.
 
-The launcher (trusted, operator-run) prepares a session under the artifact root:
-
-    <session>/
-      configuration.json     operator configuration (rax.service.config)
-      model-relay.json       provider, models and the credential *path* (never the token)
-      agent-workspace/       the agent's cwd and its only writable directory
-      claude-home/           CLAUDE_CONFIG_DIR and HOME of the agent: settings.json, mcp.json
-      state.json, mcp.jsonl  robot-service ledger and audit log (unreadable to the agent)
-      agent-lifecycle.json   launches, usage waits and exit status
-
-and per launch starts two host services the agent cannot read or modify:
-
-- the Messages relay on 127.0.0.1:<port>, which holds the model credential;
-- the robot service (rax.service.frontend --socket), the only robot owner.
-
-Claude Code runs with ``--permission-mode dontAsk`` and an explicit allow list, so
-the Read/Edit/Write tools reach only the workspace, and every Bash command runs in
-Claude Code's bubblewrap sandbox: writes only in the workspace, internet only through the
-sandbox proxy (which refuses the robot controller), the host sockets that would bypass the
-robot service hidden, and the repository, credentials, the operator's RAX_PROTECTED_PATHS
-(robot-controller checkouts, SDK environments) and the session's private files unreadable.
-The robot is reachable only through the MCP tools.
+The default provider uses Claude Code's signed-in host profile. Explicit API providers use
+a private CLI home and a host Messages relay that keeps their key out of the agent process.
 """
 import argparse
+from rax.operator.shipping import start_shipper
 from rax.harness import environment as agent_env
 from contextlib import contextmanager
 from dataclasses import replace
@@ -31,6 +12,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import signal
@@ -38,12 +20,13 @@ import socket
 import subprocess
 import sys
 import time
+import uuid
 
-from rax.harness.claude_relay import ANY_MODEL, Credential, MessagesRelay, PROVIDERS
-from rax.service.config import Configuration
+from rax.harness.messages_relay import ANY_MODEL, Credential, MessagesRelay
+from rax.service.config import CLAUDE_API_PROVIDERS, DEFAULT_AGENT_MODELS, Configuration, saved_cli
 from rax.json_io import write_private_json
+from rax.storage_root import PROJECT
 
-PROJECT = Path(__file__).resolve().parents[2]
 HOME_NAME = 'claude-home'
 WORKSPACE_NAME = 'agent-workspace'
 MCP_SERVER = 'robot'
@@ -52,14 +35,12 @@ MCP_SERVER = 'robot'
 DENIED_TOOLS = ('WebSearch', 'Workflow', 'CronCreate', 'CronDelete', 'CronList', 'ScheduleWakeup',
                 'RemoteTrigger', 'SendMessage', 'ListAgents', 'EnterWorktree', 'ExitWorktree', 'PushNotification')
 SUBAGENT_TOOLS = ('Agent', 'Task')  # 'Task' is the tool's former name.
-RELAY_TOKEN = 'host-relay'  # Placeholder the relay replaces; not a credential.
 # Session files only the launcher and the robot service read.
 PRIVATE_FILES = ('configuration.json', 'model-relay.json', 'state.json', 'mcp.jsonl', 'frontend.log',
                  'model-usage.jsonl', 'model-calls.json', 'agent-lifecycle.json', 'workspace-manifest.json', 'session-runtime.json')
 # Credentials and the harness itself: the agent's tools never read them.
-HOME = Path.home()
-PROTECTED_PATHS = (PROJECT, HOME/'.config/rax', HOME/'.claude', HOME/'.claude.json', HOME/'.codex', HOME/'.ssh',
-                   HOME/'.gemini', HOME/'.aws', HOME/'.google', HOME/'.config/gcloud', HOME/'.netrc', HOME/'.git-credentials')
+PRIVATE_HOME_PATHS = ('.config/rax', '.claude', '.claude.json', '.codex', '.ssh', '.gemini', '.aws',
+                      '.google', '.config/gcloud', '.netrc', '.git-credentials')
 # Paths on this host that grant direct robot access are site-specific, so the operator lists them:
 # robot-controller checkouts, vendor SDK environments and other robot servers, whose code could reach
 # the controller past the backend. Colon-separated absolute paths.
@@ -71,16 +52,12 @@ SITE_PROTECTED_ENVIRONMENT = 'RAX_PROTECTED_PATHS'
 UID = os.getuid()
 HIDDEN_SOCKETS = (Path('/run/docker.sock'), Path('/var/run/docker.sock'), Path('/run/containerd'),
                   Path('/run/dbus'), Path(f'/run/user/{UID}'), Path('/tmp/.X11-unix'))
-MAX_USAGE_WAITS = 10
 # OpenRouter key for gemini_generate, read only by the host robot service (never the agent).
 DEFAULT_GEMINI_KEY = Path.home()/'.config/rax/openrouter.key'
-USAGE_STOP_SECONDS = 600  # Let Claude Code end its own turn first; then stop it.
 RESUME_PROMPT = ("This session was interrupted and has now been resumed in the same workspace. The harness "
                  "may have been updated meanwhile: reread AGENTS.md and the skills it points to for your current "
                  "step (tools, subagents and procedures can have changed), then reread memory/PROGRESS.md, call "
                  "status, and continue from the live state. Do not repeat finished work.")
-USAGE_PROMPT = ("The model usage limit paused this session until it reset. Call status, reread "
-                "memory/PROGRESS.md, and continue from the live state.")
 
 
 def claude_binary(path=None):
@@ -94,7 +71,7 @@ def claude_config(config):
     if config.agent_cli == 'claude':
         return config
     return replace(config, agent_cli='claude', agent_effort=None if config.agent_effort == 'none' else config.agent_effort,
-                   agent_model=None if config.agent_cli == 'qwen' else config.agent_model)
+                   agent_model=None if config.agent_cli == 'opencode' else config.agent_model)
 
 
 def socket_path(root):
@@ -125,7 +102,7 @@ def protected_paths(config):
     private = [Path.home()/'.local/evo', Path('/run/evo')]
     evo_paths = []
     if getattr(config, 'robot', None) == 'evo-v4':
-        from rax.robots.evo_v4.backend import DEFAULTS
+        from rax.robots.evo_v4.options import DEFAULTS
         evo_socket = Path(config.backend_options.get('control_socket', DEFAULTS['control_socket']))
         runtime = evo_socket.parent.parent if evo_socket.parent.name == 'agent' else evo_socket.parent
         private.append(runtime)
@@ -135,10 +112,14 @@ def protected_paths(config):
     # Explicit credential files can be outside the usual credential directories.
     relay_file = config.root/'model-relay.json'
     relay = json.loads(relay_file.read_text()) if relay_file.is_file() else {}
+    runtime_file = config.root/'session-runtime.json'
+    if runtime_file.is_file():
+        relay.update(json.loads(runtime_file.read_text()))
     credentials = [Path(relay[key]).expanduser().resolve() for key in ('key_file', 'gemini_key_file')
                    if relay.get(key)]
-    return [*PROTECTED_PATHS, *site_protected_paths(), *credentials, *evo_paths,
-            *(config.root/name for name in PRIVATE_FILES)]
+    paths = [PROJECT, native_profile(), config.root/HOME_NAME, *(Path.home()/p for p in PRIVATE_HOME_PATHS),
+             *site_protected_paths(), *credentials, *evo_paths, *(config.root/name for name in PRIVATE_FILES)]
+    return list(dict.fromkeys(paths))
 
 
 def denied_hosts(config):
@@ -185,9 +166,8 @@ def settings(config, workspace, socket):
     for path in protected:
         for tool in ('Read', 'Edit'):
             deny.append(f'{tool}(/{path})')
-            if not path.suffix:  # Directories (or not yet created): everything below too.
-                deny.append(f'{tool}(/{path}/**)')
-    timeout_ms = (config.session_seconds + 300) * 1000
+            deny.append(f'{tool}(/{path}/**)')
+    timeout_ms = str(config.session_seconds * 1000)
     return {
         'permissions': {'defaultMode': 'dontAsk', 'allow': allow, 'deny': deny},
         'sandbox': {
@@ -203,20 +183,14 @@ def settings(config, workspace, socket):
                 'deniedDomains': hosts,
             },
         },
-        'autoUpdates': False, 'includeCoAuthoredBy': False, 'cleanupPeriodDays': 3650,
+        'disableAllHooks': True,
         'env': {
             'RAX_MCP_SOCKET': str(socket),
-            **{k: os.environ[k] for k in ('CUDA_HOME', 'CUDA_VISIBLE_DEVICES', 'LD_LIBRARY_PATH') if k in os.environ},
-            **({'CUDA_HOME': str(Path('/usr/local/cuda').resolve())}
-               if 'CUDA_HOME' not in os.environ and Path('/usr/local/cuda').exists() else {}),
-            **({'RAX_VISION_MODELS_DIR': str(models_dir)} if models_dir.is_dir() else {}),
+            **agent_env.gpu_environment(),
             **agent_env.shell_environment(workspace, agent_python(config)),
             'PYTHONDONTWRITEBYTECODE': '1',
-            'API_TIMEOUT_MS': str(timeout_ms), 'MCP_TOOL_TIMEOUT': str(timeout_ms), 'MCP_TIMEOUT': '60000',
-            'BASH_DEFAULT_TIMEOUT_MS': '600000', 'BASH_MAX_TIMEOUT_MS': str(config.session_seconds * 1000),
-            'CLAUDE_CODE_MAX_RETRIES': '20', 'DISABLE_AUTOUPDATER': '1', 'DISABLE_TELEMETRY': '1', 'DISABLE_ERROR_REPORTING': '1',
-            'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1', 'CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY': '1',
-            'CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS': '0',
+            'API_TIMEOUT_MS': timeout_ms, 'MCP_TOOL_TIMEOUT': timeout_ms, 'BASH_MAX_TIMEOUT_MS': timeout_ms,
+            'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1',
             # Every MCP tool stays a local tool definition (the relay refuses server tools).
             'ENABLE_TOOL_SEARCH': 'false'}}
 
@@ -252,21 +226,19 @@ def deploy(config, *, key_file=None, gemini_key_file=None, gemini_provider="open
     if (root/'state.json').exists() or workspace.exists():
         raise FileExistsError('Use a fresh session root')
     provider = config.agent_provider
-    model = config.agent_model or PROVIDERS[provider]['model']
-    account = None
-    if provider == 'claude-login':
-        from rax.harness import claude_login
-        key_file = key_file or claude_login.token_file()  # Never the personal ~/.claude login.
-        account = claude_login.status()
-    Credential(provider, key_file=key_file)  # Validate before provisioning.
-    write_private_json(root/'model-relay.json', {
-        'provider': provider, 'base_url': PROVIDERS[provider]['base_url'], 'model': model,
-        'models': [ANY_MODEL],  # the agent and its subagents may use every model the provider serves
-        'key_file': str(Path(key_file).resolve()) if key_file else None, 'effort': effort or config.agent_effort,
-        'gemini_key_file': str(gemini_key_file) if gemini_key_file else None,
-        'gemini_provider': gemini_provider,
-        # Identity only (no token): which dedicated account this session bills.
-        'account': {k: account.get(k) for k in ('email', 'organization')} if account else None})
+    spec = CLAUDE_API_PROVIDERS.get(provider)
+    model = config.agent_model or (spec or {}).get('default_model') or DEFAULT_AGENT_MODELS['claude']
+    runtime = dict(provider=provider, model=model, effort=effort or config.agent_effort,
+                   gemini_key_file=str(gemini_key_file) if gemini_key_file else None, gemini_provider=gemini_provider)
+    if spec:
+        Credential(provider, key_file=key_file)
+        runtime.update(base_url=spec['base_url'], models=[ANY_MODEL],
+                       key_file=str(Path(key_file).resolve()) if key_file else None)
+    else:
+        if key_file:
+            raise ValueError('--key-file requires the anthropic or openrouter API provider')
+        runtime['session_id'] = str(uuid.uuid4())
+    write_private_json(runtime_path(config), runtime)
     write_private_json(root/'configuration.json', config.to_dict())
     workspace.mkdir(mode=0o700)
     home.mkdir(mode=0o700)
@@ -274,23 +246,28 @@ def deploy(config, *, key_file=None, gemini_key_file=None, gemini_provider="open
                                                                           gemini=bool(gemini_key_file)))
     socket = socket_path(root)
     (home/'settings.json').write_text(json.dumps(settings(config, workspace, socket), indent=2))
-    (home/'.claude.json').write_text(json.dumps({
-        'hasCompletedOnboarding': True,
-        'projects': {str(workspace): {'hasTrustDialogAccepted': True, 'hasCompletedProjectOnboarding': True}}}))
+    if spec:
+        (home/'.claude.json').write_text(json.dumps({
+            'hasCompletedOnboarding': True,
+            'projects': {str(workspace): {'hasTrustDialogAccepted': True, 'hasCompletedProjectOnboarding': True}}}))
     (home/'mcp.json').write_text(json.dumps({'mcpServers': {MCP_SERVER: {
         'type': 'stdio', 'command': sys.executable,
         'args': [str(PROJECT/'rax/harness/mcp_bridge.py'), str(socket)]}}}))
     deployed = deployed_paths(config, binary, model)
-    deployed['effort'] = effort or config.agent_effort
+    deployed.update(effort=runtime['effort'], session_id=runtime.get('session_id'))
     return deployed
+
+
+def runtime_path(config):
+    return config.root/('model-relay.json' if config.agent_provider in CLAUDE_API_PROVIDERS else 'session-runtime.json')
 
 
 def deployed_paths(config, binary, model):
     root = config.root
     return {'root': root, 'workspace': root/WORKSPACE_NAME, 'claude_home': root/HOME_NAME, 'claude': binary,
             'model': model, 'configuration': root/'configuration.json',
-            'relay_configuration': root/'model-relay.json', 'socket': socket_path(root),
-            'subagents': config.subagents, 'effort': config.agent_effort, 'resume_session': None}
+            'runtime_file': runtime_path(config), 'socket': socket_path(root),
+            'subagents': config.subagents, 'allow_network': config.allow_network, 'effort': config.agent_effort, 'resume_session': None}
 
 
 # Files and folders of a workspace that the harness writes and the agent does not own: refreshed on
@@ -312,12 +289,13 @@ def refresh_harness(config, deployed):
     (home/'settings.json').write_text(json.dumps(settings(config, workspace, deployed['socket']), indent=2))
     for stale in ('perception-check.md', 'analyst.md'):  # custom types of an earlier harness
         (home/'agents'/stale).unlink(missing_ok=True)
-    relay = json.loads(deployed['relay_configuration'].read_text())
-    relay['models'] = [ANY_MODEL]
-    write_private_json(deployed['relay_configuration'], relay)
+    relay = json.loads(deployed['runtime_file'].read_text())
+    if relay['provider'] in CLAUDE_API_PROVIDERS:
+        relay['models'] = [ANY_MODEL]
+        write_private_json(deployed['runtime_file'], relay)
     gemini = bool(relay.get('gemini_key_file'))
     refresh_workspace(config, workspace, gemini=gemini)
-    return [*HARNESS_OWNED, 'settings.json', 'model-relay.json']
+    return [*HARNESS_OWNED, 'settings.json', deployed['runtime_file'].name]
 
 
 def refresh_workspace(config, workspace, *, gemini):
@@ -356,24 +334,51 @@ def refresh_workspace(config, workspace, *, gemini):
     write_private_json(manifest, {**previous, **built})
 
 
-def redeploy(config, claude=None, *, resume=True):
+def redeploy(config, claude=None, *, resume=True, revision=False):
     """Reattach an existing session for a resumed launch, with its harness refreshed (refresh_harness)."""
     config = claude_config(config)
     protected_paths(config)
-    relay_file = config.root/'model-relay.json'
+    relay_file = runtime_path(config)
     relay = json.loads(relay_file.read_text())
     deployed = deployed_paths(config, claude_binary(claude), relay['model'])
     deployed['effort'] = relay.get('effort', config.agent_effort)
-    for key in ('workspace', 'claude_home', 'configuration', 'relay_configuration'):
+    for key in ('workspace', 'claude_home', 'configuration', 'runtime_file'):
         if not deployed[key].exists():
             raise FileNotFoundError(f'Cannot resume: {deployed[key]} is missing')
     for path in (config.root/'workspace-manifest.json', deployed['workspace']/'TASK.md', deployed['claude_home']/'mcp.json'):
         if not path.is_file():
             raise FileNotFoundError(f'Cannot reattach: {path} is missing')
     deployed['refreshed'] = refresh_harness(config, deployed)
-    if resume:
+    if config.agent_provider == 'claude-login':
+        if revision or not relay.get('session_id'):
+            relay['session_id'] = str(uuid.uuid4())
+            write_private_json(relay_file, relay)
+        deployed['session_id'] = relay['session_id']
+        if resume and native_transcript(config.root, relay['session_id']).is_file():
+            deployed['resume_session'] = relay['session_id']
+    elif resume:
         deployed['resume_session'] = latest_claude_session(deployed['claude_home'])
     return deployed
+
+
+def native_profile():
+    return Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home()/'.claude').expanduser().resolve()
+
+
+def native_project(root):
+    return 'rax-' + hashlib.sha256(str(root).encode()).hexdigest()[:24]
+
+
+def native_transcript(root, session_id):
+    name = str(uuid.UUID(session_id)) + '.jsonl'
+    projects = native_profile()/'projects'
+    if os.environ.get('CLAUDE_CONFIG_DIR'):
+        return projects/native_project(root)/name
+    # Claude's default project folder encodes cwd and appends a hash for very long names.
+    folder = re.sub(r'[^a-zA-Z0-9]', '-', str(root/WORKSPACE_NAME))
+    if len(folder) > 200:
+        return next(projects.glob(f'{folder[:200]}-*/{name}'), projects/folder[:200]/name)
+    return projects/folder/name
 
 
 def latest_claude_session(home):
@@ -387,38 +392,42 @@ def latest_claude_session(home):
 def claude_arguments(deployed, *, prompt, interactive=False, json_output=False):
     denied = DENIED_TOOLS + (() if deployed.get('subagents') else SUBAGENT_TOOLS)
     home = deployed['claude_home']
-    args = ['--model', deployed['model'], '--effort', deployed.get('effort', 'xhigh'),
+    allowed = ['Bash', 'Read', 'Edit', 'Write', 'Glob', 'Grep', 'TodoWrite', 'Skill']
+    if deployed.get('subagents'):
+        allowed.append('Agent')
+    if deployed.get('allow_network'):
+        allowed.append('WebFetch')
+    args = ['--model', deployed['model'], '--effort', deployed['effort'],
+            '--restricted', '--tools', ','.join(allowed),
             '--settings', str(home/'settings.json'),
             '--mcp-config', str(home/'mcp.json'), '--strict-mcp-config',
             '--permission-mode', 'dontAsk', '--disallowedTools', *denied]
     if deployed.get('resume_session'):
         args += ['--resume', deployed['resume_session']]  # Continue the session's own conversation.
+    elif deployed.get('session_id'):
+        args += ['--session-id', deployed['session_id']]
     if not interactive:
         args = ['-p', *args, '--output-format', 'stream-json' if json_output else 'text', '--verbose']
     return [*args, '--', prompt]
 
 
-def agent_environment(deployed, relay_address):
-    """The agent CLI's process environment: nothing inherited but the terminal basics."""
-    home = deployed['claude_home']
-    environment = {k: os.environ[k] for k in ('TERM', 'LANG', 'LC_ALL', 'COLORTERM') if k in os.environ}
-    environment.update({
-        'HOME': str(home), 'CLAUDE_CONFIG_DIR': str(home),
-        'PATH': f'{deployed["claude"].parent}:/usr/local/bin:/usr/bin:/bin',
-        'ANTHROPIC_BASE_URL': f'http://{relay_address[0]}:{relay_address[1]}',
-        'ANTHROPIC_AUTH_TOKEN': RELAY_TOKEN, 'RAX_MCP_SOCKET': str(deployed['socket'])})
-    # Pin what Claude Code's model aliases (used by subagents: model opus / sonnet / haiku) resolve to.
-    relay = json.loads(deployed['relay_configuration'].read_text())
-    aliases = PROVIDERS.get(relay.get('provider'), {}).get('aliases', {})
-    for alias, variable in (('opus', 'ANTHROPIC_DEFAULT_OPUS_MODEL'), ('sonnet', 'ANTHROPIC_DEFAULT_SONNET_MODEL'),
-                            ('haiku', 'ANTHROPIC_DEFAULT_HAIKU_MODEL')):
-        if alias in aliases:
-            environment[variable] = aliases[alias]
-    return environment
+def agent_environment(deployed, relay=None):
+    """Give the CLI its native profile or a private API-relay home. Never pass host tokens."""
+    env = {k: os.environ[k] for k in ('TERM', 'LANG', 'LC_ALL', 'COLORTERM') if k in os.environ}
+    env.update(PATH=f'{deployed["claude"].parent}:/usr/local/bin:/usr/bin:/bin', RAX_MCP_SOCKET=str(deployed['socket']))
+    if relay is None:
+        env['HOME'] = str(Path.home())
+        if os.environ.get('CLAUDE_CONFIG_DIR'):
+            env.update(CLAUDE_CONFIG_DIR=str(native_profile()), CLAUDE_CODE_PROJECT_DIR_NAME=native_project(deployed['root']))
+    else:
+        home = str(deployed['claude_home'])
+        env.update(HOME=home, CLAUDE_CONFIG_DIR=home, ANTHROPIC_AUTH_TOKEN=relay.client_token,
+                   ANTHROPIC_BASE_URL=f'http://{relay.address[0]}:{relay.address[1]}')
+    return env
 
 
 def relay_credential(deployed):
-    relay = json.loads(deployed['relay_configuration'].read_text())
+    relay = json.loads(deployed['runtime_file'].read_text())
     return relay, Credential(relay['provider'], key_file=relay['key_file'])
 
 
@@ -434,7 +443,7 @@ def start_relay(config, deployed, *, max_model_calls):
 
 def start_robot_service(config, deployed, log, *, started_at, timeout=120, runtime=None):
     """The robot service: sole robot owner, serving the agent CLI and the agent's scripts."""
-    relay = runtime if runtime is not None else json.loads(deployed['relay_configuration'].read_text())
+    relay = runtime if runtime is not None else json.loads(deployed['runtime_file'].read_text())
     socket = deployed['socket']
     socket.parent.mkdir(mode=0o700, exist_ok=True)
     if socket.parent.is_symlink() or socket.parent.stat().st_uid != os.getuid():
@@ -475,65 +484,31 @@ def stop(process, grace=10):
             process.wait(timeout=10)
 
 
-def watch(agent, model, timeout, *, stop_on_limit=True):
-    """Wait for the agent; stop it once the usage window has been exhausted for a while."""
-    deadline, limited = time.monotonic() + timeout, None
-    while agent.poll() is None:
-        if time.monotonic() >= deadline:
-            raise subprocess.TimeoutExpired(agent.args, timeout)
-        if stop_on_limit and model.limited_until > time.time():
-            limited = limited or time.monotonic()
-            if time.monotonic() - limited > USAGE_STOP_SECONDS:
-                stop(agent, grace=30)
-        time.sleep(1)
-
-
-def until_usage_resets(run, model, *, deployed, prompt, budget, interactive, on_wait=None, sleep=time.sleep):
-    """Run the agent. If the subscription usage window ran out during a run, wait for the reset
-    (off the session clock; the robot service and relay stay up), then continue the agent's own
-    conversation."""
-    began, waited, waits = time.monotonic(), 0.0, 0
-    while True:
-        run_started = time.time()
-        returncode = run(prompt, budget - (time.monotonic() - began - waited))
-        if interactive or model.limited_until <= run_started or waits >= MAX_USAGE_WAITS:
-            return returncode
-        pause = max(0.0, model.limited_until + 60 - time.time())
-        if on_wait:
-            on_wait(model.limited_until, waited)
-        sleep(pause)
-        waited, waits = waited + pause, waits + 1
-        if on_wait:
-            on_wait(None, waited)
-        deployed['resume_session'] = latest_claude_session(deployed['claude_home'])
-        prompt = USAGE_PROMPT
-
-
-def launch(config, deployed, *, prompt, interactive=True, seconds=None, max_model_calls=None, on_wait=None):
-    """Start the relay and robot service, run Claude Code in the workspace, clean up."""
-    relay_credential(deployed)  # Fail before starting anything.
+def launch(config, deployed, *, prompt, interactive=True, seconds=None, max_model_calls=None):
+    """Run the native CLI and clean up the robot service and optional API-key relay."""
     started_at = time.time()
+    deadline = time.monotonic() + (seconds or config.session_seconds)
     server = model = agent = None
     with (config.root/'frontend.log').open('ab') as log:
         try:
-            model = start_relay(config, deployed, max_model_calls=max_model_calls or config.max_model_calls)
+            if config.agent_provider in CLAUDE_API_PROVIDERS:
+                model = start_relay(config, deployed, max_model_calls=max_model_calls or config.max_model_calls)
+            environment = agent_environment(deployed, model)
+            command = [str(deployed['claude']), *claude_arguments(deployed, prompt=prompt, interactive=interactive)]
             server = start_robot_service(config, deployed, log, started_at=started_at)
-            environment = agent_environment(deployed, model.address)
-            budget = seconds or config.session_seconds
-
-            def run(prompt, remaining):
-                nonlocal agent
-                command = [str(deployed['claude']), *claude_arguments(deployed, prompt=prompt, interactive=interactive)]
-                agent = subprocess.Popen(command, cwd=deployed['workspace'], env=environment)
-                watch(agent, model, remaining, stop_on_limit=not interactive)
-                return agent.returncode
-            return until_usage_resets(run, model, deployed=deployed, prompt=prompt, budget=budget,
-                                      interactive=interactive, on_wait=on_wait)
+            agent = subprocess.Popen(command, cwd=deployed['workspace'], env=environment)
+            return agent.wait(timeout=max(0, deadline - time.monotonic()))
         finally:
             stop(agent)
             stop(server, grace=30)
             if model:
                 model.close()
+            elif deployed.get('session_id'):
+                transcript = native_transcript(config.root, deployed['session_id'])
+                if transcript.is_file():
+                    archive = deployed['claude_home']/'projects'/'rax'/transcript.name
+                    archive.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(transcript, archive)
 
 
 def attempt_seconds(attempts):
@@ -562,8 +537,7 @@ def _interrupt(*_):
 def argument_parser():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--config', type=Path, required=True, help='Operator configuration JSON')
-    parser.add_argument('--key-file', type=Path, help='Model credential (openrouter/anthropic key, or the '
-                        'claude-login experiment token; default for claude-login: the experiment token)')
+    parser.add_argument('--key-file', type=Path, help='Private API key file for the anthropic or openrouter provider')
     parser.add_argument('--gemini-key-file', type=Path,
                         help=f'OpenRouter key enabling gemini_generate (default: {DEFAULT_GEMINI_KEY} if present)')
     parser.add_argument('--gemini-provider', choices=('openrouter', 'google'))
@@ -623,7 +597,7 @@ def launch_attempt(config, args):
                 raise SystemExit('The session has no wall-clock budget left to resume')
         elif previous and not prepared:
             raise FileExistsError('This session was already launched; use --resume or a fresh configuration')
-        if previous and previous.get('cli', 'claude') != config.agent_cli:
+        if previous and saved_cli(previous.get('cli', 'claude')) != config.agent_cli:
             raise ValueError('Use the original session CLI to launch or resume')
         lifecycle = {'pid': os.getpid(), 'cli': config.agent_cli, 'started_at': time.time(),
                      'status': 'preparing', 'finished_at': None, 'returncode': None, 'resumed': args.resume,
@@ -652,13 +626,15 @@ def main(argv=None, *, config=None, args=None):
     config = claude_config(config or Configuration.load(args.config))
     with launch_attempt(config, args) as (record, lifecycle, seconds, prepared):
         reattach = args.resume or prepared
-        relay_path = config.root/'model-relay.json'
-        relay = json.loads(relay_path.read_text()) if reattach else {}
-        if config.agent_provider == 'claude-login' and not args.key_file:
-            from rax.harness import claude_login
-            token = claude_login.token_file()
-            if not reattach or relay.get('key_file') == str(token):
-                claude_login.check()
+        relay_path = runtime_path(config)
+        if config.agent_provider == 'claude-login' and args.key_file:
+            raise ValueError('--key-file requires the anthropic or openrouter API provider')
+        if reattach and not relay_path.exists() and config.agent_provider == 'claude-login':
+            # Migrate only non-secret settings. The old dedicated login and transcript stay untouched.
+            old = json.loads((config.root/'model-relay.json').read_text())
+            relay = {k: old[k] for k in ('provider', 'model', 'effort', 'gemini_key_file', 'gemini_provider') if k in old}
+        else:
+            relay = json.loads(relay_path.read_text()) if reattach else {}
         gemini = gemini_options(args, relay)
         warn_unsafe_defaults(config)
         if reattach:
@@ -670,7 +646,7 @@ def main(argv=None, *, config=None, args=None):
             if args.effort:
                 relay['effort'] = args.effort
             write_private_json(relay_path, relay)
-            deployed = redeploy(config, resume=args.resume and not getattr(args, 'revision', False))
+            deployed = redeploy(config, resume=args.resume and not args.revision, revision=args.revision)
         else:
             deployed = deploy(replace(config, agent_model=args.model or config.agent_model),
                               key_file=args.key_file, effort=args.effort, **gemini)
@@ -682,45 +658,11 @@ def main(argv=None, *, config=None, args=None):
         prompt = args.exec_prompt or (RESUME_PROMPT if args.resume else
                                       (deployed['workspace']/'START_PROMPT.md').read_text().strip())
         deployed['read_only'] = getattr(args, 'revision', False)
-        base_wait = lifecycle.get('usage_wait_seconds', 0.0)
-
-        def usage_wait(until, waited):
-            if until is None:
-                lifecycle.update(status='running', usage_wait_seconds=base_wait + waited)
-                lifecycle.pop('usage_limited_until', None)
-            else:
-                lifecycle.update(status='usage_wait', usage_limited_until=until)
-            write_private_json(record, lifecycle)
         lifecycle['status'] = 'running'
         write_private_json(record, lifecycle)
-        returncode = launch(config, deployed, prompt=prompt, interactive=interactive, seconds=seconds,
-                            on_wait=usage_wait)
+        returncode = launch(config, deployed, prompt=prompt, interactive=interactive, seconds=seconds)
         lifecycle.update(status='exited', returncode=returncode)
         raise SystemExit(returncode)
-
-
-def start_shipper(root):
-    """Zip and ship this run off the robot once the launcher lets go of it (rax.service.runtime_ship).
-
-    Detached so the operator's terminal returns at once. Off unless RAX_SHIP_DEST names
-    a destination; RAX_SHIP=0 disables it as well.
-    """
-    import os as _os
-    from pathlib import Path as _Path
-    import subprocess as _subprocess
-    import sys as _sys
-    from rax.storage_root import artifact_root
-    if _os.environ.get('RAX_SHIP', '1') == '0' or not _os.environ.get('RAX_SHIP_DEST'):
-        return
-    project = _Path(__file__).resolve().parents[2]
-    try:
-        log = open(artifact_root()/'ship.log', 'ab')
-        _subprocess.Popen([_sys.executable, '-m', 'rax.service.runtime_ship', '--session', str(root), '--sweep'],
-                          cwd=project, stdin=_subprocess.DEVNULL, stdout=log, stderr=_subprocess.STDOUT,
-                          start_new_session=True)
-        print(f'shipping this run in the background; see {artifact_root()/"ship.log"}', file=_sys.stderr)
-    except OSError as exc:
-        print(f'could not start the runtime shipper: {exc}', file=_sys.stderr)
 
 
 if __name__ == '__main__':

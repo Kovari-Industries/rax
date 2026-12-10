@@ -25,6 +25,22 @@ def test_tools_are_status_plus_backend_tools(tmp_path):
         f.close()
 
 
+def test_stdio_recovers_from_invalid_json_and_uses_session_dispatch(tmp_path):
+    from io import StringIO
+
+    f = frontend(tmp_path)
+    reader = StringIO('invalid\n{"jsonrpc":"2.0","method":"notifications/initialized"}\n'
+                      '{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"status"}}\n')
+    writer = StringIO()
+    try:
+        f.serve(reader, writer)
+        invalid, status = map(json.loads, writer.getvalue().splitlines())
+        assert invalid['error']['code'] == -32700
+        assert status['id'] == 7 and text(status['result'])['robot_status']['robot'] == 'mock'
+    finally:
+        f.close()
+
+
 def test_legacy_config_without_towel_station(tmp_path):
     from types import SimpleNamespace
     from rax.service.frontend import Frontend
@@ -298,7 +314,7 @@ def test_thermal_cap_requires_monitor(tmp_path):
 
 def test_request_operator_timeout_guides_autonomous_continuation(tmp_path):
     from rax.service import operator
-    from rax.service.frontend import OPERATOR
+    from rax.service.tools import OPERATOR
     assert 'strategy hints' in OPERATOR['description']
     assert 'continue autonomously' in OPERATOR['description']
     req = operator.open_request(tmp_path, 'help', 'testing timeout')

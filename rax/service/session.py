@@ -9,7 +9,7 @@ import threading
 import time
 
 from rax.json_io import write_private_json
-from .billing import NANODOLLARS, SESSION_LIMIT, nanodollars
+from .gemini.pricing import NANODOLLARS, SESSION_LIMIT, nanodollars
 
 AUDIT_LIMIT_BYTES = 2 * 1024**3  # Beyond this the audit log stops growing and tools refuse.
 

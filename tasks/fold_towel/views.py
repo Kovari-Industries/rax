@@ -7,7 +7,7 @@ import time
 
 from rax.json_io import write_private_json
 from rax.robots.evo_v4.wrist_captures import attach_wrist_frames, read_paired_wrists
-from rax.service.vision_files import open_image
+from rax.workspace_files import open_image
 
 
 def paired_wrists(devices, head_us):

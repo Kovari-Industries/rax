@@ -6,12 +6,12 @@ All agent harnesses launch through `scripts/start_session.sh` (or the `run` or `
 |---|---|---|
 | Codex CLI (default) | `codex` | `codex login` |
 | Antigravity CLI | `agy` | Signed-in host account, included subscription quota |
-| Claude Code | `claude` | Host Messages relay (`claude-login`, `anthropic`, `openrouter`) |
-| Local Qwen | `qwen` | None after local Thor export |
+| Claude Code | `claude` | Existing Claude Code sign-in by default. Optional Anthropic or OpenRouter API key. |
+| Local models | `opencode` | Local inference server, optionally with a host-side API key |
 
 ## Coding agent harness models
 
-Canonical definitions live in `rax/service/config.py` (printed dynamically by `python scripts/configure_session.py --help` and `scripts/rax --help`; verified in CI). See [CLI ownership](ARCHITECTURE.md#cli-ownership) for configuration and launch examples. Set defaults with `--agent-model` and `--agent-effort` on the configuration command. Saved sessions retain their configured provider; `--model` and `--effort` on `scripts/start_session.sh` override at launch and persist for `--resume`.
+Canonical presets, provider defaults, local model limits and relay timeouts live in [harnesses.toml](../rax/service/harnesses.toml) (printed dynamically by `python scripts/configure_session.py --help` and `scripts/rax --help`; verified in CI). See [CLI ownership](ARCHITECTURE.md#cli-ownership) for configuration and launch examples. Set defaults with `--agent-model` and `--agent-effort` on the configuration command. Saved sessions retain their configured provider; `--model` and `--effort` on `scripts/start_session.sh` override at launch and persist for `--resume`.
 
 | Preset (`--preset`) | CLI (`--cli`) | Model ID | Effort | Speed tier |
 |---|---|---|---|---|
@@ -19,13 +19,30 @@ Canonical definitions live in `rax/service/config.py` (printed dynamically by `p
 | `astra` | `codex` | `gpt-6.2-astra` | `xhigh` | `fast` |
 | `neon` | `agy` | `gemini-4-neon-high` | `high` | — |
 | `opus` | `claude` | `claude-opus-5-5` (`anthropic/claude-opus-5.5` on OpenRouter) | `xhigh` | — |
-| `qwen` | `qwen` | `Qwen/Qwen3.5-4B` | `none` | Local TensorRT |
+| `opencode` (alias `qwen`) | `opencode` | `Qwen/Qwen3.5-4B` | `none` | Local server |
+
+## Local models with OpenCode
+
+Run `./scripts/setup.sh --opencode` once. Keep your inference server running on the host and use its exact model ID. It must list that ID at `GET /v1/models` and support streaming and function calls at `POST /v1/chat/completions`. The server stays warm across browser turns and RAX sessions. To use an existing native OpenCode v2 executable, set `RAX_OPENCODE_BIN` to its absolute path.
+
+```bash
+scripts/rax run navigate --preset opencode --agent-model my-local-model --local-model-port 8080
+```
+
+The launcher prints the path of a private, temporary file containing the browser pairing URL and fallback credentials. Open the URL from that file. Over SSH, use the exact port-forward printed by the launcher first. The chat uses its own loopback address. Select the existing RAX conversation in the session list to continue the starter prompt. Keep the launcher running while chatting. To run unattended, add `--non-interactive`. A normal `--resume` reopens the same OpenCode conversation. A legacy Qwen session keeps its workspace and starts a new chat.
+
+OpenCode and its tools run inside Bubblewrap. The sandbox gets the workspace, the session's robot MCP socket, and a model relay limited to that session. It has no host networking or GPU devices. The relay meters calls across restarts, streams the response and records token counts when the server supplies them. If the model server requires a bearer key, set `RAX_LOCAL_MODEL_API_KEY` in the operator's environment. To change the model's advertised context or enable images for a custom vision model, pass e.g. `--agent-limits '{"local_input_tokens":16384,"local_output_tokens":2048,"local_vision":true}'` to `scripts/configure_session.py`. Match these limits to the deployed server.
 
 ## Local Qwen on Thor
 
-Run `scripts/export_qwen_thor.sh` once on the target Jetson Thor (JetPack 7.1, TensorRT, `uv`, internet needed for initial staging). It builds both TensorRT engines, runs the color-image check, and records timings in `${RAX_QWEN_HOME:-~/.cache/rax/qwen}/ready.json`. Rebuild after a TensorRT or GPU change.
+On the target Jetson Thor, export once with JetPack 7.1, TensorRT, `uv` and internet for initial staging. The first command builds the language and vision engines and checks synthetic color images. The second serves the export on loopback through [NVIDIA's TensorRT Edge-LLM HTTP server](https://github.com/NVIDIA/TensorRT-Edge-LLM/blob/v0.11.1/docs/source/user_guide/examples/experimental-server.md). Leave it running in a separate terminal.
 
-The launcher keeps the model loaded on a host-private Unix socket (thinking disabled, zero network/GPU/cloud credentials in the Bubblewrap agent sandbox) and logs per-call latency/tokens to `model-usage.jsonl`. Missing export or failed Bubblewrap preflight aborts before starting the robot service.
+```bash
+scripts/export_qwen_thor.sh
+scripts/serve_qwen_thor.sh
+```
+
+Launch with `scripts/rax run navigate --preset qwen` on the configured station. The preset enables vision and disables thinking for this Qwen model. Rebuild after changing GPU, TensorRT or engine profile. Use `RAX_QWEN_HOME` to override the export directory.
 
 ### Bubblewrap namespace setup
 
@@ -33,11 +50,14 @@ Run `python -m rax.harness.bwrap` as the session user (starts no model or robot 
 
 ### Thor verification
 
-```sh
-RAX_TEST_QWEN_EXPORT="${RAX_QWEN_HOME:-$HOME/.cache/rax/qwen}" .venv/bin/python -m pytest -q tests/unit/test_qwen.py
-```
+The export records its model revision, engine profile and synthetic image timings in `${RAX_QWEN_HOME:-~/.cache/rax/qwen}/ready.json`. The server verifies the manifest before loading the engine. These timings measure engine inference only. For OpenCode session latency, use the `latency_ms` field in the session's `model-usage.jsonl`. No end-to-end Thor performance measurement for this adapter is included. The [offline test guide](../tests/README.md#offline-unit-suite-ci) covers the browser, MCP images and resume without a GPU or robot.
 
-Measured on `jetson-112` (Jetson Thor, TensorRT 10.13.3.9, Edge-LLM 0.11.1, excluding engine load/robot I/O): first 224×224 image 154 ms, warm median 146 ms (142–160 ms), 3-call fixture tool + pixel loop 2.20 s. Physical room-mapping trials require separate qualification.
+For reference, the previous Thor engine test on `jetson-112` recorded the following direct calls on TensorRT 10.13.3.9 and Edge-LLM 0.11.1. Both used a synthetic 224×224 image and excluded engine load and robot I/O.
+
+| Engine measurement | Latency |
+|---|---:|
+| First image | 154 ms |
+| Warm images | 146 ms median (142–160 ms) |
 
 ## Codex CLI
 
@@ -80,7 +100,11 @@ export PATH="/opt/antigravity-cli/bin:$PATH"
 
 ## Claude Code
 
-Select `--preset opus` during configuration. The launcher delegates Claude Code to the host Messages relay (`claude-login`, `anthropic`, or `openrouter`). For `claude-login`, run `bash scripts/setup_claude_experiment_login.sh` (stores credentials in `${RAX_CLAUDE_EXPERIMENT_DIR:-~/.config/rax}`). For an API key, select the provider when saving the configuration. Pass the owner-readable key file outside the checkout at launch. Substitute the printed configuration path.
+Select `--preset opus` to run the native `claude` CLI using the host's normal Claude Code sign-in (`claude-login`). If already signed in, nothing else is needed. RAX respects `CLAUDE_CONFIG_DIR` when set and does not read, copy or export login tokens. It starts Claude Code v2.1.248 or later in [restricted mode](https://code.claude.com/docs/en/cli-reference#cli-flags) with explicit workspace permissions and the session's robot MCP server. Claude manages its subscription quota. RAX enforces session time and robot limits. Native login does not pass through the request counter.
+
+RAX records the session's conversation ID for [native Claude Code resume](https://code.claude.com/docs/en/sessions#where-transcripts-are-stored). When resuming a session created with the old experiment login, RAX keeps its workspace and starts a fresh native chat. The original transcript stays in the session archive.
+
+For API-key billing or an enforced per-request model-call budget, configure `anthropic` or `openrouter` explicitly. Only these modes start the Messages relay. Supply an owner-only key file outside the workspace or set the provider's API-key environment variable in the operator shell.
 
 ```bash
 python scripts/configure_session.py --task navigate --task-file tasks/navigate/TASK.md --goal "Find the blue chair" --preset opus --agent-provider anthropic

@@ -1,7 +1,8 @@
 """Read status and capabilities from the operator's Evo socket."""
 import os
 
-from rax.robots.evo_v4.backend import DEFAULTS, EvoReader
+from rax.robots.evo_v4.options import DEFAULTS
+from rax.robots.evo_v4.client import EvoReader
 
 
 class EvoTelemetry:

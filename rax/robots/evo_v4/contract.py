@@ -1,0 +1,100 @@
+"""Checked-in Evo tool definitions and input validation for offline and live consumers."""
+import json
+import math
+from pathlib import Path
+
+TOOLS = json.loads(Path(__file__).with_name("tools.json").read_text())
+ELEVATOR_TOOLS = json.loads(Path(__file__).with_name("elevator_tools.json").read_text())
+MAPPING_TOOLS = json.loads(Path(__file__).with_name("mapping_tools.json").read_text())
+CLIENT_TOOLS = TOOLS + ELEVATOR_TOOLS + MAPPING_TOOLS
+CAMERAS = ("base", "left_arm", "right_arm")
+BY_NAME = {tool["name"]: tool for tool in CLIENT_TOOLS}
+MOTION = frozenset(
+    "evo_" + name
+    for name in (
+        "move_joints",
+        "move_eef",
+        "gripper",
+        "move_carriage",
+        "move_hip",
+        "move_neck",
+        "drive",
+        "move_body",
+        "follow_path",
+        "move_pair",
+        "set_grip",
+        "normal_slide",
+    )
+)
+
+
+def validate_value(value, schema):
+    """Validate the restricted, checked-in tool schema without a runtime dependency."""
+    for keyword in ("oneOf", "anyOf"):
+        if keyword not in schema:
+            continue
+        matches = 0
+        for choice in schema[keyword]:
+            try:
+                validate_value(value, choice)
+                matches += 1
+            except ValueError:
+                pass
+        if keyword == "oneOf" and matches != 1:
+            raise ValueError("arguments must match exactly one action schema")
+        if keyword == "anyOf" and not matches:
+            raise ValueError("arguments must match at least one alternative")
+    if "const" in schema and value != schema["const"]:
+        raise ValueError("invalid action kind")
+    if "enum" in schema and value not in schema["enum"]:
+        raise ValueError("value is not an allowed choice")
+    kind = schema.get("type")
+    if isinstance(value, dict) and set(schema.get("required", ())) - value.keys():
+        raise ValueError("missing required arguments")
+    if kind == "object":
+        if not isinstance(value, dict):
+            raise ValueError("expected an object")
+        properties = schema.get("properties", {})
+        extra = schema.get("additionalProperties", True)
+        if extra is False and value.keys() - properties.keys():
+            raise ValueError("unknown arguments")
+        if (
+            not schema.get("minProperties", 0)
+            <= len(value)
+            <= schema.get("maxProperties", 128)
+        ):
+            raise ValueError("invalid object size")
+        for key, item in value.items():
+            if not isinstance(key, str) or len(key) > 128:
+                raise ValueError("invalid field name")
+            validate_value(
+                item, properties.get(key, extra if isinstance(extra, dict) else {})
+            )
+    elif kind == "array":
+        if not isinstance(value, (list, tuple)) or not schema.get("minItems", 0) <= len(
+            value
+        ) <= schema.get("maxItems", 128):
+            raise ValueError("invalid array size")
+        for item in value:
+            validate_value(item, schema["items"])
+    elif kind in ("number", "integer"):
+        if kind == "integer" and (
+            not isinstance(value, int) or isinstance(value, bool)
+        ):
+            raise ValueError("expected an integer")
+        if type(value) not in (float, int) or not math.isfinite(value):
+            raise ValueError("expected a finite number")
+        if "minimum" in schema and value < schema["minimum"]:
+            raise ValueError("number is below minimum")
+        if "maximum" in schema and value > schema["maximum"]:
+            raise ValueError("number exceeds maximum")
+        if "exclusiveMinimum" in schema and value <= schema["exclusiveMinimum"]:
+            raise ValueError("number is below minimum")
+    elif kind == "boolean":
+        if not isinstance(value, bool):
+            raise ValueError("expected a boolean")
+    elif kind == "string":
+        if not isinstance(value, str) or not schema.get("minLength", 1) <= len(
+            value
+        ) <= schema.get("maxLength", 1024):
+            raise ValueError("expected a nonempty bounded string")

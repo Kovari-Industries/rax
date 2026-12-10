@@ -5,8 +5,8 @@ import json
 import pytest
 
 from conftest import configuration, frontend
-from rax.service.billing import NANODOLLARS, SESSION_LIMIT, nanodollars, reserve_cost
-from rax.service.gemini import GeminiRouter, MODEL
+from rax.service.gemini.pricing import NANODOLLARS, SESSION_LIMIT, nanodollars, reserve_cost
+from rax.service.gemini.openrouter import GeminiRouter, MODEL
 from rax.service.session import Session
 
 

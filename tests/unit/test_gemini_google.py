@@ -1,5 +1,5 @@
 import pytest
-from rax.service.gemini_google import GoogleGeminiRouter, MODEL
+from rax.service.gemini.google import GoogleGeminiRouter, MODEL
 
 
 def test_google_wire_contract_and_missing_cost():

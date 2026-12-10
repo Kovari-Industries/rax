@@ -22,7 +22,7 @@ from uuid import uuid4
 import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from rax.service.vision import find_tensorrt_python  # noqa: E402
+from rax.vision.discovery import find_tensorrt_python# noqa: E402
 from rax.storage_root import vision_models_dir  # noqa: E402
 
 MODEL_SOURCES = {
@@ -293,7 +293,7 @@ def benchmark_staged_engines(root: Path, selected: list[str], *, warmup: int = 3
     python = find_tensorrt_python()
     if not python:
         return {'models': {}, 'warning': 'Warm benchmark skipped: host TensorRT Python unavailable'}
-    cmd = [python, '-m', 'rax.service.vision_worker', '--benchmark', str(root.resolve()),
+    cmd = [python, '-m', 'rax.vision.worker', '--benchmark', str(root.resolve()),
            str(warmup), str(iterations), *selected]
     proc = subprocess.run(cmd, cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True)
     if proc.returncode:

@@ -1,5 +1,5 @@
 """Host-only Gemini dollar accounting. Integer nanodollars avoid float drift."""
-from decimal import Decimal, InvalidOperation, ROUND_CEILING
+from decimal import ROUND_CEILING, Decimal, InvalidOperation
 
 NANODOLLARS = 1_000_000_000
 SESSION_LIMIT = 10 * NANODOLLARS

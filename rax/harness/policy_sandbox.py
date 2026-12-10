@@ -1,5 +1,4 @@
 """Build the isolated process for a compiled policy. Only its receipts are writable on the host."""
-import json
 from pathlib import Path
 from shutil import which
 
@@ -20,10 +19,6 @@ def bundle_directory(bundle, root):
 def command(root, socket, bundle, output, episodes, execute):
     base_args = bwrap.isolation(label='Compiled policies', which=which)
     workspace = root/'agent-workspace'
-    manifest = json.loads((root/'workspace-manifest.json').read_text())
-    if not manifest.get('python_base'):
-        raise ValueError('Prepare a new session to record the trusted Python installation')
-    base = Path(manifest['python_base'])
     directory = bundle_directory(bundle, root)
     entry = 'policy.json' if bundle.is_dir() else bundle.name
     args = [*base_args,
@@ -31,22 +26,17 @@ def command(root, socket, bundle, output, episodes, execute):
             '--setenv', 'RAX_MCP_SOCKET', '/run/robot.sock',
             '--setenv', 'PYTHONPATH', f'/runtime:{workspace}:/bundle',
             '--setenv', 'PYTHONDONTWRITEBYTECODE', '1']
-    for path in ('/usr', '/bin', '/lib', '/lib64', '/etc/ld.so.cache'):
-        if Path(path).exists():
-            args.extend(['--ro-bind', path, path])
-    if not base.is_relative_to('/usr'):
-        for path in (base/'bin', base/'lib'):
-            args.extend(['--ro-bind', str(path), str(path)])
+    args.extend(bwrap.runtime_mounts(root))
     for source, target in (
         (PROJECT/'sdk', '/runtime/sdk'),
         (PROJECT/'rax/json_io.py', '/runtime/rax/json_io.py'),
-        (PROJECT/'rax/service/policy_runner.py', '/runtime/rax/service/policy_runner.py'),
+        (PROJECT/'rax/harness/policy_runner.py', '/runtime/rax/harness/policy_runner.py'),
         (workspace, workspace), (directory, '/bundle'), (socket, '/run/robot.sock'),
     ):
         args.extend(['--ro-bind', str(source), str(target)])
     output.mkdir(parents=True, exist_ok=False)
     args.extend(['--bind', str(output), str(output), '--chdir', str(workspace), '--',
-                 str(workspace/'.venv/bin/python'), '-m', 'rax.service.policy_runner',
+                 str(workspace/'.venv/bin/python'), '-m', 'rax.harness.policy_runner',
                  '--bundle', f'/bundle/{entry}', '--workspace', str(workspace),
                  '--output', str(output), '--episodes', str(episodes)])
     if execute:

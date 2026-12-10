@@ -11,7 +11,7 @@ Robot-facing agents MUST act on the robot **only through the RAX tool interface*
 ## Station profile & harness presets
 
 - Backend `evo-v4` on the Evo host, default `rgb-only` observation profile (`--observation-profile rgbd` when registered depth is available). See [station hardware and limits](docs/EVO_V4.md#station-hardware).
-- Harness presets live in `rax/service/config.py` (`sol` default; run `python scripts/configure_session.py --help` or see [Agent harnesses](docs/AGENT_HARNESSES.md#coding-agent-harness-models)).
+- Harness presets live in [rax/service/harnesses.toml](rax/service/harnesses.toml) (`sol` default; run `python scripts/configure_session.py --help` or see [Agent harnesses](docs/AGENT_HARNESSES.md#coding-agent-harness-models)).
 - Contract updates copy static JSON schemas and fixtures into `rax/robots/evo_v4/` and test offline.
 
 ## Code-over-docs & CI gates

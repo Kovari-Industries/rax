@@ -9,8 +9,8 @@ import time
 import pytest
 
 from conftest import running_http_server
-from rax.harness import claude_relay
-from rax.harness.claude_relay import BUDGET_EXHAUSTED, Credential, MessagesRelay, OAUTH_BETA
+from rax.harness import messages_relay
+from rax.harness.messages_relay import BUDGET_EXHAUSTED, Credential, MessagesRelay
 
 MODEL = 'anthropic/claude-opus-5.5'
 SSE = (b'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":11,'
@@ -33,12 +33,9 @@ class ProviderHandler(BaseHTTPRequestHandler):
 @pytest.fixture
 def start_relay(tmp_path):
     with ExitStack() as resources:
-        def start(handler, *, address=None, provider='claude-login', prefix='', **options):
+        def start(handler, *, address=None, provider='openrouter', prefix='', **options):
             upstream = resources.enter_context(running_http_server(ThreadingHTTPServer(('127.0.0.1', 0), handler)))
-            if provider == 'claude-login':
-                key = private(tmp_path/'claude-experiment.token', 'login-token')
-            else:
-                key = private(tmp_path/'key', 'host-secret')
+            key = private(tmp_path/'key', 'host-secret')
             router = MessagesRelay(address or tmp_path/'relay.sock', Credential(provider, key_file=key),
                                    base_url=f'http://127.0.0.1:{upstream.server_port}{prefix}',
                                    models=[MODEL], client_write_timeout=5, **options)
@@ -157,13 +154,12 @@ def test_provider_errors_keep_their_type(relay):
     assert status == 400 and json.loads(body)['error']['type'] == 'invalid_request_error'
 
 
-@pytest.mark.parametrize('relay', ['claude-login'], indirect=True)
-def test_claude_login_uses_the_oauth_token_and_beta(relay):
+@pytest.mark.parametrize('relay', ['anthropic'], indirect=True)
+def test_anthropic_api_uses_the_private_key(relay):
     call, received, _, _ = relay
     assert call()[0] == 200
     headers = received[0][1]
-    assert headers['Authorization'] == 'Bearer login-token'
-    assert headers['anthropic-beta'].split(',') == ['interleaved-thinking-2025-05-14', OAUTH_BETA]
+    assert headers['x-api-key'] == 'host-secret' and 'Authorization' not in headers
 
 
 def test_credentials_must_be_private(tmp_path):
@@ -176,22 +172,9 @@ def test_credentials_must_be_private(tmp_path):
         Credential('other')
 
 
-def test_claude_login_refuses_the_personal_login(tmp_path, monkeypatch):
-    monkeypatch.setenv('HOME', str(tmp_path))
-    with pytest.raises(ValueError, match='experiment setup-token'):
+def test_native_sign_in_has_no_relay_credential():
+    with pytest.raises(ValueError, match='Unknown provider'):
         Credential('claude-login')
-    personal = tmp_path/'.claude'
-    personal.mkdir()
-    login = json.dumps({'claudeAiOauth': {'accessToken': 't', 'expiresAt': (time.time()+3600)*1000}})
-    for path in (personal/'.credentials.json', personal/'token', tmp_path/'elsewhere/.credentials.json'):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with pytest.raises(ValueError, match='personal'):
-            Credential('claude-login', key_file=private(path, 'token'))
-    # The login JSON shape is refused wherever it is copied.
-    with pytest.raises(ValueError, match='credentials file'):
-        Credential('claude-login', key_file=private(tmp_path/'copied.token', login))
-    assert Credential('claude-login', key_file=private(tmp_path/'experiment.token', 'sk-ant-oat01-x')).headers() == {
-        'Authorization': 'Bearer sk-ant-oat01-x'}
 
 
 def test_relay_listens_on_loopback_tcp(start_relay):
@@ -212,79 +195,19 @@ def test_relay_listens_on_loopback_tcp(start_relay):
     host, port = router.address
     assert host == '127.0.0.1' and port > 0
     with closing(http.client.HTTPConnection(host, port, timeout=5)) as connection:
-        post_message(connection, headers={'Authorization': 'Bearer host-relay'})
+        post_message(connection)
+        assert connection.getresponse().status == 401
+    assert not hits and router.calls == 0
+    with closing(http.client.HTTPConnection(host, port, timeout=5)) as connection:
+        post_message(connection, headers={'Authorization': 'Bearer ' + router.client_token})
         assert connection.getresponse().status == 200
-    assert hits == ['Bearer login-token'] and router.calls == 1
+    assert hits == ['Bearer host-secret'] and router.calls == 1
     with pytest.raises(ValueError, match='loopback'):
         MessagesRelay(('0.0.0.0', 0), router.credential, base_url='https://api.anthropic.com', models=[MODEL])
 
 
-def test_an_exhausted_usage_window_is_returned_at_once_and_remembered(tmp_path, start_relay):
-    hits = []
-    reset = time.time()+3600
-
-    class Handler(ProviderHandler):
-        def do_POST(self):
-            self.rfile.read(int(self.headers['Content-Length']))
-            hits.append(1)
-            data = b'{"type":"error","error":{"type":"rate_limit_error"}}'
-            self.send_response(429)
-            self.send_header('anthropic-ratelimit-unified-status', 'rejected')
-            self.send_header('anthropic-ratelimit-unified-reset', str(int(reset)))
-            self.send_header('Content-Length', str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-
-    router = start_relay(Handler)
-    for _ in range(2):
-        with unix_client(tmp_path/'relay.sock') as connection:
-            post_message(connection)
-            response = connection.getresponse()
-            assert response.status == 429 and json.loads(response.read())['error']['type'] == 'rate_limit_error'
-    assert hits == [1] and int(router.limited_until) == int(reset)
-
-
-class FakeRelay:
-    limited_until = 0.0
-
-
-def test_the_agent_continues_its_conversation_after_the_usage_reset(tmp_path, monkeypatch):
-    from rax.harness import launcher as claude
-    monkeypatch.setattr(claude, 'latest_claude_session', lambda home: 'conv')
-    relay, runs, waits, slept = FakeRelay(), [], [], []
-    def run(prompt, remaining):
-        runs.append((prompt, remaining))
-        if len(runs) == 1:
-            relay.limited_until = time.time()+120  # The window ran out during this run.
-        return 1
-    deployed = {'claude_home': tmp_path}
-    def reopen(seconds):
-        slept.append(seconds)
-        relay.limited_until = time.time()-1  # Real time passes the reset while sleeping.
-    code = claude.until_usage_resets(run, relay, deployed=deployed, prompt='go', budget=1000, interactive=False,
-                                     on_wait=lambda until, waited: waits.append(until), sleep=reopen)
-    assert code == 1 and [p for p, _ in runs] == ['go', claude.USAGE_PROMPT]
-    assert 175 < slept[0] <= 180 and deployed['resume_session'] == 'conv'
-    assert runs[1][1] > 990  # The wait is off the session clock.
-    assert waits[0] > time.time() and waits[1] is None
-
-
-@pytest.mark.parametrize('interactive', [True, False])
-def test_no_usage_wait_when_interactive_or_not_limited(tmp_path, interactive):
-    from rax.harness import launcher as claude
-    relay, runs = FakeRelay(), []
-    def run(prompt, remaining):
-        runs.append(prompt)
-        if interactive:
-            relay.limited_until = time.time()+120
-        return 0
-    claude.until_usage_resets(run, relay, deployed={}, prompt='go', budget=100, interactive=interactive,
-                              sleep=lambda s: pytest.fail('waited'))
-    assert runs == ['go']
-
-
 def test_any_model_and_refusals_with_their_reason():
-    from rax.harness.claude_relay import refusal
+    from rax.harness.messages_relay import refusal
     ok = {'model': 'claude-haiku-5-5', 'max_tokens': 8, 'messages': []}
     assert refusal(ok, None) is None
     assert 'not enabled' in refusal({**ok, 'model': 'bad model!'}, None)
@@ -294,7 +217,7 @@ def test_any_model_and_refusals_with_their_reason():
 
 def test_provider_errors_reach_the_client_quickly_and_are_logged(tmp_path, monkeypatch, start_relay):
     """An overloaded provider is retried only briefly; the client then sees the error and the log records it."""
-    monkeypatch.setattr(claude_relay, 'RETRY_WINDOW_SECONDS', 1.0)
+    monkeypatch.setitem(messages_relay.RELAY_DEFAULTS, 'api_retry_window', 1.0)
     hits = []
 
     class Handler(ProviderHandler):
@@ -346,7 +269,7 @@ def _stalling_handler(stall_before_headers, hits):
 @pytest.mark.parametrize('before_headers', [True, False])
 def test_a_stalled_stream_is_given_up_quickly(tmp_path, monkeypatch, before_headers, start_relay):
     """Silence before the response is retried upstream; silence mid-stream resets the client connection."""
-    monkeypatch.setattr(claude_relay, 'STREAM_IDLE_SECONDS', 0.5)
+    monkeypatch.setitem(messages_relay.RELAY_DEFAULTS, 'api_stream_idle', 0.5)
     hits = []
     start_relay(_stalling_handler(before_headers, hits), usage_log=tmp_path/'usage.jsonl')
     with unix_client(tmp_path/'relay.sock', timeout=10) as connection:

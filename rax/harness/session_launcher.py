@@ -11,19 +11,20 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 
 from rax.harness import environment as agent_env
-from rax.harness import launcher, policy_sandbox, qwen
+from rax.harness import launcher, opencode, policy_sandbox
 from rax.service.config import (
-    AGENT_HARNESS_PRESETS, CLIS, CODEX_SERVICE_TIERS, DEFAULT_AGENT_EFFORTS, DEFAULT_AGENT_MODELS,
-    DEFAULT_CODEX_AUTO_COMPACT_TOKENS, Configuration,
+    AGENT_HARNESS_PRESETS, CLAUDE_API_PROVIDERS, CLIS, CODEX_SERVICE_TIERS, DEFAULT_AGENT_EFFORTS, DEFAULT_AGENT_MODELS,
+    DEFAULT_CODEX_AUTO_COMPACT_TOKENS, Configuration, saved_cli,
 )
 from rax.json_io import write_private_json
 from rax.storage_root import vision_models_dir
 
 APPROVED_CAMPAIGN_MODELS = frozenset({
     *(preset['model'] for preset in AGENT_HARNESS_PRESETS.values()),
-    'anthropic/claude-opus-5.5',
+    *(p['default_model'] for p in CLAUDE_API_PROVIDERS.values() if 'default_model' in p),
 })
 
 
@@ -115,24 +116,12 @@ def gpu_sandbox_paths():
     return tuple(paths)
 
 
-def gpu_environment():
-    """CUDA / staged vision model environment variables present on this host."""
-    env = {}
-    for key in ('CUDA_HOME', 'CUDA_VISIBLE_DEVICES', 'LD_LIBRARY_PATH'):
-        if key in os.environ:
-            env[key] = os.environ[key]
-    if 'CUDA_HOME' not in env and Path('/usr/local/cuda').exists():
-        env['CUDA_HOME'] = str(Path('/usr/local/cuda').resolve())
-    models = vision_models_dir()
-    if models.is_dir():
-        env['RAX_VISION_MODELS_DIR'] = str(models)
-    return env
-
+MCP_TOOL_TIMEOUT_SECONDS = 3660
 
 SHELL_ENV_ALLOWLIST = (
     'PATH', 'HOME', 'USER', 'SHELL', 'TMPDIR', 'LANG', 'LC_ALL', 'TERM', 'COLORTERM',
     'RAX_MCP_SOCKET', 'PYTHONPATH', 'PYTHONDONTWRITEBYTECODE', 'RAX_TOWEL_CAMPAIGN',
-    'CUDA_HOME', 'CUDA_VISIBLE_DEVICES', 'LD_LIBRARY_PATH', 'RAX_VISION_MODELS_DIR',
+    *agent_env.GPU_ENV_VARS, 'RAX_VISION_MODELS_DIR',
 )
 
 
@@ -141,7 +130,7 @@ def codex_settings(sock, campaign=None, *, allow_network=False, workspace=None,
     # Supply these trusted settings at invocation too. A fresh, non-Git workspace
     # can be untrusted in headless Codex, which skips project configuration.
     server = {'command': json.dumps(sys.executable), 'args': json.dumps(bridge_arguments(sock)),
-              'tool_timeout_sec': '3660', 'required': 'true',
+              'tool_timeout_sec': str(MCP_TOOL_TIMEOUT_SECONDS), 'required': 'true',
               'default_tools_approval_mode': '"approve"'}
     filesystem = {
         '":minimal"': '"read"',
@@ -213,7 +202,7 @@ def write_mcp_configs(workspace, sock, campaign=None, *, allow_network=False,
         stream.write('\n'.join(lines) + '\n')
     os.replace(stream.name, path)
     write_private_json(workspace/'.agents/mcp_config.json', {'mcpServers': {'robot': {
-        'command': sys.executable, 'args': bridge_arguments(sock), 'timeoutSeconds': 3660}}})
+        'command': sys.executable, 'args': bridge_arguments(sock), 'timeoutSeconds': MCP_TOOL_TIMEOUT_SECONDS}}})
 
 
 def prepare(config, args, *, reattach=False):
@@ -226,6 +215,7 @@ def prepare(config, args, *, reattach=False):
             if not path.is_file():
                 raise FileNotFoundError(f'Cannot reattach: {path} is missing')
         runtime = json.loads(private.read_text())
+        runtime['cli'] = saved_cli(runtime['cli'])
         if runtime['cli'] != config.agent_cli:
             raise ValueError('Session CLI does not match the prepared workspace')
     elif workspace.exists() or (root/'state.json').exists():
@@ -238,7 +228,7 @@ def prepare(config, args, *, reattach=False):
     gemini = launcher.gemini_options(args, runtime, discover_default=not subscription)
     if subscription and not explicit_api:
         gemini['gemini_key_file'] = None
-    if config.towel_station or config.agent_cli == 'qwen':
+    if config.towel_station or config.agent_cli == 'opencode':
         gemini['gemini_key_file'] = None
     if subscription:
         runtime['gemini_api_opt_in'] = bool(gemini['gemini_key_file'])
@@ -252,8 +242,11 @@ def prepare(config, args, *, reattach=False):
         if model not in allowed:
             raise ValueError(f'Towel campaign requires an allowed model ({sorted(allowed)}), got {model!r}')
     effort = args.effort or runtime.get('effort') or config.agent_effort or DEFAULT_AGENT_EFFORTS[config.agent_cli]
-    if config.agent_cli == 'qwen' and (model != DEFAULT_AGENT_MODELS['qwen'] or effort != 'none'):
-        raise ValueError('Qwen requires the exported Qwen3.5-4B model with thinking disabled')
+    if config.agent_cli == 'opencode':
+        if effort != 'none':
+            raise ValueError('OpenCode local models use effort none')
+        if not runtime.get('opencode_session') or args.revision:
+            runtime['opencode_session'] = 'ses_' + uuid.uuid4().hex
     runtime.update(cli=config.agent_cli, **gemini, model=model, effort=effort)
     runtime.pop('service_tier', None)
     if config.agent_cli == 'codex' and model in CODEX_SERVICE_TIERS:
@@ -264,8 +257,9 @@ def prepare(config, args, *, reattach=False):
         workspace.mkdir(mode=0o700)
         manifest = launcher.populate_workspace(config, workspace, gemini=bool(key))
         write_private_json(root/'workspace-manifest.json', manifest)
-    write_mcp_configs(workspace, launcher.socket_path(root), config.towel_station,
-                      allow_network=config.allow_network, auto_compact_tokens=config.model_auto_compact_token_limit)
+    if config.agent_cli in ('codex', 'agy'):
+        write_mcp_configs(workspace, launcher.socket_path(root), config.towel_station,
+                          allow_network=config.allow_network, auto_compact_tokens=config.model_auto_compact_token_limit)
     write_private_json(private, runtime)
     write_private_json(root/'configuration.json', config.to_dict())
     return runtime
@@ -274,8 +268,9 @@ def prepare(config, args, *, reattach=False):
 def cli_command(config, runtime, prompt, *, interactive, resume):
     cli = config.agent_cli
     model, effort = runtime['model'], runtime['effort']
-    if cli == 'qwen':
-        return qwen.command(config.root, prompt)
+    if cli == 'opencode':
+        runtime['opencode_web'] = interactive
+        return [cli, prompt]
     if cli == 'agy':
         return [cli, '--sandbox', '--mode', 'accept-edits', '--log-file', str(config.root/'agy.log'),
                 '--settings', json.dumps({'allowNonWorkspaceAccess': False, 'toolPermission': 'proceed-in-sandbox',
@@ -317,7 +312,7 @@ def agent_environment(config, binary, workspace, sock):
     # Leave the host login in HOME. Never forward API keys or ADC overrides to the agent.
     env = {key: os.environ[key] for key in keep if key in os.environ}
     env.update(RAX_MCP_SOCKET=str(sock), PYTHONDONTWRITEBYTECODE='1',
-               **gpu_environment(),
+               **agent_env.gpu_environment(),
                **agent_env.shell_environment(workspace, launcher.agent_python(config), [Path(binary).parent]))
     if config.towel_station:
         env['RAX_TOWEL_CAMPAIGN'] = '1'
@@ -325,29 +320,30 @@ def agent_environment(config, binary, workspace, sock):
 
 
 def launch(config, runtime, command, seconds):
-    binary = shutil.which(command[0])
-    if not binary:
-        raise FileNotFoundError(f'Install {command[0]} on the host before launch')
     workspace = config.root/launcher.WORKSPACE_NAME
     sock = launcher.socket_path(config.root)
     deployed = {'socket': sock, 'configuration': config.root/'configuration.json',
                 'read_only': runtime.get('revision', False)}
     deadline = time.monotonic() + seconds
-    local = config.agent_cli == 'qwen' and not runtime.get('policy_bundle')
-    if runtime.get('policy_bundle') or local:
-        env = {'PATH': '/usr/bin:/bin'}
-    elif runtime.get('frozen_revision'):
-        env = dict(RAX_MCP_SOCKET=str(sock), PYTHONDONTWRITEBYTECODE='1',
-                   PATH=f'{Path(binary).parent}:/usr/local/bin:/usr/bin:/bin')
-        env['RAX_TOWEL_CAMPAIGN'] = '1'
-    else:
-        env = agent_environment(config, binary, workspace, sock)
-    with (config.root/'frontend.log').open('ab') as log, (qwen.worker(config, deadline, log) if local else nullcontext()):
+    local = config.agent_cli == 'opencode' and not runtime.get('policy_bundle')
+    context = opencode.worker(config, runtime, command[-1]) if local else nullcontext((command, None))
+    with (config.root/'frontend.log').open('ab') as log, context as (command, stdin):
+        binary = shutil.which(command[0])
+        if not binary:
+            raise FileNotFoundError(f'Install {command[0]} on the host before launch')
+        if runtime.get('policy_bundle') or local:
+            env = {'PATH': '/usr/bin:/bin'}
+        elif runtime.get('frozen_revision'):
+            env = dict(RAX_MCP_SOCKET=str(sock), PYTHONDONTWRITEBYTECODE='1',
+                       PATH=f'{Path(binary).parent}:/usr/local/bin:/usr/bin:/bin')
+            env['RAX_TOWEL_CAMPAIGN'] = '1'
+        else:
+            env = agent_environment(config, binary, workspace, sock)
         server = agent = None
         try:
             server = launcher.start_robot_service(config, deployed, log, started_at=time.time(),
                                                   timeout=min(120, seconds), runtime=runtime)
-            options = {'stdin': subprocess.DEVNULL} if runtime.get('policy_bundle') else {}
+            options = {'stdin': stdin if stdin is not None else subprocess.DEVNULL} if local or runtime.get('policy_bundle') else {}
             agent = subprocess.Popen([binary, *command[1:]], env=env, cwd=workspace, **options)
             if config.towel_station:
                 tc = _towel_campaign_mod()
@@ -402,6 +398,7 @@ def main(argv=None):
     # used for preparation also selects the correct implementation on reattachment.
     record = config.root/'agent-lifecycle.json'
     cli = args.cli or (json.loads(record.read_text()).get('cli', 'claude') if record.exists() else config.agent_cli)
+    cli = saved_cli(cli)
     if cli != config.agent_cli:
         config = replace(config, agent_cli=cli, agent_effort=args.effort or DEFAULT_AGENT_EFFORTS[cli],
                          agent_model=None)
@@ -436,7 +433,7 @@ def main(argv=None):
             runtime.update(policy_bundle=str(bundle_path), policy_execute=args.policy_execute)
             out_dir = config.root/'policy-runs'/f'run-{time.time_ns()}'
             if args.park_after_policy:
-                from rax.service.safe_park import normalize_rest_targets
+                from rax.robots.evo_v4.safe_park import normalize_rest_targets
                 runtime['park_targets'] = normalize_rest_targets(json.loads(args.park_after_policy.read_text()))
                 runtime['policy_output'] = out_dir
                 runtime['park_receipt'] = out_dir.with_suffix('.park.json')

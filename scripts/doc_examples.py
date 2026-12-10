@@ -13,7 +13,7 @@ import shlex
 import textwrap
 
 from rax.harness import session_launcher
-from rax.service import operator_cli
+from rax.operator import cli as operator_cli
 from scripts import configure_session
 import sdk
 

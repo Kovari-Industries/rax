@@ -395,18 +395,16 @@ def test_return_uses_measured_home_and_chunks_long_routes():
 
 
 def test_mapping_runtime_retries_transient_pre_motion_refusals(tmp_path):
-    from types import SimpleNamespace
-    from rax.robots.evo_v4.backend import EvoRefused
+    from rax.robots.evo_v4.client import EvoRefused
     from rax.robots.evo_v4.mapping import MappingRuntime
 
     nav_calls = []
 
-    class FakeBackend:
-        config = SimpleNamespace(root=tmp_path)
-        _failure = None
-        _stop = __import__("threading").Event()
+    class FakeMotion:
+        def withdraw(self, reason=None):
+            pytest.fail(f"Unexpected lease withdrawal: {reason}")
 
-        def _rpc(self, method, params, timeout=1.0):
+        def rpc(self, method, params, timeout=1.0):
             del timeout
             if method == "mapping" and params["operation"] == "navigate":
                 nav_calls.append(params["params"])
@@ -427,7 +425,7 @@ def test_mapping_runtime_retries_transient_pre_motion_refusals(tmp_path):
                 }
             raise AssertionError((method, params))
 
-    runtime = MappingRuntime(FakeBackend())
+    runtime = MappingRuntime(FakeMotion(), tmp_path)
     started = runtime.start({"delta": [0.0, 0.0, 0.5]})
     res = runtime.result(started["action_id"])
     assert res["state"] == "succeeded"

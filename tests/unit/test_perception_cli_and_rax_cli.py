@@ -11,7 +11,10 @@ import cv2
 import numpy as np
 import pytest
 
-from rax.service import operator_cli
+from rax.operator.learn import cmd_learn
+from rax.operator.digest import build_digest
+from rax.operator.capture import cmd_capture
+from rax.operator import cli as operator_cli
 from sdk import perception
 
 
@@ -213,7 +216,7 @@ def test_agent_perception_cli_sam(capsys):
 
 
 # ---------------------------------------------------------------------------
-# 2. Host operator CLI (`scripts/rax` / `rax.service.operator_cli`)
+# 2. Host operator CLI (`scripts/rax` / `rax.operator.cli`)
 # ---------------------------------------------------------------------------
 
 def test_rax_cli_run_dry_run_interactive_and_policy(tmp_path, capsys):
@@ -314,7 +317,7 @@ def test_rax_cli_learn_revise_between_full_loop(tmp_path, capsys):
         "--policy", str(policy_dir),
         "--policy-execute", "--rest-targets", str(rest_file),
     ])
-    summary = operator_cli.cmd_learn(
+    summary = cmd_learn(
         args,
         runner=fake_runner,
     )
@@ -379,7 +382,7 @@ def test_rax_cli_capture_reference_with_host_wrists(tmp_path):
         "--cameras", "base", "left_arm",
         "--wrist-captures", str(wrist_cfg),
     ])
-    res = operator_cli.cmd_capture(args, client=FakeReader(), project_root=tmp_path)
+    res = cmd_capture(args, client=FakeReader(), project_root=tmp_path)
     assert res["ok"] is True
     ref_dir = tmp_path / "tasks" / "fold_towel" / "references"
     assert (ref_dir / "goal_check.jpg").is_file()
@@ -407,7 +410,7 @@ def test_rax_cli_digest_health_and_passthroughs(tmp_path, capsys):
         json.dumps({"effort": {"left_joint1": 1.25, "left_joint4": -2.4}}) + "\n"
     )
 
-    dig = operator_cli.build_digest(session_dir)
+    dig = build_digest(session_dir)
     assert dig["ok"] is True
     assert dig["frame_count"] == 2
     assert dig["ecc_diff"]["valid"] is True and dig["ecc_diff"]["change_detected"] is True

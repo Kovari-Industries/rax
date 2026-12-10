@@ -8,7 +8,9 @@ from PIL import Image
 import pytest
 
 from scripts import evo_health_check as health
-from rax.robots.evo_v4.backend import CAMERAS, DEFAULTS, EvoReader
+from rax.robots.evo_v4.contract import CAMERAS
+from rax.robots.evo_v4.options import DEFAULTS
+from rax.robots.evo_v4.client import EvoReader
 from test_evo_v4_backend import service
 
 
@@ -140,7 +142,7 @@ def test_health_check_over_evo_socket(tmp_path):
 
 
 def test_health_check_verifies_mapping_sensors_and_scan_count(tmp_path):
-    from rax.service import operator_cli
+    from rax.operator import cli as operator_cli
 
     client = EvoFixture()
     client.caps['allowed_actions'] = ['drive']

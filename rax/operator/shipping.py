@@ -15,25 +15,24 @@ by hand. For each finished session:
 changed, then, while free space is below RAX_SHIP_MIN_FREE_GB, deletes the oldest
 sessions that are already shipped and unchanged since.
 
-    python -m rax.service.runtime_ship --session <root> [--sweep] [--dry-run]
-    python -m rax.service.runtime_ship --sweep
+    python -m rax.operator.shipping --session <root> [--sweep] [--dry-run]
+    python -m rax.operator.shipping --sweep
 """
 import argparse
-from datetime import datetime, timezone
 import fcntl
 import hashlib
 import json
 import os
-from pathlib import Path
 import shlex
 import shutil
 import subprocess
 import sys
 import time
 import zipfile
+from datetime import datetime, timezone
+from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from rax.storage_root import artifact_root  # noqa: E402
+from rax.storage_root import PROJECT, artifact_root
 
 FINISHED = ('exited', 'stopped', 'failed')
 KEEP_LOCAL = ('stopped',)              # resumable: ship a snapshot, keep the session
@@ -76,7 +75,7 @@ def finished(root):
 
 def archive_files(root):
     """Archive the locked projects and journals. The installed wheels can be restored."""
-    excluded = {root/'frozen-envs'}
+    excluded = {root/'frozen-envs', root/'opencode-home'}  # The native browser store contains auth and cookies.
     workspace = root/'agent-workspace'
     if (workspace/'uv.lock').is_file():
         excluded.update((workspace/'.venv', workspace/'tmp/uv-cache'))
@@ -199,6 +198,24 @@ def sweep(config, *, dry_run=False):
             log(f"{'would evict' if dry_run else 'evicting'} shipped {root.name} (free {free_gb():.0f} GB)")
             if not dry_run:
                 shutil.rmtree(root)
+
+
+def start_shipper(root):
+    """Zip and ship this run off the robot once the launcher lets go of it (rax.operator.shipping).
+
+    Detached so the operator's terminal returns at once. Off unless RAX_SHIP_DEST names
+    a destination; RAX_SHIP=0 disables it as well.
+    """
+    if os.environ.get('RAX_SHIP', '1') == '0' or not os.environ.get('RAX_SHIP_DEST'):
+        return
+    try:
+        with (artifact_root()/'ship.log').open('ab') as log:
+            subprocess.Popen([sys.executable, '-m', 'rax.operator.shipping', '--session', str(root), '--sweep'],
+                             cwd=PROJECT, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                             start_new_session=True)
+        print(f'shipping this run in the background; see {artifact_root()/"ship.log"}', file=sys.stderr)
+    except OSError as exc:
+        print(f'could not start the runtime shipper: {exc}', file=sys.stderr)
 
 
 def main():

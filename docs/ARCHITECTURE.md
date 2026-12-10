@@ -7,7 +7,7 @@ Use this guide as the reference for repository structure, workspace generation, 
 1. **Mandatory tool-interface boundary:** Robot-facing agents run only inside launcher-managed workspaces and talk to Evo exclusively via `robot` MCP tools or `api.runtime.Context` over `RAX_MCP_SOCKET` ([AGENTS.md](../AGENTS.md)).
 2. **Evo decoupling:** Evo (`evo_agent_backend` on `agent.sock`) is a capability-negotiated boundary discovered via `evo_capabilities` and tested offline against `rax/robots/evo_v4/protocol_fixtures.json`. Never couple RAX code, tests, or workspaces to `/home/benson/evo_ws/src/evo`.
 3. **Task-agnostic core + self-contained task packs:** Core platform (`rax/`) and agent SDK (`sdk/`) are task-agnostic (AMP1-style interactive explore/revise + Pixel-Code-Policy compiled policy bundles). Task packs live under `tasks/<task>/` (supporting both state-defined tasks with terminal references like `fold_towel` and process/exploration tasks like `map_room`); `tasks/<task>/references/` is copied into `agent-workspace/references/`.
-4. **Configurable limits & presets:** Network access (`allow_network`), session/trial/thermal budgets (`agent_limits`), and harness presets (`rax/service/config.py`, `sol` default; [Agent harnesses](AGENT_HARNESSES.md#coding-agent-harness-models)) are operator-configured rather than hardcoded.
+4. **Configurable limits & presets:** Network access (`allow_network`), session/trial/thermal budgets (`agent_limits`), and harness presets ([harnesses.toml](../rax/service/harnesses.toml), `sol` default; [Agent harnesses](AGENT_HARNESSES.md#coding-agent-harness-models)) are operator-configured rather than hardcoded.
 
 ## Repository layout
 
@@ -16,9 +16,12 @@ rax/
 ├── AGENTS.md / README.md           # Role boundaries, quickstart, guide index
 ├── pyproject.toml / uv.lock        # Python dependencies and test group
 ├── rax/                            # Core task-agnostic host platform
-│   ├── harness/                    # launcher, session_launcher, bwrap, policy_sandbox, qwen*, mcp_bridge, environment, claude_*
-│   ├── service/                    # frontend, config, arming, billing, operator, operator_cli, plugins, policy_runner, safe_park, vision*
-│   ├── robots/                     # registry, mock, evo_v4/ (backend, elevator, mapping, wrist_captures, schemas, fixtures)
+│   ├── harness/                    # session launch, model relays, MCP bridge, policy sandbox and its runner
+│   ├── service/                    # session ownership, configuration, MCP transport and dispatch, plugins, Gemini
+│   ├── robots/                     # backend registry, mock adapter, Evo v4 adapter and checked-in contracts
+│   ├── operator/                   # host CLI, run and learn workflows, captures, digests, arming, shipping
+│   ├── vision/                     # static tool schemas, model discovery, worker client, TensorRT inference
+│   ├── workspace_files.py          # confined file reads and writes shared by vision and robot adapters
 │   ├── workspace/                  # build, setup, recipes, templates, contract_files, skill_library
 │   └── dashboard/                  # Operator loopback web UI (server, sessions, telemetry, static/)
 ├── sdk/                            # Thin workspace SDK (deployed as workspace/api/)
@@ -29,6 +32,12 @@ rax/
 ├── docs/                           # Hardware and harness guides, qualification procedures
 └── tests/                          # unit/ and integration/
 ```
+
+The [frontend](../rax/service/frontend.py) constructs one session and backend. Both MCP transports use the [dispatcher](../rax/service/dispatch.py) for tool permissions, plugin hooks, and admission to stop, cancel, and wait operations. Agent requests for human help stay in `rax.service.operator`. Human-facing commands live in `rax.operator`.
+
+The [Evo adapter](../rax/robots/evo_v4/backend.py) routes actions and enforces exclusion between mapping and elevator motion. Its lease owns the session identity, heartbeat, and recovery checks. Mapping and elevator can send RPCs or withdraw the lease when a stop is unverified. Robot adapters do not import host service or operator workflows.
+
+The workspace builder reads the [static Evo contract](../rax/robots/evo_v4/contract.py), vision tool schemas, and staged model metadata. It can describe tools without importing the motion backend or starting a GPU worker. The live backend filters that contract against station capabilities.
 
 ## Workspace lifecycle
 
@@ -65,7 +74,7 @@ A new session starts with its own memory. Publish reusable skills through the li
 ## CLI ownership
 
 - **Sandboxed agent CLIs (inside `<session>/agent-workspace` over `RAX_MCP_SOCKET`):** `python -m api.perception --help`, `python -m api.mapping --help`, `python -m api.vision --help`, `python -m api.check --help`, `python -m api.policy_contract --help`.
-- **Host operator CLI (human-only on host):** `scripts/rax --help` (`rax/service/operator_cli.py`) composes `configure_session.py`, `start_session.sh`, `evo_health_check.py`, `rax-operator`, `sdk.check`, and `run_dashboard.sh`.
+- **Host operator CLI (human-only on host):** `scripts/rax --help` (`rax/operator/cli.py`) composes `configure_session.py`, `start_session.sh`, `evo_health_check.py`, `rax-operator`, `sdk.check`, and `run_dashboard.sh`.
 
 Use **run** for a single mission and **learn** for bounded trials. Both are subcommands of `scripts/rax`. They load the task pack by default. Use **configure** (`scripts/configure_session.py`) to save advanced settings, then **start** (`scripts/start_session.sh`) with the printed path. When configuring directly, supply the task file or text explicitly. See the [quickstart](../README.md#operator-cli--launch-options) and [provider examples](AGENT_HARNESSES.md).
 
@@ -107,12 +116,13 @@ Each cell shows whether the option takes a value, acts as a flag, or is unavaila
 | `--agent-python` | — | — | value | — | Choose the base interpreter for the workspace environment. |
 | `--agent-provider` | — | — | value | — | Select the Claude authentication provider. |
 | `--agent-effort` | — | — | value | — | Save a reasoning effort override. |
-| `--agent-model` | — | — | value | — | Save a model override. |
+| `--agent-model` | value | value | value | — | Save a model override. |
+| `--local-model-port` | value | value | value | — | Select the local OpenCode inference server port. |
 | `--agent-limits` | — | — | value | — | Supply budget settings as JSON or a file. |
-| `--max-model-calls` | — | — | value | — | Set the model call budget (default 4000). |
+| `--max-model-calls` | — | — | value | — | Set the request cap for OpenCode or a Claude API-key relay (default 4000). |
 | `--subagents` | — | — | value | — | Set the analysis agent limit (default 2). |
 | `--config` | — | — | — | value | Required path to the saved operator configuration. |
-| `--key-file` | — | — | — | value | Supply a host credential for the agent provider. |
+| `--key-file` | — | — | — | value | Supply a host API key for an explicit Claude API provider. |
 | `--gemini-key-file` | — | — | — | value | Supply a host API key for the dollar-metered Gemini tool. Neon requires explicit opt-in. |
 | `--gemini-provider` | — | — | — | value | Choose openrouter or google for the Gemini tool. |
 | `--no-gemini` | — | — | — | flag | Omit the optional Gemini tool. |

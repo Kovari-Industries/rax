@@ -2,13 +2,15 @@
 import base64
 import json
 import struct
-import threading
 from types import SimpleNamespace
+from unittest.mock import Mock
 import zlib
 
 import pytest
 
-from rax.robots.evo_v4.backend import BY_NAME, EvoRefused, EvoV4Backend, validate_value
+from rax.robots.evo_v4.contract import BY_NAME, validate_value
+from rax.robots.evo_v4.client import EvoRefused
+from rax.robots.evo_v4.backend import EvoV4Backend
 from rax.robots.evo_v4.mapping import MappingRuntime
 from rax.service.config import Configuration
 from rax.service.frontend import Frontend
@@ -36,12 +38,6 @@ def _runtime(tmp_path, status_seq, *, on_navigate=None, on_retarget=None, on_can
     statuses = list(status_seq)
     root = tmp_path / "session"
     (root / "agent-workspace").mkdir(parents=True, exist_ok=True)
-    backend = SimpleNamespace(
-        _stop=threading.Event(),
-        _failure=None,
-        config=SimpleNamespace(root=root),
-    )
-
     def rpc(method, params, **kwargs):
         del kwargs
         calls.append((method, params))
@@ -73,8 +69,7 @@ def _runtime(tmp_path, status_seq, *, on_navigate=None, on_retarget=None, on_can
             return {"action_id": "hold-1", "state": "stopping", "physical_stop_verified": False}
         raise AssertionError((method, params))
 
-    backend._rpc = rpc
-    return MappingRuntime(backend), calls
+    return MappingRuntime(SimpleNamespace(rpc=rpc, withdraw=Mock()), root / "agent-workspace"), calls
 
 
 def test_mapping_tool_schemas_enforce_oneof_and_strict_fields():
@@ -105,6 +100,30 @@ def test_mapping_tool_schemas_enforce_oneof_and_strict_fields():
     ]:
         with pytest.raises(ValueError):
             validate_value(bad, BY_NAME[tool]["inputSchema"])
+
+
+@pytest.mark.parametrize("active,other_tool", [("mapping", "rax_move_base"), ("elevator", "rax_map_move")])
+def test_active_base_goal_excludes_other_motion_and_receives_hold(tmp_path, active, other_tool):
+    backend = EvoV4Backend(SimpleNamespace(root=tmp_path, backend_options={}))
+    runtime = Mock(active=True)
+    setattr(backend, active, runtime)
+    backend.lease.rpc = Mock(side_effect=AssertionError("unexpected native RPC"))
+    with pytest.raises(EvoRefused, match="goal is active"):
+        backend.call(other_tool, {"delta": [0.1, 0., 0.]})
+    with pytest.raises(EvoRefused, match="goal is active"):
+        backend.call("evo_move_neck", {"pitch_rad": 0.1, "yaw_rad": 0.0})
+    runtime.cancel.return_value = {"state": "stopping"}
+    assert backend.call("evo_hold", {}) == ({"state": "stopping"}, [])
+    runtime.cancel.assert_called_once()
+    backend.lease.rpc.assert_not_called()
+
+    runtime.cancel.side_effect = TimeoutError()
+    with pytest.raises(TimeoutError):
+        backend.call("evo_hold", {})
+    runtime.active = False
+    with pytest.raises(ConnectionError, match="start a new session"):
+        backend.call(other_tool, {"delta": [0.1, 0., 0.]})
+    backend.lease.rpc.assert_not_called()
 
 
 def test_mapping_runtime_dispatches_continuous_navigate_and_retarget(tmp_path):
@@ -161,7 +180,7 @@ def test_mapping_runtime_handles_dynamic_obstacle_block_cleanly(tmp_path):
     assert result["state"] == "blocked"
     assert result["physical_stop_verified"] is True
     assert result["block"] == block_info
-    assert not worker.backend._stop.is_set()
+    worker.motion.withdraw.assert_not_called()
     assert not worker.active
 
 
@@ -175,13 +194,13 @@ def test_unknown_mapping_motion_withdraws_lease_and_requests_priority_hold(tmp_p
         backend_options={"control_socket": str(tmp_path / "unused.sock")},
     )
     backend = EvoV4Backend(cfg)
-    backend.session_id = "mock-owner"
+    backend.lease.session_id = "mock-owner"
     calls = []
 
     def rpc(method, params, *, timeout):
         if method == "hold":
             calls.append("hold")
-            assert backend._stop.is_set() and timeout == 0.2
+            assert backend.lease._stop.is_set() and timeout == 0.2
             if fault == "lost_hold_reply":
                 raise TimeoutError("hold reply missing")
             return {"state": "stopping", "action_id": "evo-nav-1"}
@@ -195,15 +214,15 @@ def test_unknown_mapping_motion_withdraws_lease_and_requests_priority_hold(tmp_p
         # A transport error is not a confirmed refusal, even if its text matches.
         raise TimeoutError("scan too old")
 
-    backend._rpc = rpc
+    backend.lease.rpc = rpc
     goal = {"delta": [0.5, 0.0, 0.0]}
     if operation == "retarget":
         started, _ = backend.call("rax_map_move", goal)
         goal.update(retarget=True, action_id=started["action_id"])
     with pytest.raises(ConnectionError, match=f"{operation} outcome unknown"):
         backend.call("rax_map_move", goal)
-    assert backend._stop.is_set()
-    assert ("priority hold failed" in backend._failure) == (fault == "lost_hold_reply")
+    assert backend.lease._stop.is_set()
+    assert ("priority hold failed" in backend.lease._failure) == (fault == "lost_hold_reply")
     with pytest.raises(ConnectionError, match="start a new session"):
         backend.call("rax_map_move", goal)
     assert calls == (["navigate"] if operation == "retarget" else []) + [operation, "hold"]
@@ -233,7 +252,7 @@ def test_mapping_runtime_cancel_and_unverified_stop_safety(tmp_path):
     result2 = worker_bad.result(ident2)
     assert result2["state"] == "failed"
     assert result2["physical_stop_verified"] is False
-    assert worker_bad.backend._stop.is_set()
+    worker_bad.motion.withdraw.assert_called_once_with("RAX mapping stop is unconfirmed")
 
 
 def test_state_png_and_export_artifacts_stay_confined_to_workspace(tmp_path):
@@ -245,7 +264,6 @@ def test_state_png_and_export_artifacts_stay_confined_to_workspace(tmp_path):
     root = tmp_path / "session"
     workspace = root / "agent-workspace"
     workspace.mkdir(parents=True)
-    backend = SimpleNamespace(_stop=threading.Event(), _failure=None, config=SimpleNamespace(root=root))
 
     def rpc(method, params, timeout=2.0):
         del timeout
@@ -270,8 +288,7 @@ def test_state_png_and_export_artifacts_stay_confined_to_workspace(tmp_path):
             }
         raise AssertionError(op)
 
-    backend._rpc = rpc
-    worker = MappingRuntime(backend)
+    worker = MappingRuntime(SimpleNamespace(rpc=rpc, withdraw=Mock()), workspace)
 
     state, images = worker.state({"include_png": True})
     assert "map_png" not in state
@@ -311,7 +328,7 @@ def test_frontend_read_only_allows_map_reads_and_refuses_map_move_and_wait_handl
             return {"pose": [0.0, 0.0, 0.0], "sensors_fresh": True, "frontiers": []}
         raise AssertionError((method, params))
 
-    backend._rpc = fake_rpc
+    backend.lease.rpc = fake_rpc
 
     # Read-only preview frontend exposes rax_map_state/plan/preview/export, hides/refuses rax_map_move.
     ro = Frontend(session, backend, read_only=True, vision=False)
@@ -353,7 +370,7 @@ def test_retarget_never_promotes_an_ended_move_to_navigate(tmp_path, terminal):
     with pytest.raises(EvoRefused, match="no longer active"):
         worker.start(retarget)
     assert worker.result(first["action_id"])["state"] == terminal
-    worker.backend._rpc("hold", {}, timeout=0.2)
+    worker.motion.rpc("hold", {}, timeout=0.2)
     with pytest.raises(EvoRefused, match="not active"):
         worker.start(retarget)
     worker.start({"delta": [1.0, 0, 0]})

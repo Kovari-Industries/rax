@@ -74,7 +74,7 @@ def test_python_and_interactive_sam_use_same_frontend_and_save_artifacts(tmp_pat
                 data = (tmp_path / "agent-workspace" / artifact["path"]).read_bytes()
                 assert hashlib.sha256(data).hexdigest() == artifact["sha256"]
                 assert "data" not in artifact
-            assert not client.session_id  # SAM has no actuator authority.
+            assert not client.lease.session_id  # SAM has no actuator authority.
             assert [r["method"] for r in received] == [
                 "sam_segment",
                 "sam_result",
@@ -96,7 +96,7 @@ def test_cancel_and_hold_cross_frontend_while_sam_result_is_blocked(tmp_path, to
     with service(tmp_path, handler) as (client, received), frontend_socket(
         client, tmp_path
     ) as socket:
-        client._ensure_session()
+        client.lease.ensure()
         with Context(str(socket)) as ordinary, Context(
             str(socket)
         ) as urgent, ThreadPoolExecutor() as pool:
@@ -112,7 +112,7 @@ def test_cancel_and_hold_cross_frontend_while_sam_result_is_blocked(tmp_path, to
                 urgent.value(tool, **args)
                 assert not pending.done()
                 assert any(r["method"] == tool.removeprefix("evo_") for r in received)
-                assert not client._stop.is_set()
+                assert not client.lease._stop.is_set()
             finally:
                 release.set()
             pending.result(timeout=2)
@@ -189,7 +189,7 @@ def test_wait_timeout_cancels_job():
 
 def test_shared_sam_protocol_requests():
     fixtures = json.loads(Path("rax/robots/evo_v4/protocol_fixtures.json").read_text())
-    from rax.robots.evo_v4.backend import BY_NAME, validate_value
+    from rax.robots.evo_v4.contract import BY_NAME, validate_value
 
     for request in fixtures["sam_requests"]:
         params = {k: v for k, v in request.items() if k not in ("operation", "frames")}
@@ -235,7 +235,7 @@ def test_sam_cancel_bypasses_priority_status_and_audit(tmp_path, blocked_at):
                 )
                 assert not pending.done()
                 assert any(r["method"] == "sam_cancel" for r in received)
-                assert not client.session_id and not client._stop.is_set()
+                assert not client.lease.session_id and not client.lease._stop.is_set()
             finally:
                 release.set()
             pending.result(timeout=2)
@@ -315,7 +315,7 @@ def test_blocked_sam_cancellations_do_not_consume_robot_stop_slots(tmp_path, too
     with service(tmp_path, handler) as (client, received), frontend_socket(
         client, tmp_path
     ) as path:
-        client._ensure_session()
+        client.lease.ensure()
         with ExitStack() as stack, ThreadPoolExecutor(max_workers=4) as pool:
             contexts = [stack.enter_context(Context(str(path))) for _ in range(5)]
             pending = [
@@ -329,7 +329,7 @@ def test_blocked_sam_cancellations_do_not_consume_robot_stop_slots(tmp_path, too
                 args = {"action_id": "a"} if tool == "evo_cancel" else {}
                 assert urgent.value(tool, **args)["state"] == "stopping"
                 assert all(not job.done() for job in pending)
-                assert not client._stop.is_set()
+                assert not client.lease._stop.is_set()
             finally:
                 release.set()
             for job in pending:

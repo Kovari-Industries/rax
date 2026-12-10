@@ -5,34 +5,35 @@ from dataclasses import asdict, dataclass, field
 import json
 from pathlib import Path
 import re
+import tomllib
 
 AGENT_EFFORTS = ('none', 'high', 'xhigh', 'max')
-CLIS = ('codex', 'agy', 'claude', 'qwen')
-DEFAULT_AGENT_CLI = 'codex'
+with Path(__file__).with_name('harnesses.toml').open('rb') as catalog:
+    _catalog = tomllib.load(catalog)
+
+AGENT_HARNESS_PRESETS = {name: {'service_tier': None, **preset} for name, preset in _catalog['presets'].items()}
+DEFAULT_AGENT_CLI = _catalog['default_cli']
+DEFAULT_AGENT_PRESET = _catalog['cli_defaults'][DEFAULT_AGENT_CLI]
+_cli_defaults = {cli: AGENT_HARNESS_PRESETS[name] for cli, name in _catalog['cli_defaults'].items()}
+CLIS = tuple(_cli_defaults)
+DEFAULT_AGENT_MODELS = {cli: p['model'] for cli, p in _cli_defaults.items()}
+DEFAULT_AGENT_EFFORTS = {cli: p['effort'] for cli, p in _cli_defaults.items()}
+CODEX_SERVICE_TIERS = {p['model']: p['service_tier'] for p in AGENT_HARNESS_PRESETS.values()
+                       if p['cli'] == 'codex' and p['service_tier']}
+for _name, _canonical in _catalog['aliases'].items():
+    AGENT_HARNESS_PRESETS[_name] = AGENT_HARNESS_PRESETS[_canonical]
+LOCAL_MODEL_OPTIONS = {AGENT_HARNESS_PRESETS[name]['model']: options for name, options in _catalog['local_models'].items()}
+LOCAL_DEFAULTS = _catalog['local']
+RELAY_DEFAULTS = _catalog['relay']
+CLAUDE_API_PROVIDERS = _catalog['claude_api']
+PROVIDERS = ('claude-login', *CLAUDE_API_PROVIDERS)
 DEFAULT_CODEX_AUTO_COMPACT_TOKENS = 150_000
-DEFAULT_AGENT_MODELS = {
-    'codex': 'gpt-6.2-sol',
-    'agy': 'gemini-4-neon-high',
-    'claude': 'claude-opus-5-5',
-    'qwen': 'Qwen/Qwen3.5-4B',
-}
-DEFAULT_AGENT_EFFORTS = {
-    'codex': 'xhigh',
-    'agy': 'high',
-    'claude': 'xhigh',
-    'qwen': 'none',
-}
-CODEX_SERVICE_TIERS = {'gpt-6.2-sol': 'ultrafast', 'gpt-6.2-astra': 'fast'}
-AGENT_HARNESS_PRESETS = {
-    'sol': {'cli': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'xhigh', 'service_tier': 'ultrafast'},
-    'astra': {'cli': 'codex', 'model': 'gpt-6.2-astra', 'effort': 'xhigh', 'service_tier': 'fast'},
-    'neon': {'cli': 'agy', 'model': 'gemini-4-neon-high', 'effort': 'high', 'service_tier': None},
-    'opus': {'cli': 'claude', 'model': 'claude-opus-5-5', 'effort': 'xhigh', 'service_tier': None},
-    'qwen': {'cli': 'qwen', 'model': DEFAULT_AGENT_MODELS['qwen'], 'effort': 'none', 'service_tier': None},
-}
-DEFAULT_AGENT_PRESET = 'sol'
-PROVIDERS = ('claude-login', 'openrouter', 'anthropic')
 PROFILES = ('rgb-only', 'rgbd')
+
+
+def saved_cli(name):
+    """Translate the retired standalone Qwen CLI in saved configurations and lifecycle records."""
+    return AGENT_HARNESS_PRESETS['qwen']['cli'] if name == 'qwen' else name
 
 
 def default_observation_profile(robot: str) -> str:
@@ -83,6 +84,7 @@ class Configuration:
     session_seconds: int = 4 * 3600
     max_model_calls: int = 4000
     subagents: int = 0              # 0 disables subagent guidance.
+    local_model_port: int = LOCAL_DEFAULTS['port']    # Operator's loopback OpenAI-compatible model server.
     agent_cli: str = DEFAULT_AGENT_CLI
     allow_network: bool = False     # Allow outbound network inside agent sandbox when enabled by operator.
     agent_limits: dict = field(default_factory=dict)  # Configurable agent-in-the-loop budgets/limits.
@@ -137,8 +139,10 @@ class Configuration:
             raise ValueError(f'observation_profile must be one of {PROFILES}')
         if self.agent_provider not in PROVIDERS:
             raise ValueError(f'agent_provider must be one of {PROVIDERS}')
-        if self.agent_effort == 'none' and self.agent_cli != 'qwen':
-            raise ValueError('Only the local Qwen preset uses effort none')
+        if type(self.local_model_port) is not int or not 1 <= self.local_model_port <= 65535:
+            raise ValueError('local_model_port must be 1..65535')
+        if (self.agent_effort == 'none') != (self.agent_cli == 'opencode'):
+            raise ValueError('OpenCode uses effort none, which is reserved for local models')
         if self.agent_effort not in AGENT_EFFORTS:
             raise ValueError(f'agent_effort must be one of {AGENT_EFFORTS}')
         if type(self.session_seconds) is not int or not 60 <= self.session_seconds <= 7 * 24 * 3600:
@@ -158,7 +162,8 @@ class Configuration:
 
     @classmethod
     def from_dict(cls, value):
-        return cls(**{'agent_cli': 'codex', **value})  # Preserve saved sessions from before CLI selection.
+        # Sessions written before CLI selection used Codex.
+        return cls(**{**value, 'agent_cli': saved_cli(value.get('agent_cli', 'codex'))})
 
     @classmethod
     def load(cls, path):

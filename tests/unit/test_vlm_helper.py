@@ -10,7 +10,7 @@ from PIL import Image
 import pytest
 
 from sdk.runtime import load_module
-from rax.service.gemini import validate_image
+from rax.service.gemini.request import validate_image
 
 
 @pytest.fixture

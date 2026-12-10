@@ -4,7 +4,7 @@ RAX runs sandboxed coding agents and compiled Python policies against evo-v4. Se
 
 ```mermaid
 flowchart LR
-    A[Coding Agent CLI or Local Qwen] -->|MCP| B[RAX tool service]
+    A[Codex / Claude Code / agy / OpenCode] -->|MCP| B[RAX tool service]
     P[Workspace Python / Policy] -->|Session socket| B
     B -->|Private Unix socket| C[Evo agent backend]
     C --> D[Evo controllers]
@@ -14,7 +14,14 @@ flowchart LR
 
 ## Quickstart
 
-For first-time setup on a fresh host, see [Host setup](#host-setup).
+From a fresh Linux checkout, run the setup script before bringing up Evo. Include `--opencode` if you will use local models.
+
+```bash
+./scripts/setup.sh --opencode
+source .venv/bin/activate
+```
+
+The script installs the locked Python environment and checks Bubblewrap. It does not start a session or contact the robot. See [Host setup](#host-setup) for prerequisites.
 
 1. **Start Evo** (Terminal 1, Evo host). `--supervised` authorizes motion for this Evo run; omit it for observation only. For mapping, use the [station startup procedure](docs/REAL_ROBOT_ADAPTATION.md#mapping-profile) if the profile is not already selected:
 
@@ -90,8 +97,8 @@ bash scripts/start_session.sh --config /path/to/operator-input.json
 
 ## Host setup
 
-1. Install Git, `uv`, your chosen agent CLI (for the default `sol` preset, sign in with `codex login`; see [Agent harnesses](docs/AGENT_HARNESSES.md)), and Bubblewrap (`bwrap`, for compiled policies and local Qwen / Claude sandboxes).
-2. In this checkout, install the locked dependencies (`uv sync --locked --group test`). Set `RAX_PYTHON` (or activate `.venv`) if system `python3` lacks Jinja2, NumPy, and Pillow.
+1. Run `./scripts/setup.sh` from the checkout. On apt-based Linux it installs missing Git, curl, Bubblewrap and socat, using sudo only if packages are missing. On other Linux distributions, install the listed packages with the distribution package manager and rerun. The script installs `uv` if needed, syncs the lockfile and tests whether the current user can create the sandbox. If the host blocks user namespaces, follow the [Bubblewrap diagnostics](docs/AGENT_HARNESSES.md#bubblewrap-namespace-setup).
+2. Select your harness. Codex, Claude Code and Gemini use the host's `codex`, `claude` and `agy` executables and their normal sign-in. For local models, `./scripts/setup.sh --opencode` also installs the pinned OpenCode executable. Start a compatible model server before launching the session. See [local chat and the Thor example](docs/AGENT_HARNESSES.md#local-models-with-opencode).
 3. Configure Evo's exclusive agent profile with `session_root` set to `$RAX_ARTIFACT_ROOT/sessions` (default `~/.local/share/rax/sessions`, kept outside this checkout and Evo's private runtime). See [Adapt RAX to Evo v4](docs/REAL_ROBOT_ADAPTATION.md).
 
 ## Operator controls & environment

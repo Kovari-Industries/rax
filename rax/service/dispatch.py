@@ -1,0 +1,265 @@
+"""Session MCP tool dispatch and admission policy."""
+import json
+import math
+import sys
+import threading
+import time
+import uuid
+from contextlib import nullcontext
+from pathlib import Path
+
+from rax.json_io import jsonable
+from rax.vision.tools import VISION_TOOL_NAMES, VISION_TOOLS
+
+from . import operator
+from .errors import public_failure
+from .gemini.pricing import reserve_cost
+from .timing import Timings
+from .tools import GEMINI, OPERATOR, SKILL_MERGE, STATUS, WAIT_ACTION
+
+# A new backend tool needs explicit review before preview sessions can use it.
+PREVIEW_TOOLS = frozenset({
+    'status', 'mock_observe', 'evo_capabilities', 'evo_status', 'evo_action_status', 'rax_wait_action',
+    'evo_observe', 'evo_history', 'evo_preview', 'evo_fk', 'evo_ik',
+    'evo_camera_geometry', 'evo_camera_ray', 'evo_pixel_to_position', 'evo_sam_segment',
+    'evo_sam_track', 'evo_sam_result', 'evo_sam_cancel', 'rax_scene', 'rax_base_preview',
+    'rax_detect_buttons', 'rax_camera_ray',
+    'rax_map_state', 'rax_map_plan', 'rax_map_preview', 'rax_map_export',
+    *VISION_TOOL_NAMES,
+})
+
+
+class ToolDispatcher:
+    """Apply one session's tool permissions, concurrency policy, and audit hooks."""
+    def __init__(self, session, backend, gemini, *, started_at, read_only):
+        self.read_only = read_only
+        self.s, self.backend, self.gemini = session, backend, gemini
+        self.plugin = self.vision = None
+        self.started_at = started_at
+        self.timings = Timings()
+        # Interlocks (arming, workspace limits, holds) belong to the backend itself; errors reach
+        # the agent whole (rax.service.errors), never as a label such as "control uncertain".
+        self._dispatch = threading.Lock()
+        self._priority_dispatch = threading.Lock()
+        self.closing = threading.Event()
+        self._priority_tools = frozenset(getattr(backend, "priority_tools", ()))
+        self._stop_tools = frozenset(getattr(backend, "stop_tools", ()))
+        self._cancel_tools = frozenset(getattr(backend, "cancel_tools", ()))
+        self._backend_tools = {t['name']: t for t in backend.tools()}
+        self._has_wait_action = 'evo_action_status' in self._backend_tools
+        self._wait_tools = frozenset({'rax_wait_action'}) if self._has_wait_action else frozenset()
+        # The persistent skill library clone, when the launcher created one for this workspace.
+        self.workspace = Path(session.config.root)/'agent-workspace'
+        self.library = (self.workspace/'skill-library'/'.git').is_dir()
+
+    def check_tool_names(self):
+        plugin_tool_names = {t['name'] for t in (self.plugin.tools() if self.plugin else ())}
+        reserved = {'status', 'gemini_generate', 'request_operator', 'skill_library_merge', 'rax_wait_action',
+                    *VISION_TOOL_NAMES, *plugin_tool_names} & self._backend_tools.keys()
+        if reserved:
+            raise ValueError(f'Backend tools may not reuse harness tool names: {sorted(reserved)}')
+
+    @property
+    def ordinary_slots(self):
+        # Never queue a new motion behind a blocked observation on an asynchronous backend.
+        return 1 if self._priority_tools else 4
+
+    def tool_lane(self, name):
+        if isinstance(name, str):
+            if name in self._stop_tools:
+                return 'stop'
+            if name in self._cancel_tools:
+                return 'cancel'
+            if name in self._wait_tools:
+                return 'wait'
+            if name in self._priority_tools:
+                return 'priority'
+        return 'ordinary'
+
+    def tools(self):
+        plugin_tools = self.plugin.tools() if self.plugin else ()
+        vision_tools = VISION_TOOLS if self.vision else ()
+        wait_tools = (WAIT_ACTION,) if self._has_wait_action else ()
+        if self.read_only:
+            return [STATUS, *wait_tools, *vision_tools, *(t for n, t in self._backend_tools.items() if n in PREVIEW_TOOLS)]
+        return [STATUS, OPERATOR, *wait_tools, *plugin_tools, *vision_tools,
+                *self._backend_tools.values(), *([GEMINI] if self.gemini else []),
+                *([SKILL_MERGE] if self.library else [])]
+
+    def status(self):
+        config = self.s.config
+        value = {'task': config.task, 'robot': config.robot, 'observation_profile': config.observation_profile,
+                 'api_budget': self.s.budget()}
+        if self.plugin:
+            value.update(self.plugin.status_fields())
+        if self.started_at is not None:
+            value['session_seconds'] = config.session_seconds
+            value['seconds_since_launch'] = round(time.time() - self.started_at, 1)
+        try:
+            value['robot_status'] = self.backend.status()
+        except Exception as exc:
+            value['robot_status_error'] = public_failure(exc, operation='status')
+        return value
+
+    def gemini_call(self, arguments, failure):
+        failure['stage'] = 'api_validation'
+        payload, reservation = self.gemini.prepare(arguments)
+        cost_reservation = reserve_cost(reservation, payload['max_tokens'])
+        failure['stage'] = 'api_budget'
+        self.s.charge(reservation, cost_reservation)  # Durable reservation before billable I/O.
+        failure['stage'] = 'provider_request'
+        value, used = self.gemini.execute(payload, reservation)
+        failure['stage'] = 'api_accounting'
+        self.s.refund(reservation - used, {**value['usage'], 'cost': value['cost_usd']}, cost_reservation)
+        value['budget'] = self.s.budget()
+        return value, []
+
+    def _wait_action(self, arguments, failure, *, poll_s=0.15):
+        failure['stage'] = 'validation'
+        if set(arguments) - {'action_id', 'wait_s'}:
+            raise ValueError('rax_wait_action accepts only action_id and wait_s')
+        action_id = arguments.get('action_id')
+        if not isinstance(action_id, str) or not 1 <= len(action_id) <= 1024:
+            raise ValueError('action_id must be a nonempty bounded string')
+        raw_wait = arguments.get('wait_s', 5.0)
+        if type(raw_wait) not in (int, float) or not math.isfinite(raw_wait) or not 0.1 <= raw_wait <= 10.0:
+            raise ValueError('wait_s must be a finite number in [0.1, 10.0]')
+        wait_s = float(raw_wait)
+        poll_args = {'action_id': action_id}
+        validate = getattr(self.backend, 'validate', None)
+        if validate:
+            validate('evo_action_status', poll_args)
+
+        started = time.monotonic()
+        deadline = started + wait_s
+        while True:
+            if self.closing.is_set():
+                raise RuntimeError('Frontend is closing')
+            failure['stage'] = 'robot_execution'
+            try:
+                with self._priority_dispatch:
+                    if self.closing.is_set():
+                        raise RuntimeError('Frontend is closing')
+                    value, images = self.backend.call('evo_action_status', poll_args)
+                    if self.plugin:
+                        value, images = self.plugin.after_backend_call('evo_action_status', poll_args, value, images)
+            except Exception as exc:
+                if self.plugin:
+                    self.plugin.on_robot_failure('evo_action_status', poll_args, exc)
+                raise
+            failure['stage'] = 'response'
+            now = time.monotonic()
+            state = value.get('state') if isinstance(value, dict) else None
+            if state in ('succeeded', 'blocked', 'failed', 'cancelled'):
+                return {**value, 'timed_out': False, 'waited_s': round(now - started, 3)}, images
+            remaining = deadline - now
+            if remaining <= 0:
+                return {**value, 'timed_out': True, 'waited_s': round(now - started, 3)}, images
+            if self.closing.wait(min(poll_s, remaining)):
+                raise RuntimeError('Frontend is closing')
+
+    def call(self, name, arguments):
+        """One tools/call; returns an MCP CallToolResult."""
+        call_id = uuid.uuid4().hex
+        failure = {'stage': 'request'}
+        lane = self.tool_lane(name)
+        interrupt_request = lane in ('stop', 'cancel')
+        wait_request = lane == 'wait'
+        plugin_request = self.plugin is not None and isinstance(name, str) and self.plugin.handles(name)
+        dispatch = (
+            nullcontext()
+            if (interrupt_request or wait_request)
+            else (self._priority_dispatch if lane == "priority" else self._dispatch)
+        )
+        with dispatch, self.timings.measure(name if isinstance(name, str) else 'invalid'):
+            try:
+                if self.closing.is_set():
+                    raise RuntimeError('Frontend is closing')
+                if self.read_only and (name not in PREVIEW_TOOLS or plugin_request):
+                    raise PermissionError('This session permits observation and preview only')
+                if plugin_request:
+                    failure['stage'] = 'validation'
+                if not isinstance(arguments, dict):
+                    raise ValueError('Arguments must be an object')
+                # Backend interruptions must not wait for frontend audit I/O.
+                if not interrupt_request:
+                    self.s.audit({'event': 'mcp_request', 'call_id': call_id, 'tool': name, 'arguments': arguments})
+                if name == 'status':
+                    if arguments:
+                        raise ValueError('status takes no arguments')
+                    value, images = self.status(), []
+                elif wait_request and self._has_wait_action:
+                    value, images = self._wait_action(arguments, failure)
+                elif plugin_request:
+                    value, images = self.plugin.call(self, name, arguments, failure)
+                elif name == 'request_operator':
+                    failure['stage'] = 'validation'
+                    if set(arguments) - {'kind', 'message', 'timeout_s'}:
+                        raise ValueError('request_operator takes kind, message, timeout_s')
+                    timeout = float(arguments.get('timeout_s', 900))
+                    if not 30 <= timeout <= 3600:
+                        raise ValueError('timeout_s must be 30..3600')
+                    if self.plugin:
+                        self.plugin.on_operator_request()
+                    request = operator.open_request(self.s.config.root, arguments.get('kind'), arguments.get('message'))
+                    print(f"OPERATOR REQUEST [{request['kind']}] {request['message']}", file=sys.stderr, flush=True)
+                    failure['stage'] = 'operator_wait'
+                    value = operator.wait(self.s.config.root, request, timeout)
+                    try:
+                        value['robot_status'] = self.backend.status()
+                    except Exception as exc:
+                        value['robot_status_error'] = public_failure(exc, operation='status')
+                    images = []
+                elif name == 'skill_library_merge' and self.library:
+                    failure['stage'] = 'validation'
+                    if set(arguments) - {'message'} or not str(arguments.get('message', '')).strip():
+                        raise ValueError('skill_library_merge takes message (one line)')
+                    from rax.workspace import skill_library
+                    value, images = skill_library.merge(self.s.config, self.workspace, arguments['message']), []
+                elif name == 'gemini_generate' and self.gemini:
+                    value, images = self.gemini_call(arguments, failure)
+                elif name in VISION_TOOL_NAMES and self.vision:
+                    failure['stage'] = 'vision'
+                    value, images = self.vision.call(name, arguments), []
+                elif name in self._backend_tools:
+                    failure['stage'] = 'validation'
+                    validate = getattr(self.backend, 'validate', None)
+                    if validate:
+                        validate(name, arguments)
+                    if self.plugin and name == 'evo_preview':
+                        self.plugin.before_preview(arguments['action'])
+                    failure['stage'] = 'robot_execution'
+                    if self.plugin and name in self.backend.mutating:
+                        value, images = self.plugin.dispatch_motion(name, arguments)
+                    else:
+                        value, images = self.backend.call(name, arguments)
+                    if name == 'evo_capabilities':
+                        # The Evo backend admits only known optional contract extensions.
+                        self._backend_tools = {t['name']: t for t in self.backend.tools()}
+                        if self.read_only:
+                            value['tools'] = [t for t in value['tools'] if t['name'] in PREVIEW_TOOLS]
+                    if self.plugin:
+                        value, images = self.plugin.after_backend_call(name, arguments, value, images)
+                        failure['stage'] = 'response'
+                else:
+                    raise PermissionError('Unknown tool')
+                value = jsonable(value)
+                result = {'content': [{'type': 'text', 'text': json.dumps(value, allow_nan=False)}, *images]}
+                if not interrupt_request:
+                    self.s.audit({'event': 'mcp_result', 'call_id': call_id, 'tool': name,
+                                  'result': result['content'][0]['text'][:65536], 'images': len(images)})
+                return result
+            except Exception as exc:
+                if self.plugin and failure['stage'] == 'robot_execution' and not wait_request:
+                    self.plugin.on_robot_failure(name, arguments, exc)
+                # Expected refusals and handled stops carry their own complete message; anything else
+                # also gets its traceback tail.
+                handled = isinstance(exc, (ValueError, PermissionError)) or getattr(exc, 'handled_stop', False)
+                error = jsonable(public_failure(exc, operation=name, stage=failure['stage'],
+                                                traceback_tail=not handled))
+                try:
+                    if not interrupt_request:
+                        self.s.audit({'event': 'mcp_error', 'call_id': call_id, **error})
+                except Exception:
+                    error['audit_recording_failed'] = True
+                return {'isError': True, 'content': [{'type': 'text', 'text': json.dumps({'error': error})}]}

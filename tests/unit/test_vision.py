@@ -7,18 +7,41 @@ import pytest
 from conftest import configuration, frontend
 from rax.service.frontend import Frontend
 from rax.service.session import Session
-from rax.service.vision import (
-    VISION_TOOL_NAMES,
-    LocalVisionService,
-    _workspace_path,
-    staged_models_ready,
-)
+from rax.vision.tools import VISION_TOOL_NAMES
+from rax.vision.client import LocalVisionService, _workspace_path
+from rax.vision.discovery import staged_models_ready
 from rax.robots.mock import MockBackend
 from rax.workspace import Setup, build, recipe_for
 
 
 def _text(result):
     return json.loads(result['content'][0]['text'])
+
+
+def test_worker_wire_protocol_without_gpu(tmp_path, monkeypatch):
+    from io import StringIO
+    from unittest.mock import Mock
+    from rax.vision import worker
+
+    engine = Mock()
+    engine.status.return_value = {'loaded': ['rfdetr']}
+    engine.detect.return_value = {'boxes': []}
+    monkeypatch.setattr(worker, 'LocalVisionEngine', lambda models, workspace: engine)
+
+    class Stream(StringIO):
+        def __iter__(self):
+            return iter(['{"op":"detect","args":{"image_path":"sample.jpg"}}', '{"op":"unknown"}',
+                         '{"op":"shutdown"}'])
+
+    stream = Stream()
+    worker._serve(tmp_path, tmp_path, stream)
+    ready, detected, error, shutdown = map(json.loads, stream.getvalue().splitlines())
+    assert ready == {'ready': True, 'status': engine.status.return_value}
+    assert detected == {'ok': True, 'result': {'boxes': []}}
+    assert error['ok'] is False and 'unknown' in error['error']
+    assert shutdown == {'ok': True, 'result': {'stopped': True}}
+    engine.detect.assert_called_once_with(image_path='sample.jpg')
+    engine.close.assert_called_once()
 
 
 def test_staged_models_ready_requires_manifest_and_engine(tmp_path):
@@ -114,7 +137,7 @@ def test_workspace_includes_local_vision_skill_and_sdk_when_enabled(tmp_path):
 
 
 def test_vision_output_is_atomic_and_nested(tmp_path):
-    from rax.service.vision_files import open_image, write_output
+    from rax.workspace_files import open_image, write_output
 
     dest = tmp_path / 'runtime' / 'vision' / 'test.png'
     with write_output(tmp_path, dest) as f:
@@ -133,7 +156,7 @@ def test_vision_output_is_atomic_and_nested(tmp_path):
 
 def test_dino_restricts_refinement_and_feature_output(tmp_path):
     import numpy as np
-    from rax.service.vision_worker import LocalVisionEngine
+    from rax.vision.engine import LocalVisionEngine
 
     engine = LocalVisionEngine.__new__(LocalVisionEngine)
     engine.workspace = tmp_path
@@ -158,7 +181,7 @@ def test_dino_restricts_refinement_and_feature_output(tmp_path):
 def test_vision_stalled_worker_is_reaped_and_next_call_restarts(tmp_path, monkeypatch, stall):
     import subprocess
     import sys
-    from rax.service import vision
+    from rax.vision import client as vision
 
     popen = subprocess.Popen
     procs = []
@@ -199,7 +222,7 @@ sock.sendall(b'{"ok":true,"result":{"healthy":true}}\\n')
 
 def test_warmup_measures_uncached_inference_preserves_staged_metrics(tmp_path, monkeypatch):
     from types import SimpleNamespace
-    from rax.service import vision_worker as worker
+    from rax.vision import engine as worker
 
     clock = [0.]
     monkeypatch.setattr(worker.time, "perf_counter", lambda: clock[0])
@@ -245,7 +268,7 @@ def test_warmup_measures_uncached_inference_preserves_staged_metrics(tmp_path, m
 
 def test_staging_refresh_preserves_build_metrics_and_selection(tmp_path, monkeypatch, capsys):
     from scripts import stage_vision_models as stage
-    from rax.service.vision import staged_vision_menu
+    from rax.vision.discovery import staged_vision_menu
 
     engines = tmp_path / "engines"
     engines.mkdir()
@@ -294,14 +317,14 @@ def test_benchmark_uses_host_interpreter_and_sample_counts(tmp_path, monkeypatch
         stage.benchmark_staged_engines(tmp_path, ["sam"], iterations=0)
     monkeypatch.setattr(stage, "find_tensorrt_python", lambda: "/host/python")
     def run(cmd, **kwargs):
-        assert cmd == ["/host/python", "-m", "rax.service.vision_worker", "--benchmark", str(tmp_path), "2", "4", "sam"]
+        assert cmd == ["/host/python", "-m", "rax.vision.worker", "--benchmark", str(tmp_path), "2", "4", "sam"]
         return SimpleNamespace(returncode=0, stdout='TRT diagnostics\n{"models":{"sam":{"warm_median_ms":3.8}}}\n')
     monkeypatch.setattr(stage.subprocess, "run", run)
     assert stage.benchmark_staged_engines(tmp_path, ["sam"], warmup=2, iterations=4)["models"]["sam"]["warm_median_ms"] == 3.8
 
 
 def test_menu_tolerates_missing_malformed_and_old_manifests(tmp_path):
-    from rax.service.vision import staged_vision_menu
+    from rax.vision.discovery import staged_vision_menu
 
     manifest = tmp_path / "manifest.json"
     assert staged_vision_menu(tmp_path) == []
@@ -335,7 +358,7 @@ def test_benchmark_only_selects_legacy_dino(tmp_path, monkeypatch):
 
 def test_host_benchmark_uses_selected_engines_excludes_cold_runs_and_closes(tmp_path, monkeypatch):
     from types import SimpleNamespace
-    from rax.service import vision_worker as worker
+    from rax.vision import engine as worker
     import sys
 
     models = {"rfdetr": {"input_hw": [4, 4], "warm_median_ms": 999, "warm_p95_ms": 999},
@@ -372,8 +395,9 @@ def test_host_benchmark_uses_selected_engines_excludes_cold_runs_and_closes(tmp_
     monkeypatch.setattr(worker, "_load_cudart", lambda: object())
     monkeypatch.setattr(worker.LocalVisionEngine, "_load_all", load)
     monkeypatch.setattr(worker.time, "perf_counter", lambda: clock[0])
-    monkeypatch.setattr(worker.ctypes, "CDLL", lambda name: object())
-    report = worker.benchmark_models(tmp_path, ["rfdetr"], 2, 4)
+    from rax.vision import worker as worker_cli
+    monkeypatch.setattr(worker_cli.ctypes, "CDLL", lambda name: object())
+    report = worker_cli.benchmark_models(tmp_path, ["rfdetr"], 2, 4)
     assert states == ["infer"] * 6 + ["close"]
     rf = report["models"]["rfdetr"]
     assert rf["warm_median_ms"] == 5 and rf["warm_p95_ms"] == 8.7

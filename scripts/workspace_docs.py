@@ -11,10 +11,10 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from rax.harness import launcher
-from rax.robots.evo_v4.backend import CLIENT_TOOLS
+from rax.robots.evo_v4.contract import CLIENT_TOOLS
 from rax.robots.mock import MockBackend
 from rax.service.config import Configuration
-from rax.service.operator_cli import _build_configure_cmd
+from rax.operator.run import build_configure_cmd
 from scripts import configure_session
 from rax.service.frontend import Frontend
 from rax.workspace import Setup
@@ -58,7 +58,7 @@ def cases(tasks):
         yield Case(name, body, cli="agy")
         yield Case(name, body, cli="agy", profile="rgbd", gemini=True, vision=True)
     # Additional fixtures exercise rendering axes independently of the task inventory.
-    yield Case("sample", "Inspect the scene.", cli="qwen", resume=True, custom="text")
+    yield Case("sample", "Inspect the scene.", cli="opencode", resume=True, custom="text")
     yield Case("sample", "Inspect the simulated state.", robot="mock", profile="rgbd", custom="file")
     for kind in ("practice", "evaluation"):
         yield Case(
@@ -81,7 +81,7 @@ def description(root, scratch, case):
         file = scratch / "external.md"
         file.write_text(case.body)
         kwargs = {"task_file": file, "goal": "Offline example"}
-    cmd = _build_configure_cmd(task=case.task, preset="sol", project_root=root, **kwargs)
+    cmd = build_configure_cmd(task=case.task, preset="sol", project_root=root, **kwargs)
     args = configure_session.build_parser().parse_args(cmd[2:])
     return configure_session.task_description(args)
 

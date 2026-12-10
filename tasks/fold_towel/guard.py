@@ -3,7 +3,8 @@ import os
 import threading
 from pathlib import Path
 
-from rax.robots.evo_v4.backend import BY_NAME, EvoRefused, validate_value
+from rax.robots.evo_v4.contract import BY_NAME, validate_value
+from rax.robots.evo_v4.client import EvoRefused
 from rax.service import operator
 from .campaign import ARM_JOINTS, Campaign, JOINTS
 

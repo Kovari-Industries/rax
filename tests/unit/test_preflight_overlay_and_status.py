@@ -5,9 +5,10 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+from rax.robots.evo_v4.run_binding import bind_evo_run
 import pytest
 
-from rax.service import arming, operator_cli
+from rax.operator import arming, cli as operator_cli
 from rax.workspace.build import build
 from rax.workspace.recipes import recipe_for
 from rax.workspace.setup import Setup
@@ -350,7 +351,7 @@ def test_arming_live_status_surfaces_motion_blocked_and_degrades_offline(tmp_pat
     with owner_file.open("rb") as lock_fh:
         fcntl.flock(lock_fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
         try:
-            arming.bind_evo_run(session_root, evo_dir / "agent.sock", run_dir.name)
+            bind_evo_run(session_root, evo_dir / "agent.sock", run_dir.name)
             arming.arm_evo_session(session_root)
             assert arming.read(session_root)["armed"] is True
 

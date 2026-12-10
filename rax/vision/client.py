@@ -9,184 +9,16 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
-import shutil
 import socket
 import subprocess
-import sys
 import threading
 import time
+from pathlib import Path
 from uuid import uuid4
 
 from rax.storage_root import PROJECT, vision_models_dir
 
-VISION_TOOL_NAMES = ('vision_status', 'vision_detect', 'vision_segment', 'vision_dino_match')
-
-
-def _tool(name, description, properties=None, required=()):
-    return {
-        'name': name,
-        'description': description,
-        'inputSchema': {
-            'type': 'object',
-            'properties': properties or {},
-            'required': list(required),
-            'additionalProperties': False,
-        },
-    }
-
-
-VISION_TOOLS = (
-    _tool(
-        'vision_status',
-        'Inspect locally staged TensorRT GPU vision models (RF-DETR, DINOv3, SAM 2.1), '
-        'input resolutions, cache occupancy, and measured host latencies.',
-    ),
-    _tool(
-        'vision_detect',
-        'Run local GPU RF-DETR object detection on a saved workspace image. '
-        'Returns pixel bounding boxes, COCO class labels, scores, and latency.',
-        {
-            'image_path': {'type': 'string', 'description': 'Workspace-relative or absolute path inside the workspace.'},
-            'score_threshold': {'type': 'number', 'minimum': 0.0, 'maximum': 1.0, 'default': 0.35},
-            'max_detections': {'type': 'integer', 'minimum': 1, 'maximum': 100, 'default': 25},
-            'classes': {'type': 'array', 'items': {'type': 'string'}, 'description': 'Optional class label filter.'},
-        },
-        ['image_path'],
-    ),
-    _tool(
-        'vision_segment',
-        'Run local GPU SAM 2.1 segmentation on a saved workspace image using point and/or box prompts. '
-        'Caches the image embedding across prompts on the same frame. '
-        'Writes a binary PNG mask inside the workspace and returns mask geometry and IoU scores.',
-        {
-            'image_path': {'type': 'string', 'description': 'Workspace-relative or absolute path inside the workspace.'},
-            'points_px': {
-                'type': 'array',
-                'items': {'type': 'array', 'items': {'type': 'number'}, 'minItems': 2, 'maxItems': 2},
-                'maxItems': 16,
-                'description': 'Prompt points [[u, v], ...] in original image pixels.',
-            },
-            'point_labels': {
-                'type': 'array',
-                'items': {'type': 'integer', 'enum': [0, 1]},
-                'maxItems': 16,
-                'description': '1=foreground, 0=background (defaults to all 1s).',
-            },
-            'box_xyxy_px': {
-                'type': 'array',
-                'items': {'type': 'number'},
-                'minItems': 4,
-                'maxItems': 4,
-                'description': 'Optional prompt bounding box [x1, y1, x2, y2] in original image pixels.',
-            },
-            'output_mask_path': {
-                'type': 'string',
-                'description': 'Optional workspace-relative PNG output path (defaults to runtime/vision/sam_<hash>.png).',
-            },
-        },
-        ['image_path'],
-    ),
-    _tool(
-        'vision_dino_match',
-        'Run local GPU DINOv3 dense patch correspondence between a source workspace image and a '
-        'target workspace image (embeddings cached across calls). Maps reference '
-        'pixels (e.g. towel corners, hems, pad tips) to sub-patch pixel matches in a new frame.',
-        {
-            'source_image_path': {'type': 'string', 'description': 'Reference image path inside the workspace.'},
-            'target_image_path': {'type': 'string', 'description': 'Target image path inside the workspace.'},
-            'points_px': {
-                'type': 'array',
-                'items': {'type': 'array', 'items': {'type': 'number'}, 'minItems': 2, 'maxItems': 2},
-                'minItems': 1,
-                'maxItems': 64,
-                'description': 'Query pixels [[u, v], ...] in source_image_path.',
-            },
-            'target_box_xyxy_px': {
-                'type': 'array',
-                'items': {'type': 'number'},
-                'minItems': 4,
-                'maxItems': 4,
-                'description': 'Optional pixel box [x1, y1, x2, y2]. It must contain at least one target patch center.',
-            },
-            'output_npz_path': {
-                'type': 'string',
-                'description': 'Optional workspace-relative .npz path to save the target dense feature grid.',
-            },
-        },
-        ['source_image_path', 'target_image_path', 'points_px'],
-    ),
-)
-
-
-def find_tensorrt_python() -> str | None:
-    """Find a host Python interpreter that can import `tensorrt`."""
-    candidates = [sys.executable, '/usr/bin/python3', '/usr/bin/python3.12', shutil.which('python3')]
-    # A virtual environment can link to the host interpreter and have different site packages.
-    for exe in dict.fromkeys(candidates):
-        if not exe or not Path(exe).is_file():
-            continue
-        probe = subprocess.run(
-            [exe, '-c', 'import tensorrt, numpy, cv2'],
-            capture_output=True, text=True, timeout=10,
-        )
-        if probe.returncode == 0:
-            return exe
-    return None
-
-
-def _manifest_models(directory: Path) -> dict:
-    try:
-        models = json.loads((directory / 'manifest.json').read_text())['models']
-    except (OSError, ValueError, TypeError, KeyError):
-        return {}
-    return models if isinstance(models, dict) else {}
-
-
-def staged_vision_menu(models_dir: Path | None = None) -> list[dict]:
-    """Read tool costs from disk without loading a model or starting a worker."""
-    directory = Path(models_dir) if models_dir is not None else vision_models_dir()
-    models = _manifest_models(directory)
-
-    def measured(value):
-        return type(value) in (int, float) and 0 <= value <= sys.float_info.max
-
-    rows = []
-    dino = 'dinov3' if isinstance(models.get('dinov3'), dict) else 'dinov2'
-    for key, tool in (('rfdetr', 'vision_detect'), (dino, 'vision_dino_match'), ('sam', 'vision_segment')):
-        spec = models.get(key)
-        if not isinstance(spec, dict):
-            continue
-        latency = spec.get('warm_median_ms')
-        size = spec.get('engine_mb')
-        if not measured(size):
-            keys = ('encoder_bytes', 'decoder_bytes') if key == 'sam' else ('engine_bytes',)
-            sizes = [spec.get(k) for k in keys]
-            size = sum(n / 1e6 for n in sizes) if all(measured(n) for n in sizes) else None
-        latency = latency if measured(latency) else None
-        timing = f'~{latency:g} ms warm' if latency is not None else 'warm latency unmeasured'
-        footprint = f'{size:g} MB engine' if size is not None else 'engine size unknown'
-        hw = spec.get('input_hw')
-        if not (isinstance(hw, list) and len(hw) == 2 and all(type(n) is int and n > 0 for n in hw)):
-            hw = None
-        model = spec.get('name')
-        rows.append({'tool': tool, 'model': model if isinstance(model, str) else key, 'input_hw': hw,
-                     'latency_ms': latency, 'engine_mb': size, 'summary': f'[{timing}, {footprint}, offline]'})
-    return rows
-
-
-def staged_models_ready(models_dir: Path | None = None) -> bool:
-    """True when a staged manifest and at least one compiled TensorRT engine exist on disk."""
-    directory = Path(models_dir) if models_dir is not None else vision_models_dir()
-    for name, spec in _manifest_models(directory).items():
-        if not isinstance(spec, dict):
-            continue
-        keys = ('encoder_engine', 'decoder_engine') if name == 'sam' else ('engine',)
-        if name in ('rfdetr', 'dinov2', 'dinov3', 'sam') and all(
-            isinstance(spec.get(key), str) and (directory / spec[key]).is_file() for key in keys
-        ):
-            return True
-    return False
+from .discovery import find_tensorrt_python, staged_models_ready
 
 
 def _workspace_path(workspace: Path, raw: str, *, must_exist: bool) -> Path:
@@ -260,7 +92,7 @@ class LocalVisionService:
         env = {**os.environ, 'PYTHONPATH': str(PROJECT), 'PYTHONDONTWRITEBYTECODE': '1'}
         with child:
             self._proc = subprocess.Popen(
-                [self._worker_python, '-m', 'rax.service.vision_worker',
+                [self._worker_python, '-m', 'rax.vision.worker',
                  str(self.models_dir), str(self.workspace), str(child.fileno())],
                 pass_fds=(child.fileno(),), stdin=subprocess.DEVNULL, stdout=2,
                 cwd=str(PROJECT), env=env,
