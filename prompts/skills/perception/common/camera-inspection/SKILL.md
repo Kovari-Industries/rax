@@ -8,7 +8,7 @@ description: Inspect a small or hidden detail with a camera on an empty arm or a
 A camera the robot carries is a movable viewpoint. Moving it closer or around reveals
 detail an overview image cannot; this is physical repositioning, not digital zoom.
 [Robot interface](../robot-interface/SKILL.md) lists this robot's cameras, what moves
-each one, and the tools to reposition it. On `jetson-112`, the overview camera follows the torso.
+each one, and the tools to reposition it. On `jetson-112`, the overview camera (`base`) moves with the head.
 
 ## Close-up with a wrist camera
 
@@ -41,8 +41,13 @@ return the arm or body to a clear pose if it obstructs the next manipulation.
 
 ## Check the overlay
 
-Run `python -m api.perception overlay` on brightened calibrated frames before
-dispatch. Compare capture-time FK palms, jaw tips, the support plane and planned
+Use a saved, calibrated head observation. Replace OBS_ID with its identifier. This example projects the palm frames using capture-time geometry.
+
+```bash
+python -m api.perception overlay --obs OBS_ID --camera base --geometry '{"frame":"base_link"}' --links left_palm right_palm --output output/palms.png
+```
+
+Use `python -m api.perception overlay --help` for additional geometry and image options. Compare capture-time FK palms, jaw tips, the support plane and planned
 3D waypoints with visible features in each view. Record pixel residuals, especially
 when the wrists supply RGB only. Keep calibrated transforms, camera extrinsics,
 depth offsets and scale parameters fixed after a single-view discrepancy.

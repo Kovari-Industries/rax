@@ -658,7 +658,7 @@ def check_policy_bundle(bundle_path, *, capabilities=None, verify_hashes=True, r
     return report
 
 
-def main(argv=None) -> int:
+def build_cli_parser():
     parser = argparse.ArgumentParser(prog="python -m api.policy_contract")
     sub = parser.add_subparsers(dest="command", required=True)
     check = sub.add_parser("check", help="Check a policy bundle without calling its entrypoint.")
@@ -668,7 +668,11 @@ def main(argv=None) -> int:
     source.add_argument("--live", action="store_true", help="Read capabilities from the managed session")
     check.add_argument("--no-verify-hashes", action="store_true")
     check.add_argument("--lint", action="store_true")
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv=None) -> int:
+    args = build_cli_parser().parse_args(argv)
     try:
         caps = None
         if args.live:

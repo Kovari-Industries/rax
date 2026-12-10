@@ -1,6 +1,6 @@
 # Evo agent harnesses and model providers
 
-All agent harnesses launch through `scripts/start_session.sh` (or `scripts/rax run|learn`) and reach Evo exclusively through the RAX tool interface ([AGENTS.md](../AGENTS.md)). Sessions default to `evo-v4` and `rgb-only` under `$RAX_ARTIFACT_ROOT/sessions` (default `~/.local/share/rax/sessions`, outside this checkout and Evo's private runtime).
+All agent harnesses launch through `scripts/start_session.sh` (or the `run` or `learn` subcommand of `scripts/rax`) and reach Evo exclusively through the RAX tool interface ([AGENTS.md](../AGENTS.md)). Sessions default to `evo-v4` and `rgb-only` under `$RAX_ARTIFACT_ROOT/sessions` (default `~/.local/share/rax/sessions`, outside this checkout and Evo's private runtime).
 
 | Harness | CLI | Auth |
 |---|---|---|
@@ -11,7 +11,7 @@ All agent harnesses launch through `scripts/start_session.sh` (or `scripts/rax r
 
 ## Coding agent harness models
 
-Canonical definitions live in `rax/service/config.py` (printed dynamically by `scripts/configure_session.py --help` and `scripts/rax --help`; verified in CI). Saved sessions retain their configured provider; `--model` and `--effort` override at launch and persist for `--resume`.
+Canonical definitions live in `rax/service/config.py` (printed dynamically by `python scripts/configure_session.py --help` and `scripts/rax --help`; verified in CI). See [CLI ownership](ARCHITECTURE.md#cli-ownership) for configuration and launch examples. Set defaults with `--agent-model` and `--agent-effort` on the configuration command. Saved sessions retain their configured provider; `--model` and `--effort` on `scripts/start_session.sh` override at launch and persist for `--resume`.
 
 | Preset (`--preset`) | CLI (`--cli`) | Model ID | Effort | Speed tier |
 |---|---|---|---|---|
@@ -80,8 +80,13 @@ export PATH="/opt/antigravity-cli/bin:$PATH"
 
 ## Claude Code
 
-`scripts/start_session.sh` delegates `--cli claude` (`--preset opus`) to the host Messages relay (`claude-login`, `anthropic`, or `openrouter`). For `claude-login`, run `bash scripts/setup_claude_experiment_login.sh` (stores credentials in `${RAX_CLAUDE_EXPERIMENT_DIR:-~/.config/rax}`). For API keys, pass `--agent-provider` and `--key-file` (owner-readable outside the checkout).
+Select `--preset opus` during configuration. The launcher delegates Claude Code to the host Messages relay (`claude-login`, `anthropic`, or `openrouter`). For `claude-login`, run `bash scripts/setup_claude_experiment_login.sh` (stores credentials in `${RAX_CLAUDE_EXPERIMENT_DIR:-~/.config/rax}`). For an API key, select the provider when saving the configuration. Pass the owner-readable key file outside the checkout at launch. Substitute the printed configuration path.
+
+```bash
+python scripts/configure_session.py --task navigate --task-file tasks/navigate/TASK.md --goal "Find the blue chair" --preset opus --agent-provider anthropic
+scripts/start_session.sh --config /path/to/operator-input.json --key-file /private/anthropic.key
+```
 
 ## Optional `gemini_generate` tool
 
-Uses Gemini 4 Neon via OpenRouter (`~/.config/rax/openrouter.key`, model `google/gemini-4-neon`) or Google (`--gemini-provider google --gemini-key-file ...`, model `gemini-4-neon`); omit with `--no-gemini`. Keys stay on the host frontend with a separate session budget. See [Evo Gemini notes](EVO_V4.md#google-gemini).
+Set these options on `scripts/start_session.sh`. The tool uses Gemini 4 Neon via OpenRouter (`~/.config/rax/openrouter.key`, model `google/gemini-4-neon`) or Google (`--gemini-provider google --gemini-key-file ...`, model `gemini-4-neon`); omit with `--no-gemini`. Keys stay on the host frontend with a separate session budget. See [Evo Gemini notes](EVO_V4.md#google-gemini).

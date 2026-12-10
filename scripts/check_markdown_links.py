@@ -1,13 +1,8 @@
 #!/usr/bin/env python3
-"""Verify internal Markdown links, heading #anchors, and rendered workspace skill links.
+"""Check repository links, examples and generated agent workspaces offline.
 
-Complement to markdownlint-cli2 (which checks same-file MD051 fragments and link syntax):
-- Validates relative file/directory targets and same-file + cross-file GFM #anchors across
-  all repository documentation.
-- Rejects empty links, local `file://` URIs, and paths escaping the repository root.
-- Renders agent workspaces via `rax.workspace.build` across all Evo v4 / mock profiles so
-  flattened cross-layer links under `prompts/skills/` and `prompts/AGENTS.md` are checked
-  against their real rendered layout.
+Discover task packs on disk. Validate their deployed instructions against the
+SDK, registered tools and parsers. See tests/README.md for coverage and limits.
 """
 from __future__ import annotations
 
@@ -16,7 +11,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import tempfile
+
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -118,7 +113,7 @@ def discover_repo_docs(root: Path = ROOT) -> list[Path]:
     candidates: list[Path]
     try:
         out = subprocess.check_output(
-            ["git", "ls-files", "*.md"], cwd=root, text=True, stderr=subprocess.DEVNULL
+            ["git", "ls-files", "--cached", "--others", "--exclude-standard", "*.md"], cwd=root, text=True, stderr=subprocess.DEVNULL
         )
         candidates = [root / line for line in out.splitlines() if line.strip()]
     except (OSError, subprocess.CalledProcessError):
@@ -142,36 +137,29 @@ def discover_repo_docs(root: Path = ROOT) -> list[Path]:
 
 def check_repo_docs(root: Path = ROOT) -> tuple[int, list[str]]:
     """Validate all repository-level Markdown files under `root`."""
+    from scripts.doc_examples import check_table, examples
+
+    root = root.resolve()
     docs = discover_repo_docs(root)
     cache: dict[Path, set[str]] = {}
     issues: list[str] = []
     for md in docs:
         issues.extend(check_markdown_file(md, root, slug_cache=cache))
+        rel = md.relative_to(root).as_posix()
+        if rel.startswith('tasks/') and md.name == 'TASK.md':
+            continue  # Checked in the deployed layout.
+        text = md.read_text()
+        for line, problem in examples(text, root):
+            issues.append(f'{rel}:{line}: {problem}')
+        if rel == 'docs/ARCHITECTURE.md':
+            for line, problem in check_table(text):
+                issues.append(f'{rel}:{line}: {problem}')
     return len(docs), issues
 
 
-def check_rendered_workspaces() -> tuple[int, list[str]]:
-    """Render agent workspaces across setups and verify all internal links and #anchors."""
-    from rax.workspace import Setup, build, recipe_for
-
-    setups = [
-        ("evo-v4/rgbd", Setup("evo-v4", cli="codex", observation_profile="rgbd", subagents=2, gemini=True, task="fold_towel")),
-        ("evo-v4/rgb-only", Setup("evo-v4", cli="codex", observation_profile="rgb-only", subagents=2, gemini=True, task="fold_towel")),
-        ("evo-v4/towel-campaign", Setup("evo-v4", cli="codex", subagents=0, gemini=False, towel_campaign=True, task="fold_towel")),
-        ("mock/rgbd", Setup("mock", cli="codex", observation_profile="rgbd", subagents=2, gemini=True, task="fold_towel")),
-    ]
-    checked = 0
-    issues: list[str] = []
-    for label, setup in setups:
-        with tempfile.TemporaryDirectory(prefix="rax-link-check-") as tmp:
-            ws = Path(tmp) / "agent-workspace"
-            build(recipe_for(), setup, ws)
-            cache: dict[Path, set[str]] = {}
-            for md in sorted(ws.rglob("*.md")):
-                checked += 1
-                for problem in check_markdown_file(md, ws, slug_cache=cache):
-                    issues.append(f"[{label}] {problem}")
-    return checked, issues
+def check_rendered_workspaces(root=ROOT, *, report=False):
+    from scripts.workspace_docs import validate
+    return validate(root.resolve(), check_markdown_file, report=report)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -180,18 +168,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--skip-workspaces", action="store_true", help="Skip rendered workspace checks")
     args = parser.parse_args(argv)
 
-    doc_count, issues = check_repo_docs(args.root)
+    doc_count, issues = check_repo_docs(args.root.resolve())
     ws_count = 0
     if not args.skip_workspaces:
-        ws_count, ws_issues = check_rendered_workspaces()
+        ws_count, ws_issues = check_rendered_workspaces(args.root, report=True)
         issues.extend(ws_issues)
 
     if issues:
-        print(f"Found {len(issues)} broken Markdown link(s):", file=sys.stderr)
-        for item in issues:
+        print(f"Found {len(issues)} documentation problem(s):", file=sys.stderr)
+        for item in sorted(issues):
             print(f"  - {item}", file=sys.stderr)
         return 1
-    print(f"Markdown links OK ({doc_count} repo docs, {ws_count} rendered workspace docs checked).")
+    print(f"Documentation OK ({doc_count} repo docs, {ws_count} rendered workspace docs checked).")
     return 0
 
 

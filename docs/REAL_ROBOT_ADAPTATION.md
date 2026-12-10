@@ -10,7 +10,7 @@ Run this procedure when connecting RAX to a new Evo v4 installation or changing 
    scripts/rax health --save-dir /tmp/evo-health-frames
    ```
    Inspect saved images for camera identity, orientation, and timestamps. Clear the workspace, confirm Evo is armed and idle, then optionally add `--supervised-motion` to verify a physical hold (`physical_stop_verified: true`).
-3. Before any compiled policy touches hardware, run `python -m api.check <bundle_dir> --live-limits` (or `python -m api.policy_contract check <bundle_dir> --live`) and inspect `python -m api.perception overlay` across two views.
+3. Inside a managed workspace, have the agent check the bundle before physical use. Run `python -m api.check <bundle_dir> --live-limits` (or `python -m api.policy_contract check <bundle_dir> --live`) and inspect overlays across two views using the [camera example](../prompts/skills/perception/common/camera-inspection/SKILL.md#check-the-overlay). Return to the host for operator controls.
 
 ## 2. Enable motion and verify stops
 
@@ -27,4 +27,4 @@ Set acceptance limits before each trial, compare Evo feedback against independen
 | Base travel & stop | Requested vs. measured displacement (m) / yaw (rad), stop time (s), post-stop travel |
 | Grasp & release | Gripper angle (rad), fresh proof-lift retention views, layer capture, support before release |
 
-Match trials to Evo's MCAP via `evo_history` (`TrialContext` writes `recording.json`), review with `scripts/rax digest` and `api.policy_contract.replay_policy`, and promote skills to `skill-library/` only for physically tested conditions. For room mapping, see [jetson-112 SLAM](JETSON_112_SLAM.md); for lidar elevator work, see [elevator test plan](evo/ELEVATOR_ROBOT_TEST_PLAN.md).
+Match trials to Evo's MCAP via `evo_history` (`TrialContext` writes `recording.json`), review with `scripts/rax digest /path/to/session` and `api.policy_contract.replay_policy`, and promote skills to `skill-library/` only for physically tested conditions. For room mapping, see [jetson-112 SLAM](JETSON_112_SLAM.md); for lidar elevator work, see [elevator test plan](evo/ELEVATOR_ROBOT_TEST_PLAN.md).

@@ -1,6 +1,6 @@
 # jetson-112 room mapping and offline SLAM
 
-Opt-in room-mapping profile for `jetson-112` (Evo v4.3, no physical grippers, front Orbbec Gemini 335Lg RGB-D + optional commissioned ME450 LiDARs, `allowed_actions: [drive]` enforced in both `evo_agent_backend` and `EvoV4Backend`).
+Opt-in room-mapping profile for `jetson-112` (Evo v4.3, OpenArm grippers installed, front Orbbec Gemini 335Lg RGB-D + optional commissioned ME450 LiDARs, `allowed_actions: [drive]` enforced in both `evo_agent_backend` and `EvoV4Backend`).
 
 ## Physical setup before startup
 
@@ -18,10 +18,12 @@ Mechanically support the carriage at its homed bottom. Secure the torso upright 
    ```bash
    scripts/rax health
    ```
-3. **Arm (once stationary feedback and floor clearance are confirmed) and launch the managed session:**
+3. **Launch the managed session.** The ordinary startup above leaves motion disabled.
    ```bash
    scripts/rax run map_room --robot evo-v4
    ```
+   In another host terminal, use `scripts/rax status` to verify the session binding. Confirm stationary feedback and floor clearance. Use `scripts/rax arm` and verify permission. After the run, use `scripts/rax disarm` and confirm the physical stop. See the [operator sequence](../README.md#quickstart).
+
    See `tasks/map_room/TASK.md` and `prompts/skills/control/evo-v4/room-mapping/SKILL.md` for the agent workflow and exported artifacts (`maps/room_map/`).
 4. **Offline loop-closed map build (`evo_slam`, operator on host in Evo checkout):**
    ```bash

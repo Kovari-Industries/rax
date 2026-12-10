@@ -1,10 +1,10 @@
 ---
 name: cloth-handling
-description: Pick up, fold, release, and autonomously recover or flatten towels and other cloth on Evo v4 using live torso and wrist images and bimanual control.
+description: Pick up, fold, release, and autonomously recover or flatten towels and other cloth on Evo v4 using live head and wrist images and bimanual control.
 ---
 # Towels and other cloth
 
-Inspect head and wrist frames (`evo_observe`), use `python -m api.perception overlay` before tight contact ([object-localization](../object-localization/SKILL.md)), and use `plane-fit` / `diff` only when registered depth is available.
+Inspect head and wrist frames (`evo_observe`), use [the camera overlay check](../camera-inspection/SKILL.md#check-the-overlay) before tight contact ([object-localization](../object-localization/SKILL.md)), and use `plane-fit` / `diff` only when registered depth is available.
 
 ## Flat-cloth pickup with bulky OpenArm jaws
 

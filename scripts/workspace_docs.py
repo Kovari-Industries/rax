@@ -1,0 +1,228 @@
+"""Exercise the real workspace layout offline. Never start a service or run an example."""
+
+from collections import Counter
+from dataclasses import dataclass
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from rax.harness import launcher
+from rax.robots.evo_v4.backend import CLIENT_TOOLS
+from rax.robots.mock import MockBackend
+from rax.service.config import Configuration
+from rax.service.operator_cli import _build_configure_cmd
+from scripts import configure_session
+from rax.service.frontend import Frontend
+from rax.workspace import Setup
+from rax.workspace.contract_files import manifest
+from scripts.doc_examples import examples
+
+
+@dataclass(frozen=True)
+class Case:
+    task: str
+    body: str
+    cli: str = "codex"
+    robot: str = "evo-v4"
+    profile: str = "rgb-only"
+    campaign: str = ""
+    vision: bool = False
+    gemini: bool = False
+    resume: bool = False
+    custom: str = ""
+
+
+def discover(root, issues):
+    tasks = {}
+    for path in sorted((root / "tasks").glob("*/*")):
+        if path.name.lower() != "task.md":
+            continue
+        task = path.parent.name
+        if path.name != "TASK.md" or not re.fullmatch(r"[A-Za-z0-9_-]+", task) or not path.is_file():
+            issues.append(f"{path.relative_to(root)}:1: expected tasks/<valid-id>/TASK.md")
+            continue
+        body = path.read_text()
+        if not body.strip():
+            issues.append(f"{path.relative_to(root)}:1: empty task")
+        tasks[task] = body
+    return tasks
+
+
+def cases(tasks):
+    for name, body in tasks.items():
+        yield Case(name, body)
+        yield Case(name, body, cli="agy", profile="rgbd", gemini=True, vision=True)
+    # Additional fixtures exercise rendering axes independently of the task inventory.
+    yield Case("sample", "Inspect the scene.", cli="qwen", resume=True, custom="text")
+    yield Case("sample", "Inspect the simulated state.", robot="mock", profile="rgbd", custom="file")
+    for kind in ("practice", "evaluation"):
+        yield Case(
+            "fold_towel",
+            tasks.get("fold_towel", "Campaign fixture"),
+            cli="claude",
+            profile="rgbd",
+            campaign=kind,
+            custom="" if "fold_towel" in tasks else "text",
+            resume=kind == "practice",
+        )
+
+
+def description(root, scratch, case):
+    """Use the same task selection and goal composition as the operator wrapper."""
+    kwargs = {}
+    if case.custom == "text":
+        kwargs = {"task_text": case.body, "goal": "Offline example"}
+    elif case.custom == "file":
+        file = scratch / "external.md"
+        file.write_text(case.body)
+        kwargs = {"task_file": file, "goal": "Offline example"}
+    cmd = _build_configure_cmd(task=case.task, preset="sol", project_root=root, **kwargs)
+    args = configure_session.build_parser().parse_args(cmd[2:])
+    return configure_session.task_description(args)
+
+
+def registered(config, setup):
+    # Frontend.tools() assembles the real initial schemas. Supply static backend data
+    # and omit station initialization, GPU discovery and external services.
+    backend = MockBackend(config) if setup.robot == "mock" else SimpleNamespace(tools=lambda: CLIENT_TOOLS)
+    with (
+        patch("tasks.fold_towel.plugin.TowelGuard"),
+        patch("rax.service.frontend.LocalVisionService.try_create", return_value=None),
+    ):
+        frontend = Frontend(SimpleNamespace(config=config), backend, gemini=setup.gemini, vision=setup.local_vision)
+        return {tool["name"] for tool in frontend.tools()}
+
+
+def contract_errors(ws, setup, tools):
+    for name in (
+        "AGENTS.md",
+        "START_PROMPT.md",
+        "TASK.md",
+        "MCP_SESSION.md",
+        "MCP_CONTRACT.json",
+        "skill-library/INDEX.md",
+        "api/runtime.py",
+    ):
+        if not (ws / name).is_file():
+            yield f"{name}:1: missing startup file"
+    start = ws / "START_PROMPT.md"
+    if start.exists():
+        for name in re.findall(r"[\w./-]+\.md\b", start.read_text()):
+            if not (ws / name).is_file():
+                yield f"START_PROMPT.md:1: missing startup input {name}"
+    if setup.cli == "claude" and not (ws / "CLAUDE.md").is_file():
+        yield "CLAUDE.md:1: missing Claude entry point"
+    path = ws / "MCP_CONTRACT.json"
+    if path.exists():
+        data = json.loads(path.read_text())
+        if data != manifest(setup):
+            yield "MCP_CONTRACT.json:1: contract differs from configuration"
+        if set(data["tools"]) != tools:
+            yield f"MCP_CONTRACT.json:1: registration mismatch {sorted(set(data['tools']) ^ tools)}"
+    path = ws / "MCP_SESSION.md"
+    if path.exists():
+        listing = path.read_text().partition("Tools: ")[2].split(".", 1)[0]
+        if set(re.findall(r"`(\w+)`", listing)) != tools:
+            yield "MCP_SESSION.md:1: tool summary differs from registered schemas"
+
+
+def check_case(root, scratch, case, check_links, counts, mounted, sources):
+    options = (
+        {"fixed_sim_joints": ["neck_yaw_joint"], "joint_bounds": {"hip_pitch_joint": [0, 1]}} if case.campaign else {}
+    )
+    scratch.mkdir()
+    config = Configuration(
+        root=scratch / "session",
+        task=case.task,
+        task_description=description(root, scratch, case),
+        agent_cli=case.cli,
+        robot=case.robot,
+        observation_profile=case.profile,
+        backend_options=options,
+        subagents=2 if case.gemini else 0,
+        towel_station=str(scratch / "station") if case.campaign else None,
+        towel_profile=str(scratch / "profile") if case.campaign else None,
+    )
+    if case.custom and "Offline example" not in config.task_description:
+        yield "TASK.md:1: custom mission goal lost"
+    ws = config.root / "agent-workspace"
+    setup = Setup.from_config(config, gemini=case.gemini)
+    built = launcher.populate_workspace(config, ws, gemini=case.gemini)
+    tools = registered(config, setup)
+    phases = ["fresh", "resume"] if case.resume else ["fresh"]
+    for phase in phases:
+        if phase == "resume":
+            (config.root / "workspace-manifest.json").write_text(json.dumps(built))
+            (ws / "memory/PROGRESS.md").write_text("saved")
+            (ws / "MCP_SESSION.md").write_text("stale")
+            launcher.refresh_workspace(config, ws, gemini=case.gemini)
+            if (ws / "memory/PROGRESS.md").read_text() != "saved":
+                yield "memory/PROGRESS.md:1: lost on resume"
+        counts["workspaces"] += 1
+        yield from contract_errors(ws, setup, tools)
+        skills = ws / ".agents/skills"
+        mounted.update(p.parent.name for p in skills.glob("*/SKILL.md"))
+        cache = {}
+        for path in sorted(ws.rglob("*.md")):
+            counts["documents"] += 1
+            rel = path.relative_to(ws)
+            source = str(rel)
+            if source == "TASK.md" and not case.custom:
+                source = f"tasks/{case.task}/TASK.md"
+            elif rel.parts[:2] == (".agents", "skills") and rel.parts[2] in sources:
+                template = sources[rel.parts[2]].parent.joinpath(*rel.parts[3:])
+                source = f"{template} (rendered {rel})"
+            elif source in ("AGENTS.md", "START_PROMPT.md"):
+                source = f"prompts/{source} (rendered)"
+            for error in check_links(path, ws, slug_cache=cache):
+                if rel.name == "TASK.md" and error.startswith("TASK.md:"):
+                    _, number, detail = error.split(":", 2)
+                    yield f"{source}:{max(1, int(number) - 2)}:{detail}"
+                else:
+                    yield error.replace(f"{rel}:", f"{source}:", 1)
+            text = path.read_text()
+            for line, error in examples(text, ws, tools=tools, counts=counts, skills=sources):
+                location = max(1, line - 2) if rel.name == "TASK.md" else line
+                yield f"{source}:{location}: {error} ({phase})"
+            if re.search(r"\{[%#]|\{\{\s*\w", text):
+                yield f"{source}:1: unresolved template"
+        if (ws / "TASK.md").exists() and case.body.strip() not in (ws / "TASK.md").read_text():
+            yield "TASK.md:1: missing configured task text"
+
+
+def validate(root: Path, check_links, *, report=False):
+    issues, counts, mounted = [], Counter(), set()
+    tasks = discover(root, issues)
+    sources = {p.parent.name: p.relative_to(root) for p in (root / "prompts/skills").rglob("SKILL.md")}
+    with tempfile.TemporaryDirectory(prefix="rax-docs-") as tmp:
+        for i, case in enumerate(cases(tasks)):
+            label = f"{case.task}/{case.robot}/{case.cli}/{case.profile}/{case.campaign or 'ordinary'}"
+            scratch = Path(tmp) / str(i)
+            env = {
+                "RAX_ARTIFACT_ROOT": str(scratch),
+                "RAX_SKILL_LIBRARY": str(scratch / "library"),
+                "RAX_TOWEL_KIND": case.campaign,
+            }
+            try:
+                with (
+                    patch.dict(os.environ, env),
+                    patch("rax.workspace.build.PROJECT", root),
+                    patch("rax.workspace.setup.staged_models_ready", return_value=case.vision),
+                    patch("rax.workspace.setup.staged_vision_menu", return_value=[]),
+                    patch.object(launcher.agent_env, "sync"),
+                ):
+                    for error in check_case(root, scratch, case, check_links, counts, mounted, sources):
+                        issues.append(f"{error} [{label}]")
+            except (OSError, ValueError, RuntimeError, KeyError) as exc:
+                issues.append(f"[{label}] workspace preparation failed: {exc}")
+    for name in sorted(sources.keys() - mounted):
+        issues.append(f"prompts/skills:1: skill never installed: {name}")
+    if report:
+        print(f"Tasks ({len(tasks)}): {', '.join(tasks)}")
+        print(f"Skills mounted: {len(mounted & sources.keys())}/{len(sources)}")
+        print(", ".join(f"{key}: {value}" for key, value in sorted(counts.items())))
+    return counts["documents"], issues

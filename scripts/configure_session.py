@@ -19,7 +19,7 @@ from rax.service.config import (  # noqa: E402
 from rax.storage_root import artifact_root  # noqa: E402
 
 
-def main():
+def build_parser():
     parser = argparse.ArgumentParser(
         description=__doc__,
         epilog=f'Supported coding-agent harness presets (default: {DEFAULT_AGENT_PRESET}):\n' + format_harness_presets(),
@@ -55,6 +55,24 @@ def main():
     parser.add_argument('--max-model-calls', type=int, default=4000)
     parser.add_argument('--subagents', type=int, default=2,
                         help='Subagents for read-only perception and analysis (0 disables subagent guidance)')
+    return parser
+
+
+def task_description(args):
+    description = args.task_file.read_text() if args.task_file else (args.task_text or '')
+    if args.goal:
+        goal_text = args.goal.strip()
+        if goal_text:
+            description = (
+                f"## Mission goal\n\n{goal_text}\n\n---\n\n{description}"
+                if description.strip()
+                else f"## Mission goal\n\n{goal_text}\n"
+            )
+    return description
+
+
+def main():
+    parser = build_parser()
     args = parser.parse_args()
     if args.task_file and args.task_text:
         parser.error('use --task-file or --task-text, not both')
@@ -110,15 +128,7 @@ def main():
         if inferred_sim:
             existing = list(options.get('fixed_sim_joints') or [])
             options['fixed_sim_joints'] = sorted(set(existing) | set(inferred_sim))
-    description = args.task_file.read_text() if args.task_file else (args.task_text or '')
-    if args.goal:
-        goal_text = args.goal.strip()
-        if goal_text:
-            description = (
-                f"## Mission goal\n\n{goal_text}\n\n---\n\n{description}"
-                if description.strip()
-                else f"## Mission goal\n\n{goal_text}\n"
-            )
+    description = task_description(args)
     stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
     root = artifact_root()/'sessions'/f'{stamp}_{args.task}_{secrets.token_hex(3)}'
     config = Configuration(

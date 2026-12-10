@@ -451,7 +451,7 @@ def test_workspace_renders_vision_latency_menu_conditionally_and_provisions_chec
     assert "local-vision/SKILL.md" in agents_on
     assert "vision_status" in agents_on
     assert "python -m api.check" in agents_on
-    assert "python -m api.perception overlay" in agents_on
+    assert "camera-inspection/SKILL.md#check-the-overlay" in agents_on
     assert (ws_on / "api" / "check.py").is_file()
     assert (ws_on / ".agents" / "skills" / "local-vision" / "SKILL.md").is_file()
 

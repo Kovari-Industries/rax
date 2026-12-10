@@ -2,9 +2,9 @@
 
 Opt-in local lidar base alignment, button pressing, and doorway traversal (`evo_agent_backend.elevator`). Requires a station advertising `evo_capabilities.scene.configured: true` with fresh `PointCloud2` clouds and local button-detector models (`kb prepare models` in Evo). Not qualified for physical elevator operation.
 
-## Python API (`api.base`, `api.elevator`)
+## Workspace interface and repository helpers
 
-Workspace sessions import `Base` from `api.base` and `Elevator`, `ElevatorSettings`, `ArmProfile` from `api.elevator` (metres/radians; `PrimitiveResult` retains evidence; refusals or unverified stops raise and halt progression; an interrupted inward approach blocks stow/carriage moves until explicit retraction). Doorway methods work without `button_detection`.
+The workspace provides `api.base.Base` and the scene MCP tools below. The higher-level elevator helpers are repository-side task code. The launcher does not install them in the workspace. Use the rendered doorway and elevator skills for available interfaces.
 
 - **`Base` (`sdk/base.py`):** `rotate_base`, `translate_base`, `align_base_angle`, `align_base_distance`, `align_base_lateral`.
 - **`Elevator` (`tasks/elevator/elevator.py`):** `orient_base_to_panel`, `prepare_button_view`, `search_button`, `observe_button`, `select_press_arm`, `prepare_press_arm`, `align_carriage_height`, `align_arm_to_button`, `approach_button`, `press_button(..., allow_repeat=False)` (no automatic repeat after uncertain press), `retract_arm`, `verify_button_activation` (reports `unknown` with label-only detector), `press_elevator_button`, `observe_doorway`, `wait_for_door_open`, `align_to_doorway`, `navigate_into_elevator`, `navigate_out_of_elevator`.

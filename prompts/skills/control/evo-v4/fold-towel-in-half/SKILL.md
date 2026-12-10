@@ -13,7 +13,7 @@ locate → seat each pad → close → test lift & pull → transfer → lay dow
 ## Campaign execution rules
 
 - Record each cycle (`towel_cycle_start` / `towel_cycle_finish`), phase outcome, and physical effect in one Python process reusing a single `Context` (zero model calls inside the execution loop). Record fold and guarded reset (`towel_reset_start` / `towel_reset_finish`) outcomes separately; allow at most one ambiguity view and one physical retry per phase per cycle.
-- Package reusable controllers as compiled `api.policy_contract` bundles (`policy.json` + `fit.py` + `policy.py`), validate with `python -m api.check`, and run rehearsal/held-out evaluation via the host frozen runner (`--run-policy <bundle>`).
+- Package reusable controllers as compiled `api.policy_contract` bundles (`policy.json` + `fit.py` + `policy.py`), validate with `python -m api.check code/fold_towel_policy` (substitute your bundle path), and give the operator the revision for rehearsal and held-out evaluation.
 - Use `evo_follow_path` / `evo_move_pair` for cleared Cartesian moves, one `evo_move_body(targets=rest_targets)` for joint-space rest return, and `evo_normal_slide` only with a validated fixture load model.
 
 ## Fault handling, pauses, and review

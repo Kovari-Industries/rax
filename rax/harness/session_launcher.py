@@ -370,7 +370,7 @@ def launch(config, runtime, command, seconds):
                 launcher.stop(server, grace=30)
 
 
-def main(argv=None):
+def build_parser():
     parser = launcher.argument_parser()
     parser.description = __doc__
     parser.add_argument('--cli', choices=CLIS, help='Override the configured CLI')
@@ -381,6 +381,11 @@ def main(argv=None):
     parser.add_argument('--policy-episodes', type=int, default=1,
                         help='Number of sequential episodes for --run-policy (default 1)')
     parser.add_argument('--park-after-policy', type=Path, help=argparse.SUPPRESS)
+    return parser
+
+
+def main(argv=None):
+    parser = build_parser()
     args = parser.parse_args(argv)
     if args.park_after_policy and not args.policy_execute:
         parser.error('--park-after-policy requires --policy-execute')

@@ -79,7 +79,7 @@ Offline GPU TensorRT engines are kept warm on the host ([local-vision](.agents/s
    modular controller under `code/<project>/` with observation-driven re-localization and
    outcome checks at key transitions ([autonomous-control](.agents/skills/autonomous-control/SKILL.md){% if gemini %},
    [gemini](.agents/skills/gemini/SKILL.md){% endif %}). Run `python -m api.check <path>`
-   before hardware execution and `python -m api.perception overlay` before tight contact.
+   before hardware execution and {% if robot.cameras %}[the camera overlay check](.agents/skills/camera-inspection/SKILL.md#check-the-overlay){% else %}the applicable model checks{% endif %} before tight contact.
 3. **Test end to end on the real scene.**
 {% if towel_campaign %}
    Follow [fold-towel-in-half](.agents/skills/fold-towel-in-half/SKILL.md). Between
@@ -106,8 +106,7 @@ Offline GPU TensorRT engines are kept warm on the host ([local-vision](.agents/s
   updated). Call tools via `from api.runtime import Context` (`ctx.call` / `ctx.value`);
   never run two motion scripts concurrently.{% if robot.status == 'evo_status' %} Use `evo_fk`, `evo_ik`, and `evo_preview` for kinematic/model checks.{% endif %}
 - **Workspace CLIs:** `python -m api.check <path>` (pre-flight syntax, confinement, lint,
-  policy layout/hashes, geometry, joint limits) and `python -m api.perception overlay`
-  (reprojection self-check).
+  policy layout/hashes, geometry, joint limits).{% if robot.cameras %} See [camera inspection](.agents/skills/camera-inspection/SKILL.md#check-the-overlay) for the reprojection check.{% endif %}
 - **Files & compaction:** Write only inside this workspace (`{{ vocab.frames }}` frames,
   `output/` scratch, `code/` controllers, `memory/` notes). Maintain `memory/PROGRESS.md`
   and `memory/TIPS.md` ([experience-memory](.agents/skills/experience-memory/SKILL.md))

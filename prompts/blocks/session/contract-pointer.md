@@ -1,1 +1,1 @@
-All robot interaction and Gemini requests go through the MCP tools `MCP_SESSION.md` lists.
+The launcher generates `MCP_SESSION.md` and `MCP_CONTRACT.json` in this workspace. They summarize the configured tools and joint restrictions. Use the live MCP schemas for arguments.{% if robot.cameras %} Check `evo_capabilities` and `evo_status` for current availability and permission.{% endif %}

@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from functools import cached_property
 from rax.service.config import CLIS, PROFILES, default_observation_profile
+from rax.service.plugins import towel_inspection_enabled
 from rax.service.vision import VISION_TOOL_NAMES, staged_models_ready, staged_vision_menu
 from rax.robots.evo_v4.backend import CAMERAS, CLIENT_TOOLS as EVO_TOOLS
 
@@ -19,7 +20,7 @@ ROBOT_FACTS = {
              'neutral': 'read measured joints; no automatic home command',
              'motion_example': 'Evo(ctx).execute("evo_follow_path", frame="base_link", waypoints=[...])',
              'grasp_example': 'Evo(ctx).execute("evo_set_grip", side="left", position_rad=close_rad, retain=True)',
-             'stream': 'evo_history', 'look_around': 'Use the torso camera and a wrist camera on an empty arm. Inspect fresh observations.',
+             'stream': 'evo_history', 'look_around': 'Use the head camera (base) and a wrist camera on an empty arm. Inspect fresh observations.',
              'safety': ('Evo owns motion. A supervised Evo start authorizes the run. Check live permission and the client lease. A stop request is not proof of physical stop.',),
              'first_reads': (('robot-interface', 'tools, frames, action results and model limits'), ('whole-body-control', 'hip pitch, carriage, arms, neck, base and reach planning')),
              'read_tools': ('evo_capabilities', 'evo_status', 'evo_observe', 'evo_history', 'evo_fk', 'evo_ik', 'evo_preview', 'evo_action_status', 'rax_wait_action', 'evo_camera_ray', 'evo_pixel_to_position', 'evo_camera_geometry', 'rax_scene', 'rax_base_preview', 'rax_camera_ray', 'rax_detect_buttons', 'rax_map_state', 'rax_map_plan', 'rax_map_preview', 'rax_map_export', 'evo_sam_segment', 'evo_sam_track', 'evo_sam_result', 'evo_sam_cancel')},
@@ -44,6 +45,7 @@ class Setup:
     local_vision: bool = False
     fixed_sim_joints: tuple[str, ...] = ()
     joint_bounds: tuple[tuple[str, float, float], ...] = ()
+    towel_inspection: bool = False
 
     def __post_init__(self):
         if self.robot not in ROBOT_FACTS:
@@ -74,7 +76,7 @@ class Setup:
         )
         return cls(config.robot, config.task, config.agent_cli, config.observation_profile,
                    0 if config.agent_cli == 'qwen' else config.subagents, gemini and not campaign and config.agent_cli != 'qwen', campaign, has_vision,
-                   fixed, bounds)
+                   fixed, bounds, campaign and towel_inspection_enabled())
 
     @property
     def camera_geometry(self):
@@ -88,6 +90,7 @@ class Setup:
                              *(('rax_wait_action',) if 'evo_action_status' in robot_tools else ()),
                              *(('towel_cycle_start', 'towel_cycle_finish', 'towel_start', 'towel_finish', 'towel_checkpoint',
                                 'towel_reset_start', 'towel_reset_finish') if self.towel_campaign else ()),
+                             *(('sol_inspect',) if self.towel_campaign and self.towel_inspection else ()),
                              *(VISION_TOOL_NAMES if self.local_vision else ()),
                              *(('gemini_generate',) if self.gemini else ())}))
 
