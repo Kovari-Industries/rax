@@ -12,67 +12,23 @@ flowchart LR
     E[Operator] -->|Arm / disarm run| C
 ```
 
-## Quickstart
+## Host setup
 
-For first-time setup on a fresh host, see [Host setup](#host-setup). Clear the work area and stay at the emergency stop.
+1. Install your chosen agent CLI, Git, `uv`, Bubblewrap (`bwrap`, for compiled policies and local Qwen / Claude sandboxes), and Python with Jinja2, NumPy, and Pillow. Set `RAX_PYTHON` if the service interpreter differs from `python3`.
+2. Start Evo's exclusive agent profile with `session_root` set to `$RAX_ARTIFACT_ROOT/sessions` (default `~/.local/share/rax/sessions`, kept outside this checkout and Evo's private runtime).
+3. Authenticate your CLI (see [Agent harnesses](docs/AGENT_HARNESSES.md)) and run `scripts/rax health` before arming.
 
-1. **Start Evo** (Terminal 1, Evo host). `--supervised` authorizes motion for this Evo run; omit it to start observation-only and arm later with `scripts/rax arm`. On `jetson-112`, make sure the drive-only mapping profile is active (see [jetson-112 SLAM & mapping](docs/JETSON_112_SLAM.md#operator-workflow); this station has no physical grippers):
-
-   ```bash
-   evo up active --supervised
-   ```
-
-2. **Check health and launch a task** (Terminal 2, RAX checkout):
-
-   ```bash
-   scripts/rax health
-   scripts/rax run navigate --goal "Find the blue chair in this room. Stop when it is visible and report its location."
-   ```
-
-   Confirm `EVO HEALTH: OK` (and `Mapping: fresh=True` for navigation) before launching. Other built-in tasks include `scripts/rax run map_room` (room mapping) and `scripts/rax run fold_towel` (manipulation station with grippers; add `--observation-profile rgbd` when registered depth is available).
-
-3. **Monitor and stop.** The default `sol` preset opens Codex in a managed workspace (`--preset` selects another harness). Use another shell for `scripts/rax status`, `scripts/rax requests`, or `scripts/rax reply`. When finished, run `scripts/rax disarm` and confirm the physical stop on Evo.
-
-## Creating new tasks
-
-RAX is not limited to built-in tasks (`navigate`, `map_room`, `fold_towel`) — any task ID matching `[A-Za-z0-9_-]+` works:
-
-- **One-off task (no repo files needed):** Pass `--task-text` or `--task-file` directly to `scripts/rax run` or `scripts/rax learn` (use `--goal` to prepend a `## Mission goal` section to a task's `TASK.md`):
-
-  ```bash
-  scripts/rax run stack_cups --task-text "Stack the red cup on the blue cup and leave both hands clear."
-  scripts/rax run stack_cups --task-file /path/to/stack_cups.md
-  ```
-
-- **Reusable task pack (`tasks/<task>/`):**
-  1. Create `tasks/<task>/TASK.md` describing the goal (state-defined end criteria or mission objective), constraints, and expected report. `scripts/rax run <task>` and `scripts/rax learn <task>` automatically load `tasks/<task>/TASK.md` when `--task-file` and `--task-text` are omitted. See [tasks/navigate/TASK.md](tasks/navigate/TASK.md), [tasks/map_room/TASK.md](tasks/map_room/TASK.md), and [tasks/fold_towel/TASK.md](tasks/fold_towel/TASK.md) as examples.
-  2. *(Optional)* Capture reference images into `tasks/<task>/references/` — `rax/workspace/build.py` copies that directory into `<session>/agent-workspace/references/` at launch:
-
-     ```bash
-     scripts/rax capture <task> --name goal_ideal --cameras base left_arm right_arm
-     ```
-
-     (Use `--cameras base` on stations without wrist cameras.)
-  3. *(Optional)* For custom host MCP tools or campaign guards, subclass `TaskPlugin` (`rax/service/plugins.py`) inside `tasks/<task>/` and pass `--task-plugin tasks.<task>.plugin:<ClassName>` (keep `rax/` and `sdk/` task-agnostic; see [Architecture](docs/ARCHITECTURE.md)).
-  4. Launch interactive exploration or bounded trials:
-
-     ```bash
-     scripts/rax run <task>
-     scripts/rax learn <task> --trials 5
-     ```
-
-## Operator CLI & launch options
+## Start a session
 
 Run from this checkout on the Evo host (see `scripts/rax --help`, `scripts/configure_session.py --help`, and [Model options](docs/AGENT_HARNESSES.md#coding-agent-harness-models)):
 
 ```bash
 scripts/rax health                                              # read-only Evo, camera & mapping check
-scripts/rax run navigate --goal "..."                           # interactive AMP mode (default preset: sol)
-scripts/rax run map_room                                        # autonomous room mapping (mapping profile)
+scripts/rax run fold_towel                                      # interactive AMP mode (default preset: sol)
+scripts/rax run map_room --robot evo-v4                         # autonomous room mapping (opt-in mapping profile)
 scripts/rax learn fold_towel --trials 10 --mode revise-between --policy <bundle> --allow-network
-scripts/rax capture <task> --name goal_ideal --cameras base left_arm right_arm
+scripts/rax capture fold_towel --name goal_ideal --cameras base left_arm right_arm
 scripts/rax digest <trial-or-session>
-scripts/rax check <bundle-or-code>
 scripts/rax arm | disarm | status | requests | reply | ship | dashboard
 
 # Or configure and launch directly:
@@ -81,16 +37,10 @@ session_config=$("${RAX_PYTHON:-python3}" scripts/configure_session.py \
 bash scripts/start_session.sh --config "$session_config"
 ```
 
-- **Launcher flags:** `--dry-run` prints launch commands; `--prepare-only` builds the workspace without launching; `--non-interactive` runs headless; `--resume <operator-input.json>` continues with remaining budget and refreshes skills/harness; `--allow-network` enables outbound network in the agent sandbox.
-- **Compiled policies (`run --policy`):** Place bundle files in a dedicated subdirectory (enforced by `scripts/rax check` / `python -m api.check` / `python -m api.policy_contract check --help`). Frontend defaults to read-only preview; pass `--policy-execute` for live motion. `learn --mode revise-between` copies the bundle into `agent-workspace/learn-policy` for iterative offline revision.
+- **Launcher flags:** `--prepare-only` builds the workspace without launching; `--non-interactive` runs headless; `--resume` continues with remaining budget and refreshes skills/harness.
+- **Compiled policies (`--run-policy`):** Place bundle files in a dedicated subdirectory (enforced by `python -m api.check` / `python -m api.policy_contract check --help`). Frontend defaults to read-only preview; pass `--policy-execute` for live motion. `learn --mode revise-between` copies the bundle into `agent-workspace/learn-policy` for iterative offline revision.
 - **Workspace CLIs (inside `<session>/agent-workspace`):** `python -m api.perception --help`, `python -m api.mapping --help`, `python -m api.vision --help`, `python -m api.check --help`, `python -m api.policy_contract --help`.
 - **Vision staging:** Run `python3 scripts/stage_vision_models.py --benchmark-only` on the staging host to refresh measured latencies in the workspace menu.
-
-## Host setup
-
-1. Install Git, `uv`, your chosen agent CLI (for the default `sol` preset, sign in with `codex login`; see [Agent harnesses](docs/AGENT_HARNESSES.md)), and Bubblewrap (`bwrap`, for compiled policies and local Qwen / Claude sandboxes).
-2. In this checkout, install the locked dependencies (`uv sync --locked --group test`). Set `RAX_PYTHON` (or activate `.venv`) if system `python3` lacks Jinja2, NumPy, and Pillow.
-3. Configure Evo's exclusive agent profile with `session_root` set to `$RAX_ARTIFACT_ROOT/sessions` (default `~/.local/share/rax/sessions`, kept outside this checkout and Evo's private runtime). See [Adapt RAX to Evo v4](docs/REAL_ROBOT_ADAPTATION.md).
 
 ## Operator controls & environment
 
@@ -103,7 +53,7 @@ Run operator commands in a second terminal with the same `RAX_ARTIFACT_ROOT` (or
 | `RAX_ARTIFACT_ROOT` | Session and artifact root (default `~/.local/share/rax`) |
 | `RAX_PROTECTED_PATHS` | Colon-separated extra host paths hidden from the Claude sandbox |
 | `RAX_SKILL_LIBRARY` | Override skill library directory (default `$RAX_ARTIFACT_ROOT/skill-library/evo-v4/`) |
-| `RAX_SHIP_DEST` | Optional `host:/dir` archive destination (`scripts/rax-operator ship --dry-run`) |
+| `RAX_SHIP_DEST` | Optional `host:/dir` archive destination (`scripts/rax ship --dry-run`) |
 
 ## Guides
 
