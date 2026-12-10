@@ -28,7 +28,7 @@ from rax.harness.launcher import start_shipper
 from rax.harness.policy_sandbox import bundle_directory
 from rax.json_io import write_private_json
 from rax.robots.evo_v3.backend import CAMERAS, DEFAULTS, EvoReader
-from rax.robots.evo_v3.wrist_captures import read_paired_wrists, validate_wrist_captures
+from rax.robots.evo_v3.wrist_captures import check_wrist_captures, read_paired_wrists, validate_wrist_captures
 from rax.service.config import AGENT_HARNESS_PRESETS, DEFAULT_AGENT_PRESET, format_harness_presets
 from sdk.evo_wrist_capture import decode_evr1
 from sdk.perception import measure_background_compensated_change
@@ -134,8 +134,53 @@ def _default_exec(cmd: list[str], *, capture_output: bool = False) -> subprocess
     return subprocess.run(cmd, check=False, text=True, capture_output=capture_output)
 
 
+def _extract_wrist_captures_config(
+    *,
+    backend_options_path: Path | None = None,
+    resume_path: Path | None = None,
+) -> dict[str, Any] | None:
+    """Load ``wrist_captures`` config from ``--backend-options`` or ``--resume`` if present."""
+    if resume_path is not None and Path(resume_path).is_file():
+        payload = json.loads(Path(resume_path).read_text())
+        if isinstance(payload, dict):
+            opts = payload.get("backend_options")
+            if isinstance(opts, dict) and opts.get("wrist_captures"):
+                return opts["wrist_captures"]
+    if backend_options_path is not None and Path(backend_options_path).is_file():
+        payload = json.loads(Path(backend_options_path).read_text())
+        if isinstance(payload, dict) and payload.get("wrist_captures"):
+            return payload["wrist_captures"]
+    return None
+
+
+def _preflight_required_wrist_captures(
+    *,
+    backend_options_path: Path | None = None,
+    resume_path: Path | None = None,
+) -> None:
+    """Fail fast on the host when required wrist EVR1 producers are missing or stale."""
+    wrist_cfg = _extract_wrist_captures_config(
+        backend_options_path=backend_options_path,
+        resume_path=resume_path,
+    )
+    if not wrist_cfg:
+        return
+    report = check_wrist_captures(wrist_cfg)
+    if report["required"] and not report["ok"]:
+        details = "; ".join(report["errors"])
+        raise RuntimeError(
+            "Required host wrist RGB-D capture preflight failed: "
+            f"{details}. Start the host wrist capture producer(s) and verify with `scripts/rax health`."
+        )
+
+
 def cmd_run(args: argparse.Namespace, *, runner=_default_exec, project_root: Path = PROJECT_ROOT) -> dict[str, Any]:
     """Execute one task in interactive AMP mode or compiled --policy mode."""
+    if not args.dry_run and not args.prepare_only:
+        _preflight_required_wrist_captures(
+            backend_options_path=args.backend_options,
+            resume_path=args.resume,
+        )
     if args.resume is not None:
         config_path = Path(args.resume).resolve()
         configure_cmd = None
@@ -217,6 +262,8 @@ def cmd_learn(
         raise ValueError("--trials must be >= 1")
     if args.mode == "revise-between" and args.policy is None:
         raise ValueError("--mode revise-between requires --policy <bundle>")
+    if not args.dry_run:
+        _preflight_required_wrist_captures(backend_options_path=args.backend_options)
 
     agent_limits: dict[str, Any] = {
         "max_trials": int(args.trials),
@@ -820,6 +867,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_health.add_argument("--socket", default=DEFAULTS["control_socket"])
     p_health.add_argument("--timeout", type=float, default=5.0)
     p_health.add_argument("--save-dir", type=Path)
+    p_health.add_argument("--backend-options", type=Path, help="Optional backend-options JSON containing wrist_captures")
+    p_health.add_argument("--wrist-captures", type=Path, help="Optional JSON config for host EVR1 wrist captures")
     p_health.add_argument("--json", action="store_true")
     p_health.add_argument("--supervised-motion", action="store_true")
 
@@ -889,6 +938,10 @@ def main(argv: list[str] | None = None, *, runner=_default_exec, project_root: P
         ]
         if args.save_dir:
             health_cmd.extend(["--save-dir", str(args.save_dir)])
+        if args.backend_options:
+            health_cmd.extend(["--backend-options", str(args.backend_options)])
+        if args.wrist_captures:
+            health_cmd.extend(["--wrist-captures", str(args.wrist_captures)])
         if args.supervised_motion:
             health_cmd.append("--supervised-motion")
         proc = runner(health_cmd, capture_output=True)

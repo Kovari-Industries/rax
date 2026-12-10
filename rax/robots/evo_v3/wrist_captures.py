@@ -223,6 +223,97 @@ def validate_wrist_captures(config: Any) -> dict[str, Any]:
     }
 
 
+def check_wrist_captures(
+    config: Any,
+    *,
+    clock: Any = time,
+) -> dict[str, Any]:
+    """Host-side readiness check for configured EVR1 wrist RGB-D snapshot files."""
+    if isinstance(config, dict) and isinstance(config.get("devices"), dict):
+        normalized = config
+    else:
+        normalized = validate_wrist_captures(config)
+    max_age_ms = float(normalized["max_age_ms"])
+    max_age_ns = int(max_age_ms * 1_000_000)
+    devices_status: dict[str, dict[str, Any]] = {}
+    errors: list[str] = []
+
+    for side, device in normalized["devices"].items():
+        path = Path(device["file"])
+        entry: dict[str, Any] = {
+            "ok": False,
+            "file": str(path),
+            "serial": device["serial"],
+        }
+        try:
+            raw = path.read_bytes()
+        except FileNotFoundError:
+            err = f"{side} wrist capture snapshot missing: {path}"
+            entry["error"] = err
+            errors.append(err)
+            devices_status[side] = entry
+            continue
+        except OSError as exc:
+            err = f"{side} wrist capture snapshot unreadable ({path}): {exc}"
+            entry["error"] = err
+            errors.append(err)
+            devices_status[side] = entry
+            continue
+
+        try:
+            meta, _, _, _ = parse_evr1_header(raw)
+        except ValueError as exc:
+            err = f"{side} wrist capture snapshot invalid ({path}): {exc}"
+            entry["error"] = err
+            errors.append(err)
+            devices_status[side] = entry
+            continue
+
+        observed_serial = meta.get("serial")
+        registered = meta.get("registered")
+        age_ns = clock.monotonic_ns() - meta["capture_ns"]
+        age_ms = age_ns / 1_000_000.0
+        entry.update(
+            observed_serial=observed_serial,
+            registered=bool(registered is True),
+            age_ms=round(age_ms, 2),
+            sequence=meta.get("sequence"),
+            width=meta.get("width"),
+            height=meta.get("height"),
+        )
+        side_errors: list[str] = []
+        if observed_serial != device["serial"]:
+            side_errors.append(
+                f"{side} wrist capture serial mismatch ({path}): "
+                f"expected {device['serial']}, got {observed_serial}"
+            )
+        if registered is not True:
+            side_errors.append(f"{side} wrist capture is not depth-registered ({path})")
+        if age_ns < 0:
+            side_errors.append(
+                f"{side} wrist capture timestamp is in the future ({path}): age_ms={age_ms:.1f}"
+            )
+        elif age_ns > max_age_ns:
+            side_errors.append(
+                f"{side} wrist capture is stale ({path}): "
+                f"age_ms={age_ms:.1f} > max_age_ms={max_age_ms:.1f}"
+            )
+        if side_errors:
+            entry["error"] = "; ".join(side_errors)
+            errors.extend(side_errors)
+        else:
+            entry["ok"] = True
+        devices_status[side] = entry
+
+    return {
+        "ok": not errors,
+        "required": bool(normalized["required"]),
+        "max_age_ms": max_age_ms,
+        "devices": devices_status,
+        "errors": errors,
+    }
+
+
 def read_paired_wrists(
     devices: dict[str, dict[str, str]],
     head_us: int,
@@ -239,20 +330,39 @@ def read_paired_wrists(
     while True:
         frames: dict[str, tuple[dict[str, Any], int, bytes]] = {}
         stamps = [head_us]
+        missing_sides: list[str] = []
+        unreadable_sides: list[str] = []
         for side, device in devices.items():
-            raw = Path(device["file"]).read_bytes()
+            try:
+                raw = Path(device["file"]).read_bytes()
+            except FileNotFoundError:
+                missing_sides.append(side)
+                continue
+            except OSError:
+                unreadable_sides.append(side)
+                continue
             meta, _, _, _ = parse_evr1_header(raw)
             if meta.get("serial") != device["serial"] or meta.get("registered") is not True:
                 raise ValueError(f"Need the registered {side} wrist camera")
             age = clock.monotonic_ns() - meta["capture_ns"]
             stamp = (clock.time_ns() - age) // 1000
             if not 0 <= age <= max_age_ns:
-                break
+                continue
             stamps.append(stamp)
             frames[side + "_arm"] = (meta, stamp, raw)
         if len(frames) == len(devices) and max(stamps) - min(stamps) <= max_skew_us:
             return frames
         if clock.monotonic() >= deadline:
+            if missing_sides:
+                sides = ", ".join(missing_sides)
+                raise ValueError(
+                    f"Missing {sides} wrist RGB-D capture snapshot; start the host wrist capture producer"
+                )
+            if unreadable_sides:
+                sides = ", ".join(unreadable_sides)
+                raise ValueError(
+                    f"Cannot read {sides} wrist RGB-D capture snapshot; check host wrist capture producer permissions"
+                )
             raise ValueError("Need fresh wrist exposures synchronized with the head")
         clock.sleep(0.03)
 

@@ -344,3 +344,92 @@ def test_saved_wrist_requires_matching_depth_and_validated_geometry(tmp_path):
     plane = cli_plane_fit(None, obs_id="second", camera="left_arm", workspace=tmp_path, stride=1)
     assert plane["ok"] and plane["geometry_validated"] is False
     assert not ({"origin_base_m", "normal_base", "table_z_base_m"} & plane.keys())
+
+
+def test_read_paired_wrists_missing_snapshot_retries_and_reports_clear_error(tmp_path):
+    from rax.robots.evo_v3.wrist_captures import read_paired_wrists
+    from rax.service.errors import public_failure
+
+    left_file = tmp_path / "evo-left" / "capture"
+    right_file = tmp_path / "evo-right" / "capture"
+    devices = {
+        "left": {"file": str(left_file), "serial": "SN-L"},
+        "right": {"file": str(right_file), "serial": "SN-R"},
+    }
+    now_us = time.time_ns() // 1000
+    with pytest.raises(ValueError) as exc_info:
+        read_paired_wrists(devices, now_us, timeout_s=0.02)
+    msg = str(exc_info.value)
+    assert "Missing left, right wrist RGB-D capture snapshot" in msg
+    assert str(tmp_path) not in msg
+    # Verify host-path redaction preserves the clear message instead of mangling to "'capture'".
+    redacted = public_failure(exc_info.value, operation="evo_observe", stage="robot_tool")
+    assert redacted["reason"] == msg
+
+    # Verify brief retry succeeds when the snapshot appears before timeout_s.
+    left_file.parent.mkdir(parents=True)
+    right_file.parent.mkdir(parents=True)
+
+    class _AppearingClock:
+        def __init__(self):
+            self.now = 0.0
+            self.sleeps = 0
+
+        def monotonic(self):
+            return self.now
+
+        def monotonic_ns(self):
+            return time.monotonic_ns()
+
+        def time_ns(self):
+            return time.time_ns()
+
+        def sleep(self, dt):
+            self.sleeps += 1
+            self.now += dt
+            if self.sleeps == 1:
+                now_mono = time.monotonic_ns()
+                _write_evr1(left_file, serial="SN-L", capture_ns=now_mono)
+                _write_evr1(right_file, serial="SN-R", capture_ns=now_mono)
+
+    clock = _AppearingClock()
+    frames = read_paired_wrists(devices, time.time_ns() // 1000, timeout_s=0.2, clock=clock)
+    assert set(frames) == {"left_arm", "right_arm"}
+    assert clock.sleeps == 1
+
+
+def test_check_wrist_captures_reports_healthy_missing_stale_and_wrong_serial(tmp_path):
+    from rax.robots.evo_v3.wrist_captures import check_wrist_captures
+
+    left_file = tmp_path / "left" / "capture"
+    right_file = tmp_path / "right" / "capture"
+    left_file.parent.mkdir(parents=True)
+    right_file.parent.mkdir(parents=True)
+    cfg = {
+        "left": {"file": str(left_file), "serial": "SN-L"},
+        "right": {"file": str(right_file), "serial": "SN-R"},
+        "max_age_ms": 200.0,
+        "required": True,
+    }
+
+    # Missing both
+    rep = check_wrist_captures(cfg)
+    assert rep["ok"] is False and rep["required"] is True
+    assert len(rep["errors"]) == 2
+    assert str(left_file) in rep["errors"][0] and str(right_file) in rep["errors"][1]
+
+    # Healthy both
+    now_mono = time.monotonic_ns()
+    _write_evr1(left_file, serial="SN-L", capture_ns=now_mono - 5_000_000)
+    _write_evr1(right_file, serial="SN-R", capture_ns=now_mono - 4_000_000)
+    rep = check_wrist_captures(cfg)
+    assert rep["ok"] is True and rep["errors"] == []
+    assert rep["devices"]["left"]["ok"] is True and rep["devices"]["right"]["ok"] is True
+
+    # Stale left + wrong serial right
+    _write_evr1(left_file, serial="SN-L", capture_ns=now_mono - 500_000_000)
+    _write_evr1(right_file, serial="WRONG", capture_ns=now_mono - 2_000_000)
+    rep = check_wrist_captures(cfg)
+    assert rep["ok"] is False
+    assert "stale" in rep["devices"]["left"]["error"]
+    assert "serial mismatch" in rep["devices"]["right"]["error"]

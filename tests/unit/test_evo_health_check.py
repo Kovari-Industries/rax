@@ -133,3 +133,92 @@ def test_health_check_over_evo_socket(tmp_path):
         assert health.inspect(EvoReader(backend.options))['ok']
         assert all(r['session_id'] is None for r in received)
         assert [r['method'] for r in received] == [m for m, _ in client.calls]
+
+
+def test_health_check_pairs_host_wrist_captures_and_reports_missing(tmp_path, monkeypatch, capsys):
+    import struct
+    import time
+
+    def write_evr1(path, serial, capture_ns, depth_mm=350):
+        w, h = 8, 6
+        meta = {
+            'serial': serial,
+            'registered': True,
+            'width': w,
+            'height': h,
+            'depth_scale_m': 0.001,
+            'capture_ns': capture_ns,
+            'sequence': 3,
+            'color_us': 100,
+            'depth_us': 100,
+        }
+        mb = json.dumps(meta).encode()
+        yuy2 = np.full((h, w, 2), 128, dtype=np.uint8)
+        depth = np.full((h, w), depth_mm, dtype='<u2')
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(struct.pack('<4I', 0x31525645, len(mb), yuy2.nbytes, depth.nbytes) + mb + yuy2.tobytes() + depth.tobytes())
+
+    left_file = tmp_path / 'shm-left' / 'capture'
+    right_file = tmp_path / 'shm-right' / 'capture'
+    now_mono = time.monotonic_ns()
+    now_us = time.time_ns() // 1000
+    write_evr1(left_file, 'SN-L', now_mono - 3_000_000, depth_mm=320)
+    write_evr1(right_file, 'SN-R', now_mono - 2_000_000, depth_mm=380)
+
+    backend_opts = tmp_path / 'backend-options.json'
+    wrist_cfg = {
+        'left': {
+            'file': str(left_file),
+            'serial': 'SN-L',
+            'camera_in_palm': {'position': [0.0, 0.0, 0.0], 'quaternion_xyzw': [0.0, 0.0, 0.0, 1.0]},
+            'geometry_validated': True,
+        },
+        'right': {
+            'file': str(right_file),
+            'serial': 'SN-R',
+            'camera_in_palm': {'position': [0.0, 0.0, 0.0], 'quaternion_xyzw': [0.0, 0.0, 0.0, 1.0]},
+            'geometry_validated': True,
+        },
+    }
+    backend_opts.write_text(json.dumps({'wrist_captures': wrist_cfg}))
+
+    class BaseOnlyEvo(EvoFixture):
+        def __init__(self):
+            super().__init__()
+            self.caps['depth'] = False
+            self.caps['depth_cameras'] = []
+            self.cameras = {'base': {**self.cameras['base'], 'capture_us': now_us}}
+
+        def read(self, method, **params):
+            self.calls.append((method, params))
+            if method == 'observe':
+                return {
+                    'ok': False,
+                    'errors': {'left_arm': 'camera unavailable', 'right_arm': 'camera unavailable'},
+                    'cameras': self.cameras,
+                    'observation_id': 'obs-host-wrist',
+                }
+            if method == 'pixel_to_position':
+                raise AssertionError('Should not query Evo pixel_to_position for host-attached wrists')
+            return {'capabilities': self.caps, 'status': self.status, 'camera_ray': self.ray}[method]
+
+    client = BaseOnlyEvo()
+    monkeypatch.setattr(health, 'EvoReader', lambda options: client)
+    rc = health.main(['--backend-options', str(backend_opts), '--json'])
+    assert rc == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report['ok'] is True and report['errors'] == []
+    assert set(report['cameras']) == {'base', 'left_arm', 'right_arm'}
+    assert report['cameras']['left_arm']['median_depth_m'] == pytest.approx(0.320)
+    assert report['cameras']['right_arm']['median_depth_m'] == pytest.approx(0.380)
+    assert report['cameras']['left_arm']['source'] == 'host_wrist_capture'
+    assert report['wrist_captures']['ok'] is True
+
+    # Missing right wrist fails clearly while still inspecting healthy left wrist.
+    right_file.unlink()
+    rc = health.main(['--backend-options', str(backend_opts), '--json'])
+    assert rc == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report['ok'] is False
+    assert 'left_arm' in report['cameras'] and 'right_arm' not in report['cameras']
+    assert any('right wrist capture snapshot missing' in err for err in report['errors'])

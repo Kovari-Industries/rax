@@ -16,7 +16,9 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from rax.service.config import Configuration
 from rax.robots.evo_v3.backend import BY_NAME, CAMERAS, DEFAULTS, EvoReader, EvoV3Backend
+from rax.robots.evo_v3.wrist_captures import check_wrist_captures, read_paired_wrists, validate_wrist_captures
 from rax.storage_root import artifact_root
+from sdk.evo_wrist_capture import decode_evr1
 
 
 def require(condition, message):
@@ -32,13 +34,16 @@ def vector3(value):
     return isinstance(value, list) and len(value) == 3 and all(finite(v) for v in value)
 
 
-def check_camera(client, name, cam, ident, depth_expected, save_dir):
+def check_camera(client, name, cam, ident, depth_expected, save_dir, *, query_evo_geometry=True):
     width, height = cam['width'], cam['height']
     require(type(width) is int and width > 0 and type(height) is int and height > 0, 'invalid image size')
     require(type(cam['capture_us']) is int and cam['capture_us'] > 0, 'invalid capture timestamp')
     calibrated, depth = cam['geometry_validated'], cam['depth_available']
     require(type(calibrated) is bool and type(depth) is bool, 'invalid camera capability flags')
     result = {'capture_us': cam['capture_us'], 'geometry_validated': calibrated, 'depth_available': depth}
+    for key in ('source', 'serial'):
+        if key in cam:
+            result[key] = cam[key]
     rgb = base64.b64decode(cam['jpeg'], validate=True)
     with Image.open(BytesIO(rgb)) as image:
         require(image.format == 'JPEG' and image.size == (width, height), 'invalid RGB JPEG or dimensions')
@@ -64,25 +69,40 @@ def check_camera(client, name, cam, ident, depth_expected, save_dir):
         if save_dir:
             (save_dir/f'{name}_depth.png').write_bytes(png)
     if calibrated:
-        pixel = [width // 2, height // 2]
-        args = {'observation_id': ident, 'camera': name}
-        if depth:
-            reply = client.read('pixel_to_position', **args, pixels=[pixel], radius=3)
-            require(reply['frame'] == 'base_link' and len(reply['points']) == 1, 'invalid depth geometry frame')
-            point = reply['points'][0]
-            require(vector3(point.get('position')) and finite(point.get('valid_fraction')) and
-                    0 < point['valid_fraction'] <= 1 and finite(point.get('spread_m')) and point['spread_m'] >= 0,
-                    'invalid center depth point')
-            result['geometry'] = {'frame': 'base_link', **point}
+        if query_evo_geometry:
+            pixel = [width // 2, height // 2]
+            args = {'observation_id': ident, 'camera': name}
+            if depth:
+                reply = client.read('pixel_to_position', **args, pixels=[pixel], radius=3)
+                require(reply['frame'] == 'base_link' and len(reply['points']) == 1, 'invalid depth geometry frame')
+                point = reply['points'][0]
+                require(vector3(point.get('position')) and finite(point.get('valid_fraction')) and
+                        0 < point['valid_fraction'] <= 1 and finite(point.get('spread_m')) and point['spread_m'] >= 0,
+                        'invalid center depth point')
+                result['geometry'] = {'frame': 'base_link', **point}
+            else:
+                ray = client.read('camera_ray', **args, pixel=pixel)
+                require(ray['frame'] == 'base_link' and vector3(ray['direction']) and
+                        math.isclose(math.hypot(*ray['direction']), 1, abs_tol=1e-6), 'invalid unit camera ray')
+                result['geometry'] = {'frame': 'base_link', 'direction': ray['direction']}
         else:
-            ray = client.read('camera_ray', **args, pixel=pixel)
-            require(ray['frame'] == 'base_link' and vector3(ray['direction']) and
-                    math.isclose(math.hypot(*ray['direction']), 1, abs_tol=1e-6), 'invalid unit camera ray')
-            result['geometry'] = {'frame': 'base_link', 'direction': ray['direction']}
+            result['geometry'] = {'frame': 'base_link', 'source': cam.get('source', 'host_wrist_capture')}
     return result
 
 
-def inspect(client, save_dir=None):
+def _load_wrist_captures(backend_options, wrist_captures):
+    if backend_options and wrist_captures:
+        raise ValueError('Use --backend-options or --wrist-captures, not both')
+    if wrist_captures is not None:
+        return validate_wrist_captures(json.loads(Path(wrist_captures).read_text()))
+    if backend_options is not None:
+        payload = json.loads(Path(backend_options).read_text())
+        if isinstance(payload, dict) and payload.get('wrist_captures'):
+            return validate_wrist_captures(payload['wrist_captures'])
+    return None
+
+
+def inspect(client, save_dir=None, *, wrist_captures=None):
     caps = client.read('capabilities')
     require(caps['robot'] == 'evo-v3' and caps['control'] == 'exclusive_agent', 'unexpected robot or control mode')
     depth = caps['depth_cameras']
@@ -110,25 +130,105 @@ def inspect(client, save_dir=None):
         errors.append('Evo needs measured joints, fresh feedback and a ready recorder')
     obs = client.read('observe')
     ident = obs['observation_id']
-    cams = obs['cameras']
-    require(isinstance(cams, dict), 'invalid observation camera map')
-    if set(cams) != set(CAMERAS) or obs.get('ok') is False or obs.get('errors'):
-        errors.append(f"Incomplete observation: {sorted(cams)}; Evo errors: {obs.get('errors', {})}")
+    raw_cams = obs['cameras']
+    require(isinstance(raw_cams, dict), 'invalid observation camera map')
+    cams = dict(raw_cams)
+    obs_errors = dict(obs.get('errors') or {})
+    obs_ok = obs.get('ok')
+    depth_expected_cams = set(depth)
+    host_attached_wrists = set()
+    wrist_report = None
+
+    if wrist_captures is not None:
+        wrist_cfg = (
+            wrist_captures
+            if isinstance(wrist_captures, dict) and isinstance(wrist_captures.get('devices'), dict)
+            else validate_wrist_captures(wrist_captures)
+        )
+        wrist_report = check_wrist_captures(wrist_cfg)
+        missing_sides = {
+            side: dev
+            for side, dev in wrist_cfg['devices'].items()
+            if f'{side}_arm' not in cams
+        }
+        if missing_sides:
+            healthy_missing = {
+                side: dev
+                for side, dev in missing_sides.items()
+                if wrist_report['devices'].get(side, {}).get('ok')
+            }
+            for side in missing_sides:
+                side_err = wrist_report['devices'].get(side, {}).get('error')
+                if side_err:
+                    errors.append(f'wrist_captures: {side_err}')
+            if healthy_missing and 'base' in cams and type(cams['base'].get('capture_us')) is int:
+                try:
+                    import cv2
+
+                    paired = read_paired_wrists(
+                        healthy_missing,
+                        cams['base']['capture_us'],
+                        max_age_ms=wrist_cfg['max_age_ms'],
+                        max_skew_ms=wrist_cfg['max_skew_ms'],
+                        timeout_s=wrist_cfg['timeout_s'],
+                    )
+                    for name, (_meta, stamp_us, raw) in paired.items():
+                        decoded_meta, bgr, depth_u16 = decode_evr1(raw)
+                        ok_jpg, jpg_buf = cv2.imencode('.jpg', bgr)
+                        ok_png, png_buf = cv2.imencode('.png', depth_u16)
+                        if not (ok_jpg and ok_png):
+                            raise ValueError(f'Failed to encode {name} wrist capture')
+                        side = name[:-4] if name.endswith('_arm') else name
+                        dev_cfg = healthy_missing.get(side) or {}
+                        cams[name] = {
+                            'width': int(decoded_meta['width']),
+                            'height': int(decoded_meta['height']),
+                            'capture_us': int(stamp_us),
+                            'geometry_validated': bool(dev_cfg.get('geometry_validated', False)),
+                            'depth_available': True,
+                            'depth_scale_m': decoded_meta['depth_scale_m'],
+                            'jpeg': base64.b64encode(bytes(jpg_buf)).decode('ascii'),
+                            'depth_png': base64.b64encode(bytes(png_buf)).decode('ascii'),
+                            'serial': decoded_meta['serial'],
+                            'registered': bool(decoded_meta.get('registered', False)),
+                            'source': 'host_wrist_capture',
+                        }
+                        depth_expected_cams.add(name)
+                        host_attached_wrists.add(name)
+                        obs_errors.pop(name, None)
+                    if obs_ok is False and not obs_errors:
+                        obs_ok = True
+                except (OSError, ValueError) as exc:
+                    errors.append(f'wrist_captures: {exc}')
+
+    if set(cams) != set(CAMERAS) or obs_ok is False or obs_errors:
+        errors.append(f"Incomplete observation: {sorted(cams)}; Evo errors: {obs_errors}")
     if save_dir:
         save_dir.mkdir(parents=True, exist_ok=True)
     results = {}
     for name in CAMERAS:
         if name in cams:
             try:
-                results[name] = check_camera(client, name, cams[name], ident, name in depth, save_dir)
+                results[name] = check_camera(
+                    client,
+                    name,
+                    cams[name],
+                    ident,
+                    name in depth_expected_cams,
+                    save_dir,
+                    query_evo_geometry=name not in host_attached_wrists,
+                )
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 errors.append(f'{name}: {exc}')
     stamps = [cam['capture_us'] for cam in cams.values()
               if isinstance(cam, dict) and type(cam.get('capture_us')) is int and cam['capture_us'] > 0]
-    return {'ok': not errors, 'errors': errors, 'status': summary,
-            'capabilities': {k: caps[k] for k in ('robot', 'control', 'simulated', 'depth', 'depth_cameras', 'sam', 'scene')},
-            'observation_id': ident, 'cameras': results,
-            'capture_skew_ms': (max(stamps) - min(stamps)) / 1000 if stamps else None}
+    report = {'ok': not errors, 'errors': errors, 'status': summary,
+              'capabilities': {k: caps[k] for k in ('robot', 'control', 'simulated', 'depth', 'depth_cameras', 'sam', 'scene')},
+              'observation_id': ident, 'cameras': results,
+              'capture_skew_ms': (max(stamps) - min(stamps)) / 1000 if stamps else None}
+    if wrist_report is not None:
+        report['wrist_captures'] = wrist_report
+    return report
 
 
 def supervised_hold(options):
@@ -159,13 +259,16 @@ def main(argv=None):
     parser.add_argument('--socket', default=DEFAULTS['control_socket'])
     parser.add_argument('--timeout', type=float, default=5.0)
     parser.add_argument('--save-dir', type=Path)
+    parser.add_argument('--backend-options', type=Path, help='Optional backend-options JSON containing wrist_captures')
+    parser.add_argument('--wrist-captures', type=Path, help='Optional JSON config for host EVR1 wrist captures')
     parser.add_argument('--json', action='store_true')
     parser.add_argument('--supervised-motion', action='store_true', help='Request and verify a supervised Evo hold')
     args = parser.parse_args(argv)
     options = {'control_socket': args.socket, 'socket_timeout_s': args.timeout}
     report = {'ok': False, 'errors': []}
     try:
-        report = inspect(EvoReader(options), args.save_dir)
+        wrist_cfg = _load_wrist_captures(args.backend_options, args.wrist_captures)
+        report = inspect(EvoReader(options), args.save_dir, wrist_captures=wrist_cfg)
         if args.supervised_motion and report['ok']:
             report['hold'] = supervised_hold(options)
     except (OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:

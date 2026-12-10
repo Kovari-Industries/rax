@@ -421,10 +421,78 @@ def test_rax_cli_digest_health_and_passthroughs(tmp_path, capsys):
 
     assert operator_cli.main(["health"], runner=stub_runner) == 0
     assert "EVO HEALTH: OK" in capsys.readouterr().out
+    opts_file = tmp_path / "backend-options.json"
+    opts_file.write_text("{}")
+    assert operator_cli.main(["health", "--backend-options", str(opts_file)], runner=stub_runner) == 0
+    assert "--backend-options" in seen[-1] and str(opts_file) in seen[-1]
+    assert "EVO HEALTH: OK" in capsys.readouterr().out
     assert operator_cli.main(["status"], runner=stub_runner) == 0
     assert any("rax-operator" in str(c) for c in seen[-1])
     assert operator_cli.main(["dashboard"], runner=stub_runner) == 0
     assert any("run_dashboard.sh" in str(c) for c in seen[-1])
+
+
+def test_rax_cli_run_preflights_required_wrist_captures(tmp_path):
+    left_file = tmp_path / "shm-left" / "capture"
+    opts_file = tmp_path / "backend-options.json"
+    opts_file.write_text(json.dumps({
+        "wrist_captures": {
+            "left": {"file": str(left_file), "serial": "SN-L"},
+            "required": True,
+        }
+    }))
+
+    calls = []
+
+    def stub_runner(cmd, *, capture_output=False):
+        calls.append(cmd)
+        if any("configure_session.py" in str(c) for c in cmd):
+            cfg = tmp_path / "operator-input.json"
+            cfg.write_text("{}")
+            return SimpleNamespace(returncode=0, stdout=str(cfg) + "\n", stderr="")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    # Missing required snapshot fails immediately before configure_session/start_session.
+    args = operator_cli.build_parser().parse_args(["run", "fold_towel", "--backend-options", str(opts_file)])
+    with pytest.raises(RuntimeError, match="Required host wrist RGB-D capture preflight failed"):
+        operator_cli.cmd_run(args, runner=stub_runner, project_root=tmp_path)
+    assert calls == []
+
+    # --dry-run and --prepare-only bypass live host snapshot preflight.
+    dry_args = operator_cli.build_parser().parse_args([
+        "run", "fold_towel", "--backend-options", str(opts_file), "--dry-run",
+    ])
+    assert operator_cli.cmd_run(dry_args, runner=stub_runner, project_root=tmp_path)["dry_run"] is True
+
+    prep_args = operator_cli.build_parser().parse_args([
+        "run", "fold_towel", "--backend-options", str(opts_file), "--prepare-only",
+    ])
+    assert operator_cli.cmd_run(prep_args, runner=stub_runner, project_root=tmp_path)["ok"] is True
+    assert len(calls) == 2
+
+    # Once a fresh valid EVR1 snapshot exists, live run proceeds normally.
+    left_file.parent.mkdir(parents=True)
+    w, h = 8, 6
+    meta = {
+        "serial": "SN-L",
+        "registered": True,
+        "width": w,
+        "height": h,
+        "depth_scale_m": 0.001,
+        "capture_ns": time.monotonic_ns() - 2_000_000,
+        "sequence": 1,
+        "color_us": 100,
+        "depth_us": 100,
+    }
+    mb = json.dumps(meta).encode()
+    yuy2 = np.full((h, w, 2), 128, dtype=np.uint8)
+    depth = np.full((h, w), 300, dtype="<u2")
+    left_file.write_bytes(
+        struct.pack("<4I", 0x31525645, len(mb), yuy2.nbytes, depth.nbytes) + mb + yuy2.tobytes() + depth.tobytes()
+    )
+    calls.clear()
+    res = operator_cli.cmd_run(args, runner=stub_runner, project_root=tmp_path)
+    assert res["ok"] is True and len(calls) == 2
 
 
 def test_scripts_rax_wrapper_help_smoke():
