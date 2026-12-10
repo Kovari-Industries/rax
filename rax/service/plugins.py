@@ -49,8 +49,6 @@ class TaskPlugin:
 def default_plugin_spec(config: Any) -> str | None:
     if getattr(config, 'task_plugin', None):
         return config.task_plugin
-    if getattr(config, 'towel_station', None):
-        return 'tasks.fold_towel.plugin:TowelTaskPlugin'
     return None
 
 

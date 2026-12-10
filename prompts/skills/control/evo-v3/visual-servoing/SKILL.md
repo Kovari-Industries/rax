@@ -1,6 +1,7 @@
 ---
 name: visual-servoing
 description: Close tight-clearance approaches and verify contact, grasp, and release outcomes on Evo v3 using opposite-wrist RGB-D observation, local plane fits, and ECC visual diffing.
+uses: [camera-inspection, object-localization]
 ---
 # Visual servoing and contact verification
 
@@ -10,7 +11,7 @@ burning session time on global re-calibration or blind force guards.
 
 ## 1. Check contact capabilities first
 
-Inspect `evo_capabilities` and `python -m api.perception dynamics --side <left|right>`:
+Inspect `evo_capabilities` and `python -m api.perception dynamics --side left`:
 - Use `contact_stop` or `evo_normal_slide` only when the backend reports calibrated
   contact/ridge support (`contact_classification` / `ridge_calibrated`); otherwise use
   vision-gated bounded moves.
@@ -43,7 +44,7 @@ An idle arm is your highest-precision close-up sensor ([camera-inspection](../ca
 
 ## 3. Deterministic change verification (`api.perception diff`)
 
-Run `python -m api.perception diff --before <obs1> --after <obs2> --camera <cam> --target-uv <u,v>`
+Run `python -m api.perception diff --before <obs1> --after <obs2> --camera left_arm --target-uv 320,240`
 and inspect `ecc_ok`, `change_detected`, and `delta_p99_mm` alongside RGB frames to
 confirm gather/edge motion, proof-lift capture (20–60 mm), and clean release without
 snagging (followed by two consecutive settled observations).

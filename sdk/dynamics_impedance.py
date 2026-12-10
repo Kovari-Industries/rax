@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.linalg import eigvalsh
 
-from .evo_kinematics import arm_joints
+from .evo import arm_joints
 
 
 def _array(value, shape):

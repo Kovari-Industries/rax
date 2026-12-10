@@ -168,6 +168,8 @@ def test_complete_press_uses_fresh_views_and_reports_unconfirmed_activation():
     assert not any(t == "evo_drive" for t, _ in context.calls)
 
 
+
+
 def test_arm_selection_checks_approach_press_and_retract_and_rejects_unreachable_arm():
     context = RobotContext()
     context.preview_refused.add("left")
@@ -441,7 +443,7 @@ def test_elevator_api_and_scene_reads_reach_generated_workspace(tmp_path):
     assert (workspace / "api/base.py").is_file()
     assert not (workspace / "api/elevator.py").exists()
     contract = json.loads((workspace / "MCP_CONTRACT.json").read_text())
-    from rax.robots.evo_v3.backend import CLIENT_TOOLS
+    from rax.robots.evo_v3.contract import CLIENT_TOOLS
     from rax.workspace import ROBOT_FACTS
 
     names = {tool["name"] for tool in CLIENT_TOOLS}

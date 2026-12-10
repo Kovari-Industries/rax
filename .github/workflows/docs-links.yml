@@ -30,7 +30,12 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version-file: .python-version
-      - run: python -m pip install uv==0.12.18
+      - run: python -m pip install uv==0.12.22
       - run: uv sync --locked --group test
-      - name: Check cross-file links, #anchors, and rendered workspace skills
-        run: .venv/bin/python scripts/check_markdown_links.py
+      - name: Discover task packs and validate repository and generated workspace documentation
+        run: .venv/bin/python scripts/ci/check_markdown_links.py
+      - name: Run prompt semantic hygiene check (and optional fresh-context LLM review when credentials are set)
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: .venv/bin/python scripts/ci/semantic_check.py --fail-on medium --llm --skip-if-no-key

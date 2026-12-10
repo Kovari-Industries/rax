@@ -16,3 +16,13 @@ tier = "core"
 id = "images.forwarding"
 path = "images/forwarding.md"
 tier = "core"
+
+[[block]]
+id = "agents.subagents"
+path = "agents/subagents.md"
+tier = "core"
+
+[[block]]
+id = "operator.escalation"
+path = "operator/escalation.md"
+tier = "core"

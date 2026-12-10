@@ -1,104 +1,68 @@
 # Gemini MCP API
 
-`gemini_generate` exposes a bounded subset of OpenRouter's `POST /api/v1/chat/completions`
-(routed to Gemini 4 Neon via OpenRouter or Google's OpenAI-compatible endpoint). Live
-request fields, bounds, and image size limits are enforced by the host MCP schema and
-validator (unsupported fields fail rather than being silently dropped; `parallel_tool_calls`
-is unavailable).
+`ctx.call("gemini_generate", **request)` exposes the supported subset of OpenRouter's `POST /api/v1/chat/completions` (fixed model `google/gemini-4-neon` / `gemini-4-neon`, non-streaming, strict parameter validation; no `parallel_tool_calls`, remote URLs, or server tools). See the live MCP `inputSchema` for field types and bounds.
 
-Unpack the MCP text block once:
+## Request & response
+
+- **Inputs:** `messages` (1–64; roles `system`, `user`, `assistant`, `tool`), `max_tokens` (1–16384, default 2048; includes reasoning), `temperature` (0–2), `response_format` (`text`, `json_object`, or `json_schema` with `{name, strict, schema}`), `tools` (<= 64 function declarations), `tool_choice` (`auto`, `none`, `required`, or named function), `reasoning` (OpenRouter only: `effort` or `max_tokens`, optional `enabled`/`exclude`).
+- **Response JSON (`ctx.value("gemini_generate", ...)`):** `model`, `message` (complete assistant message incl. `tool_calls`, `refusal`, `reasoning_details`), `finish_reason`, `usage`, `cost_usd` (`null` if omitted by provider), `budget`.
+- Always check `finish_reason == "stop"` and no `refusal` before acting; validate generated JSON types/ranges/frames in Python (the server does not validate outputs against `json_schema`).
+
+### Spending limit
+
+The host enforces a **$10 per-session API reservation budget** (shared across direct MCP calls and scripts). `budget` / `status.api_budget` report `session_cost_limit_usd`, `session_cost_reported_usd`, `session_cost_reserved_usd`, `session_cost_remaining_usd`, and `session_cost_blocked`. Max cost is reserved before each call and reconciled on valid provider cost (missing cost or timeout retains the reservation; Google endpoint always retains conservative reservation). The ledger persists on resume. It covers the RAX API tool only. Google does not provide a billing receipt here. For an account-wide monetary limit, configure the provider account separately. The helper never retries an ambiguous provider outcome.
+
+## Structured output & function calling
 
 ```python
 import json
 
 def generate(ctx, **request):
-    reply = ctx.call("gemini_generate", **request)
-    result = json.loads(reply["content"][0]["text"])
-    print("Gemini usage:", result["usage"], "budget:", result["budget"])
-    return result
-```
+    return json.loads(ctx.call("gemini_generate", **request)["content"][0]["text"])
 
-Responses return `model`, `message`, `finish_reason`, `usage`, `cost_usd` (`null` if
-omitted), and `budget`. Requests are stateless — maintain `messages` in Python and append
-`result["message"]` intact (including `reasoning_details` during tool round trips). Note
-that `max_tokens` (1–16384, default 2048) includes reasoning tokens; check
-`finish_reason == "stop"` and no `refusal` before consuming output. On Google endpoints,
-omit `reasoning`.
-
-## Spending limit
-
-Session Gemini spend is capped at **$10 total** (`status.api_budget` / `result["budget"]`:
-`session_cost_limit_usd`, `session_cost_reported_usd`, `session_cost_reserved_usd`,
-`session_cost_remaining_usd`, `session_cost_blocked`). Maximum cost is reserved before
-each call; valid reported cost refunds the difference, whereas timeouts or missing cost
-keep the reservation (and never block robot control). If a large request is rejected while
-balance remains, lower `max_tokens`, trim history, or downscale images.
-
-## Structured output
-
-```python
-schema = {
-    "type": "object",
-    "properties": {
-        "label": {"type": "string"},
-        "visible": {"type": "boolean"},
-    },
-    "required": ["label", "visible"],
-    "additionalProperties": False,
-}
-result = generate(ctx,
-    messages=[{"role": "user", "content": "Report label='<object name>' and visible=true."}],
+# Structured JSON schema
+res = generate(
+    ctx,
+    messages=[{"role": "user", "content": "Report label and visible."}],
     response_format={"type": "json_schema", "json_schema": {
-        "name": "object_detection", "strict": True, "schema": schema,
+        "name": "detection", "strict": True,
+        "schema": {"type": "object", "properties": {"label": {"type": "string"}, "visible": {"type": "boolean"}},
+                   "required": ["label", "visible"], "additionalProperties": False},
     }},
     max_tokens=1024,
 )
-assert result["finish_reason"] == "stop" and not result["message"].get("refusal")
-detection = json.loads(result["message"]["content"])
-assert set(detection) == {"label", "visible"}
-assert isinstance(detection["label"], str) and type(detection["visible"]) is bool
-```
+assert res["finish_reason"] == "stop" and not res["message"].get("refusal")
+assert set(json.loads(res["message"]["content"])) == {"label", "visible"}
 
-Validate returned types, ranges, and coordinate frames in Python before motion (valid JSON
-does not prove accurate perception). Schemas are capped at 16 KiB with local `$ref` only.
-
-## Client function calling
-
-Tool calls in `message.tool_calls` are data only — dispatch only through an explicit
-allowlist of validated Python functions (never `eval`), execute robot motions sequentially,
-and append every matching `tool_call_id` result:
-
-```python
+# Client function calling: preserve assistant message (incl. reasoning_details) intact
 tools = [{"type": "function", "function": {
-    "name": "add",
-    "description": "Add two integers locally.",
-    "parameters": {
-        "type": "object",
-        "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}},
-        "required": ["a", "b"],
-        "additionalProperties": False,
-    },
+    "name": "add", "description": "Add two integers locally.",
+    "parameters": {"type": "object", "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}},
+                   "required": ["a", "b"], "additionalProperties": False},
 }}]
 messages = [{"role": "user", "content": "Use add to compute 2+3, then report the result."}]
-first = generate(ctx, messages=messages, tools=tools, tool_choice="required",
-                 reasoning={"effort": "low"}, max_tokens=1024)
-assert first["finish_reason"] == "tool_calls" and first["message"].get("tool_calls")
-messages.append(first["message"])  # Preserve ALL fields/signatures unchanged.
+first = generate(ctx, messages=messages, tools=tools, tool_choice="required", max_tokens=1024)
+messages.append(first["message"])
 for call in first["message"]["tool_calls"]:
-    assert call["type"] == "function" and call["function"]["name"] == "add"
+    assert call["function"]["name"] == "add"  # dispatch through an explicit allowlist; never eval
     args = json.loads(call["function"]["arguments"])
-    assert set(args) == {"a", "b"} and all(type(v) is int for v in args.values())
-    value = {"answer": args["a"] + args["b"]}
-    messages.append({"role": "tool", "tool_call_id": call["id"],
-                     "content": json.dumps(value)})
+    messages.append({"role": "tool", "tool_call_id": call["id"], "content": json.dumps({"answer": args["a"] + args["b"]})})
 final = generate(ctx, messages=messages, tools=tools, tool_choice="none", max_tokens=1024)
 assert final["finish_reason"] == "stop" and not final["message"].get("refusal")
-print(final["message"]["content"])
 ```
 
-## Images and request limits
+## Images & wire limits
 
-Pass `{type: "image", mimeType: "image/png"|"image/jpeg", data: base64}` (or inline
-`data:` `image_url`; no paths or remote URLs). Enforced bounds: 32 content blocks/message,
-8 images/request, 4 MiB/image, 8 MiB combined images, ≤ 4096×4096 px, PNG/JPEG only (no
-animation), 256 KiB non-image text/schemas/history, 12 MiB total request.
+- Inline bytes only: `{"type": "image", "mimeType": "image/png"|"image/jpeg", "data": "<base64>"}` or `{"type": "image_url", "image_url": {"url": "data:image/png;base64,..."}}` (no paths or remote URLs).
+
+| Limit | Boundary |
+|---|---|
+| 32 blocks | Per multipart message |
+| 8 images | Across all messages in a call |
+| 4 MiB per image, 8 MiB combined | Decoded compressed file bytes, before base64 expansion |
+| 16,777,216 pixels per image | Width times height. Neither axis has a separate 4096 px ceiling. Animated images are refused. |
+| 16 KiB | Each serialized schema |
+| 256 KiB | Counted text, message metadata and request options including schemas |
+| 12 MiB | Serialized tool arguments. The complete JSON-RPC request on the session socket must also fit, including the envelope, base64 encoding and terminating newline. |
+
+Pass a saved file to the Python helper. Pass encoded bytes to the MCP tool. Do not send an observation path or a remote URL as image content.

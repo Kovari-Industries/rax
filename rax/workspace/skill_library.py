@@ -333,6 +333,10 @@ def _copy_objects(source, target):
         out.mkdir(parents=True, exist_ok=True)
         names[:] = [n for n in names if not (here/n).is_symlink()]
         for name in files:
+            # Git maintenance lockfiles can disappear during a snapshot and are
+            # never objects needed by the receiving repository.
+            if name.endswith('.lock'):
+                continue
             path = here/name
             if path.is_symlink() or (here.name == 'info' and name in ('alternates', 'http-alternates')):
                 continue

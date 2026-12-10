@@ -6,43 +6,17 @@ import json
 from pathlib import Path
 import re
 
-AGENT_EFFORTS = ('high', 'xhigh', 'max')
-CLIS = ('codex', 'agy', 'claude')
-DEFAULT_AGENT_CLI = 'codex'
-DEFAULT_CODEX_AUTO_COMPACT_TOKENS = 150_000
-DEFAULT_AGENT_MODELS = {
-    'codex': 'gpt-6.2-sol',
-    'agy': 'gemini-4-neon-high',
-    'claude': 'claude-opus-5-5',
-}
-DEFAULT_AGENT_EFFORTS = {
-    'codex': 'xhigh',
-    'agy': 'high',
-    'claude': 'xhigh',
-}
-CODEX_SERVICE_TIERS = {'gpt-6.2-sol': 'ultrafast', 'gpt-6.2-astra': 'fast'}
-# Supported coding-agent harness configurations; GPT-6.2 Sol xhigh ultrafast is the default.
-AGENT_HARNESS_PRESETS = {
-    'sol': {'cli': 'codex', 'model': 'gpt-6.2-sol', 'effort': 'xhigh', 'service_tier': 'ultrafast'},
-    'astra': {'cli': 'codex', 'model': 'gpt-6.2-astra', 'effort': 'xhigh', 'service_tier': 'fast'},
-    'neon': {'cli': 'agy', 'model': 'gemini-4-neon-high', 'effort': 'high', 'service_tier': None},
-    'opus': {'cli': 'claude', 'model': 'claude-opus-5-5', 'effort': 'xhigh', 'service_tier': None},
-}
-DEFAULT_AGENT_PRESET = 'sol'
-PROVIDERS = ('claude-login', 'openrouter', 'anthropic')
-PROFILES = ('rgbd', 'rgb-only')
-
-
-def format_harness_presets() -> str:
-    """Format supported coding-agent harness presets directly from AGENT_HARNESS_PRESETS."""
-    lines = []
-    for name, spec in AGENT_HARNESS_PRESETS.items():
-        parts = [spec['cli'], spec['model'], spec['effort']]
-        if spec.get('service_tier'):
-            parts.append(spec['service_tier'])
-        tag = ' (default)' if name == DEFAULT_AGENT_PRESET else ''
-        lines.append(f"  --preset {name:<6s} {' / '.join(parts)}{tag}")
-    return '\n'.join(lines)
+from .harnesses import (
+    AGENT_EFFORTS,
+    CLIS,
+    DEFAULT_AGENT_CLI,
+    DEFAULT_AGENT_EFFORTS,
+    DEFAULT_CODEX_AUTO_COMPACT_TOKENS,
+    LOCAL_DEFAULTS,
+    PROFILES,
+    DEFAULT_OBSERVATION_PROFILE,
+    saved_cli,
+)
 
 
 @dataclass(frozen=True)
@@ -50,51 +24,34 @@ class Configuration:
     root: Path                      # session directory under the artifact root
     task: str                       # short task id, e.g. "stack_cups"
     task_description: str = ''      # TASK.md body written by the operator
-    robot: str = 'evo-v3'             # rax.robots.registry registry key
+    robot: str = 'evo-v3'           # rax.robots.registry key
     # Backend-specific operator settings (bridge URLs, cameras, workspace box, ...).
     backend_options: dict = field(default_factory=dict)
     # Interpreter for the agent's own scripts (a venv without robot SDKs); None: the launcher's.
     agent_python: str | None = None
-    observation_profile: str = 'rgbd'
-    agent_provider: str = 'claude-login'
+    observation_profile: str | None = None
     agent_effort: str | None = None  # Defaults per CLI (xhigh for codex/claude, high for agy).
-    agent_model: str | None = None  # Launcher or provider default when unset.
+    agent_model: str | None = None   # Launcher or CLI default when unset.
     session_seconds: int = 4 * 3600
     max_model_calls: int = 4000
-    subagents: int = 0              # 0 disables subagent guidance.
+    subagents: int = 0               # 0 disables subagent guidance.
+    local_model_port: int = LOCAL_DEFAULTS['port']    # Operator's loopback OpenAI-compatible model server.
     agent_cli: str = DEFAULT_AGENT_CLI
-    allow_network: bool = False     # Allow outbound network inside agent sandbox when enabled by operator.
+    allow_network: bool = False      # Allow outbound network inside agent sandbox when enabled by operator.
     agent_limits: dict = field(default_factory=dict)  # Configurable agent-in-the-loop budgets/limits.
-    task_plugin: str | None = None  # Optional dynamic TaskPlugin ("module:Class").
-
-    towel_station: str | None = None  # Operator-owned campaign and thermal settings.
-
-    towel_profile: str | None = None  # Native robot-active.yaml used to start this Evo run.
+    task_plugin: str | None = None   # Optional dynamic TaskPlugin ("module:Class").
 
     def __post_init__(self):
-        if self.towel_station and (self.robot != 'evo-v3'
-                                   or self.observation_profile != 'rgbd'
-                                   or not Path(self.towel_station).is_absolute()):
-            raise ValueError('Towel campaigns require physical Evo RGB-D and an absolute station file')
-        if self.towel_station and (not isinstance(self.towel_profile, (str, Path))
-                                   or not Path(self.towel_profile).is_absolute()):
-            raise ValueError('Towel campaigns require an absolute towel_profile path')
+        if self.observation_profile is None:
+            object.__setattr__(self, 'observation_profile', DEFAULT_OBSERVATION_PROFILE)
         if self.agent_cli not in CLIS:
             raise ValueError(f'agent_cli must be one of {CLIS}')
         if self.agent_effort is None:
             object.__setattr__(self, 'agent_effort', DEFAULT_AGENT_EFFORTS[self.agent_cli])
-        if not isinstance(self.allow_network, bool):
-            raise ValueError('allow_network must be a boolean')
-        if not isinstance(self.agent_limits, dict):
-            raise ValueError('agent_limits must be an object')
-        limit = self.model_auto_compact_token_limit
-        if type(limit) is not int or not 0 <= limit <= 2**63 - 1:
-            raise ValueError('model_auto_compact_token_limit must be a nonnegative 64-bit integer')
-        if self.agent_limits.get('thermal_trip_c') is not None and (
-                not self.towel_station or self.task_plugin not in (None, 'tasks.fold_towel.plugin:TowelTaskPlugin')):
-            raise ValueError('thermal_trip_c requires a monitored towel station')
-        if self.task_plugin is not None and not (isinstance(self.task_plugin, str) and ':' in self.task_plugin):
-            raise ValueError('task_plugin must be "module:Class"')
+        self._validate_session()
+        self._validate_agent()
+
+    def _validate_session(self):
         object.__setattr__(self, 'root', Path(self.root).resolve())
         from rax.storage_root import ENVIRONMENT, artifact_root
         if not self.root.is_relative_to(artifact_root()):
@@ -108,13 +65,29 @@ class Configuration:
             raise ValueError(f"Unknown robot; choose one of {', '.join(sorted(BACKENDS))}")
         if not isinstance(self.backend_options, dict):
             raise ValueError('backend_options must be an object')
-        if self.agent_python is not None and not (isinstance(self.agent_python, str)
-                                                  and Path(self.agent_python).is_absolute()):
-            raise ValueError('agent_python must be an absolute path to a python executable')
         if self.observation_profile not in PROFILES:
             raise ValueError(f'observation_profile must be one of {PROFILES}')
-        if self.agent_provider not in PROVIDERS:
-            raise ValueError(f'agent_provider must be one of {PROVIDERS}')
+        if self.task_plugin is not None and not (isinstance(self.task_plugin, str) and ':' in self.task_plugin):
+            raise ValueError('task_plugin must be "module:Class"')
+
+    def _validate_agent(self):
+        if not isinstance(self.allow_network, bool):
+            raise ValueError('allow_network must be a boolean')
+        if not isinstance(self.agent_limits, dict):
+            raise ValueError('agent_limits must be an object')
+        limit = self.model_auto_compact_token_limit
+        if type(limit) is not int or not 0 <= limit <= 2**63 - 1:
+            raise ValueError('model_auto_compact_token_limit must be a nonnegative 64-bit integer')
+        if self.agent_limits.get('thermal_trip_c') is not None and not self.task_plugin:
+            raise ValueError('thermal_trip_c requires a task_plugin')
+        if self.agent_python is not None and not (
+            isinstance(self.agent_python, str) and Path(self.agent_python).is_absolute()
+        ):
+            raise ValueError('agent_python must be an absolute path to a python executable')
+        if type(self.local_model_port) is not int or not 1 <= self.local_model_port <= 65535:
+            raise ValueError('local_model_port must be 1..65535')
+        if (self.agent_effort == 'none') != (self.agent_cli == 'opencode'):
+            raise ValueError('OpenCode uses effort none, which is reserved for local models')
         if self.agent_effort not in AGENT_EFFORTS:
             raise ValueError(f'agent_effort must be one of {AGENT_EFFORTS}')
         if type(self.session_seconds) is not int or not 60 <= self.session_seconds <= 7 * 24 * 3600:
@@ -134,7 +107,12 @@ class Configuration:
 
     @classmethod
     def from_dict(cls, value):
-        return cls(**dict(value))
+        # Sessions written before CLI selection used Codex.
+        value = dict(value)
+        value.pop('agent_provider', None)  # Current harnesses use native sign-in.
+        if value.pop('towel_station', None) or value.pop('towel_profile', None):
+            raise ValueError('This station campaign has been retired. Configure a new fold_towel session.')
+        return cls(**{**value, 'agent_cli': saved_cli(value.get('agent_cli', 'codex'))})
 
     @classmethod
     def load(cls, path):

@@ -59,15 +59,16 @@ def test_autoresearch_model_selection(tmp_path, monkeypatch, cli, selected_model
 
 @pytest.mark.parametrize(('extra_args', 'expected'), [
     ([], ('codex', None, 'xhigh')),
+    (['--preset', 'opencode'], ('opencode', 'Qwen/Qwen3.5-4B', 'none')),
+    (['--preset', 'qwen'], ('opencode', 'Qwen/Qwen3.5-4B', 'none')),
     (['--preset', 'sol'], ('codex', 'gpt-6.2-sol', 'xhigh')),
     (['--preset', 'astra'], ('codex', 'gpt-6.2-astra', 'xhigh')),
     (['--preset', 'neon'], ('agy', 'gemini-4-neon-high', 'high')),
     (['--preset', 'opus'], ('claude', 'claude-opus-5-5', 'xhigh')),
-    (['--preset', 'opus', '--agent-provider', 'openrouter'], ('claude', None, 'xhigh')),
 ])
 def test_configure_session_presets(tmp_path, extra_args, expected):
     proc = subprocess.run(
-        [sys.executable, str(launcher.PROJECT/'scripts/configure_session.py'),
+        [sys.executable, '-m', 'rax.operator.configure',
          '--robot', 'mock', '--task', 'inspect', '--task-text', 'Read status.', *extra_args],
         cwd=launcher.PROJECT, env={**os.environ, 'RAX_ARTIFACT_ROOT': str(tmp_path)},
         capture_output=True, text=True, check=True,
@@ -76,11 +77,25 @@ def test_configure_session_presets(tmp_path, extra_args, expected):
     assert (config['agent_cli'], config['agent_model'], config['agent_effort']) == expected
 
 
+def test_configure_session_auto_compact_flag_preserves_other_limits(tmp_path):
+    proc = subprocess.run(
+        [sys.executable, '-m', 'rax.operator.configure', '--task', 'inspect',
+         '--agent-limits', '{"max_trials": 2, "model_auto_compact_token_limit": 90000}',
+         '--codex-auto-compact-tokens', '0'],
+        env={**os.environ, 'RAX_ARTIFACT_ROOT': str(tmp_path)}, check=True, capture_output=True, text=True,
+    )
+    config = json.loads(Path(proc.stdout.strip()).read_text())
+    assert config['agent_limits'] == {'max_trials': 2, 'model_auto_compact_token_limit': 0}
+    assert (config['robot'], config['observation_profile']) == ('evo-v3', 'rgbd')
+
+
 @pytest.mark.parametrize('command', ['run', 'learn'])
 @pytest.mark.parametrize('limit', [None, 72_000, 0])
 def test_auto_compact_limit_from_operator_cli_to_codex(tmp_path, command, limit):
     from rax.service.config import Configuration
-    from rax.service.operator_cli import build_parser, cmd_learn, cmd_run
+    from rax.operator.cli import build_parser
+    from rax.operator.learn import cmd_learn
+    from rax.operator.run import cmd_run
 
     flags = ['--trials', '2'] if command == 'learn' else []
     if limit is not None:
@@ -118,7 +133,10 @@ def test_prepared_launch_and_resume(tmp_path, monkeypatch, cli):
     session.main([*args, '--cli', cli, '--prepare-only', '--gemini-key-file', str(key),
                   '--gemini-provider', 'google', '--model', 'my-model', '--effort', 'high'])
     runtime = json.loads((config.root/'session-runtime.json').read_text())
-    assert runtime == dict(cli=cli, gemini_key_file=str(key), gemini_provider='google', model='my-model', effort='high')
+    expected = dict(cli=cli, gemini_key_file=str(key), gemini_provider='google', model='my-model', effort='high')
+    if cli == 'agy':
+        expected['gemini_api_opt_in'] = True
+    assert runtime == expected
     for name in ('session-runtime.json', 'agent-lifecycle.json', 'configuration.json', 'workspace-manifest.json'):
         assert (config.root/name).stat().st_mode & 0o077 == 0
     with pytest.raises(SystemExit, match='The session was only prepared; launch it instead'):
@@ -157,7 +175,7 @@ def test_prepared_launch_and_resume(tmp_path, monkeypatch, cli):
             'inherit': 'all', 'include_only': list(session.SHELL_ENV_ALLOWLIST)}
         assert toml['permissions']['rax'] == {
             'filesystem': expected_fs,
-            'network': {'enabled': True, 'allow_unix_sockets': [str(sock)], 'domains': {}}}
+            'network': {'enabled': True, 'unix_sockets': {str(sock): 'allow'}, 'domains': {}}}
         bridge = session.bridge_arguments(sock)
         assert toml['mcp_servers']['robot'] == {'command': sys.executable, 'args': bridge,
                                                'tool_timeout_sec': 3660, 'required': True,
@@ -174,6 +192,10 @@ def test_prepared_launch_and_resume(tmp_path, monkeypatch, cli):
         assert second[:3] == ['codex', 'resume', '--last'] and '-m' in second
         assert third[:4] == ['codex', 'exec', 'resume', '--last']
     else:
+        for command in (first, second, third):
+            settings = json.loads(command[command.index('--settings') + 1])
+            assert settings['useG1Credits'] is False and settings['modelProvider'] == ''
+        assert json.loads((config.root/'session-runtime.json').read_text())['gemini_key_file'] == str(key)
         assert first[:4] == ['agy', '--sandbox', '--mode', 'accept-edits']
         assert first[-2] == '-p' and second[-2] == '-i' and third[-2] == '-p'
     assert 'my-model' in first
@@ -194,11 +216,8 @@ def test_prepared_claude_launch_without_transcript(tmp_path, monkeypatch):
     binary = tmp_path/'claude'
     binary.touch(mode=0o700)
     monkeypatch.setenv('PATH', str(tmp_path)+':'+os.environ['PATH'])
-    key = tmp_path/'key'
-    key.write_text('sk-ant-test')
-    key.chmod(0o600)
     inputs = ['--config', str(path)]
-    session.main([*inputs, '--key-file', str(key), '--prepare-only', '--no-gemini'])
+    session.main([*inputs, '--prepare-only', '--no-gemini'])
     (config.root/'agent-workspace/CLAUDE.md').write_text('obsolete')
     launched = []
     monkeypatch.setattr(launcher, 'launch', lambda config, deployed, **kwargs: launched.append(deployed) or 0)
@@ -206,6 +225,48 @@ def test_prepared_claude_launch_without_transcript(tmp_path, monkeypatch):
         session.main(inputs)
     assert exit.value.code == 0 and launched[0]['resume_session'] is None
     assert (config.root/'agent-workspace/CLAUDE.md').read_text() == '@AGENTS.md\n'
+
+
+def test_native_claude_interoperates_with_run_policy_and_revision(tmp_path, monkeypatch):
+    monkeypatch.setenv('RAX_SHIP', '0')
+    config, path = input_file(tmp_path, 'claude')
+    binary = tmp_path/'claude'
+    binary.touch(mode=0o700)
+    monkeypatch.setenv('PATH', str(tmp_path)+':'+os.environ['PATH'])
+    bundle = tmp_path/'bundle'
+    bundle.mkdir()
+    (bundle/'policy.json').write_text('{}')
+
+    # 1. Prepared native Claude session -> --run-policy -> --resume --revision (learn revise-between flow).
+    session.main(['--config', str(path), '--prepare-only', '--no-gemini'])
+    first_sid = json.loads((config.root/'session-runtime.json').read_text())['session_id']
+    monkeypatch.setattr(session, 'launch', lambda *a, **kw: 0)
+    monkeypatch.setattr(session.policy_sandbox, 'command', lambda *a, **kw: ['echo', 'policy'])
+    with pytest.raises(SystemExit) as exit_policy:
+        session.main(['--config', str(path), '--run-policy', str(bundle), '--no-gemini'])
+    assert exit_policy.value.code == 0
+    assert json.loads((config.root/'session-runtime.json').read_text())['session_id'] == first_sid
+
+    launched = []
+    monkeypatch.setattr(launcher, 'launch', lambda cfg, dep, **kw: launched.append(dep) or 0)
+    with pytest.raises(SystemExit) as exit_rev:
+        session.main(['--config', str(path), '--resume', '--revision', '--non-interactive', '--exec-prompt', 'revise'])
+    assert exit_rev.value.code == 0
+    assert launched and launched[0]['session_id'] != first_sid and launched[0]['resume_session'] is None
+
+    # 2. Fresh --run-policy on a Claude config -> subsequent Claude --resume creates claude-home cleanly.
+    config2 = configuration(tmp_path/'second', agent_cli='claude', subagents=0)
+    config2.root.mkdir(parents=True)
+    path2 = config2.root/'operator-input.json'
+    path2.write_text(json.dumps(config2.to_dict()))
+    with pytest.raises(SystemExit) as exit_fresh:
+        session.main(['--config', str(path2), '--run-policy', str(bundle), '--no-gemini'])
+    assert exit_fresh.value.code == 0
+    launched.clear()
+    with pytest.raises(SystemExit) as exit_resume:
+        session.main(['--config', str(path2), '--resume', '--non-interactive', '--exec-prompt', 'continue'])
+    assert exit_resume.value.code == 0
+    assert launched and (config2.root/'claude-home/settings.json').is_file() and (config2.root/'claude-home/mcp.json').is_file()
 
 
 def test_launch_lock_and_protected_roots(tmp_path, monkeypatch):
@@ -225,7 +286,7 @@ def test_launch_lock_and_protected_roots(tmp_path, monkeypatch):
 
 
 def test_clean_environment_and_timeout_cleanup(tmp_path, monkeypatch):
-    config = configuration(tmp_path, agent_python='/opt/agent/bin/python')
+    config = configuration(tmp_path, agent_cli='codex', agent_python='/opt/agent/bin/python')
     config.root.mkdir()
     monkeypatch.setenv('SECRET_OPERATOR_ENV', 'hidden')
     workspace = config.root/'agent-workspace'
@@ -305,82 +366,40 @@ def test_legacy_configuration_defaults_to_codex_outside_the_checkout(tmp_path, m
     monkeypatch.delenv('RAX_ARTIFACT_ROOT')
     assert artifact_root() == tmp_path/'.local/share/rax'
     inputs = {'root': artifact_root()/'sessions/legacy', 'task': 'inspect'}
-    assert Configuration.from_dict(inputs).agent_cli == 'codex'
+    assert Configuration.from_dict({**inputs, 'agent_provider': 'claude-login',
+                                    'towel_station': None, 'towel_profile': None}).agent_cli == 'codex'
+    with pytest.raises(ValueError, match='station campaign has been retired'):
+        Configuration.from_dict({**inputs, 'towel_station': '/station.json'})
     with pytest.raises(ValueError, match='agent_cli'):
         Configuration.from_dict({**inputs, 'agent_cli': 'other'})
 
 
-@pytest.fixture
-def towel_inputs(tmp_path):
-    from tasks.fold_towel.campaign import JOINTS
-
+def test_codex_astra_and_neon_allow_network_settings(tmp_path, monkeypatch):
     config, path = input_file(tmp_path, 'codex')
-    station = tmp_path/'station.json'
-    wrists = {side: dict(serial=side, file=f'/dev/shm/{side}/wrist.evr') for side in ('left', 'right')}
-    station.write_text(json.dumps(dict(campaign_id='launch', wrists=wrists, sensors_file='/dev/shm/joints/live.jsonl',
-        temperature_file=str(tmp_path/'temperature.json'), limits_c={k: [55, 50] for k in JOINTS},
-        practice=[f'p{i}' for i in range(20)], evaluation=[f'e{i}' for i in range(5)])))
-    config = replace(config, robot='evo-v3', towel_station=str(station), towel_profile=str(tmp_path/'robot.yaml'),
-                     agent_model='gpt-6.2-astra')
+    config = replace(config, agent_model='gpt-6.2-astra')
     path.write_text(json.dumps(config.to_dict()))
-    return config, path
-
-
-def test_towel_launcher_astra_and_parent_directory_permissions(towel_inputs, monkeypatch):
-    from rax.workspace.setup import Setup
-
-    config, path = towel_inputs
     monkeypatch.setenv('RAX_SHIP', '0')
-    args = ['--config', str(path), '--no-gemini', '--prepare-only']
-    session.main(args)
+    session.main(['--config', str(path), '--no-gemini', '--prepare-only'])
     runtime = json.loads((config.root/'session-runtime.json').read_text())
     assert (runtime['model'], runtime['service_tier']) == ('gpt-6.2-astra', 'fast')
     toml = tomllib.loads((config.root/'agent-workspace/.codex/config.toml').read_text())
-    fs = toml['permissions']['rax']['filesystem']
     sock = launcher.socket_path(config.root)
-    expected_fs = {':minimal': 'read', ':workspace_roots': 'write',
-                   '/dev/shm/joints': 'read', str(sock): 'read'}
-    if session.codex_runtime_dir():
-        expected_fs[str(session.codex_runtime_dir())] = 'read'
-    if session.python_runtime_dir(config.root/'agent-workspace'):
-        expected_fs[str(session.python_runtime_dir(config.root/'agent-workspace'))] = 'read'
-    for gpu_path in session.gpu_sandbox_paths():
-        expected_fs[str(gpu_path)] = 'read'
-    assert fs == expected_fs
-    assert '/dev/shm/left' not in fs and '/dev/shm/right' not in fs
     assert toml['permissions']['rax']['network'] == {
-        'enabled': True, 'allow_unix_sockets': [str(sock)], 'domains': {}}
+        'enabled': True, 'unix_sockets': {str(sock): 'allow'}, 'domains': {}}
     assert toml['web_search'] == 'disabled'
     assert toml['mcp_servers']['robot']['default_tools_approval_mode'] == 'approve'
-    assert {'towel_reset_start', 'towel_reset_finish'} <= set(Setup.from_config(config).tools)
 
-
-def test_towel_launcher_rejects_unknown_model(towel_inputs):
-    _, path = towel_inputs
-    with pytest.raises(ValueError, match='requires an allowed model'):
-        session.main(['--config', str(path), '--no-gemini', '--prepare-only', '--model', 'other'])
-
-
-def test_towel_launcher_supports_gemini_neon_and_allow_network(towel_inputs, monkeypatch):
-    config, path = towel_inputs
-    monkeypatch.setenv('RAX_SHIP', '0')
-    neon_cfg = replace(config, agent_cli='agy', agent_model='gemini-4-neon-high',
-                       agent_effort='high', allow_network=True)
-    path.write_text(json.dumps(neon_cfg.to_dict()))
-    session.main(['--config', str(path), '--no-gemini', '--prepare-only'])
-    runtime = json.loads((config.root/'session-runtime.json').read_text())
-    assert (runtime['cli'], runtime['model'], runtime['effort']) == ('agy', 'gemini-4-neon-high', 'high')
-    toml = tomllib.loads((config.root/'agent-workspace/.codex/config.toml').read_text())
-    assert toml['permissions']['rax']['network']['enabled'] is True
-    assert 'domains' not in toml['permissions']['rax']['network']
-    assert 'web_search' not in toml
-
-
-@pytest.mark.parametrize('profile', [None, 'robot.yaml'])
-def test_station_requires_absolute_profile(towel_inputs, profile):
-    config, _ = towel_inputs
-    with pytest.raises(ValueError, match='absolute towel_profile'):
-        replace(config, towel_profile=profile)
+    (tmp_path/'neon').mkdir()
+    config2, path2 = input_file(tmp_path/'neon', 'agy')
+    neon_cfg = replace(config2, agent_model='gemini-4-neon-high', agent_effort='high', allow_network=True)
+    path2.write_text(json.dumps(neon_cfg.to_dict()))
+    session.main(['--config', str(path2), '--no-gemini', '--prepare-only'])
+    runtime2 = json.loads((config2.root/'session-runtime.json').read_text())
+    assert (runtime2['cli'], runtime2['model'], runtime2['effort']) == ('agy', 'gemini-4-neon-high', 'high')
+    toml2 = tomllib.loads((config2.root/'agent-workspace/.codex/config.toml').read_text())
+    assert toml2['permissions']['rax']['network']['enabled'] is True
+    assert 'domains' not in toml2['permissions']['rax']['network']
+    assert 'web_search' not in toml2
 
 
 @pytest.mark.parametrize('args,reason', [
@@ -388,8 +407,8 @@ def test_station_requires_absolute_profile(towel_inputs, profile):
     (['--policy-episodes', '2'], '--policy-execute and --policy-episodes require --run-policy'),
     (['--run-policy', 'bundle.json', '--policy-episodes', '0'], '--policy-episodes must be >= 1'),
 ])
-def test_launcher_rejects_invalid_run_policy_args(towel_inputs, capsys, args, reason):
-    _, path = towel_inputs
+def test_launcher_rejects_invalid_run_policy_args(tmp_path, capsys, args, reason):
+    _, path = input_file(tmp_path, 'codex')
     with pytest.raises(SystemExit) as invalid:
         session.main(['--config', str(path), *args])
     assert invalid.value.code == 2
@@ -402,7 +421,7 @@ def test_codex_gpu_sandbox_and_vision_models_paths(tmp_path, monkeypatch):
     monkeypatch.setenv('RAX_VISION_MODELS_DIR', str(models))
     paths = session.gpu_sandbox_paths()
     assert models.resolve() in paths
-    env = session.gpu_environment()
+    env = session.agent_env.gpu_environment()
     assert env['RAX_VISION_MODELS_DIR'] == str(models.resolve())
     for key in ('CUDA_HOME', 'CUDA_VISIBLE_DEVICES', 'LD_LIBRARY_PATH', 'RAX_VISION_MODELS_DIR'):
         assert key in session.SHELL_ENV_ALLOWLIST
@@ -417,3 +436,34 @@ def test_python_sandbox_grant_uses_the_session_manifest(tmp_path):
     base.mkdir()
     (tmp_path / 'workspace-manifest.json').write_text(json.dumps({'python_base': str(base)}))
     assert session.python_runtime_dir(workspace) == base
+
+
+def test_neon_included_quota_only_with_host_key_and_legacy_resume(tmp_path, monkeypatch):
+    config, path = input_file(tmp_path, 'agy')
+    args = session.build_parser().parse_args(['--config', str(path)])
+    key = tmp_path/'openrouter.key'
+    key.touch(mode=0o600)
+    monkeypatch.setattr(launcher, 'DEFAULT_GEMINI_KEY', key)
+    prohibited = ('GEMINI_API_KEY', 'AGY_ADC_AUTH', 'GOOGLE_GEMINI_BASE_URL', 'GOOGLE_CLOUD_PROJECT', 'OPENROUTER_API_KEY')
+    for var in prohibited:
+        monkeypatch.setenv(var, 'test-value')
+
+    session.prepare(config, args)
+    ws = config.root/'agent-workspace'
+    env = session.agent_environment(config, '/bin/agy', ws, tmp_path/'mock-socket')
+    assert env['HOME'] == os.environ['HOME'] and set(prohibited).isdisjoint(env)
+    skill = ws/'.agents/skills/gemini'
+    private = config.root/'session-runtime.json'
+    for phase in ('new', 'legacy'):
+        if phase == 'legacy':
+            saved = json.loads(private.read_text())
+            del saved['gemini_api_opt_in']
+            saved['gemini_key_file'] = str(key)
+            private.write_text(json.dumps(saved))
+            session.prepare(config, args, reattach=True)
+        saved = json.loads(private.read_text())
+        assert saved['gemini_key_file'] is None and saved['gemini_api_opt_in'] is False
+        assert 'gemini_generate' not in json.loads((ws/'MCP_CONTRACT.json').read_text())['tools']
+        instructions = (skill/'SKILL.md').read_text()
+        assert 'included quota' in instructions.lower() and 'gemini_generate' not in instructions
+        assert not (skill/'scripts/vlm.py').exists() and not (skill/'references/api.md').exists()

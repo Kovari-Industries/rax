@@ -1,7 +1,7 @@
 """Read-only dynamics query for native and FK-only Evo runtimes."""
 import numpy as np
 
-from sdk.evo_kinematics import apply_wrist_model_map, arm_joints, finite_difference_jacobian
+from sdk.evo import apply_wrist_model_map, arm_joints, finite_difference_jacobian
 from sdk.dynamics_impedance import compute_task_impedance, jetson105_default, predict_gravity_sag
 
 
@@ -20,7 +20,13 @@ def query_dynamics(ctx, side, *, joints=None, config=None, wrist_model_map=None)
         return {**ctx.value("evo_status")["state"]["positions"], **(joints or {})}
 
     if "evo_dynamics" in advertised:
-        schema = advertised["evo_dynamics"].get("properties", {})
+        tool_schema = advertised["evo_dynamics"]
+        if not tool_schema and (model_map or joints is not None) and hasattr(ctx, "list_tools"):
+            tool_schema = next(
+                (t["inputSchema"] for t in ctx.list_tools(scope="full") if t["name"] == "evo_dynamics"),
+                {},
+            )
+        schema = tool_schema.get("properties", {})
         args = {"side": side}
         scales = np.ones(7)
         if model_map and "wrist_model_map" in schema:

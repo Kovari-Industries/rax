@@ -10,17 +10,21 @@ import threading
 
 import pytest
 
+from rax.operator.learn import cmd_learn
 from rax.robots.mock import MockBackend
 from rax.service.config import Configuration
 from rax.service.frontend import Frontend
-from rax.service.policy_runner import run_policy_bundle
-from rax.service.safe_park import safe_park
+from rax.harness.policy_runner import run_policy_bundle
+from rax.robots.evo_v3.safe_park import safe_park
 from rax.service.session import Session
 from sdk.evo import Evo
 from sdk.policy_contract import (
     BUNDLE_SCHEMA,
     PolicyBundle,
     fit_bundle,
+    check_policy_bundle,
+    file_sha256,
+    main as contract_main,
     load_policy,
     replay_policy,
     write_failure_bundle,
@@ -239,7 +243,14 @@ def test_session_launcher_run_policy_cli_and_env(tmp_path, monkeypatch, mock_uv_
     assert exc_info.value.code == 0
     assert captured["runtime"]["policy_bundle"] == str(bundle_dir.resolve())
     assert captured["command"][0] == "/usr/bin/bwrap"
-    assert "rax.service.policy_runner" in captured["command"]
+    assert "rax.harness.policy_runner" in captured["command"]
+    command = captured["command"]
+    checkout = Path(__file__).resolve().parents[2]
+    mounted = {(command[i + 1], command[i + 2]) for i, flag in enumerate(command) if flag == "--ro-bind"}
+    assert {(src, dst) for src, dst in mounted if Path(src).is_relative_to(checkout / "rax")} == {
+        (str(checkout / "rax/json_io.py"), "/runtime/rax/json_io.py"),
+        (str(checkout / "rax/harness/policy_runner.py"), "/runtime/rax/harness/policy_runner.py"),
+    }
     assert "--execute" in captured["command"]
     assert captured["command"][captured["command"].index("--episodes") + 1] == "3"
 
@@ -305,49 +316,10 @@ def test_safe_park_host_and_sdk():
     assert sdk_receipt["ok"] is True and sdk_receipt["released_grippers"] == ["left", "right"]
 
 
-def test_towel_campaign_configurable_agent_limits(tmp_path, monkeypatch):
-    from tasks.fold_towel.campaign import Campaign, JOINTS
-
-    monkeypatch.setenv("RAX_ARTIFACT_ROOT", str(tmp_path / "artifacts"))
-    station = tmp_path / "station.json"
-    station.write_text(json.dumps({
-        "campaign_id": "limits_test",
-        "temperature_file": str(tmp_path / "temps.json"),
-        "limits_c": {j: [60, 55] for j in JOINTS},
-        "practice": [f"p{i}" for i in range(20)],
-        "evaluation": [f"e{i}" for i in range(5)],
-    }))
-    now = [1000.0]
-    cfg = SimpleNamespace(
-        root=tmp_path / "artifacts" / "sessions" / "s1",
-        towel_station=str(station),
-        agent_limits={
-            "attempt_seconds": 600,
-            "reset_seconds": 180,
-            "query_limit": 120,
-            "token_limit": 5_000_000,
-            "query_reserve": 5,
-            "token_reserve": 100_000,
-        },
-    )
-    camp = Campaign(cfg, clock=lambda: now[0])
-    try:
-        st = camp.status()
-        assert st["limits"]["attempt_seconds"] == 600.0
-        assert st["limits"]["reset_seconds"] == 180.0
-        assert st["queries_available"] == 115
-        assert st["tokens_available"] == 4_900_000
-        camp.start("practice", reset_mode="auto")
-        now[0] += 50.0
-        assert camp.remaining() == pytest.approx(550.0)
-    finally:
-        camp.owner.close()
-
-
 @pytest.mark.parametrize("execute", [False, True])
 def test_managed_policy_series(tmp_path, monkeypatch, execute):
     from rax.harness import session_launcher
-    from rax.service import operator_cli
+    from rax.operator import cli as operator_cli
 
     if not shutil.which("bwrap"):
         pytest.skip("Bubblewrap unavailable")
@@ -389,7 +361,7 @@ def run(ctx, params, workspace):
     def runner(cmd, *, capture_output=False):
         if "--revision" in cmd:
             with pytest.raises(SystemExit) as exit_info:
-                session_launcher.main(cmd[2:])
+                session_launcher.main(cmd[3:])
             return SimpleNamespace(returncode=exit_info.value.code)
         return subprocess.run(cmd, text=True, capture_output=capture_output)
 
@@ -406,7 +378,7 @@ def run(ctx, params, workspace):
         "learn", "demo", "--robot", "mock", "--mode", "revise-between", "--trials", "2",
         "--policy", str(source), *(["--policy-execute"] if execute else []),
     ])
-    result = operator_cli.cmd_learn(args, runner=runner)
+    result = cmd_learn(args, runner=runner)
     assert [row["ok"] for row in result["trials"]] == [False, True]
     assert not PolicyBundle.load(source).parameters["revised"]
 
@@ -420,7 +392,7 @@ def test_policy_requires_sandbox(tmp_path, monkeypatch):
 
 
 def test_rejected_launch_cannot_reuse_a_previous_receipt(tmp_path):
-    from rax.service import operator_cli
+    from rax.operator import cli as operator_cli
 
     source = tmp_path / "bundle"
     source.mkdir()
@@ -439,4 +411,190 @@ def test_rejected_launch_cannot_reuse_a_previous_receipt(tmp_path):
         "--policy", str(source),
     ])
     with pytest.raises(RuntimeError, match="did not produce a unique policy run"):
-        operator_cli.cmd_learn(args, runner=runner)
+        cmd_learn(args, runner=runner)
+
+
+def _preflight_manifest(root, *, source=None, parameters=None, **fields):
+    entry = _write_sample_policy(root, source or "def run(ctx, parameters):\n    raise AssertionError('called')\n")
+    manifest = {"schema": BUNDLE_SCHEMA, "task": "inspection", "status": "draft",
+                "entrypoint": "policy.py:run", "source_hashes": {"policy.py": file_sha256(entry)},
+                "parameters": {} if parameters is None else parameters, **fields}
+    (root / "policy.json").write_text(json.dumps(manifest))
+    return manifest
+
+
+def test_preflight_binds_runner_options_checks_geometry_and_reports_margins(tmp_path):
+    transform = [[1, 0, 0, .3], [0, 0, -1, -.2], [0, 1, 0, .1], [0, 0, 0, 1]]
+    params = {"frame": "base_link", "waypoints": [{"j1": .7, "j2": -.2, "position": [0, 0, .1]}],
+              "left_quaternion_xyzw": {"w": 1, "y": 0, "x": 0, "z": 0}, "quat_xyzw": [0, 0, 0, 1.0004],
+              "T_cam_from_world": transform, "R": [row[:3] for row in transform[:3]]}
+    _preflight_manifest(tmp_path, parameters=params, source=(
+        "def run(ctx, bundle, *, workspace, output_dir, execute):\n    raise AssertionError('ran the policy')\n"))
+    caps = {"model": {"limits": {"j1": {"lower": -1, "upper": 2}, "j2": {"lower": -3, "upper": 3}}},
+            "joint_limits": {"j1": {"lower": 0, "upper": .8}, "j2": {"velocity": 5}},
+            "workspace": {"min": [-2, -1, 0], "max": [2, 1, 1]}}
+    report = check_policy_bundle(tmp_path, capabilities=caps)
+    assert report["ok"] and report["errors"] == []
+    assert report["summary"] == {"min_joint_margin_rad": pytest.approx(.1), "tightest_joint": "j1",
+                                 "min_workspace_margin_m": pytest.approx(.1)}
+    assert report["bundle_hash"] == PolicyBundle.load(tmp_path).content_hash()
+    assert report == check_policy_bundle(tmp_path / "policy.json", capabilities=caps)
+    assert not (tmp_path / "__pycache__").exists()
+
+
+def test_preflight_reports_each_nested_failure_and_serializes_strict_json(tmp_path):
+    _preflight_manifest(tmp_path, parameters={"postures": [{"yaw": 1.01, "frame": "base_link", "position": [0, 2, 0]}],
+        "hidden": [{"x.y": float("nan")}, -float("inf"), float("inf")],
+        "bad_quat_xyzw": {"w": 2, "z": 0, "y": 0, "x": 0}, "quaternion_xyzw": [0, 0, 1],
+        "rotation": [[1, 0, 0], [0, 1, 0], [0, 0, -1]], "R": [[1, 1, 0], [0, 1, 0], [0, 0, 1]],
+        "T_camera": [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [1, 0, 0, 1]], "transform": [[1]]})
+    caps = {"joint_limits": {"yaw": [-1, 1]}, "workspace": {"x": [-1, 1], "y": [-1, 1], "z": [-1, 1]}}
+    report = check_policy_bundle(tmp_path, capabilities=caps)
+    assert not report["ok"] and report["bundle_hash"] is None
+    assert report["summary"]["min_joint_margin_rad"] == pytest.approx(-.01)
+    assert report["summary"]["min_workspace_margin_m"] == -1
+    errors = " ".join(report["errors"])
+    for path in ('hidden[0]["x.y"]', "hidden[1]", "hidden[2]", "postures[0].yaw", "postures[0].position.y",
+                 "bad_quat_xyzw", "quaternion_xyzw", "rotation", "R", "T_camera", "transform"):
+        assert f"$.parameters.{path}:" in errors
+    json.dumps(report, allow_nan=False)
+
+
+@pytest.mark.parametrize("field,value", [("schema", "old"), ("status", "done"), ("task", " "),
+    ("entrypoint", "not-a-function"), ("entrypoint", "policy.py:bad-name"), ("source_hashes", {"a": "z" * 64})])
+def test_preflight_invalid_manifest(tmp_path, field, value):
+    _preflight_manifest(tmp_path, **{field: value})
+    report = check_policy_bundle(tmp_path)
+    assert not report["ok"] and report["checks"][-1] == {"name": "manifest", "status": "failed"}
+
+
+@pytest.mark.parametrize("change", ["missing schema", "missing source", "hash mismatch", "escaping source",
+    "absolute source", "symlink file", "symlink directory", "symlink manifest", "symlink entrypoint"])
+def test_preflight_integrity_blocks_bad_sources_before_import(tmp_path, change):
+    root = tmp_path / "bundle"
+    raw = _preflight_manifest(root, source="raise AssertionError('should not import')\n")
+    file = root / "policy.py"
+    digest = file_sha256(file)
+    if change == "missing schema":
+        del raw["schema"]
+    elif change == "missing source":
+        raw["source_hashes"] = {}
+    elif change == "hash mismatch":
+        file.write_text("raise AssertionError('tampered')\n")
+    elif change == "escaping source":
+        raw["source_hashes"]["../outside.py"] = digest
+    elif change == "absolute source":
+        raw["source_hashes"][str(file)] = digest
+    elif change == "symlink directory":
+        (root / "linked").symlink_to(root, target_is_directory=True)
+        raw["source_hashes"]["linked/policy.py"] = digest
+    elif change in ("symlink file", "symlink entrypoint"):
+        (root / "link.py").symlink_to(file)
+        raw["source_hashes"]["link.py"] = digest
+        if change == "symlink entrypoint":
+            raw["entrypoint"] = "link.py:run"
+    (root / "policy.json").write_text(json.dumps(raw))
+    if change == "symlink manifest":
+        (root / "policy.json").rename(tmp_path / "real.json")
+        (root / "policy.json").symlink_to(tmp_path / "real.json")
+    report = check_policy_bundle(root)
+    assert not report["ok"] and all(c["name"] != "entrypoint" for c in report["checks"])
+    if "symlink" in change or "escaping" in change or "absolute" in change:
+        assert not check_policy_bundle(root, verify_hashes=False)["ok"]
+
+
+@pytest.mark.parametrize("source,message", [
+    ("def run(ctx): pass", "positional arguments"),
+    ("def run(ctx, params, *, required): pass", "required"),
+    ("run = 42", "not callable"),
+    ("def run(:", "SyntaxError"),
+    ("import missing_policy_dependency_for_test", "ModuleNotFoundError"),
+])
+def test_preflight_checks_import_and_signature(tmp_path, source, message):
+    _preflight_manifest(tmp_path, source=source)
+    report = check_policy_bundle(tmp_path)
+    assert not report["ok"] and message in report["errors"][0]
+
+
+def test_preflight_inspects_source_without_executing_module_or_defaults(tmp_path):
+    _preflight_manifest(tmp_path, source=(
+        "raise AssertionError('module executed')\n"
+        "def run(ctx, parameters, *, execute=1/0): raise AssertionError('entrypoint called')\n"))
+    assert check_policy_bundle(tmp_path)["ok"]
+
+
+def test_preflight_checks_carriage_in_metres_and_rejects_malformed_targets(tmp_path):
+    caps = {"model": {"limits": {"hip_pitch_joint": [0, 1.5708], "carriage_joint": [0, .3634]}}}
+    _preflight_manifest(tmp_path, parameters={"carriage_joint": .4, "hip_pitch_joint": .2})
+    report = check_policy_bundle(tmp_path, capabilities=caps)
+    assert not report["ok"] and report["summary"]["min_joint_margin_m"] == pytest.approx(-.0366)
+    assert report["summary"]["min_joint_margin_rad"] == .2
+    _preflight_manifest(tmp_path, parameters={"hip_pitch_joint": [], "t_cam_from_world": [[1]]})
+    errors = check_policy_bundle(tmp_path, capabilities=caps)["errors"]
+    assert any("hip_pitch_joint" in e for e in errors) and any("t_cam_from_world" in e for e in errors)
+
+
+def test_preflight_rejects_symlink_ancestor(tmp_path):
+    root = tmp_path / "real" / "bundles" / "trial"
+    _preflight_manifest(root)
+    (tmp_path / "alias").symlink_to(tmp_path / "real", target_is_directory=True)
+    assert not check_policy_bundle(tmp_path / "alias/bundles/trial/policy.json")["ok"]
+
+
+def test_preflight_hashes_nested_helper_imports_without_executing_them(tmp_path):
+    package = tmp_path / "helpers"
+    package.mkdir()
+    init = package / "__init__.py"
+    init.write_text("from .policy import run\n")
+    helper = package / "policy.py"
+    helper.write_text("raise AssertionError('helper executed')\ndef run(ctx, params): pass\n")
+    manifest = _preflight_manifest(tmp_path, source="from helpers import run\n")
+    manifest["source_hashes"]["helpers/__init__.py"] = file_sha256(init)
+    (tmp_path / "policy.json").write_text(json.dumps(manifest))
+    assert "helpers/policy.py is missing from source_hashes" in check_policy_bundle(tmp_path)["errors"][0]
+    manifest["source_hashes"]["helpers/policy.py"] = file_sha256(helper)
+    (tmp_path / "policy.json").write_text(json.dumps(manifest))
+    assert check_policy_bundle(tmp_path)["ok"]
+
+
+def test_preflight_cli_live_reads_once_without_importing_bundle(tmp_path, monkeypatch, capsys):
+    from contextlib import nullcontext
+    from sdk import runtime
+
+    _preflight_manifest(tmp_path, source=(
+        "import os\nassert 'RAX_MCP_SOCKET' not in os.environ\n"
+        "def run(ctx, params, **kwargs): raise AssertionError('called')\n"), parameters={"j1": 1.1})
+    monkeypatch.setenv("RAX_MCP_SOCKET", "unused-test-path")
+    calls = []
+    class Session:
+        def value(self, name):
+            calls.append(name)
+            return {"joint_limits": {"j1": [-1, 1]}}
+    monkeypatch.setattr(runtime, "Context", lambda: nullcontext(Session()))
+    assert contract_main(["check", str(tmp_path), "--live"]) == 1
+    assert json.loads(capsys.readouterr().out)["summary"]["tightest_joint"] == "j1"
+    assert calls == ["evo_capabilities"]
+    caps = tmp_path / "caps.json"
+    caps.write_text('{"model":{"limits":{}}}')
+    assert contract_main(["check", str(tmp_path), "--capabilities", str(caps)]) == 0
+    assert json.loads(capsys.readouterr().out)["ok"] and calls == ["evo_capabilities"]
+    caps.write_text("not json")
+    assert contract_main(["check", str(tmp_path), "--capabilities", str(caps)]) == 1
+    assert json.loads(capsys.readouterr().out)["errors"]
+
+
+def test_preflight_lint_reports_output_and_missing_binary(tmp_path, monkeypatch):
+    _preflight_manifest(tmp_path)
+    (tmp_path / "extra.py").write_text("x = 2\n")
+    lint = tmp_path / "ruff"
+    lint.write_text('#!/bin/sh\ncase "$*" in "check "*extra.py*"policy.py") echo fixture-output; exit 1;; esac\nexit 2\n')
+    lint.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    report = check_policy_bundle(tmp_path, run_lint=True)
+    assert not report["ok"]
+    assert {"name": "ruff", "status": "failed", "output": "fixture-output"} in report["checks"]
+    assert {"name": "ty", "status": "skipped"} in report["checks"] and report["warnings"]
+    lint.write_text("#!/bin/sh\necho passed\n")
+    assert check_policy_bundle(tmp_path, run_lint=True)["ok"]
+    (tmp_path / "policy.py").write_text("def run(ctx, params): pass")
+    assert check_policy_bundle(tmp_path, verify_hashes=False)["ok"]

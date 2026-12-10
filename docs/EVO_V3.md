@@ -6,13 +6,17 @@ RAX owns tool schemas (`rax/robots/evo_v3/tools.json`, `elevator_tools.json`), l
 transport, image files, and workspace formatting; Evo owns arming, ownership, limits,
 model validation, action execution, and measured stops.
 
+## Station hardware
+
+Evo v3 has a vertical carriage, mirrored seven-joint arms, two Yubi hands, a swerve base, and a two-axis neck. The `base` camera and wrist streams support registered depth when configured. Sessions default to `rgbd`. Read active bounds and fixed joints from the station contract.
+
 ## Operator options, arming, and lease recovery
 
 - **Supported `backend_options`** (unknown keys are refused by `EvoV3Backend`):
   - `control_socket` (absolute Unix socket path), `socket_timeout_s` (0–30 s)
   - `inline_image_max_dim` sets the longest edge of an inline `evo_observe` JPEG in pixels (default 768). Set it to `0` or `null` to send the original size. RAX preserves the aspect ratio and never enlarges an image.
   - `wrist_captures` (host EVR1 wrist RGB-D devices, pairing windows, and optional `camera_in_palm` / `fk_joint_map`; exposure-to-state matching requires ≤ 20 ms skew; SDK checks shared EVR digests before use)
-  - `fixed_sim_joints` (joint/subsystem names such as `carriage_joint`, `neck_yaw_joint`, `neck_pitch_joint`, `drivetrain` refused before RPC on motion/preview and advertised in `evo_capabilities` / `MCP_CONTRACT.json`; derived automatically from `--towel-profile`)
+  - `fixed_sim_joints` (joint/subsystem names such as `carriage_joint`, `neck_yaw_joint`, `neck_pitch_joint`, `drivetrain` refused before RPC on motion/preview and advertised in `evo_capabilities` / `MCP_CONTRACT.json`)
   - `joint_bounds` (`{joint: [lower, upper]}` enforced before RPC on motion/preview and advertised in `evo_capabilities` / `MCP_CONTRACT.json`)
 - **Run-scoped motion permission:** Start Evo's exclusive profile with `session_root` set
   to `$RAX_ARTIFACT_ROOT/sessions`. Ordinary startup permits observation; supervised
@@ -27,7 +31,7 @@ model validation, action execution, and measured stops.
 
 ## Concurrency lanes
 
-The RAX frontend isolates five call lanes (`rax/service/frontend.py`) so slow observations,
+The RAX frontend isolates five call lanes (`rax/service/dispatch.py`) so slow observations,
 model calls, or disk writes never block status or stop requests:
 
 ```mermaid
@@ -65,7 +69,6 @@ flowchart LR
 Direct MCP calls include RGB previews by default. Send `{"include_images": false}` for
 metadata and paths alone. Workspace scripts that use `python -m api.perception observe`
 request this mode by default. Add `--include-images` to include JPEG blocks in the CLI output.
-Towel campaigns keep original images for metered inspection.
 
 `evo_preview` returns the planning result, including timing, limit margins, and endpoints.
 For a trajectory list with more than two samples, RAX returns the first and last entries
@@ -76,21 +79,21 @@ Set `include_trajectory` to `true` to inspect every sample.
   execution, retained grips, and cloth/towel routines are documented in
   [agent skills](../prompts/skills/README.md) (notably
   [robot-interface](../prompts/skills/control/evo-v3/robot-interface/SKILL.md) and
-  [cloth-handling](../prompts/skills/control/evo-v3/cloth-handling/SKILL.md)).
+  [cloth-handling](../prompts/skills/manipulation/evo-v3/cloth-handling/SKILL.md)).
   Optional lidar scene/elevator tools are covered in
   [Elevator primitives](evo/ELEVATOR_PRIMITIVES.md).
-- **SAM 3.1 (`api.sam.Sam`):** Inference runs in Evo's GPU process; RAX validates PNG
+- **SAM 3.1 (`api.vision.Sam`):** Inference runs in Evo's GPU process; RAX validates PNG
   digests/dimensions and saves artifacts under `runtime/sam/`. Clips are bounded to 64
   frames over 10 s. `Sam.wait(timeout_s=...)` requests `evo_sam_cancel` and raises
   `TimeoutError` on expiry. Empty video tracking frames are expected during occlusion —
   never interpolate grasp or object identity across missing masks.
 - **Offline inspection & dynamics helpers:**
-  - `scripts/evo_trial_views.py` renders synchronized head + wrist RGB-D and joint/torque
+  - `scripts/tools/evo_trial_views.py` renders synchronized head + wrist RGB-D and joint/torque
     panels from a `TrialContext` recording (`sdk/evo_wrist_capture.py`).
   - `sdk/evo_table.py` (`execute_step`, `TableFold`, `move_until`) journals versioned
     table-frame pickup/carry/release steps (`fold.jsonl`).
   - `rax/robots/evo_v3/dynamics.py` (`query_dynamics`), `sdk/dynamics_impedance.py`, and
-    `scripts/evo_dynamics_audit.py` expose Cartesian stiffness/damping, gravity/friction
+    `scripts/tools/evo_dynamics_audit.py` expose Cartesian stiffness/damping, gravity/friction
     wrench estimation, and offline MCAP audits.
 
 For first hardware bring-up see [Real-robot adaptation](REAL_ROBOT_ADAPTATION.md); for

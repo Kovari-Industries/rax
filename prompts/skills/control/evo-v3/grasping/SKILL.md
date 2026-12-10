@@ -1,6 +1,7 @@
 ---
 name: grasping
 description: Pick, carry, and place objects with Evo v3 palm targets and position-controlled fingers.
+uses: [robot-interface, object-localization, visual-servoing]
 ---
 # Grasping, carrying, and placing
 

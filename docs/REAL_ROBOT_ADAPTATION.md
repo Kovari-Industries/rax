@@ -15,10 +15,12 @@ trial.
 
 ## 2. Read-only connection and observation checks
 
-On the host, run `scripts/rax health` (wraps `scripts/evo_health_check.py`; pass `--json`
+On the host, run `scripts/rax health` (pass `--json`
 or `--save-dir <dir>` to inspect JPEGs and 16-bit depth PNGs without taking ownership;
 pass `--supervised-motion` only with workspace clear and Evo armed/idle to verify a
-supervised hold with `physical_stop_verified`).
+supervised hold with `physical_stop_verified`). For host-attached wrist cameras, pass
+`--backend-options <file>` or `--wrist-captures <file>` to include the configured EVR1 producers.
+`scripts/rax run` and `scripts/rax learn` check required producers before launching a session.
 
 Inside a prepared session workspace, verify:
 - `evo_capabilities`: `robot == "evo-v3"`, `control == "exclusive_agent"`, `simulated`

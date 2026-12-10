@@ -1,6 +1,7 @@
 """Check the trusted pulse adapter without robot hardware or network access."""
 import threading
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -9,7 +10,6 @@ from rax.robots.evo_v3.elevator import ElevatorRuntime
 
 def runtime(step, *, stopped=True, drive=None):
     calls = []
-    backend = SimpleNamespace(_stop=threading.Event(), _failure=None)
 
     def rpc(method, params, **kwargs):
         calls.append((method, params))
@@ -24,13 +24,7 @@ def runtime(step, *, stopped=True, drive=None):
                     'final_state': {'source_us': 123}}
         raise AssertionError(method)
 
-    backend._rpc = rpc
-    worker = ElevatorRuntime.__new__(ElevatorRuntime)
-    worker.backend = backend
-    worker._lock = threading.Lock()
-    worker._active = None
-    worker._results = {}
-    worker._thread = None
+    worker = ElevatorRuntime(SimpleNamespace(rpc=rpc, withdraw=Mock()))
 
     def local(method, params):
         if method == 'begin':
@@ -98,8 +92,10 @@ def test_worker_loss_holds_and_withdraws_lease_if_stop_is_unverified(stopped):
     assert calls[0][0] == 'hold'
     assert result['state'] == 'failed'
     assert result['physical_stop_verified'] is stopped
-    assert worker.backend._stop.is_set() == (not stopped)
-    assert bool(worker.backend._failure) == (not stopped)
+    if stopped:
+        worker.motion.withdraw.assert_not_called()
+    else:
+        worker.motion.withdraw.assert_called_once_with("RAX base stop is unconfirmed")
 
 
 def test_wrapper_uses_existing_evo_socket_and_forwards_command_deadline(tmp_path):
@@ -132,13 +128,13 @@ def test_wrapper_uses_existing_evo_socket_and_forwards_command_deadline(tmp_path
         assert result['state'] == 'succeeded'
         assert result['physical_stop_verified'] is True
         assert steps[-1]['after_us'] == 123
-        assert all(r.get('session_id') == backend.session_id for r in requests if r['method'] == 'elevator')
+        assert all(r.get('session_id') == backend.lease.session_id for r in requests if r['method'] == 'elevator')
         assert not hasattr(backend.elevator, 'process')
 
 
 def test_slow_evo_detector_does_not_block_hold(tmp_path):
     from tests.unit.test_evo_v3_backend import service
-    from rax.robots.evo_v3.backend import EvoRefused
+    from rax.robots.evo_v3.client import EvoRefused
     entered, release, held = threading.Event(), threading.Event(), threading.Event()
     errors = []
 

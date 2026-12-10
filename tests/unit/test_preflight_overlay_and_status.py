@@ -5,9 +5,10 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+from rax.robots.evo_v3.run_binding import bind_evo_run
 import pytest
 
-from rax.service import arming, operator_cli
+from rax.operator import arming, cli as operator_cli
 from rax.workspace.build import build
 from rax.workspace.recipes import recipe_for
 from rax.workspace.setup import Setup
@@ -125,6 +126,27 @@ def test_render_table_geometry_overlay_and_cli_offline(tmp_path, capsys):
     assert cli_pts["fk_target"]["height_above_plane_mm"] == pytest.approx(10.0, abs=1.0)
 
 
+def test_overlay_surfaces_plane_warnings_on_narrow_support(tmp_path):
+    bgr = np.full((120, 160, 3), 120, dtype=np.uint8)
+    k = _synthetic_intrinsics(160, 120, 160.0)
+    narrow_plane = {
+        "origin": [0.0, 0.0, 0.320],
+        "normal": [0.0, 0.0, -1.0],
+        "mad_m": 0.001,
+        "span_major_m": 0.25,
+        "span_minor_m": 0.03,
+        "grazing_angle_deg": 12.0,
+        "broad_support": False,
+        "warnings": ["narrow_support", "grazing_angle"],
+    }
+    out_png = tmp_path / "narrow.png"
+    res = perception.render_table_geometry_overlay(bgr, k=k, plane=narrow_plane, output_path=out_png)
+    assert res["ok"] is True
+    assert res["plane_warnings"] == ["narrow_support", "grazing_angle"]
+    assert res["broad_support"] is False
+    assert out_png.is_file()
+
+
 # ---------------------------------------------------------------------------
 # 2. One-command pre-flight check CLI (`sdk.check` + `scripts/rax check`)
 # ---------------------------------------------------------------------------
@@ -153,7 +175,7 @@ def _make_clean_bundle(bdir: Path) -> Path:
                 ],
                 "k": [600.0, 0.0, 320.0, 0.0, 600.0, 240.0, 0.0, 0.0, 1.0],
                 "rest_pose": {
-                    "left_joint2": 0.45,
+                    "left_joint2": 0.20,
                     "right_joint2": -0.45,
                     "left_finger_joint1": 0.0,
                     "carriage_joint": 0.25,
@@ -217,7 +239,7 @@ def test_preflight_check_catches_geometry_limits_hashes_and_paradigm(tmp_path):
                 "k": [-100.0, 0.0, 320.0, 0.0, 600.0, 240.0, 0.0, 0.0, 1.0],
                 "targets": {
                     "right_joint2": 0.50,   # copied left angle -> exceeds right hard limit +0.20
-                    "left_joint2": 1.390,   # inside 0.015 rad soft-limit band of 1.3963
+                    "left_joint2": 1.39,    # within 0.015 rad of the v3 upper limit
                 },
             }
         )
@@ -272,75 +294,42 @@ def test_preflight_check_live_limits_reads_evo_capabilities(tmp_path):
     assert any("left_joint1" in d and "0.020 rad" in d for d in jl["details"])
 
 
-def test_preflight_check_enforces_wrist_margin_fixed_sim_joints_and_bundle_layout(tmp_path):
-    ws = tmp_path / "ws"
+def test_preflight_check_enforces_fixed_sim_joints_joint_bounds_and_bundle_layout(tmp_path):
+    ws = tmp_path / "agent-workspace"
     ws.mkdir()
     (ws / "MCP_CONTRACT.json").write_text(
         json.dumps(
             {
-                "robot": "evo-v3",
-                "fixed_sim_joints": ["carriage_joint"],
-                "joint_bounds": {"left_joint1": [-0.5, 0.5]},
+                "fixed_sim_joints": ["carriage_joint", "neck_pitch_joint"],
+                "joint_bounds": {"left_joint1": [0.0, 0.35]},
             }
         )
     )
-    # 1. policy.json placed directly at workspace root must fail policy_layout.
-    root_bundle = _make_clean_bundle(ws)
-    root_report = preflight_check.run_preflight_checks(
-        [root_bundle / "policy.json"],
-        skip_lint=True,
-        skip_types=True,
-    )
+    # 1. Policy bundle placed directly at workspace root must fail policy_layout.
+    _make_clean_bundle(ws)
+    root_report = preflight_check.run_preflight_checks([ws], skip_lint=True, skip_types=True)
     assert root_report["ok"] is False
     by_name = {c["name"]: c for c in root_report["checks"]}
-    assert any(k.startswith("policy_layout:") and not c["ok"] for k, c in by_name.items())
+    assert by_name["policy_layout:agent-workspace"]["ok"] is False
+    assert "subdirectory" in by_name["policy_layout:agent-workspace"]["message"]
 
-    # 2. Subdirectory config inherits MCP_CONTRACT.json fixed_sim_joints & joint_bounds,
-    #    enforces wrist joint5 0.25 rad margin, and warns on partial-arm omission of joint5.
-    sub = ws / "code" / "demo"
-    sub.mkdir(parents=True)
-    pose_file = sub / "pose.json"
-    pose_file.write_text(
-        json.dumps(
-            {
-                "targets": {
-                    "carriage_joint": 0.20,
-                    "left_joint1": 0.70,
-                    "right_joint5": 1.40,  # within 0.25 rad of 1.5708
-                    "left_joint2": 0.30,   # commands left arm without left_joint5 -> warning
-                }
-            }
-        )
+    # 2. Bundle in a clean subdirectory inherits MCP_CONTRACT.json guards.
+    (ws / "policy.json").unlink()
+    (ws / "policy.py").unlink()
+    sub = _make_clean_bundle(ws / "policies" / "fold")
+    (sub / "calibration.json").write_text(
+        json.dumps({"targets": {"carriage_joint": 0.25, "left_joint1": 0.50}})
     )
-    rep = preflight_check.run_preflight_checks([pose_file], skip_lint=True, skip_types=True)
-    assert rep["ok"] is False
-    checks = {c["name"]: c for c in rep["checks"]}
-    details = checks["joint_limits"]["details"]
-    assert any("carriage_joint" in d and "fixed_sim_joints" in d for d in details)
-    assert any("left_joint1" in d and "joint_bounds" in d for d in details)
-    assert any("right_joint5" in d and "wrist soft-limit margin" in d for d in details)
-    assert checks["wrist_targets"]["status"] == "warn"
-    assert any("left_joint5" in d for d in checks["wrist_targets"]["details"])
-
-
-def test_overlay_surfaces_plane_warnings_on_narrow_support(tmp_path):
-    bgr = np.full((120, 160, 3), 100, dtype=np.uint8)
-    out_png = tmp_path / "warn_overlay.png"
-    res = perception.render_table_geometry_overlay(
-        bgr,
-        k=_synthetic_intrinsics(160, 120, 160.0),
-        plane={
-            "origin": [0.0, 0.0, 0.35],
-            "normal": [0.0, 0.0, -1.0],
-            "mad_m": 0.001,
-            "broad_support": False,
-            "warnings": ["narrow_support: 100x20mm"],
-        },
-        output_path=out_png,
-    )
-    assert res["ok"] is True
-    assert res["broad_support"] is False
-    assert res["plane_warnings"] == ["narrow_support: 100x20mm"]
+    sub_report = preflight_check.run_preflight_checks([sub], skip_lint=True, skip_types=True)
+    assert sub_report["ok"] is False
+    sub_checks = {c["name"]: c for c in sub_report["checks"]}
+    assert not any(k.startswith("policy_layout:") for k in sub_checks)
+    assert sub_checks["policy_hashes:fold"]["ok"] is True
+    assert sub_checks["joint_limits"]["ok"] is False
+    assert any("carriage_joint" in d and "fixed_sim_joints" in d for d in sub_checks["joint_limits"]["details"])
+    assert any("left_joint1" in d and "configured joint_bounds" in d for d in sub_checks["joint_limits"]["details"])
+    assert sub_checks["wrist_targets"]["status"] == "warn"
+    assert any("without left_joint5" in d for d in sub_checks["wrist_targets"]["details"])
 
 
 # ---------------------------------------------------------------------------
@@ -364,7 +353,7 @@ def test_arming_live_status_surfaces_motion_blocked_and_degrades_offline(tmp_pat
     with owner_file.open("rb") as lock_fh:
         fcntl.flock(lock_fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
         try:
-            arming.bind_evo_run(session_root, evo_dir / "agent.sock", run_dir.name)
+            bind_evo_run(session_root, evo_dir / "agent.sock", run_dir.name)
             arming.arm_evo_session(session_root)
             assert arming.read(session_root)["armed"] is True
 
@@ -412,13 +401,7 @@ def test_arming_live_status_surfaces_motion_blocked_and_degrades_offline(tmp_pat
 
 
 def test_health_table_and_inspector_surface_motion_blocked():
-    import importlib.util
-
-    script_path = Path(__file__).resolve().parents[2] / "scripts" / "evo_health_check.py"
-    spec = importlib.util.spec_from_file_location("_evo_health_check_test", script_path)
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    from rax.operator import health as mod
 
     class _BlockedClient:
         def read(self, method, **_kw):
@@ -462,17 +445,19 @@ def test_workspace_renders_vision_latency_menu_conditionally_and_provisions_chec
     ws_on = tmp_path / "ws_on"
     build(recipe_for(), Setup("evo-v3", local_vision=True), ws_on)
     agents_on = (ws_on / "AGENTS.md").read_text()
-    assert "~66 ms" in agents_on
-    assert "~36 ms" in agents_on
-    assert "~3 ms" in agents_on
+    assert "local-vision/SKILL.md" in agents_on
+    assert "vision_status" in agents_on
     assert "python -m api.check" in agents_on
-    assert "python -m api.perception overlay" in agents_on
+    assert "camera-inspection/SKILL.md#check-the-overlay" in agents_on
     assert (ws_on / "api" / "check.py").is_file()
+    assert (ws_on / ".agents" / "skills" / "local-vision" / "SKILL.md").is_file()
 
     ws_off = tmp_path / "ws_off"
     build(recipe_for(), Setup("evo-v3", local_vision=False), ws_off)
     agents_off = (ws_off / "AGENTS.md").read_text()
     assert "local-vision/SKILL.md" not in agents_off
+    assert "vision_status" not in agents_off
     assert "vision_detect" not in agents_off
     assert "python -m api.check" in agents_off
     assert (ws_off / "api" / "check.py").is_file()
+    assert not (ws_off / ".agents" / "skills" / "local-vision" / "SKILL.md").exists()

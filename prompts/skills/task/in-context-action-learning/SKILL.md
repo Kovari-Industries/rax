@@ -1,6 +1,7 @@
 ---
 name: in-context-action-learning
 description: Infer task goals and a useful strategy from visual demonstrations (an image sequence of a human or robot completing the task, or a terminal-state image), and from videos of similar tasks and descriptions of the objects found on the internet. Use before acting.
+uses: [experience-memory]
 ---
 
 # In-context action learning

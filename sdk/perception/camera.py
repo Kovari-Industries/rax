@@ -1,0 +1,244 @@
+"""Calibrated camera projection, depth back-projection, and capture-time FK."""
+from __future__ import annotations
+
+from collections.abc import Mapping
+import math
+from typing import Any
+
+import cv2
+import numpy as np
+
+from ..geometry import (
+    as_intrinsics,
+    invert_se3,
+    pose_to_se3,
+)
+
+NEAR_M = 1e-6
+
+def camera_points(points_3d: Any, t_cam_from_world: Any) -> np.ndarray:
+    """Validate (N, 3) finite points and optionally transform them into the camera optical frame."""
+    xyz = np.asarray(points_3d, dtype=np.float64)
+    if xyz.shape == (0,):
+        xyz = xyz.reshape(0, 3)
+    if xyz.ndim != 2 or xyz.shape[1] != 3 or not np.isfinite(xyz).all():
+        raise ValueError("points_3d must contain finite (N, 3) coordinates")
+    if t_cam_from_world is not None:
+        t = np.asarray(t_cam_from_world, dtype=np.float64)
+        if t.shape != (4, 4) or not np.isfinite(t).all() or not np.allclose(t[3], [0, 0, 0, 1], atol=1e-8, rtol=0):
+            raise ValueError("Expected a finite homogeneous 4x4 t_cam_from_world")
+        rot = t[:3, :3]
+        if not (float(np.linalg.norm(rot.T @ rot - np.eye(3))) <= 1e-5 and float(np.linalg.det(rot)) > 0):
+            raise ValueError("t_cam_from_world must contain a proper rotation")
+        xyz = xyz @ rot.T + t[:3, 3]
+    return xyz
+
+
+def project_points_to_image(
+    points_3d: Any,
+    k: Any,
+    *,
+    distortion: Any = (),
+    distortion_model: str | None = None,
+    t_cam_from_world: Any = None,
+    image_hw: tuple[int, int] | None = None,
+    min_z_m: float = NEAR_M,
+) -> dict[str, np.ndarray]:
+    """Project metric points into the captured image. Hidden points have NaN pixels.
+
+    Without image dimensions, ``in_bounds`` means a finite projection in front of the camera.
+    """
+    xyz = camera_points(points_3d, t_cam_from_world)
+    k_mat = as_intrinsics(k)
+    dist = np.asarray(distortion, dtype=np.float64).reshape(-1)
+    sizes = {
+        None: (0, 4, 5, 8, 12, 14),
+        "none": (0,),
+        "equidistant": (4,),
+        "plumb_bob": (4, 5),
+        "rational_polynomial": (8, 12, 14),
+    }
+    if dist.size not in sizes.get(distortion_model, ()) or not np.isfinite(dist).all():
+        raise ValueError("Invalid OpenCV distortion coefficients")
+    depth = xyz[:, 2]
+    front = depth > float(min_z_m)
+    uv = np.full((len(xyz), 2), np.nan, dtype=np.float64)
+    if front.any():
+        zero = np.zeros(3, dtype=np.float64)
+        if distortion_model == "equidistant":
+            uv[front] = cv2.fisheye.projectPoints(
+                xyz[front].reshape(-1, 1, 3), zero, zero, k_mat, dist
+            )[0].reshape(-1, 2)
+        else:
+            uv[front] = cv2.projectPoints(xyz[front], zero, zero, k_mat, dist)[0].reshape(-1, 2)
+    bounds = np.isfinite(uv).all(axis=1)
+    if image_hw is not None:
+        h, w = image_hw
+        if not all(isinstance(d, (int, np.integer)) and d > 0 for d in (h, w)):
+            raise ValueError("image_hw must contain positive dimensions")
+        bounds &= (uv[:, 0] >= 0) & (uv[:, 0] < w) & (uv[:, 1] >= 0) & (uv[:, 1] < h)
+    return {"uv_px": uv, "depth_m": depth, "in_front": front, "in_bounds": bounds}
+
+
+def project_optical_points(
+    points_cam: Any,
+    k: Any,
+    distortion: Any = (),
+    *,
+    min_z_m: float = 1e-3,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Project optical-frame 3D points ``(N, 3)`` onto image pixels ``(N, 2)``.
+
+    Returns ``(uv, valid)`` where ``valid[i]`` is True when ``points_cam[i]`` is
+    finite and lies strictly in front of the camera (``z >= min_z_m``).
+    """
+    pts = np.asarray(points_cam, dtype=np.float64)
+    if pts.ndim == 1:
+        pts = pts.reshape(1, 3)
+    if pts.ndim != 2 or pts.shape[1] != 3:
+        raise ValueError("points_cam must have shape (N, 3)")
+    k_mat = as_intrinsics(k)
+    dist = np.asarray(distortion, dtype=np.float64).reshape(-1)
+    if dist.size == 0:
+        dist = np.zeros(5, dtype=np.float64)
+
+    n_pts = len(pts)
+    uv = np.full((n_pts, 2), np.nan, dtype=np.float64)
+    valid = np.isfinite(pts).all(axis=1) & (pts[:, 2] >= float(min_z_m))
+    if np.any(valid):
+        proj, _ = cv2.projectPoints(
+            pts[valid].reshape(-1, 1, 3),
+            np.zeros(3, dtype=np.float64),
+            np.zeros(3, dtype=np.float64),
+            k_mat,
+            dist,
+        )
+        uv[valid] = proj.reshape(-1, 2)
+        valid &= np.isfinite(uv).all(axis=1)
+    return uv, valid
+
+
+def backproject_depth(
+    depth: np.ndarray,
+    k: Any,
+    *,
+    depth_scale_m: float = 1.0,
+    distortion: Any = (),
+    stride: int = 1,
+    z_range_m: tuple[float, float] = (0.05, 2.0),
+    mask: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Back-project registered depth pixels into optical-frame 3D points (metres).
+
+    Returns ``(points_xyz, uv_px, z_m)`` for valid depth pixels within ``z_range_m``
+    and optional boolean ``mask``.
+    """
+    if depth is None or depth.ndim != 2:
+        raise ValueError("depth must be a 2D array")
+    if not isinstance(stride, int) or stride < 1:
+        raise ValueError("stride must be a positive integer")
+    scale = float(depth_scale_m)
+    if not math.isfinite(scale) or scale <= 0:
+        raise ValueError("depth_scale_m must be finite and positive")
+    z_min, z_max = float(z_range_m[0]), float(z_range_m[1])
+    if not (math.isfinite(z_min) and math.isfinite(z_max) and 0 <= z_min < z_max):
+        raise ValueError("z_range_m must satisfy 0 <= z_min < z_max")
+    k_mat = as_intrinsics(k)
+    dist = np.asarray(distortion, dtype=np.float64)
+
+    sub_z = depth[::stride, ::stride].astype(np.float64) * scale
+    valid = np.isfinite(sub_z) & (sub_z >= z_min) & (sub_z <= z_max)
+    if mask is not None:
+        if mask.shape != depth.shape:
+            raise ValueError("mask shape must match depth shape")
+        valid &= np.asarray(mask[::stride, ::stride], dtype=bool)
+    v, u = np.nonzero(valid)
+    if len(v) == 0:
+        return (
+            np.empty((0, 3), dtype=np.float64),
+            np.empty((0, 2), dtype=np.float64),
+            np.empty((0,), dtype=np.float64),
+        )
+    uv = np.column_stack((stride * u, stride * v)).astype(np.float64)
+    rays = cv2.undistortPoints(uv[:, None, :], k_mat, dist)[:, 0, :]
+    z_vals = sub_z[v, u]
+    points = np.column_stack((rays, np.ones(len(rays), dtype=np.float64))) * z_vals[:, None]
+    return points, uv, z_vals
+
+
+def backproject_pixel_window(
+    depth: np.ndarray,
+    k: Any,
+    distortion: Any,
+    depth_scale_m: float,
+    u: float,
+    v: float,
+    radius: int = 2,
+) -> np.ndarray:
+    """Back-project one image pixel using the median valid depth inside a square window."""
+    h, w = depth.shape[:2]
+    ui, vi = int(round(u)), int(round(v))
+    if not (0 <= ui < w and 0 <= vi < h):
+        raise ValueError(f"Pixel ({u}, {v}) is outside image bounds {w}x{h}")
+    r = max(0, int(radius))
+    patch = (
+        depth[max(0, vi - r) : min(h, vi + r + 1), max(0, ui - r) : min(w, ui + r + 1)].astype(np.float64)
+        * depth_scale_m
+    )
+    valid = patch[np.isfinite(patch) & (patch > 0.0)]
+    if valid.size == 0:
+        raise ValueError(f"No valid depth near pixel ({u}, {v}) within radius {r}")
+    z_m = float(np.median(valid))
+    k_mat = as_intrinsics(k)
+    dist = np.asarray(distortion, dtype=np.float64)
+    ray = cv2.undistortPoints(np.array([[[float(u), float(v)]]], dtype=np.float64), k_mat, dist)[0, 0]
+    return np.array([float(ray[0]) * z_m, float(ray[1]) * z_m, z_m], dtype=np.float64)
+
+
+def calibration_fields(data: Mapping[str, Any]) -> dict[str, Any]:
+    """Normalize saved intrinsics and the pinhole fields supplied by ``camera_geometry``."""
+    out = dict(data)
+    intrinsics = out.get("intrinsics")
+    if isinstance(intrinsics, dict):
+        out = {**intrinsics, **out}
+    elif intrinsics is not None and out.get("k") is None:
+        out = {**out, "k": intrinsics}
+    if out.get("k") is None and all(key in out for key in ("fx", "fy", "cx", "cy")):
+        out = {**out, "k": [[out["fx"], 0, out["cx"]], [0, out["fy"], out["cy"]], [0, 0, 1]]}
+    if out.get("d") is not None and "distortion" not in out:
+        out = {**out, "distortion": out["d"]}
+    return out
+
+
+def camera_transform(calibration: Mapping[str, Any]) -> Any:
+    """Return ``t_cam_from_world`` from calibration dict, inverting ``camera_to_base`` if present."""
+    if calibration.get("t_cam_from_world") is not None:
+        return calibration["t_cam_from_world"]
+    pose = calibration.get("camera_to_base")
+    if pose is None:
+        return None
+    # Evo reports the optical frame pose in base_link. Projection needs its inverse.
+    return invert_se3(pose_to_se3(pose))
+
+
+def camera_to_base(ctx: Any, observation: Mapping[str, Any], camera: str, *, source: str = "calibrated") -> dict[str, Any]:
+    """Return the validated optical-to-base transform saved for this exposure."""
+    frame = observation["cameras"][camera]
+    if source == "calibrated":
+        if (
+            frame.get("geometry_validated") is not True
+            or not frame.get("camera_to_base")
+            or not frame.get("provenance")
+        ):
+            raise ValueError("Validated camera_to_base and its provenance are unavailable for this capture")
+        transform = pose_to_se3(frame["camera_to_base"])
+        provenance = frame["provenance"]
+    else:
+        raise ValueError("Evo v3 requires capture-time calibrated camera geometry")
+    return {
+        "camera": camera,
+        "capture_us": frame["capture_us"],
+        "source": source,
+        "provenance": provenance,
+        "t_base_from_optical": transform.tolist(),
+    }

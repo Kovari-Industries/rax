@@ -1,4 +1,7 @@
 """Unit tests for general RGB-D perception and ECC change detection in sdk.perception."""
+from contextlib import nullcontext
+import json
+
 import cv2
 import numpy as np
 import pytest
@@ -9,6 +12,10 @@ from sdk.perception import (
     height_above_plane,
     measure_background_compensated_change,
     register_static_background,
+    project_points,
+    project_points_to_image,
+    render_geometry_overlay,
+    main,
 )
 
 
@@ -67,22 +74,35 @@ def test_backproject_and_dominant_plane_fit():
 
 
 def test_dominant_plane_flags_narrow_strip_and_grazing_angle():
-    rng = np.random.default_rng(123)
-    # Construct a narrow, shallowly viewed strip: 24 cm wide x 2 cm deep at ~10 deg grazing angle.
-    u = rng.uniform(-0.12, 0.12, size=500)
-    v = rng.uniform(-0.01, 0.01, size=500)
-    theta = np.deg2rad(10.0)
-    # Plane normal tilted ~80 deg from viewing ray [0, 0, -1] => ~10 deg grazing angle.
-    normal = np.array([0.0, np.cos(theta), -np.sin(theta)])
-    t1 = np.array([1.0, 0.0, 0.0])
-    t2 = np.cross(normal, t1)
-    origin = np.array([0.0, 0.0, 0.40])
-    pts = origin + u[:, None] * t1 + v[:, None] * t2 + rng.normal(0.0, 0.0004, size=(500, 1)) * normal
+    rng = np.random.default_rng(7)
+    # Narrow 30 cm x 3 cm strip nearly edge-on to the camera (~8 deg grazing angle).
+    u = rng.uniform(-0.15, 0.15, 400)
+    v = rng.uniform(-0.015, 0.015, 400)
+    tilt = np.deg2rad(8.0)
+    pts = np.column_stack([
+        u,
+        np.cos(tilt) * v,
+        0.5 + np.sin(tilt) * v + rng.normal(0.0, 0.0002, 400),
+    ])
     plane = fit_dominant_plane(pts)
     assert plane["broad_support"] is False
-    assert any(w.startswith("narrow_support:") for w in plane["warnings"])
-    assert any(w.startswith("grazing_angle:") for w in plane["warnings"])
-    assert plane["grazing_angle_deg"] < 20.0
+    assert plane["span_minor_m"] < 0.08
+    assert any(w.startswith("narrow_support") for w in plane["warnings"])
+
+    # Broad patch tilted at ~10 deg grazing angle from camera rays.
+    u2 = rng.uniform(-0.15, 0.15, 600)
+    v2 = rng.uniform(-0.15, 0.15, 600)
+    # Plane normal almost perpendicular to camera viewing ray (0, 0, 1).
+    ang = np.deg2rad(10.0)
+    pts_grazing = np.column_stack([
+        u2,
+        np.sin(ang) * v2,
+        0.8 + np.cos(ang) * v2 + rng.normal(0.0, 0.0002, 600),
+    ])
+    plane_g = fit_dominant_plane(pts_grazing)
+    assert plane_g["grazing_angle_deg"] < 20.0
+    assert any(w.startswith("grazing_angle") for w in plane_g["warnings"])
+    assert plane_g["broad_support"] is False
 
 
 def test_register_static_background_recovers_shift():
@@ -154,3 +174,201 @@ def test_background_compensated_change_invalid_inputs_return_valid_false():
     )
     assert bad["valid"] is False
     assert "Mismatched" in bad["reason"]
+
+
+def test_v3_optical_projection_keeps_single_points_and_masks_invalid_rows():
+    k = _synthetic_intrinsics()
+    uv, valid = project_points_to_image([0, 0, 1e-3], k, ())
+    np.testing.assert_allclose(uv, [[80, 60]])
+    assert valid.tolist() == [True]
+    uv, valid = project_points_to_image([[np.nan, 0, 2], [0, 0, -1], [0, 0, 1]], k)
+    assert np.isnan(uv[:2]).all()
+    assert valid.tolist() == [False, False, True]
+
+
+def test_forward_projection_round_trip_distortion_transform_and_masks():
+    k = _synthetic_intrinsics()
+    distortion = [0.12, -0.025, 0.001, -0.002, 0.03]
+    depth = np.ones((120, 160))
+    optical, pixels, _ = backproject_depth(depth, k, distortion=distortion, stride=17)
+    t = np.array([[0, -1, 0, 0.1], [1, 0, 0, -0.2], [0, 0, 1, 0.4], [0, 0, 0, 1]])
+    world = (optical - t[:3, 3]) @ t[:3, :3]
+    result = project_points(world, k, distortion=distortion, t_cam_from_world=t)
+    np.testing.assert_allclose(result["uv_px"], pixels, atol=1e-4)
+    np.testing.assert_allclose(result["depth_m"], 1.0)
+    assert result["uv_px"].dtype == result["depth_m"].dtype == np.float64
+    result = project_points([[0, 0, -1], [0, 0, 1e-6], [0, 0, 1], [0.5, 0, 1]], k, image_hw=(120, 160))
+    np.testing.assert_array_equal(result["in_front"], [False, False, True, True])
+    np.testing.assert_array_equal(result["in_bounds"], [False, False, True, False])
+    assert project_points([], k)["uv_px"].shape == (0, 2)
+
+
+@pytest.mark.parametrize("transform", [
+    np.eye(3), np.diag([1, 1, -1, 1]), np.diag([1.01, 1, 1, 1]),
+    np.diag([1, 1, 1, 0]), np.diag([1, 1, 1, np.inf]),
+])
+def test_projection_rejects_invalid_transforms(transform):
+    with pytest.raises(ValueError):
+        project_points([[0, 0, 1]], _synthetic_intrinsics(), t_cam_from_world=transform)
+
+
+def test_overlay_pixels_visibility_grid_and_rotated_frame():
+    image = np.zeros((120, 160, 3), np.uint8)
+    point = {"xyz": [0.25, -0.25, 1], "label": "tip", "color_bgr": [115, 30, 90]}
+    plane = {"origin": [-0.25, 0, 1], "normal": [0, 1, 1], "extent_m": 0.2, "grid_steps": 2}
+    frame = {"position": [0, 0, 1], "quaternion_xyzw": [0, 0, 2**-0.5, 2**-0.5], "axis_length_m": 0.2}
+    scene, report = render_geometry_overlay(
+        image, _synthetic_intrinsics(), points=[point], planes=[plane], frames=[frame],
+        polylines=[{"points": [[-.2, -.2, 1], [-.1, -.25, 1], [.15, -.2, 1]], "closed": True}],
+    )
+    assert not image.any() and scene[0, 0].tolist() == [12, 12, 12]
+    assert scene[20, 120].tolist() == point["color_bgr"]
+    assert report["behind_camera"] == report["out_of_bounds"] == 0
+    assert report["visible"] == 1 + 3 + 14 + 4 and report["render_ms"] > 0
+    dot, line, grid, axes = report["projected"]
+    assert dot == {"kind": "point", "label": "tip", "uv_px": [[120, 20]]}
+    assert scene[28, 78, 2] > 100  # Closing edge of the triangle.
+    assert scene[60, 40, 2] > 100  # Projected tangent wireframe.
+    np.testing.assert_allclose(axes["uv_px"], [[80, 60], [80, 92], [48, 60], [80, 60]])
+    assert scene[76, 80, 2] > 100 and scene[60, 64, 1] > 100
+    assert grid["uv_px"][0] != grid["uv_px"][1]
+
+
+def test_overlay_clips_crossing_edges_without_joining_across_hidden_vertices():
+    image = _textured_image()
+    k = _synthetic_intrinsics()
+    overlay, report = render_geometry_overlay(
+        image, k, brighten_alpha=1, brighten_beta=0,
+        polylines=[{"points": [[0, 0, 1], [0, 0, -1], [.25, 0, 1]]}],
+        points=[{"xyz": [1e15, 0, 1]}, {"xyz": [0, 0, 0]}],
+    )
+    np.testing.assert_array_equal(image[:, 84:115], overlay[:, 84:115])
+    assert np.all(image[60, 125:, 2] != overlay[60, 125:, 2])
+    assert [report[k] for k in ("visible", "behind_camera", "out_of_bounds")] == [2, 2, 1]
+    assert report["projected"][-1]["uv_px"][1] is None
+    json.dumps(report, allow_nan=False)
+    clipped, _ = render_geometry_overlay(image, k, polylines=[{"points": [[-2, 0, 1], [2, 0, 1]]}])
+    assert clipped[60, :, 2].min() > 180
+
+
+def test_overlay_plane_and_frame_with_hidden_origins():
+    image = np.zeros((120, 160, 3), np.uint8)
+    plane = {"origin": [.01, 0, -.05], "normal": [0, 0, 1], "extent_m": .4}
+    frame = {"position": [.01, 0, -.05], "quaternion_xyzw": [0, 0, 0, 1], "axis_length_m": .2}
+    for geometry, channel in (({"planes": [plane]}, 2), ({"frames": [frame]}, 0)):
+        overlay, report = render_geometry_overlay(image, _synthetic_intrinsics(), **geometry)
+        assert overlay[60, 110, channel] > 150
+        assert report["behind_camera"] and report["projected"][0]["uv_px"][0] is None
+
+
+@pytest.mark.parametrize("kind,item", [
+    ("frames", {"position": [0, 0, 1], "quaternion_xyzw": [0, 0, 0, 0]}),
+    ("planes", {"origin": [0, 0, 1], "normal": [0, 0, 0]}),
+    ("planes", {"origin": [0, 0, 1], "normal": [0, 0, 1], "grid_steps": 0}),
+])
+def test_overlay_rejects_invalid_geometry(kind, item):
+    with pytest.raises(ValueError):
+        render_geometry_overlay(_textured_image(), _synthetic_intrinsics(), **{kind: [item]})
+
+
+def test_overlay_cli_offline_and_confined_paths(tmp_path, capsys):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    assert cv2.imwrite(str(ws / "image.png"), _textured_image())
+    (ws / "cal.json").write_text(json.dumps({"k": _synthetic_intrinsics().tolist()}))
+    (ws / "geom.json").write_text('{"points":[{"xyz":[0,0,1],"label":"origin"}]}')
+    args = ["overlay", "--workspace", str(ws), "--image", "image.png", "--calibration", "cal.json",
+            "--geometry", "geom.json", "--brighten", "1", "--output", "views/image.png"]
+    def offline():
+        pytest.fail("offline image opened a context")
+    assert main(args, context_factory=offline) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["visible"] == 1 and result["projected"][0]["uv_px"] == [[80, 60]]
+    rendered = cv2.imread(result["output"])
+    assert rendered is not None and rendered[0, 0].tolist() == _textured_image()[0, 0].tolist()
+    (ws / "outside").symlink_to(tmp_path)
+    for flag, path in [("--image", "../a.png"), ("--calibration", "outside/cal.json"),
+                       ("--geometry", "../geo.json"), ("--output", "outside/a.png")]:
+        altered = args.copy()
+        altered[args.index(flag) + 1] = path
+        assert main(altered, context_factory=offline) == 1
+        assert "outside workspace" in json.loads(capsys.readouterr().out)["error"]
+
+
+def test_overlay_saved_frame_capture_calibration_and_fk(tmp_path, capsys):
+    directory = tmp_path / "runtime/frames/frame-4"
+    directory.mkdir(parents=True)
+    assert cv2.imwrite(str(directory / "base.jpg"), _textured_image())
+    cam = {"path": "runtime/frames/frame-4/base.jpg", "capture_us": 321,
+           "capture_time_state": {"positions": {"joint1": .2}},
+           "intrinsics": {"k": _synthetic_intrinsics().tolist(), "d": [.4, 0, 0, 0, 0],
+                          "distortion_model": "plumb_bob"}}
+    (directory / "meta.json").write_text(json.dumps({"observation_id": "obs-1", "cameras": {"base": cam},
+                                                     "state": {"positions": {"joint1": .1}}}))
+    pose = {"position": [1, 0, 0], "quaternion_xyzw": [0, 0, 0, 1]}
+    class Session:
+        def value(self, tool, **kwargs):
+            if tool == "evo_camera_geometry":
+                assert kwargs == {"camera": "base", "capture_us": 321, "width": 160, "height": 120}
+                return {"camera_to_base": pose}
+            assert tool == "evo_fk" and kwargs == {"links": ["palm"], "joints": {"joint1": .2}}
+            return {"poses": {"palm": {**pose, "position": [1, 0, 1]}}}
+
+    args = ["overlay", "--workspace", str(tmp_path), "--obs", "obs-1", "--camera", "base",
+            "--geometry", "{}", "--output", "out.png"]
+    assert main([*args, "--geometry", '{"points":[{"xyz":[0.4,0,1]}]}'],
+                context_factory=lambda: pytest.fail("cached camera opened a socket")) == 0
+    uv = json.loads(capsys.readouterr().out)["projected"][0]["uv_px"][0]
+    assert uv == pytest.approx([80 + 160 * .4 * (1 + .4 * .4**2), 60])
+    assert main([*args, "--links", "palm"], context_factory=lambda: nullcontext(Session())) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["fk_joints"] == "capture"
+    assert result["projected"][0]["label"] == "palm" and result["projected"][0]["uv_px"][0] == [80, 60]
+    assert main([*args, "--obs", "../../outside"], context_factory=lambda: pytest.fail("invalid observation")) == 1
+    assert "observation ID" in json.loads(capsys.readouterr().out)["error"]
+
+
+
+
+def test_sdk_geometry_numpy_primitives_and_validators():
+    from sdk import geometry as geom
+
+    assert geom.is_finite_number(1.5) and geom.is_finite_number(np.float32(2.0))
+    assert not geom.is_finite_number(True)
+    assert not geom.is_finite_number(float("nan"))
+    assert not geom.is_finite_number(10**400)
+
+    # Quaternion rotation (+90 deg about Z maps +X -> +Y) and SE(3) inverse
+    q_z90 = [0.0, 0.0, np.sin(np.pi / 4), np.cos(np.pi / 4)]
+    rot = geom.quat_to_rotation_matrix(q_z90)
+    assert geom.validate_so3(rot)[0] is True
+    assert geom.rotate_vector([1.0, 0.0, 0.0], q_z90) == pytest.approx([0.0, 1.0, 0.0], abs=1e-9)
+
+    pose = geom.pose_to_se3({"position": [1.0, 2.0, 3.0], "quaternion_xyzw": q_z90})
+    assert geom.validate_se3(pose)[0] is True
+    assert geom.is_rigid_matrix(pose, 4)
+    assert pose @ geom.invert_se3(pose) == pytest.approx(np.eye(4), abs=1e-9)
+
+    # Improper reflection matrix (det = -1) is rejected by SO(3) / SE(3)
+    reflection = np.diag([1.0, 1.0, -1.0])
+    assert geom.validate_so3(reflection)[0] is False
+    bad_se3 = np.eye(4)
+    bad_se3[:3, :3] = reflection
+    assert not geom.is_rigid_matrix(bad_se3, 4)
+
+    # Triangulation and ray-plane intersection
+    tri = geom.triangulate(
+        {"frame": "base_link", "origin": [0.0, -1.0, 0.0], "direction": [1.0, 1.0, 0.0], "capture_us": 1_000_000},
+        {"frame": "base_link", "origin": [0.0, 1.0, 0.0], "direction": [1.0, -1.0, 0.0], "capture_us": 1_000_010},
+    )
+    assert tri["position"] == pytest.approx([1.0, 0.0, 0.0], abs=1e-9)
+    assert tri["residual_m"] == pytest.approx(0.0, abs=1e-9)
+
+    hit = geom.on_measured_plane(
+        {"frame": "base_link", "origin": [0.0, 0.0, 1.0], "direction": [0.0, 0.0, -1.0], "capture_us": 1_000_000},
+        [0.0, 0.0, 0.25],
+        [0.0, 0.0, 1.0],
+        verified_on_surface=True,
+    )
+    assert hit["position"] == pytest.approx([0.0, 0.0, 0.25], abs=1e-9)
+    assert hit["geometry_source"] == "measured_surface"
