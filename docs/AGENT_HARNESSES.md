@@ -5,7 +5,7 @@ All agent harnesses launch through `scripts/start_session.sh` (or the `run` or `
 | Harness | CLI | Auth |
 |---|---|---|
 | Codex CLI (default) | `codex` | `codex login` |
-| Antigravity CLI | `agy` | Google OAuth, ADC, or Gemini API key |
+| Antigravity CLI | `agy` | Signed-in host account, included subscription quota |
 | Claude Code | `claude` | Host Messages relay (`claude-login`, `anthropic`, `openrouter`) |
 | Local Qwen | `qwen` | None after local Thor export |
 
@@ -45,11 +45,11 @@ Run `codex login` (or `codex login --device-auth` over SSH; check `codex login s
 
 ## Antigravity CLI (`agy`)
 
-Install via `curl -fsSL https://antigravity.google/cli/install.sh | bash` and authenticate via Google OAuth, ADC (`gcloud auth application-default login` + `AGY_ADC_AUTH=true`), or Gemini API key (`"modelProvider": "gemini"` + `GEMINI_API_KEY`).
+For Neon, sign in to Antigravity on the host with an account on an included-quota plan. Check the plan in the CLI before first use or after switching accounts. A [Google Cloud Pay As You Go login](https://antigravity.google/docs/pay-as-you-go/) bills every model request and has no included quota. It is unsupported for this preset. RAX does not inspect private login records to identify the plan. The managed CLI uses the signed-in account and passes `useG1Credits=false` for interactive and unattended sessions. After the included quota runs out, wait for refresh. RAX supplies no ADC override, Gemini API key or alternate endpoint to this process. The launcher keeps the terminal sandbox and workspace access restrictions enabled. These are session settings and do not modify account preferences. See Google's [CLI settings](https://antigravity.google/docs/cli/reference/) and [credit-overage controls](https://antigravity.google/docs/cli/credits/).
 
 ### Sandbox and permissions
 
-`session_launcher.py` already passes `--sandbox`, `--mode accept-edits`, and `--settings '{"allowNonWorkspaceAccess":false,"toolPermission":"proceed-in-sandbox"}'`. Configure host `permissions` in `~/.gemini/antigravity-cli/settings.json` with absolute paths (and avoid a global `robot` server in `~/.gemini/config/mcp_config.json`):
+Configure host `permissions` in `~/.gemini/antigravity-cli/settings.json` with absolute paths (and avoid a global `robot` server in `~/.gemini/config/mcp_config.json`):
 
 ```json
 {
@@ -89,4 +89,4 @@ scripts/start_session.sh --config /path/to/operator-input.json --key-file /priva
 
 ## Optional `gemini_generate` tool
 
-Set these options on `scripts/start_session.sh`. The tool uses Gemini 4 Neon via OpenRouter (`~/.config/rax/openrouter.key`, model `google/gemini-4-neon`) or Google (`--gemini-provider google --gemini-key-file ...`, model `gemini-4-neon`); omit with `--no-gemini`. Keys stay on the host frontend with a separate session budget. See [Evo Gemini notes](EVO_V4.md#google-gemini).
+Set these options on `scripts/start_session.sh`. For Neon, the optional API tool requires an explicit `--gemini-key-file`. The launcher remembers that choice on resume. Legacy Neon sessions without a recorded opt-in require the key path again. Other eligible harnesses can use the default OpenRouter key. API calls share a $10 session reservation ledger. Subscription quota and credits are separate. The tool uses Gemini 4 Neon via OpenRouter (`~/.config/rax/openrouter.key`, model `google/gemini-4-neon`) or Google (`--gemini-provider google --gemini-key-file ...`, model `gemini-4-neon`); omit with `--no-gemini`. Keys stay on the host frontend with a separate session budget. Google's [OpenAI-compatible endpoint](https://ai.google.dev/gemini-api/docs/openai) does not report billed USD here. RAX retains the full estimated reservation for each Google call. The local ledger cannot enforce an account-wide invoice cap.

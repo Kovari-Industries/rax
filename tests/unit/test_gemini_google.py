@@ -28,31 +28,14 @@ def test_explicit_gemini_key_is_hidden_from_agent(tmp_path):
     assert key.resolve() in protected_paths(SimpleNamespace(root=tmp_path))
 
 
-def test_vlm_helper_drops_reasoning_for_google_transport():
-    import importlib.util, json
-    from pathlib import Path
-
-    path = Path(__file__).resolve().parents[2] / 'prompts/skills/auto-research/gemini/scripts/vlm.py'
-    spec = importlib.util.spec_from_file_location('vlm_google_test', path)
-    vlm = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(vlm)
-
-    calls = []
-
-    class GoogleCtx:
-        def call(self, tool, **kwargs):
-            calls.append(kwargs)
-            if 'reasoning' in kwargs:
-                raise RuntimeError('Google transport does not accept OpenRouter reasoning fields')
-            return {'content': [{'type': 'text', 'text': json.dumps({
-                'finish_reason': 'stop', 'cost_usd': None,
-                'budget': {'session_cost_remaining_usd': 9.5},
-                'message': {'content': json.dumps({'answer': 'yes', 'reason': 'visible'})},
-            })}]}
-
-    result = vlm.ask(GoogleCtx(), 'Is it visible?', [], {'type': 'object'})
-    assert result['ok'] and result['answer']['answer'] == 'yes'
-    assert len(calls) == 2 and 'reasoning' in calls[0] and 'reasoning' not in calls[1]
-    # Subsequent calls remember Google transport and skip reasoning immediately.
-    result2 = vlm.ask(GoogleCtx(), 'Still visible?', [], {'type': 'object'})
-    assert result2['ok'] and len(calls) == 3 and 'reasoning' not in calls[2]
+def test_google_retains_reservation_even_with_unverified_cost_field(tmp_path):
+    from conftest import frontend
+    from test_gemini_budget import call, response
+    value = {**response(cost=0), 'model': MODEL}
+    f = frontend(tmp_path, GoogleGeminiRouter('dummy', send=lambda _: value))
+    try:
+        assert not call(f).get('isError')
+        budget = f.s.budget()
+        assert budget['session_cost_reported_usd'] == 0 and budget['session_cost_reserved_usd'] > 0
+    finally:
+        f.close()

@@ -83,7 +83,10 @@ def test_ownership_changes_are_detected():
 
 def test_station_and_task_instructions():
     station = (ROOT / "docs/EVO_V4.md").read_text()
-    assert "Both OpenArm grippers are installed" in station
+    assert "installed OpenArm grippers" in station
+    assert "jetson-112" not in station.lower()
+    for skill in (ROOT / "prompts/skills").rglob("*.md"):
+        assert "jetson-112" not in skill.read_text().lower(), skill
     docs = [
         ROOT / "README.md",
         *(ROOT / "docs").rglob("*.md"),

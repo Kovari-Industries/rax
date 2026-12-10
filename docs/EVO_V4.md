@@ -4,7 +4,7 @@ RAX connects to Evo's exclusive `evo_agent_backend` over a host-private Unix soc
 
 ## Station hardware
 
-`jetson-112` runs Kovari Evo v4.3 on Jetson Thor (122 GiB unified memory). Both OpenArm grippers are installed; see [jetson-112 room mapping & SLAM](JETSON_112_SLAM.md) for the opt-in drive-only mapping profile.
+Use this guide on the host running RAX for Evo v4. The reference embodiment has two v4.5 hybrid arms and two installed OpenArm grippers. The loaded model, camera calibration and active action permissions determine which operations are available in a session. See the [mapping profile](REAL_ROBOT_ADAPTATION.md#mapping-profile) for drive-only operation.
 
 | Component | Configuration and physical limits |
 |---|---|
@@ -33,7 +33,7 @@ Nominal mounting geometry from SolidWorks CAD (`base_camera` on `head_link`, wri
 
 ## Tool contract, backend options, and concurrency lanes
 
-- **Schemas & fixtures:** Static copies live in `rax/robots/evo_v4/` (base `tools.json`, optional [elevator](evo/ELEVATOR_PRIMITIVES.md) `elevator_tools.json`, optional [room mapping](JETSON_112_SLAM.md) `mapping_tools.json`, and `protocol_fixtures.json`). See `prompts/skills/control/evo-v4/robot-interface/SKILL.md` for tool behavior, units, and retained-grip semantics.
+- **Schemas & fixtures:** Static copies live in `rax/robots/evo_v4/` (base `tools.json`, optional scene schema `elevator_tools.json`, optional mapping schema `mapping_tools.json`, and `protocol_fixtures.json`). See `prompts/skills/control/evo-v4/robot-interface/SKILL.md` for tool behavior, units, and retained-grip semantics.
 - **Compact MCP responses:** `evo_observe` always saves full-resolution RGB JPEGs (and any 16-bit depth PNGs) plus `rgb_bytes`/`rgb_sha256` under `runtime/frames/<frame_id>/`; inline RGB previews are downscaled to `inline_image_max_dim` (default `768`, `0`/`null` for original, or `include_images: false` for paths/metadata only, which `python -m api.perception observe` uses by default). `evo_preview` summarizes trajectories longer than two samples as endpoints plus count (`point_count`/`sample_count`/`trajectory_count`); pass `include_trajectory: true` for all intermediate samples.
 - **Operator `backend_options`:** `control_socket` (default `~/.local/evo/agent/agent.sock`), `socket_timeout_s`, `inline_image_max_dim`, optional `wrist_captures` (host EVR1 registered depth; matches measured joints within 20 ms and checks shared EVR SHA-256 digests), `fixed_sim_joints` (auto-derived from `--towel-profile`), and `joint_bounds`. Unknown options are refused. The generated [workspace summaries](ARCHITECTURE.md#workspace-lifecycle) include configured fixed joints and joint bounds. Check live capabilities for allowed actions, status for permission, and MCP schemas for arguments.
 - **Arming & lease recovery:** Start Evo's exclusive profile with `session_root=$RAX_ARTIFACT_ROOT/sessions` (ordinary startup allows observation; `evo up active --supervised` authorizes all trials on that backend run; `scripts/rax-operator arm|disarm` toggles the bound backend run's permission file). After heartbeat timeout, RAX keeps the owner ID exclusively for priority stops and checks original run, ownership, arming, freshness, and last-action stop evidence before reopening a lease. Never retry an action with an unknown outcome.
@@ -53,9 +53,11 @@ flowchart LR
 
 A competing ordinary call returns `"Frontend workers busy"` rather than queuing behind a stop; use a separate `Context` in Python to cancel while another call is pending.
 
-## Google Gemini
+## Optional scene and mapping tools
 
-On the host, pass `--gemini-provider google --gemini-key-file /abs/path/key` to `scripts/start_session.sh` (host-only, never copied into workspaces) to use Google's [OpenAI-compatible endpoint](https://ai.google.dev/gemini-api/docs/openai) (`gemini-4-neon`). Refuses redirects, remote URLs, and OpenRouter-only `reasoning` parameters. Because Google does not return billed USD on this endpoint, RAX retains the conservative cost reservation (set provider-side quotas for an actual billing cap).
+Read `evo_capabilities.scene` and `evo_capabilities.mapping` in the session. The scene tools use fresh lidar geometry for base alignment and doorway clearance. Button recognition additionally needs a configured local detector. The workspace provides `api.base.Base`. The higher-level elevator helpers in `tasks/elevator/elevator.py` stay in the repository. See the [elevator qualification plan](evo/ELEVATOR_ROBOT_TEST_PLAN.md) before physical use.
+
+The mapping profile can allow only `drive` while still providing arm feedback. Check sensor freshness and the allowed actions independently. Use the [operator procedure](REAL_ROBOT_ADAPTATION.md#mapping-profile) to start and qualify this profile.
 
 ## SAM 3.1, wrist captures, and recorded table steps
 

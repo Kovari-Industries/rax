@@ -1,14 +1,22 @@
 ---
 name: gemini
-description: Use Gemini 4 Neon through MCP for text/image prompts, structured JSON output, client function calling and API usage tracking. Use for interactive prompt testing or model calls inside Python controllers.
+description: Inspect visual evidence with Gemini in the available session mode. Verify model output against measured Evo state.
 ---
 # Gemini
+
+{% if agent_cli == 'agy' %}
+## Included subscription quota
+
+Use the signed-in host account through this managed Neon session. Inspect saved frames in the current conversation. The launcher disables additional AI credits. When included quota is exhausted, wait for it to refresh or stop. Do not launch another CLI or switch to a paid key on quota exhaustion.
+{% endif %}
+{% if gemini %}
+## Separate API calls
 
 Call `gemini_generate` directly via MCP or from Python (`ctx.call("gemini_generate", ...)`). It uses an OpenRouter-style chat-completions schema (routed by the host over OpenRouter or Google's endpoint; credentials stay on the host). See [API reference](references/api.md) for request fields, structured output, function calling, and limits.
 
 ## Helper module (`scripts/vlm.py`)
 
-Prefer [`scripts/vlm.py`](scripts/vlm.py) over raw calls — it enforces image sizing, drops OpenRouter-only `reasoning` on Google transport, and returns `{ok, ..., why}`:
+The [Python helper](scripts/vlm.py) sends JPEGs through the session tool and maps results back to the saved image. The host reserves API dollars before dispatch. This helper does not draw from subscription quota.
 
 ```python
 from api.runtime import load_module
@@ -20,14 +28,16 @@ vlm = load_module(".agents/skills/gemini/scripts/vlm.py", name="vlm")
 
 ## Key practices
 
-- **Use Gemini for 2-D semantics; use geometry for 3-D:** Reliable for identity, visibility, points, and masks; measure 3-D distances/contact with {% if camera_geometry %}`{{ robot.pixel }}`,{% endif %} calibrated rays, or visually checked moves.
-- **Resize images & size `max_tokens`:** Downscale to ~640 px JPEG (limits: 8 images/call, 4 MiB/image, 8 MiB total, <= 4096×4096, PNG/JPEG bytes only — no paths/URLs; reuse `{{ robot.observe }}` image blocks directly). Set `max_tokens` high (up to 16384; reasoning counts against it) and never act on `finish_reason == "length"`.
-- **Verify `[y, x]` coordinates:** Points, `box_2d`, and polygons typically come back as `[y, x]` normalized 0–1000; visualize a new prompt once before trusting it.
-- **Calls serialize with robot tools:** Call Gemini between motions. Check `budget` ([Spending limit](references/api.md#spending-limit)) and treat failures/timeouts as no answer.
+- Use the model to suggest labels, image points and masks. Confirm contact and distance using measured state and capture-time geometry.
+- The helper encodes a JPEG with a default longest edge of 640 px. The tool also accepts single-frame PNG/JPEG image blocks from `{{ robot.observe }}`. See the [wire limits](references/api.md#images--wire-limits) before sending several views.
+- Choose `max_tokens` for the expected response. Reasoning shares the output allowance. A truncated or refused response is unusable.
+- Ask for normalized `[y, x]` points. Overlay the results on the source frame before using them for a reach.
+- Make model calls between motions. Check the [remaining API budget](references/api.md#spending-limit) and treat a timeout as an unknown outcome.
 {% if robot.cameras %}
 - **Multi-view triangulation:** Ask for the same distinctive feature in each view.{% if camera_geometry %} Accept points only when `{{ robot.pixel }}` agrees across views (or fall back to `{{ robot.ray }}` triangulation for RGB-only cameras).{% elif robot.calibrated_rays %} Pass captured pixels to `{{ robot.ray }}` and triangulate ([object-localization](../object-localization/SKILL.md)), checking ray residual.{% else %} Confirm every view marks the same physical feature ([object-localization](../object-localization/SKILL.md)).{% endif %}
 {% endif %}
 {% if robot.observe == 'evo_observe' %}
-- **Use full-resolution saved RGB files for calibrated pixel coordinates:** Inline `evo_observe` previews can be downscaled; pass the saved file path from `runtime/frames/<frame_id>/` when coordinates map into rays or depth.
+- **Use full-resolution saved RGB files for calibrated pixel coordinates:** Inline `evo_observe` previews can be downscaled; give the helper the RGB path from the observation, or the frame directory and a camera name. The helper reads the file locally and sends encoded bytes. Use the resulting full-resolution pixels with capture-time rays or registered depth.
 {% endif %}
 - **Function calls are data only:** Validate and dispatch `message.tool_calls` explicitly in Python, and preserve the complete assistant `message` (including `reasoning_details`) in follow-up turns.
+{% endif %}

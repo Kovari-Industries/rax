@@ -8,7 +8,7 @@ description: Inspect a small or hidden detail with a camera on an empty arm or a
 A camera the robot carries is a movable viewpoint. Moving it closer or around reveals
 detail an overview image cannot; this is physical repositioning, not digital zoom.
 [Robot interface](../robot-interface/SKILL.md) lists this robot's cameras, what moves
-each one, and the tools to reposition it. On `jetson-112`, the overview camera (`base`) moves with the head.
+each one, and the tools to reposition it. On Evo v4, the overview camera (`base`) moves with the head.
 
 ## Close-up with a wrist camera
 

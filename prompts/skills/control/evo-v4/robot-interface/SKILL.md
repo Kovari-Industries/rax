@@ -4,7 +4,7 @@ description: Use Evo v4 sensing, model queries, motion tools, and measured stop 
 ---
 # Evo v4 robot interface
 
-Kovari Evo v4.3 on `jetson-112` has a swerve base, hip pitch, single-stage carriage, v4.5 hybrid arms, OpenArm grippers, and an AX-12A neck. Use the registered MCP tools (or `api.runtime.Context` / `api.evo.Evo`). Live schemas give exact arguments; `evo_capabilities` reports live `model.limits`, `joint_limits`, `workspace`, `base_velocity_limits`, `allowed_actions`, `fixed_sim_joints`, and `joint_bounds` (all enforced in code).
+The reference Evo v4 embodiment has a swerve base, hip pitch, single-stage carriage, v4.5 hybrid arms, OpenArm grippers, and an AX-12A neck. Use the registered MCP tools (or `api.runtime.Context` / `api.evo.Evo`). Live schemas give exact arguments; `evo_capabilities` reports live `model.limits`, `joint_limits`, `workspace`, `base_velocity_limits`, `allowed_actions`, `fixed_sim_joints`, and `joint_bounds` (all enforced in code).
 
 ## Frames and units
 

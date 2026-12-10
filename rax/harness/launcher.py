@@ -579,7 +579,7 @@ def argument_parser():
     return parser
 
 
-def gemini_options(args, previous=None):
+def gemini_options(args, previous=None, *, discover_default=True):
     """Select the credential path for this provider without copying its contents."""
     previous = previous or {}
     provider = args.gemini_provider or previous.get('gemini_provider', 'openrouter')
@@ -589,7 +589,7 @@ def gemini_options(args, previous=None):
             key = str(args.gemini_key_file.expanduser().resolve())
         elif previous and provider == previous.get('gemini_provider', 'openrouter'):
             key = previous.get('gemini_key_file')
-        elif provider == 'openrouter' and DEFAULT_GEMINI_KEY.is_file():
+        elif discover_default and provider == 'openrouter' and DEFAULT_GEMINI_KEY.is_file():
             key = str(DEFAULT_GEMINI_KEY)
     return {'gemini_provider': provider, 'gemini_key_file': key}
 

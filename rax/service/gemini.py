@@ -10,13 +10,13 @@ import re
 import stat
 import urllib.request
 
+from sdk.runtime import MAX_REQUEST_BYTES
 from .billing import MAX_PRICE
 
 MODEL = "google/gemini-4-neon"
 ENDPOINT = "https://openrouter.ai/api/v1/chat/completions"
 MAX_IMAGE_BYTES = 4 * 1024 * 1024
 MAX_IMAGE_TOTAL_BYTES = 8 * 1024 * 1024
-MAX_REQUEST_BYTES = 12 * 1024 * 1024
 MAX_TEXT_BYTES = 256 * 1024  # Includes schemas, tool arguments/results and reasoning history.
 
 

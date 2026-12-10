@@ -72,3 +72,7 @@ def test_image_count_and_byte_limits(monkeypatch):
     monkeypatch.setattr('rax.service.gemini.MAX_IMAGE_TOTAL_BYTES', len(raw))
     with pytest.raises(ValueError):
         prepare([image_block(raw)] * 2)
+
+
+def test_pixel_limit_is_an_area_not_an_axis():
+    prepare([image_block(picture(size=(5000, 10)))])

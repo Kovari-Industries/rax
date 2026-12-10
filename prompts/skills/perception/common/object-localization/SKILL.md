@@ -51,7 +51,7 @@ When `geometry_validated` is true, pass full-resolution **captured** pixel `[u, 
 
 ## 2. Optional wrist RGB-D and `api.perception`
 
-The three Waveshare cameras on `jetson-112` supply RGB only. If a station advertises `depth_cameras` or attaches EVR1 wrist captures, `evo_observe` saves 16-bit `<camera>_depth.png` (`0` = invalid, scaled by `depth_scale_m`). Use `python -m api.perception --help` (`observe`, `project`, `plane-fit`, `overlay`, `diff`, `sam`) for metric planes and ECC change checks.
+The standard Evo v4 head and wrist streams supply RGB. If a station advertises `depth_cameras` or attaches EVR1 wrist captures, `evo_observe` saves 16-bit `<camera>_depth.png` (`0` = invalid, scaled by `depth_scale_m`). Use `python -m api.perception --help` (`observe`, `project`, `plane-fit`, `overlay`, `diff`, `sam`) for metric planes and ECC change checks.
 {% endif %}
 
 ## Panel point-cloud depth and freshness

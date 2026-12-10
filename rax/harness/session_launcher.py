@@ -231,9 +231,17 @@ def prepare(config, args, *, reattach=False):
     elif workspace.exists() or (root/'state.json').exists():
         raise FileExistsError('Use a fresh session root')
 
-    gemini = launcher.gemini_options(args, runtime)
+    # Older saved runtimes cannot distinguish explicit API keys from auto-discovered keys.
+    # A Neon session uses the host subscription unless the operator opts into the extra API tool.
+    subscription = config.agent_cli == 'agy'
+    explicit_api = bool(args.gemini_key_file or runtime.get('gemini_api_opt_in'))
+    gemini = launcher.gemini_options(args, runtime, discover_default=not subscription)
+    if subscription and not explicit_api:
+        gemini['gemini_key_file'] = None
     if config.towel_station or config.agent_cli == 'qwen':
         gemini['gemini_key_file'] = None
+    if subscription:
+        runtime['gemini_api_opt_in'] = bool(gemini['gemini_key_file'])
     key = gemini['gemini_key_file']
     if key and Path(key).resolve().is_relative_to(workspace):
         raise ValueError('Store the Gemini credential outside the agent workspace')
@@ -270,7 +278,8 @@ def cli_command(config, runtime, prompt, *, interactive, resume):
         return qwen.command(config.root, prompt)
     if cli == 'agy':
         return [cli, '--sandbox', '--mode', 'accept-edits', '--log-file', str(config.root/'agy.log'),
-                '--settings', '{"allowNonWorkspaceAccess":false,"toolPermission":"proceed-in-sandbox"}',
+                '--settings', json.dumps({'allowNonWorkspaceAccess': False, 'toolPermission': 'proceed-in-sandbox',
+                                          'modelProvider': '', 'useG1Credits': False}),
                 *(['--model', model] if model else []), *(['--effort', effort] if effort else []),
                 '-i' if interactive else '-p', prompt]
     command = [cli]
@@ -305,8 +314,7 @@ def agent_environment(config, binary, workspace, sock):
     keep = ['HOME', 'TERM', 'LANG', 'LC_ALL', 'COLORTERM']
     if config.agent_cli == 'codex':
         keep.append('CODEX_HOME')
-    else:
-        keep.extend(['AGY_ADC_AUTH', 'GOOGLE_CLOUD_PROJECT', 'GEMINI_API_KEY', 'GOOGLE_GEMINI_BASE_URL'])
+    # Leave the host login in HOME. Never forward API keys or ADC overrides to the agent.
     env = {key: os.environ[key] for key in keep if key in os.environ}
     env.update(RAX_MCP_SOCKET=str(sock), PYTHONDONTWRITEBYTECODE='1',
                **gpu_environment(),

@@ -1,19 +1,5 @@
-"""Gemini (`gemini_generate`) vision helpers: yes / no checks, named points, segmentation masks.
+"""Inspect saved RGB frames with the session Gemini API tool. Verify image evidence against measured geometry."""
 
-Copy nothing: import this file from your code (see the gemini skill, "Helper module"). Every answer is evidence
-for your code, not a decision; geometry (depth, kinematics) stays in your code.
-
-Measured on a robot head camera (2026-10, practice_pnp_box session):
-- 640 px wide JPEG (q85, ~35 kB), json_schema, reasoning effort low: 2-6 s, ~$0.004 per call, points within ~6 px
-  of depth geometry. A full 1280x720 request timed out after ~65 s and held a large budget reservation.
-- max_tokens is shared with reasoning: 2048 truncated a pointing answer; use the 16384 cap, set speed with effort
-  ('low' for checks, points and segmentation).
-- Points and box_2d are [y, x] normalized to 0-1000 over the image sent. Polygon masks came back as [y, x] too,
-  even when asked for [x, y]: segment() decides the order per answer by containment in the answer's box_2d.
-- The host serializes MCP calls: a pending Gemini call delays robot calls. Ask between motions.
-- Reliable for identity, visibility, gross state, points and masks; not for small 3-D changes (lifted / touching):
-  measure those with depth. Draw a new prompt's output on the image once before trusting it.
-"""
 import base64
 import json
 import time
@@ -22,17 +8,14 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-WIDTH = 640                 # px sent to Gemini
+WIDTH = 640                 # default longest edge of the encoded JPEG
 MAX_TOKENS = 16384          # the cap; reasoning shares it
-MIN_BUDGET_USD = 0.5        # refuse to call below this remaining budget
 PT = {"type": "array", "items": {"type": "integer"},
       "description": "[y, x] normalized to 0-1000 over the image height and width"}
-SEG_PROMPT = ('Give the segmentation mask for {what}. Output a JSON list of segmentation masks where each entry '
-              'contains the 2D bounding box in the key "box_2d" as [ymin, xmin, ymax, xmax] normalized to 0-1000, the '
-              'segmentation mask in key "mask" as a polygon of points normalized to 0-1000, and the text label in the '
-              'key "label".')
+SEG_PROMPT = ('Return a JSON object with a "masks" array for {what}. Use an empty array if unseen. '
+              'Each entry has a string "label", "box_2d" [ymin, xmin, ymax, xmax], and "mask", a polygon of '
+              'at least three [y, x] points. Normalize every coordinate to 0 through 1000 over this image.')
 
-_last = {'remaining': None, 'reasoning_supported': True}
 calls = []                  # (seconds, cost, name) of every call in this process
 
 
@@ -40,14 +23,18 @@ def load_image(src, camera=None):
     """BGR image from an array, an image file, or an observation frame directory (`<camera>.jpg` inside;
     `camera` may be omitted when the directory holds one image)."""
     if isinstance(src, np.ndarray):
+        if src.ndim != 3 or src.shape[2] != 3 or src.dtype != np.uint8 or not src.size:
+            raise ValueError('Expected a nonempty uint8 BGR image')
         return src
     p = Path(str(src))
     if p.is_dir():
-        names = [p / f'{camera}.jpg'] if camera else sorted(p.glob('*.jpg')) + sorted(p.glob('*.png'))
+        names = [p / f'{camera}.jpg'] if camera else sorted(p.glob('*.jpg'))
         if len(names) != 1:
             raise ValueError(f'{p}: pass camera=, images here: {[n.name for n in names]}')
         p = names[0]
-    im = cv2.imread(str(p))
+    if p.name.endswith('_depth.png'):
+        raise ValueError('Use the saved RGB image for visual coordinates')
+    im = cv2.imread(str(p), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
     if im is None:
         raise FileNotFoundError(p)
     return im
@@ -57,54 +44,60 @@ def image_block(src, width=WIDTH, crop=None, quality=85, camera=None):
     """-> (MCP image block, (w, h) of the full-size region the points refer to, (x0, y0) offset of the crop).
     crop: (x0, y0, x1, y1) in full-size pixels."""
     im = load_image(src, camera)
+    if type(width) is not int or width < 1:
+        raise ValueError('width is the maximum encoded edge and must be a positive integer')
     x0 = y0 = 0
     if crop is not None:
-        x0, y0, x1, y1 = [int(v) for v in crop]
+        if len(crop) != 4 or any(type(v) is not int for v in crop):
+            raise ValueError('crop requires four integer pixel coordinates')
+        x0, y0, x1, y1 = crop
+        if not (0 <= x0 < x1 <= im.shape[1] and 0 <= y0 < y1 <= im.shape[0]):
+            raise ValueError('crop must be inside the saved frame')
         im = im[y0:y1, x0:x1]
     h, w = im.shape[:2]
-    if w > width:
-        im = cv2.resize(im, (width, round(width * h / w)), interpolation=cv2.INTER_AREA)
+    if max(w, h) > width:
+        scale = width / max(w, h)
+        im = cv2.resize(im, (max(1, round(scale * w)), max(1, round(scale * h))), interpolation=cv2.INTER_AREA)
+    if im.shape[0] * im.shape[1] > 4096**2:
+        raise ValueError('Image exceeds the Gemini pixel limit')
     ok, buf = cv2.imencode('.jpg', im, [cv2.IMWRITE_JPEG_QUALITY, quality])
     if not ok:
         raise ValueError('JPEG encoding failed')
+    if buf.nbytes > 4 * 1024**2:
+        raise ValueError('JPEG exceeds 4 MiB')
     block = {"type": "image", "mimeType": "image/jpeg", "data": base64.b64encode(buf.tobytes()).decode('ascii')}
     return block, (w, h), (x0, y0)
 
 
 def to_px(pt, size, offset=(0, 0)):
     """[y, x] in 0-1000 -> [u, v] full-size pixels."""
-    return [round(pt[1] / 1000 * size[0] + offset[0]), round(pt[0] / 1000 * size[1] + offset[1])]
+    if not isinstance(pt, (list, tuple)) or len(pt) != 2 or any(
+            type(v) not in (float, int) or not 0 <= v <= 1000 for v in pt):
+        raise ValueError('Expected [y, x] normalized to 0 through 1000')
+    return [offset[i] + round(pt[1-i] / 1000 * (size[i]-1)) for i in (0, 1)]
 
 
 def _call(ctx, name, content, response_format, effort, max_tokens):
     """One gemini_generate call -> ({ok, why?, seconds}, parsed JSON answer or None). Never raises for a
     provider problem: a timeout, refusal, truncation or non-JSON reply is ok False with the reason."""
-    if _last['remaining'] is not None and _last['remaining'] < MIN_BUDGET_USD:
-        return {'ok': False, 'why': f"Gemini budget low ({_last['remaining']:.2f} USD left)"}, None
-    t0 = time.time()
+    t0 = time.monotonic()
     kwargs = {'messages': [{"role": "user", "content": content}],
               'response_format': response_format, 'max_tokens': max_tokens}
-    if effort and _last['reasoning_supported']:
+    if effort:
         kwargs['reasoning'] = {"effort": effort}
     try:
         reply = ctx.call("gemini_generate", **kwargs)
-    except RuntimeError as e:
-        if 'reasoning' in kwargs and 'reasoning' in str(e).lower():
-            _last['reasoning_supported'] = False
-            kwargs.pop('reasoning')
-            try:
-                reply = ctx.call("gemini_generate", **kwargs)
-            except RuntimeError as retry_error:
-                return {'ok': False, 'why': f'gemini error: {retry_error}', 'seconds': round(time.time() - t0, 1)}, None
-        else:
-            return {'ok': False, 'why': f'gemini error: {e}', 'seconds': round(time.time() - t0, 1)}, None
+    except (RuntimeError, OSError, ValueError) as error:
+        dt = round(time.monotonic() - t0, 1)
+        calls.append((dt, None, name))
+        return {'ok': False, 'why': f'gemini error: {error}', 'seconds': dt}, None
     r = json.loads(reply["content"][0]["text"])
-    dt = round(time.time() - t0, 1)
-    _last['remaining'] = (r.get('budget') or {}).get('session_cost_remaining_usd')
-    calls.append((dt, r.get('cost_usd'), name))
-    meta = {'seconds': dt, 'cost_usd': r.get('cost_usd'), 'remaining_usd': _last['remaining']}
+    dt = round(time.monotonic() - t0, 1)
+    cost = r.get('cost_usd')
+    calls.append((dt, cost, name))
+    meta = {'seconds': dt, 'cost_usd': cost, 'remaining_usd': (r.get('budget') or {}).get('session_cost_remaining_usd')}
     msg = r.get('message') or {}
-    if r.get('finish_reason') != 'stop' or msg.get('refusal') or not msg.get('content'):
+    if r.get('finish_reason') != 'stop' or msg.get('refusal') or not isinstance(msg.get('content'), str):
         return dict(meta, ok=False, why=f"gemini finish {r.get('finish_reason')} refusal {msg.get('refusal')}"), None
     try:
         return dict(meta, ok=True), json.loads(msg['content'])
@@ -112,12 +105,12 @@ def _call(ctx, name, content, response_format, effort, max_tokens):
         return dict(meta, ok=False, why=f"gemini returned non-JSON: {msg['content'][:200]}"), None
 
 
-def ask(ctx, question, images, schema, name='answer', effort='low', max_tokens=MAX_TOKENS, log=None):
+def ask(ctx, question, images, schema, name='answer', effort=None, max_tokens=MAX_TOKENS, log=None):
     """One structured question about up to 8 image blocks -> {ok, answer, seconds, cost_usd, why}."""
     fmt = {"type": "json_schema", "json_schema": {"name": name, "strict": True, "schema": schema}}
     r, ans = _call(ctx, name, [{"type": "text", "text": question}] + list(images), fmt, effort, max_tokens)
     if log:
-        log(f"gemini {name} {r.get('seconds')}s ${r.get('cost_usd')}: {json.dumps(ans)[:300] if r['ok'] else r['why']}")
+        log(f"gemini {name} {r.get('seconds')}s {_cost_label(r)}: {json.dumps(ans)[:300] if r['ok'] else r['why']}")
     return dict(r, answer=ans) if r['ok'] else r
 
 
@@ -134,6 +127,9 @@ def check(ctx, frames, question, log=None, crop=None, camera=None):
     if not r['ok']:
         return r
     a = r['answer']
+    if (not isinstance(a, dict) or a.get('answer') not in ('yes', 'no', 'unsure')
+            or not isinstance(a.get('reason'), str)):
+        return {'ok': False, 'why': 'malformed yes/no answer', 'seconds': r['seconds']}
     return {'ok': a['answer'] != 'unsure', 'yes': a['answer'] == 'yes', 'answer': a['answer'],
             'reason': a['reason'], 'seconds': r['seconds']}
 
@@ -160,51 +156,56 @@ def point(ctx, frame, prompt, points, flags=None, lists=None, log=None, crop=Non
         return r
     a = r['answer']
     try:
-        px = {k: ([to_px(p, size, off) for p in a[k] if len(p) == 2] if isinstance(d, tuple)
-                  else to_px(a[k], size, off) if len(a[k]) == 2 else None) for k, d in points.items()}
-    except (TypeError, KeyError, IndexError) as e:
-        return {'ok': False, 'why': f'malformed points {e}: {a}', 'seconds': r['seconds']}
-    return {'ok': True, 'px': px, 'flags': {k: a[k] for k in (flags or {})},
-            'lists': {k: a[k] for k in (lists or {})}, 'seconds': r['seconds'], 'raw': a}
+        px = {k: ([to_px(p, size, off) for p in a[k]] if isinstance(d, tuple)
+                  else to_px(a[k], size, off)) for k, d in points.items()}
+        fs = {k: a[k] for k in (flags or {})}
+        ls = {k: a[k] for k in (lists or {})}
+        if (any(type(v) is not bool for v in fs.values())
+                or any(not isinstance(v, list) or any(not isinstance(i, str) for i in v) for v in ls.values())):
+            raise ValueError('invalid flag or list')
+    except (TypeError, KeyError, ValueError) as e:
+        return {'ok': False, 'why': f'malformed points: {e}', 'seconds': r['seconds']}
+    return {'ok': True, 'px': px, 'flags': fs, 'lists': ls, 'seconds': r['seconds'], 'raw': a}
 
 
-def segment(ctx, frame, what, effort='low', log=None, camera=None):
+def segment(ctx, frame, what, effort=None, log=None, camera=None):
     """Segmentation masks of `what` in one image (Gemini's box_2d + polygon + label format).
     -> {ok, masks: [{label, box_px (u0, v0, u1, v1), poly_px [[u, v], ...]}], mask (uint8 full-size, 1 inside any
-    polygon), seconds}. Each polygon's [y, x] / [x, y] order is decided by which reading lies inside its box_2d."""
+    polygon), seconds}. All polygon points use [y, x] order."""
     full = load_image(frame, camera)
     H, W = full.shape[:2]
-    block, (w, h), (x0, y0) = image_block(full)
+    block, size, _ = image_block(full)
     r, ans = _call(ctx, 'segment', [{"type": "text", "text": SEG_PROMPT.format(what=what)}, block],
                    {"type": "json_object"}, effort, MAX_TOKENS)
     if not r['ok']:
         return r
-    if isinstance(ans, dict):
-        ans = next((v for v in ans.values() if isinstance(v, list)), [ans])
     mask, masks = np.zeros((H, W), np.uint8), []
-    for m in ans:
-        try:
-            yb0, xb0, yb1, xb1 = m['box_2d']
-            poly = np.array(m.get('mask') or [], float)
-        except (KeyError, TypeError, ValueError):
-            continue
-        box = [xb0 / 1000 * w + x0, yb0 / 1000 * h + y0, xb1 / 1000 * w + x0, yb1 / 1000 * h + y0]
-        pp = np.zeros((0, 2), np.int32)
-        if poly.ndim == 2 and poly.shape[1] == 2 and len(poly) >= 3:
-            def inside(cols, rows):
-                return float(np.mean((cols >= xb0 - 15) & (cols <= xb1 + 15) & (rows >= yb0 - 15) & (rows <= yb1 + 15)))
-            yx = inside(poly[:, 1], poly[:, 0]) >= inside(poly[:, 0], poly[:, 1])
-            cols, rows = (poly[:, 1], poly[:, 0]) if yx else (poly[:, 0], poly[:, 1])
-            pp = np.c_[cols / 1000 * w + x0, rows / 1000 * h + y0].astype(np.int32)
+    try:
+        if not isinstance(ans, dict) or not isinstance(ans.get('masks'), list):
+            raise ValueError('expected a masks array')
+        for m in ans['masks']:
+            y0, x0, y1, x1 = m['box_2d']
+            box = [*to_px([y0, x0], size), *to_px([y1, x1], size)]
+            pp = np.array([to_px(p, size) for p in m['mask']], dtype=np.int32)
+            if (not isinstance(m['label'], str) or box[2] <= box[0] or box[3] <= box[1]
+                    or len(pp) < 3 or not cv2.contourArea(pp)):
+                raise ValueError('invalid label, box or polygon')
             cv2.fillPoly(mask, [pp], 1)
-        masks.append({'label': m.get('label', ''), 'box_px': [round(v) for v in box], 'poly_px': pp.tolist()})
+            masks.append({'label': m['label'], 'box_px': box, 'poly_px': pp.tolist()})
+    except (KeyError, TypeError, ValueError) as e:
+        return {'ok': False, 'why': f'malformed masks: {e}', 'seconds': r['seconds']}
     if log:
-        log(f"gemini segment {r['seconds']}s ${r.get('cost_usd')}: {len(masks)} masks, {int(mask.sum())} px")
+        log(f"gemini segment {r['seconds']}s {_cost_label(r)}: {len(masks)} masks, {int(mask.sum())} px")
     return {'ok': bool(masks), 'masks': masks, 'mask': mask, 'seconds': r['seconds'],
             'why': '' if masks else 'no masks'}
 
 
+def _cost_label(result):
+    cost = result.get('cost_usd')
+    return 'cost unreported' if cost is None else f'${cost}'
+
+
 def usage():
-    """Calls made by this process: count, total seconds, total cost."""
+    """API attempts in this process. Total cost is unknown if any is unreported."""
     return {'calls': len(calls), 'seconds': round(sum(c[0] for c in calls), 1),
-            'cost_usd': round(sum(c[1] or 0 for c in calls), 4)}
+            'cost_usd': None if any(c[1] is None for c in calls) else round(sum(c[1] for c in calls), 4)}

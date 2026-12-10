@@ -8,7 +8,7 @@ Choose the method that matches your session capabilities (`evo_capabilities.scen
 
 ## Option 1 — Direct visual crossing (any Evo v4)
 
-On `jetson-112` the three Waveshare cameras supply RGB. The installed LiDARs await backend integration. Include forward torso lean in the travel envelope. If the travel posture requires a hip change, stop the base, verify stationary odometry, and use `evo_move_hip` before crossing.
+Use fresh head and wrist RGB views when the optional lidar scene is unavailable. Include forward torso lean in the travel envelope. If the travel posture requires a hip change, stop the base, verify stationary odometry, and use `evo_move_hip` before crossing.
 
 1. **Tuck arms compactly** inside the base footprint so hands and elbows clear the jambs.
 2. **Inspect the doorway and floor** with fresh head and wrist `evo_observe` images — confirm the door is fully open, the sill/floor is clear, and there is space on the far side.

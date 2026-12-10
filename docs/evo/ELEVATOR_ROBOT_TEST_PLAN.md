@@ -1,12 +1,24 @@
 # Elevator robot test plan
 
-**Status: planned** (not physically qualified; requires a station with configured lidar `scene` and fresh point clouds). See [Elevator primitives](ELEVATOR_PRIMITIVES.md) for APIs and software ceilings. Record deployed RAX/Evo revisions, calibration IDs, and acceptance limits for every run.
+**Status: planned** (not physically qualified; requires a station with configured lidar `scene` and fresh point clouds). See the [Evo v4 optional scene interface](../EVO_V4.md#optional-scene-and-mapping-tools) for runtime capabilities. Record deployed RAX/Evo revisions, calibration IDs, and acceptance limits for every run.
 
 ## Preparation
 
 - Validate a dedicated live agent profile (real actuators, measured camera/lidar/tip transforms, complete compact `travel_joints` envelope, local detector models staged offline).
 - Keep replay isolated from the robot. Note router port mismatch: elevator perception client uses loopback port `7447`, while the generic agent simulation profile uses `17447`.
 - Use task-scale goals (base translation 0.25–0.5 m, rotation 30–90°, full carriage/arm viewing poses, clear-space approach then observed contact steps) within calibrated speeds/accelerations. Base pulses stop between lidar updates — measure total time, pulse count, and steering oscillation without bypassing freshness/stop checks.
+
+### Software ceilings
+
+Use stricter calibrated values at the fixture. Configure local lidar scene data and button detection on Evo. A label detection alone cannot confirm button activation.
+
+| Software ceiling (not operating targets — supply stricter calibrated values) | Limit |
+|---|---:|
+| Cloud age / source skew / cloud-joint association | 0.5 s / 0.05 s / 0.02 s |
+| Floor sampling interval / height tolerance | 0.025–0.1 m / 0.03 m |
+| Per-action translation / rotation / base timeout | 2 m / π rad / 90 s |
+| Linear / angular speed | 0.15 m/s / 0.15 rad/s |
+| Press depth beyond measured surface / dwell | 0.03 m / 2 s |
 
 ## Qualification stages
 

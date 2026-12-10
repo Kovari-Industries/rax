@@ -26,7 +26,7 @@ rax/
 ├── prompts/                        # Single source of truth for workspace AGENTS.md, blocks/, skills/
 ├── tasks/                          # Task packs (fold_towel/, map_room/, navigate/) and helpers (elevator/)
 ├── scripts/                        # Operator CLI entrypoints (rax, start_session.sh, configure_session.py, rax-operator, evo_health_check.py, ...)
-├── docs/                           # Hardware, harness, SLAM/mapping, adaptation, and elevator guides
+├── docs/                           # Hardware and harness guides, qualification procedures
 └── tests/                          # unit/ and integration/
 ```
 
@@ -113,7 +113,7 @@ Each cell shows whether the option takes a value, acts as a flag, or is unavaila
 | `--subagents` | — | — | value | — | Set the analysis agent limit (default 2). |
 | `--config` | — | — | — | value | Required path to the saved operator configuration. |
 | `--key-file` | — | — | — | value | Supply a host credential for the agent provider. |
-| `--gemini-key-file` | — | — | — | value | Supply a separate host credential for the Gemini tool. |
+| `--gemini-key-file` | — | — | — | value | Supply a host API key for the dollar-metered Gemini tool. Neon requires explicit opt-in. |
 | `--gemini-provider` | — | — | — | value | Choose openrouter or google for the Gemini tool. |
 | `--no-gemini` | — | — | — | flag | Omit the optional Gemini tool. |
 | `--model` | — | — | — | value | Override the saved model at launch. |

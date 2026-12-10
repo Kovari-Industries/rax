@@ -8,7 +8,7 @@ Use the live room-mapping subsystem (`rax_map_state`, `rax_map_plan`, `rax_map_p
 
 ## Code-enforced safety and readiness
 
-- **Capability and status checks:** Run `python -m api.mapping check` (or `RoomMap.check_ready()`) before moving; `RoomExplorer.explore()` runs this automatically (`mapping.configured`, `"drive"` in `allowed_actions`, `armed`, `feedback_fresh`, `recording`, `state.fault == null`, `sensors_fresh`). RAX enforces `allowed_actions` (the physical `jetson-112` mapping profile permits only `drive`; turn the base to scan with the front depth sensor) and locks the station profile's `align_heading_first` and `require_known_free` settings.
+- **Capability and status checks:** Run `python -m api.mapping check` (or `RoomMap.check_ready()`) before moving; `RoomExplorer.explore()` runs this automatically (`mapping.configured`, `"drive"` in `allowed_actions`, `armed`, `feedback_fresh`, `recording`, `state.fault == null`, `sensors_fresh`). RAX enforces `allowed_actions` (in a drive-only mapping profile, turn the base to scan with the front depth sensor) and locks the station profile's `align_heading_first` and `require_known_free` settings.
 - **Bounded segments & budgets:** Evo verifies the measured body envelope, usable point cloud, and synchronized odometry before each pulse. Keep direct `rax_map_move` goals within `evo_capabilities.mapping.max_route_segment_m` and 32 waypoints, or use `RoomExplorer` (which chunks longer routes and enforces remaining distance/time limits, including return to the measured start pose).
 
 ## Exploration workflow

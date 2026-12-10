@@ -10,12 +10,12 @@ VOCAB = Vocab(memory='memory', notes='memory/PROGRESS.md', frames='runtime/frame
 SKILL_LAYERS = ('task', 'perception/common', 'perception/{perception}', 'perception/{perception}-{robot}',
                 'control/common', 'control/{robot}', 'auto-research')
 
-# No OpenRouter key, no gemini_generate tool: leave its skill out instead of advertising it.
+# The Gemini skill renders subscription and API instructions independently.
 # Likewise a robot without a live recording does not get that skill.
 AGENT = Recipe('real-robot/agent', PROJECT / 'prompts', SKILL_LAYERS, vocab=VOCAB,
                sdk=PROJECT / 'sdk',
                omit_skills=(SkillRule('fold-towel-in-half', lambda setup: not setup.towel_campaign),
-                            SkillRule('gemini', lambda setup: not setup.gemini),
+                            SkillRule('gemini', lambda setup: not (setup.gemini or (setup.cli == 'agy' and not setup.towel_campaign))),
                             SkillRule('local-vision', lambda setup: not setup.local_vision),
                             SkillRule('object-localization', lambda setup: not ROBOT_FACTS[setup.robot]['cameras']),
                             SkillRule('camera-inspection', lambda setup: not ROBOT_FACTS[setup.robot]['cameras']),

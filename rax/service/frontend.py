@@ -181,7 +181,7 @@ class Frontend:
         failure['stage'] = 'provider_request'
         value, used = self.gemini.execute(payload, reservation)
         failure['stage'] = 'api_accounting'
-        self.s.refund(reservation - used, value['usage'], cost_reservation)
+        self.s.refund(reservation - used, {**value['usage'], 'cost': value['cost_usd']}, cost_reservation)
         value['budget'] = self.s.budget()
         return value, []
 

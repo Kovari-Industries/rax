@@ -17,6 +17,7 @@ import threading
 from types import ModuleType
 
 PROTOCOL_VERSION = '2025-06-18'
+MAX_REQUEST_BYTES = 12 * 1024 * 1024
 
 
 def load_module(path: str | Path, *, name: str | None = None) -> ModuleType:
@@ -73,7 +74,10 @@ class Context:
         with self._lock:
             self._sequence += 1
             request = {'jsonrpc': '2.0', 'id': self._sequence, 'method': method, 'params': params}
-            self._writer.write(json.dumps(request, allow_nan=False) + '\n')
+            line = json.dumps(request, allow_nan=False, ensure_ascii=True) + '\n'
+            if len(line) > MAX_REQUEST_BYTES:  # ASCII serialization, including the MCP envelope and newline.
+                raise ValueError('Session request exceeds the 12 MiB wire limit')
+            self._writer.write(line)
             self._writer.flush()
             line = self._reader.readline(64 * 1024 * 1024)
             if not line:

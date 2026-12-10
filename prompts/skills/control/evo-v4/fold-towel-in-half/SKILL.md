@@ -4,11 +4,17 @@ description: Develop and execute a two-arm half-fold on a flat towel at the phys
 ---
 # Fold a flat towel in half
 
-Observe the towel with head and wrist cameras (`evo_observe`) and check live `evo_capabilities` / `MCP_SESSION.md` guards (the v4.3 profile enables arms, grippers, hip, carriage, drivetrain, and neck; if using `evo_move_hip`, verify stationary odometry and recheck clearances). Use [robot-interface](../robot-interface/SKILL.md), [object-localization](../object-localization/SKILL.md), [grasping](../grasping/SKILL.md), and [cloth-handling](../cloth-handling/SKILL.md) for primitives and retention checks.
+Use this skill for a half-fold stage in a guarded towel campaign. Read the actual terminal criteria in `TASK.md`. A quarter-fold requires a second perpendicular fold. Check the live capabilities and session guards before choosing a posture. Set carriage height and any permitted hip lean with stationary odometry, then capture fresh head and wrist views. See [cloth-handling](../cloth-handling/SKILL.md) for the OpenArm pickup and release checks.
 
 ```text
 locate → seat each pad → close → test lift & pull → transfer → lay down → release → withdraw → inspect
 ```
+
+## Verify the fold
+
+Identify the two near corners and their far-edge partners in the head view. Before transfer, confirm each gripper retains its own corner on a small proof lift. A stationary finger or a successful action receipt alone cannot establish that both hems were caught. If only one side lifts, support the cloth and recover the missed corner before the bimanual move.
+
+After lay-down, open over supported cloth and withdraw both palms without sweeping a fixed toe through the fold. Inspect the exposed edge and footprint with the hands clear. For a second fold, locate the new corners on the folded stack and verify the intended layers move together. Use registered depth only when the active camera provides it.
 
 ## Campaign execution rules
 

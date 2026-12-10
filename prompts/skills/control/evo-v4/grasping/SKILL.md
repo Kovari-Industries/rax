@@ -6,7 +6,7 @@ description: Pick, carry, and place objects with Evo v4 palm targets and positio
 
 ## Hand mechanism and grip tools
 
-Each OpenArm gripper on `jetson-112` has one commanded finger joint,
+Each Evo v4 OpenArm gripper has one commanded finger joint,
 `left_finger_joint1` or `right_finger_joint1`. Travel is −0.9016 to 0.0 rad.
 Read the measured angle and inspect the pads to identify the working open and
 closed positions. Use the wrist and head RGB views to verify contact.

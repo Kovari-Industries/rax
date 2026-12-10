@@ -55,6 +55,7 @@ def discover(root, issues):
 def cases(tasks):
     for name, body in tasks.items():
         yield Case(name, body)
+        yield Case(name, body, cli="agy")
         yield Case(name, body, cli="agy", profile="rgbd", gemini=True, vision=True)
     # Additional fixtures exercise rendering axes independently of the task inventory.
     yield Case("sample", "Inspect the scene.", cli="qwen", resume=True, custom="text")

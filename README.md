@@ -16,7 +16,7 @@ flowchart LR
 
 For first-time setup on a fresh host, see [Host setup](#host-setup).
 
-1. **Start Evo** (Terminal 1, Evo host). `--supervised` authorizes motion for this Evo run; omit it for observation only. For mapping, use the [station startup procedure](docs/JETSON_112_SLAM.md#operator-workflow) if the profile is not already selected:
+1. **Start Evo** (Terminal 1, Evo host). `--supervised` authorizes motion for this Evo run; omit it for observation only. For mapping, use the [station startup procedure](docs/REAL_ROBOT_ADAPTATION.md#mapping-profile) if the profile is not already selected:
 
    ```bash
    evo up active --supervised
@@ -113,9 +113,9 @@ Run operator commands in a second terminal with the same `RAX_ARTIFACT_ROOT` (or
 |---|---|
 | Repository layout, dependency DAG, and CLI split | [Architecture](docs/ARCHITECTURE.md) |
 | Bring-up, calibration, and physical qualification | [Adapt RAX to Evo v4](docs/REAL_ROBOT_ADAPTATION.md) |
-| CLI sign-in, presets, Bubblewrap, and sandbox setup | [Agent harnesses](docs/AGENT_HARNESSES.md) |
-| Evo v4 hardware, tool contract, SAM, and Gemini | [Evo v4 backend](docs/EVO_V4.md) |
-| Elevator perception and measured base control | [Elevator primitives](docs/evo/ELEVATOR_PRIMITIVES.md) |
+| CLI sign-in, presets, Gemini billing, and sandbox setup | [Agent harnesses](docs/AGENT_HARNESSES.md) |
+| Evo v4 hardware, tool contract, and SAM | [Evo v4 backend](docs/EVO_V4.md) |
+| Elevator perception and measured base control | [Optional scene interface](docs/EVO_V4.md#optional-scene-and-mapping-tools) |
 | Agent workspace skills | [Agent skills](prompts/skills/README.md) |
 | Offline unit tests and Evo simulation integration | [Test guide](tests/README.md) |
 

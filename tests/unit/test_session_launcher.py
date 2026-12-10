@@ -131,7 +131,10 @@ def test_prepared_launch_and_resume(tmp_path, monkeypatch, cli):
     session.main([*args, '--cli', cli, '--prepare-only', '--gemini-key-file', str(key),
                   '--gemini-provider', 'google', '--model', 'my-model', '--effort', 'high'])
     runtime = json.loads((config.root/'session-runtime.json').read_text())
-    assert runtime == dict(cli=cli, gemini_key_file=str(key), gemini_provider='google', model='my-model', effort='high')
+    expected = dict(cli=cli, gemini_key_file=str(key), gemini_provider='google', model='my-model', effort='high')
+    if cli == 'agy':
+        expected['gemini_api_opt_in'] = True
+    assert runtime == expected
     for name in ('session-runtime.json', 'agent-lifecycle.json', 'configuration.json', 'workspace-manifest.json'):
         assert (config.root/name).stat().st_mode & 0o077 == 0
     with pytest.raises(SystemExit, match='The session was only prepared; launch it instead'):
@@ -187,6 +190,10 @@ def test_prepared_launch_and_resume(tmp_path, monkeypatch, cli):
         assert second[:3] == ['codex', 'resume', '--last'] and '-m' in second
         assert third[:4] == ['codex', 'exec', 'resume', '--last']
     else:
+        for command in (first, second, third):
+            settings = json.loads(command[command.index('--settings') + 1])
+            assert settings['useG1Credits'] is False and settings['modelProvider'] == ''
+        assert json.loads((config.root/'session-runtime.json').read_text())['gemini_key_file'] == str(key)
         assert first[:4] == ['agy', '--sandbox', '--mode', 'accept-edits']
         assert first[-2] == '-p' and second[-2] == '-i' and third[-2] == '-p'
     assert 'my-model' in first
@@ -430,3 +437,34 @@ def test_python_sandbox_grant_uses_the_session_manifest(tmp_path):
     base.mkdir()
     (tmp_path / 'workspace-manifest.json').write_text(json.dumps({'python_base': str(base)}))
     assert session.python_runtime_dir(workspace) == base
+
+
+def test_neon_included_quota_only_with_host_key_and_legacy_resume(tmp_path, monkeypatch):
+    config, path = input_file(tmp_path, 'agy')
+    args = session.build_parser().parse_args(['--config', str(path)])
+    key = tmp_path/'openrouter.key'
+    key.touch(mode=0o600)
+    monkeypatch.setattr(launcher, 'DEFAULT_GEMINI_KEY', key)
+    prohibited = ('GEMINI_API_KEY', 'AGY_ADC_AUTH', 'GOOGLE_GEMINI_BASE_URL', 'GOOGLE_CLOUD_PROJECT', 'OPENROUTER_API_KEY')
+    for var in prohibited:
+        monkeypatch.setenv(var, 'test-value')
+
+    session.prepare(config, args)
+    ws = config.root/'agent-workspace'
+    env = session.agent_environment(config, '/bin/agy', ws, tmp_path/'mock-socket')
+    assert env['HOME'] == os.environ['HOME'] and set(prohibited).isdisjoint(env)
+    skill = ws/'.agents/skills/gemini'
+    private = config.root/'session-runtime.json'
+    for phase in ('new', 'legacy'):
+        if phase == 'legacy':
+            saved = json.loads(private.read_text())
+            del saved['gemini_api_opt_in']
+            saved['gemini_key_file'] = str(key)
+            private.write_text(json.dumps(saved))
+            session.prepare(config, args, reattach=True)
+        saved = json.loads(private.read_text())
+        assert saved['gemini_key_file'] is None and saved['gemini_api_opt_in'] is False
+        assert 'gemini_generate' not in json.loads((ws/'MCP_CONTRACT.json').read_text())['tools']
+        instructions = (skill/'SKILL.md').read_text()
+        assert 'included quota' in instructions.lower() and 'gemini_generate' not in instructions
+        assert not (skill/'scripts/vlm.py').exists() and not (skill/'references/api.md').exists()

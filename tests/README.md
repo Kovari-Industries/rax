@@ -20,7 +20,7 @@ Run `.venv/bin/python scripts/check_markdown_links.py` from the repository root 
 
 Each new `tasks/<task>/TASK.md` is discovered automatically, including local files before staging. Directories containing only helpers are valid. No task registry or CI edit is needed. Commit task inputs and references with the task. See the [workspace lifecycle](../docs/ARCHITECTURE.md#workspace-lifecycle).
 
-The checker prepares temporary workspaces for each task with RGB-only and RGB-D configurations. Additional fixtures cover mock hardware, campaign modes, optional tools and resume. It uses real templates, SDK files, CLI parsers and frontend tool registration with offline backend data. It skips dependency installation inside each temporary workspace. No example runs against a robot.
+The checker prepares temporary workspaces for each task with RGB-only and RGB-D configurations, including Neon with subscription quota alone and Neon with the optional API tool. Additional fixtures cover mock hardware, campaign modes, optional tools and resume. It uses real templates, SDK files, CLI parsers and frontend tool registration with offline backend data. It skips dependency installation inside each temporary workspace. No example runs against a robot.
 
 Write examples so the checks can verify them.
 
