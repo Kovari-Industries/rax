@@ -1,6 +1,7 @@
 ---
 name: gemini
 description: Inspect visual evidence with Gemini in the available session mode. Verify model output against measured Evo state.
+requires: [gemini_or_agy]
 ---
 # Gemini
 

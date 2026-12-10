@@ -1,6 +1,7 @@
 ---
 name: room-mapping
 description: Autonomously map a room with Evo v4 while avoiding obstacles using live occupancy mapping (`rax_map_*`) and `api.mapping`.
+uses: [robot-interface, base-navigation]
 ---
 # Room mapping
 

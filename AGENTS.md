@@ -16,7 +16,7 @@ Robot-facing agents MUST act on the robot **only through the RAX tool interface*
 
 ## Code-over-docs & CI gates
 
-Prefer enforcing guards, limits, and diagnostics in code (`rax/`, `sdk/`, `tests/unit/`) over adding prose. The [documentation check](tests/README.md#documentation-checks) discovers every task pack automatically. `tests/unit/test_workspace.py`, `tests/unit/test_repo_layout.py`, and `scripts/ci/check_markdown_links.py` deterministically verify layout/DAG rules, skill mounting/frontmatter/links, contract tool & CLI subcommand sync, preset sync, and sandbox confinement. For PRs touching `prompts/`, `sdk/`, `rax/robots/`, or `tasks/`, also review the checklist in `.github/PULL_REQUEST_TEMPLATE.md`.
+Prefer enforcing guards, limits, and diagnostics in code (`rax/`, `sdk/`, `tests/unit/`) over adding prose. The [documentation check](tests/README.md#documentation-checks) discovers every task pack automatically. `tests/unit/test_workspace.py`, `tests/unit/test_repo_layout.py`, `scripts/ci/check_markdown_links.py`, `scripts/ci/semantic_check.py`, and `scripts/ci/run_evals.py` deterministically verify layout/DAG rules, skill mounting/frontmatter/dependencies/links, contract tool & CLI subcommand sync, preset sync, semantic hygiene, behavioral/metamorphic evals, and sandbox confinement. For PRs touching `prompts/`, `sdk/`, `rax/robots/`, or `tasks/`, also review the checklist in `.github/PULL_REQUEST_TEMPLATE.md`.
 
 ## References
 

@@ -35,6 +35,16 @@ ROBOT_FACTS = {
 }
 
 
+CAPABILITIES = {
+    'cameras': lambda setup: bool(ROBOT_FACTS[setup.robot]['cameras']),
+    'stream': lambda setup: bool(ROBOT_FACTS[setup.robot]['stream']),
+    'local_vision': lambda setup: bool(setup.local_vision),
+    'gemini_or_agy': lambda setup: bool(setup.gemini or setup.cli == 'agy'),
+    'depth': lambda setup: bool(setup.camera_geometry),
+    'allow_network': lambda setup: bool(setup.allow_network),
+}
+
+
 @dataclass(frozen=True)
 class Setup:
     robot: str = 'evo-v4'
@@ -104,6 +114,13 @@ class Setup:
     def axes(self):
         """Which skill layers a workspace takes: the robot it controls and how it perceives."""
         return {'robot': self.robot, 'perception': 'depth' if self.camera_geometry else 'rgb-only'}
+
+    def satisfies(self, capability: str) -> bool:
+        """Whether this workspace setup satisfies a skill frontmatter `requires` capability."""
+        predicate = CAPABILITIES.get(capability)
+        if predicate is None:
+            raise ValueError(f'Unknown skill capability requirement: {capability!r}')
+        return bool(predicate(self))
 
     @cached_property
     def vision_menu(self):

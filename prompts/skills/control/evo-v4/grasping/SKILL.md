@@ -1,6 +1,7 @@
 ---
 name: grasping
 description: Pick, carry, and place objects with Evo v4 palm targets and position-controlled fingers.
+uses: [robot-interface, object-localization, visual-servoing]
 ---
 # Grasping, carrying, and placing
 
@@ -15,7 +16,7 @@ closed positions. Use the wrist and head RGB views to verify contact.
 - **`evo_set_grip(side=..., position_rad=..., retain=True)`**: keeps the finger command across subsequent arm/body moves while armed and leased, and **allows a stationary finger blocked by an object to succeed** (reporting `grip_result.position_reached: false` with `state: "succeeded"`).
 - **`evo_gripper` (or `evo_set_grip(..., retain=False)`)**: requires the finger to reach `position_rad` within joint tolerance — if an object physically blocks the jaw, it will time out and fail. Use `retain=False` for opening/releasing.
 
-`evo_cancel`, `evo_hold`, disarm, faults, stale feedback, or lease loss clear retention and hold measured joints without commanding the jaws open (motor power loss can still drop a load).
+See [robot-interface](../robot-interface/SKILL.md) for when retained grips clear on stops, disarm, faults, or lease loss (motor power loss can still drop a load).
 
 ## Palm-to-pad offset
 

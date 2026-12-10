@@ -34,5 +34,13 @@ jobs:
         run: .venv/bin/ruff check .
       - name: Type check workspace SDK (ty)
         run: .venv/bin/ty check sdk
+      - name: Verify static Evo contract, harness presets, task packs, MCP budget, semantic hygiene, and offline evals
+        run: |
+          .venv/bin/python scripts/ci/sync_evo_contract.py --check
+          .venv/bin/python scripts/ci/check_presets.py
+          .venv/bin/python scripts/ci/context_budget.py --max-mcp-bytes 3200
+          .venv/bin/python scripts/ci/semantic_check.py --fail-on medium
+          .venv/bin/python scripts/ci/run_evals.py
+          ./scripts/rax task check
       - name: Unit tests (pytest-xdist)
         run: .venv/bin/python -m pytest -p xdist -n auto tests/unit -q -ra

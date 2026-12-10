@@ -40,12 +40,22 @@ def test_intended_top_level_layout_and_no_legacy_trees():
         'rax/operator/configure.py',
         'rax/operator/controls.py',
         'rax/operator/health.py',
+        'rax/operator/task.py',
         'rax/vision',
         'scripts/rax',
         'scripts/setup.sh',
         'scripts/models',
         'scripts/tools',
         'scripts/ci',
+        'scripts/ci/check_presets.py',
+        'scripts/ci/context_budget.py',
+        'scripts/ci/run_evals.py',
+        'scripts/ci/semantic_check.py',
+        'scripts/ci/sync_evo_contract.py',
+        'docs/REPO_MAINTENANCE.md',
+        'evals/README.md',
+        'evals/harness.py',
+        'evals/scenarios.json',
         'rax/workspace',
         'rax/dashboard',
         'sdk',
@@ -56,6 +66,8 @@ def test_intended_top_level_layout_and_no_legacy_trees():
         'sdk/vision.py',
         'prompts/AGENTS.md',
         'prompts/blocks/blocks.toml',
+        'prompts/blocks/agents/subagents.md',
+        'prompts/blocks/operator/escalation.md',
         'prompts/skills',
         'prompts/skills/perception/common/camera-inspection/SKILL.md',
         'prompts/skills/task/in-context-action-learning/SKILL.md',
@@ -106,7 +118,7 @@ def test_intended_top_level_layout_and_no_legacy_trees():
 def test_core_rax_never_statically_imports_tasks_or_experiments():
     violations = []
     for py_file in sorted((ROOT / 'rax').rglob('*.py')):
-        bad = _imported_top_modules(py_file) & {'tasks', 'experiments'}
+        bad = _imported_top_modules(py_file) & {'tasks', 'experiments', 'evals'}
         if bad:
             violations.append(f'{py_file.relative_to(ROOT)} imports {sorted(bad)}')
     assert not violations, 'Core rax/ violated dependency DAG:\n' + '\n'.join(violations)
@@ -149,7 +161,7 @@ assert not (loaded := forbidden.intersection(sys.modules)), sorted(loaded)
 def test_sdk_never_statically_imports_host_rax_or_tasks():
     violations = []
     for py_file in sorted((ROOT / 'sdk').rglob('*.py')):
-        bad = _imported_top_modules(py_file) & {'rax', 'tasks', 'experiments', 'services', 'harness', 'api'}
+        bad = _imported_top_modules(py_file) & {'rax', 'tasks', 'experiments', 'evals', 'services', 'harness', 'api'}
         if bad:
             violations.append(f'{py_file.relative_to(ROOT)} imports {sorted(bad)}')
     assert not violations, 'Workspace sdk/ violated dependency DAG:\n' + '\n'.join(violations)

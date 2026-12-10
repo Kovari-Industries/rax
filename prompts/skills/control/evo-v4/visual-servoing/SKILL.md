@@ -1,6 +1,7 @@
 ---
 name: visual-servoing
 description: Close tight-clearance approaches and verify contact, grasp, and release outcomes on Evo v4 using opposite-wrist RGB images, calibrated reprojection and proof lifts.
+uses: [camera-inspection, object-localization]
 ---
 # Visual servoing and contact verification
 

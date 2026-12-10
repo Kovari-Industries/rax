@@ -1,6 +1,8 @@
 ---
 name: camera-inspection
 description: Inspect a small or hidden detail with a camera on an empty arm or another measured viewpoint. Use before motion when the overview image leaves clearance uncertain.
+requires: [cameras]
+uses: [robot-interface]
 ---
 
 # Camera inspection

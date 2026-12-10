@@ -28,6 +28,7 @@ rax/
 │   └── runtime, tool, evo, geometry, evo_table, evo_wrist_capture, perception/, mapping, base, vision, policy_contract, check, trial
 ├── prompts/                        # Single source of truth for workspace AGENTS.md, blocks/, skills/
 ├── tasks/                          # Task packs (fold_towel/, map_room/, navigate/) and helpers (elevator/)
+├── evals/                          # Behavioral, composition, metamorphic, and regression evaluations
 ├── scripts/                        # User entrypoints (rax, setup.sh) plus models/, tools/, and ci/ subdirectories
 ├── docs/                           # Hardware and harness guides, qualification procedures
 └── tests/                          # unit/ and integration/
@@ -74,7 +75,7 @@ A new session starts with its own memory. Publish reusable skills through the li
 ## CLI ownership
 
 - **Sandboxed agent CLIs (inside `<session>/agent-workspace` over `RAX_MCP_SOCKET`):** `python -m api.tool --help`, `python -m api.perception --help`, `python -m api.mapping --help`, `python -m api.vision --help`, `python -m api.check --help`, `python -m api.policy_contract --help`.
-- **Host operator CLI (human-only on host):** `scripts/rax --help` (`rax/operator/cli.py`) provides `run`, `learn`, `configure`, `start`, `capture`, `digest`, `health`, `check`, `arm`/`disarm`/`status`/`requests`/`reply`/`ship`, and `dashboard`.
+- **Host operator CLI (human-only on host):** `scripts/rax --help` (`rax/operator/cli.py`) provides `run`, `learn`, `configure`, `start`, `capture`, `digest`, `health`, `check`, `task`, `arm`/`disarm`/`status`/`requests`/`reply`/`ship`, and `dashboard`.
 
 Use **run** for a single mission and **learn** for bounded trials. Both are subcommands of `scripts/rax` and load the task pack by default. Use **configure** (`scripts/rax configure`) to save advanced settings, then **start** (`scripts/rax start`) with the printed path. When configuring directly, supply the task file or text explicitly. See the [quickstart](../README.md#operator-cli--launch-options) and [provider examples](AGENT_HARNESSES.md).
 
@@ -164,6 +165,6 @@ flowchart TD
     Rax -. "agent.sock + evo_capabilities" .-> Evo["Evo v4 (External)"]
 ```
 
-- `rax/` must not statically import `tasks/` or `experiments/`.
-- `sdk/` must not statically import `rax/`, `tasks/`, or `experiments/`.
+- `rax/` must not statically import `tasks/`, `evals/`, or `experiments/`.
+- `sdk/` must not statically import `rax/`, `tasks/`, `evals/`, or `experiments/`.
 - `prompts/` is the only source tree for workspace prompts, blocks, and skills.

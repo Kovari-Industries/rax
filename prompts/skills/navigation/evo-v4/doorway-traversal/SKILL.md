@@ -1,6 +1,7 @@
 ---
 name: doorway-traversal
 description: Align with an open doorway and cross cleanly using Evo swerve base control or optional lidar-monitored traversal (`evo_capabilities.scene.configured`).
+uses: [base-navigation]
 ---
 # Cross a doorway
 

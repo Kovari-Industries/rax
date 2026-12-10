@@ -1,6 +1,6 @@
 # Agent skills
 
-Single source of truth for workspace skills rendered by `rax/workspace/build.py` into each session's `.agents/skills/` (using `SKILL_LAYERS` in `rax/workspace/recipes.py`, `ROBOT_FACTS` in `rax/workspace/setup.py`, and Jinja blocks in `prompts/blocks/blocks.toml`).
+Single source of truth for workspace skills rendered by `rax/workspace/build.py` into each session's `.agents/skills/` (using `SKILL_LAYERS` in `rax/workspace/recipes.py`, `ROBOT_FACTS` and `CAPABILITIES` in `rax/workspace/setup.py`, optional `requires:`/`uses:` skill frontmatter stripped at build time, and Jinja blocks in `prompts/blocks/blocks.toml`).
 
 | Layer | Skills |
 | --- | --- |

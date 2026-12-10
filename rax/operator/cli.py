@@ -9,6 +9,7 @@ Composes RAX operator workflows cleanly without touching Evo's workspace:
   - ``digest``    Unified offline multimodal review/failure bundle (RGB-D + ECC diff + telemetry)
   - ``health``    Multimodal stream & calibration summary table (``rax.operator.health``)
   - ``check``     Fast ground-truth-free pre-flight validator (``sdk.check``)
+  - ``task``      Scaffold or validate reusable task packs under ``tasks/<task>/``
   - ``arm | disarm | status | requests | reply | ship`` (``rax.operator.controls``)
   - ``dashboard`` Operator loopback web UI (``rax.dashboard.server``)
 """
@@ -31,7 +32,7 @@ from rax.service.harnesses import (
 )
 from rax.storage_root import PROJECT as PROJECT_ROOT
 
-from . import configure
+from . import configure, task as task_cli
 from .run import cmd_run, default_exec
 
 OPERATOR_PASSTHROUGH = ("arm", "disarm", "status", "requests", "reply", "ship")
@@ -179,12 +180,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_health.add_argument("--json", action="store_true")
     p_health.add_argument("--supervised-motion", action="store_true")
 
-    # 7. check
+    # 7. check & task
     p_check = sub.add_parser(
         "check",
         help="Run fast ground-truth-free pre-flight validator (syntax, lint/types, policy hashes, geometry, joint limits).",
     )
     p_check.add_argument("check_args", nargs=argparse.REMAINDER)
+
+    p_task = sub.add_parser("task", help="Scaffold or validate reusable task packs under tasks/<task>/.")
+    task_cli.add_arguments(p_task)
 
     # 8. operator controls & dashboard
     p_arm = sub.add_parser("arm", help="Enable motion for the run bound to the newest Evo session.")
@@ -290,6 +294,14 @@ def main(argv: list[str] | None = None, *, runner=default_exec, project_root: Pa
         from sdk import check as preflight_check
 
         return preflight_check.main(args.check_args or [], prog="scripts/rax check")
+
+    if cmd == "task":
+        report, rc = task_cli.cmd_task(args, project_root=project_root)
+        if args.task_command == "check" and not args.json:
+            print(task_cli.format_check_report(report))
+        else:
+            print(json.dumps(report, indent=2, sort_keys=True))
+        return rc
 
     if cmd in OPERATOR_PASSTHROUGH:
         op_cmd = [sys.executable, "-m", "rax.operator.controls", *raw_argv]

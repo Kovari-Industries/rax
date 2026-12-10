@@ -11,8 +11,8 @@ import yaml
 pytestmark = pytest.mark.usefixtures('mock_uv_sync')
 
 from rax.service.harnesses import CLIS, PROFILES
-from rax.workspace import Setup, build, recipe_for, render
-from rax.workspace.templates import LEFTOVERS, environment, registry
+from rax.workspace import CAPABILITIES, Setup, build, parse_skill_frontmatter, recipe_for, render
+from rax.workspace.templates import LEFTOVERS, SKILL_BUILD_META_KEYS, environment, registry
 
 ROOT = Path(__file__).resolve().parents[2]
 OFFLINE_OPENCODE_SETUP = Setup('evo-v4', cli='opencode', observation_profile='rgb-only', subagents=0, gemini=False)
@@ -35,7 +35,9 @@ def test_subagent_text_only_with_subagents(workspace_for):
 
 
 def test_blocks_registry_and_unknown_names_fail():
-    assert set(registry()) == {'session.contract-pointer', 'images.forwarding'}
+    assert set(registry()) == {
+        'session.contract-pointer', 'images.forwarding', 'agents.subagents', 'operator.escalation',
+    }
     with pytest.raises(ValueError, match='Unknown workspace template name'):
         render('{{ nonexistent }}', Setup())
     with pytest.raises(ValueError, match='Unknown workspace block'):
@@ -327,19 +329,22 @@ def test_every_skill_source_is_mounted_and_documented(workspace_for):
     assert not stale_docs, f'Stale skills in prompts/skills/README.md: {stale_docs}'
 
 
-def test_every_skill_has_valid_frontmatter():
-    """Every SKILL.md must carry valid YAML frontmatter with matching name and non-empty description."""
+def test_every_skill_has_valid_frontmatter(workspace_for):
+    """Every SKILL.md must carry valid YAML frontmatter, valid requires/uses DAG, and strip build keys on render."""
     by_name: dict[str, list[Path]] = {}
+    uses_graph: dict[str, list[str]] = {}
     for skill_md in sorted((ROOT/'prompts/skills').rglob('SKILL.md')):
         rel = skill_md.relative_to(ROOT)
         match = re.match(r'^---\n(.*?)\n---\n', skill_md.read_text(), re.S)
         assert match, f'Missing YAML frontmatter in {rel}'
-        fm = yaml.safe_load(match.group(1))
-        assert isinstance(fm, dict), f'Frontmatter must be a mapping in {rel}'
+        fm, _ = parse_skill_frontmatter(skill_md.read_text(), label=str(rel))
         assert fm.get('name') == skill_md.parent.name, f'Frontmatter name mismatch in {rel}: {fm.get("name")!r}'
         desc = fm.get('description')
         assert isinstance(desc, str) and desc.strip(), f'Missing/empty description in {rel}'
+        for cap in fm['requires']:
+            assert cap in CAPABILITIES, f'Unknown capability {cap!r} in {rel}'
         by_name.setdefault(skill_md.parent.name, []).append(rel)
+        uses_graph[skill_md.parent.name] = fm['uses']
 
     unexpected_dups = {
         name: [str(p) for p in paths]
@@ -347,6 +352,68 @@ def test_every_skill_has_valid_frontmatter():
         if len(paths) > 1
     }
     assert not unexpected_dups, f'Unexpected duplicate skill names across layers: {unexpected_dups}'
+
+    # All `uses:` targets exist and form an acyclic DAG.
+    for slug, deps in uses_graph.items():
+        for dep in deps:
+            assert dep in by_name, f'Skill {slug!r} declares unknown `uses` target {dep!r}'
+    visiting: set[str] = set()
+    visited: set[str] = set()
+
+    def _visit(node: str) -> None:
+        assert node not in visiting, f'Cycle detected in skill `uses` graph at {node!r}'
+        if node in visited:
+            return
+        visiting.add(node)
+        for nxt in uses_graph.get(node, ()):
+            _visit(nxt)
+        visiting.remove(node)
+        visited.add(node)
+
+    for slug in sorted(uses_graph):
+        _visit(slug)
+
+    # Rendered workspace skills strip build-only frontmatter keys (zero extra startup tokens).
+    ws = workspace_for(Setup('evo-v4', cli='codex', observation_profile='rgbd', gemini=True, local_vision=True))
+    for rendered_md in sorted((ws/'.agents/skills').glob('*/SKILL.md')):
+        match = re.match(r'^---\n(.*?)\n---\n', rendered_md.read_text(), re.S)
+        assert match
+        rendered_fm = yaml.safe_load(match.group(1))
+        for key in SKILL_BUILD_META_KEYS:
+            assert key not in rendered_fm, f'Build-only key {key!r} leaked into {rendered_md}'
+
+
+def test_skill_frontmatter_requires_and_uses_fail_closed(tmp_path, monkeypatch):
+    """Unknown `requires` capability or unmet `uses` dependency must fail workspace build."""
+    from functools import partial
+    from importlib import import_module
+
+    builder = import_module('rax.workspace.build')
+    skills_src = tmp_path / 'skills'
+    (skills_src / 'task' / 'alpha').mkdir(parents=True)
+    (skills_src / 'task' / 'alpha' / 'SKILL.md').write_text(
+        '---\nname: alpha\ndescription: Alpha.\nrequires: [nonexistent_cap]\n---\nBody.\n'
+    )
+    monkeypatch.setattr(builder, 'install_skills', partial(builder.install_skills, source=skills_src))
+    with pytest.raises(ValueError, match='Unknown skill capability requirement'):
+        build(recipe_for(), Setup('mock'), tmp_path / 'ws1')
+
+    (skills_src / 'task' / 'alpha' / 'SKILL.md').write_text(
+        '---\nname: alpha\ndescription: Alpha.\nuses: [missing_dep]\n---\nBody.\n'
+    )
+    with pytest.raises(ValueError, match='not mounted for this setup'):
+        build(recipe_for(), Setup('mock'), tmp_path / 'ws2')
+
+    # Manifest records blocks and skills provenance cleanly when valid.
+    (skills_src / 'task' / 'beta').mkdir(parents=True)
+    (skills_src / 'task' / 'beta' / 'SKILL.md').write_text('---\nname: beta\ndescription: Beta.\n---\nBody.\n')
+    (skills_src / 'task' / 'alpha' / 'SKILL.md').write_text(
+        '---\nname: alpha\ndescription: Alpha.\nuses: [beta]\n---\nBody.\n'
+    )
+    built = build(recipe_for(), Setup('mock', subagents=2), tmp_path / 'ws3')
+    assert built['skills']['alpha'] == {'requires': [], 'uses': ['beta']}
+    assert 'agents.subagents' in built['files']['AGENTS.md']['blocks']
+    assert 'operator.escalation' in built['files']['AGENTS.md']['blocks']
 
 
 def test_docs_have_no_stale_legacy_references_and_match_harness_presets():

@@ -57,7 +57,7 @@ RAX is not limited to built-in tasks (`navigate`, `map_room`, `fold_towel`) — 
   ```
 
 - **Reusable task pack (`tasks/<task>/`):**
-  1. Create `tasks/<task>/TASK.md` describing the goal (state-defined end criteria or mission objective), constraints, and expected report. `scripts/rax run <task>` and `scripts/rax learn <task> --trials 5` automatically load `tasks/<task>/TASK.md` when `--task-file` and `--task-text` are omitted. See [tasks/navigate/TASK.md](tasks/navigate/TASK.md), [tasks/map_room/TASK.md](tasks/map_room/TASK.md), and [tasks/fold_towel/TASK.md](tasks/fold_towel/TASK.md) as examples.
+  1. Scaffold `tasks/<task>/TASK.md` with `scripts/rax task init <task> --with-references` (or create it by hand) describing the goal (state-defined end criteria or mission objective), constraints, and expected report. `scripts/rax run <task>` and `scripts/rax learn <task> --trials 5` automatically load `tasks/<task>/TASK.md` when `--task-file` and `--task-text` are omitted. See [tasks/navigate/TASK.md](tasks/navigate/TASK.md), [tasks/map_room/TASK.md](tasks/map_room/TASK.md), and [tasks/fold_towel/TASK.md](tasks/fold_towel/TASK.md) as examples.
   2. *(Optional)* Capture reference images into `tasks/<task>/references/` — `rax/workspace/build.py` copies that directory into `<session>/agent-workspace/references/` at launch:
 
      ```bash
@@ -86,6 +86,7 @@ scripts/rax run map_room                                        # launch autonom
 scripts/rax learn fold_towel --trials 10 --mode revise-between --policy <bundle> --allow-network  # run 10 policy trials with offline agent revision between failures
 scripts/rax capture <task> --name goal_ideal --cameras base left_arm right_arm  # save read-only reference frames to tasks/<task>/references/
 scripts/rax check <bundle-or-code>                              # run offline pre-flight checks (syntax, types, policy hashes, geometry, joint limits)
+scripts/rax task init <task> --with-references                  # scaffold a reusable tasks/<task>/TASK.md pack (check with `scripts/rax task check`)
 scripts/rax digest <trial-or-session>                           # generate an offline multimodal review summary (frames, diffs, telemetry)
 scripts/rax status                                              # print active session status and Evo run-binding state
 ```
@@ -107,6 +108,28 @@ scripts/rax start --config /path/to/operator-input.json                       # 
 2. Select your harness. Codex, Claude Code and Gemini use the host's native `codex`, `claude` and `agy` executables and their normal sign-in. For local models, `./scripts/setup.sh --opencode` also installs the pinned OpenCode executable; start a compatible model server before launching the session. See [local chat and the Thor example](docs/AGENT_HARNESSES.md#local-models-with-opencode).
 3. Configure Evo's exclusive agent profile with `session_root` set to `$RAX_ARTIFACT_ROOT/sessions` (default `~/.local/share/rax/sessions`, kept outside this checkout and Evo's private runtime). See [Adapt RAX to Evo v4](docs/REAL_ROBOT_ADAPTATION.md).
 
+## Repo maintenance
+
+Maintain this checkout with short prompts to a coding agent (never inside a robot session); see [Repo maintenance prompts](docs/REPO_MAINTENANCE.md) for the full set (promotion execution, code-over-prose audits, startup-token budgets, failure-to-regression tests, pruning, and deterministic maintenance CLIs).
+
+### Promote concepts from RAX to Evo
+
+```text
+Audit the RAX and Evo repos read-only and rank concepts prototyped in RAX that should move to Evo for latency, safety, GPU/memory locality, or deduplication. Give pros, cons, scope tradeoffs (inner kernel vs. full behavior), and rollout tradeoffs (clean cutover vs. capability-gated) for each.
+```
+
+### Promote session memories to repo memories
+
+```text
+Inspect this session's memory, persistent skill library, and run digest. Recommend which verified lessons belong in repo-wide skills, task packs, or SDK guards vs. staying session-specific—with token-cost and generalization tradeoffs—then fold approved items in and run offline checks.
+```
+
+### Refactor for concise structure and token efficiency
+
+```text
+Audit <area> for structural sprawl, duplicate helpers, and context-token waste across code, prompts, and tool schemas. Propose consolidation options with modularity vs. token-savings tradeoffs, then execute the approved refactor and keep offline checks green.
+```
+
 ## Guides
 
 | Topic | Guide |
@@ -117,6 +140,7 @@ scripts/rax start --config /path/to/operator-input.json                       # 
 | Evo v4 hardware, tool contract, and SAM | [Evo v4 backend](docs/EVO_V4.md) |
 | Elevator perception and measured base control | [Optional scene interface](docs/EVO_V4.md#optional-scene-and-mapping-tools) |
 | Agent workspace skills | [Agent skills](prompts/skills/README.md) |
+| Repo maintenance prompts (RAX → Evo, memories, refactors) | [Repo maintenance](docs/REPO_MAINTENANCE.md) |
 | Offline unit tests and Evo simulation integration | [Test guide](tests/README.md) |
 
 ## License and citation
