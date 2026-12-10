@@ -63,7 +63,9 @@ def test_local_preset_resume_and_native_routing(tmp_path, monkeypatch, mock_uv_s
     settings = opencode.settings(cfg, MODEL)
     assert settings['mcp']['servers']['robot']['command'][-1] == '/run/robot.sock'
     assert settings['providers']['rax']['models']['local']['capabilities']['input'] == ['text']
+    monkeypatch.setattr(opencode.bwrap.shutil, 'which', {'bwrap': '/fixture/bwrap'}.get)
     argv = opencode.command(cfg, '/tmp/native', tmp_path, 'hello', 'ses_test', 0)
+    assert argv[0] == '/fixture/bwrap'
     assert '--unshare-all' in argv and '--share-net' not in argv and '--clearenv' in argv
     assert str(cfg.root) not in argv and str(Path.home()) not in argv
 
