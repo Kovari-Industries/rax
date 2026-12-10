@@ -4,7 +4,7 @@
 Run once on the robot host (e.g. Jetson Thor) so agent sessions use warm GPU
 TensorRT engines with zero downloads during runs:
 
-    .venv/bin/python scripts/stage_vision_models.py
+    .venv/bin/python scripts/models/stage_vision_models.py
 """
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ import time
 from uuid import uuid4
 import urllib.request
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from rax.vision.discovery import find_tensorrt_python# noqa: E402
 from rax.storage_root import vision_models_dir  # noqa: E402
 
@@ -295,7 +295,7 @@ def benchmark_staged_engines(root: Path, selected: list[str], *, warmup: int = 3
         return {'models': {}, 'warning': 'Warm benchmark skipped: host TensorRT Python unavailable'}
     cmd = [python, '-m', 'rax.vision.worker', '--benchmark', str(root.resolve()),
            str(warmup), str(iterations), *selected]
-    proc = subprocess.run(cmd, cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True)
+    proc = subprocess.run(cmd, cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True)
     if proc.returncode:
         raise RuntimeError(f"Vision benchmark failed: {proc.stderr.strip()[-2000:]}")
     return json.loads(proc.stdout.strip().splitlines()[-1])

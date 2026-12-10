@@ -18,9 +18,10 @@ import time
 
 from rax.operator import arming
 from rax.robots.registry import BACKENDS
-from rax.service import operator
-from rax.service.config import (
-    CLAUDE_API_PROVIDERS, CODEX_SERVICE_TIERS, DEFAULT_AGENT_CLI, DEFAULT_AGENT_EFFORTS, DEFAULT_AGENT_MODELS, Configuration,
+from rax.service import requests as operator_requests
+from rax.service.config import Configuration
+from rax.service.harnesses import (
+    CLAUDE_API_PROVIDERS, CODEX_SERVICE_TIERS, DEFAULT_AGENT_CLI, DEFAULT_AGENT_EFFORTS, DEFAULT_AGENT_MODELS,
 )
 from rax.robots.evo_v4.contract import CAMERAS
 from rax.storage_root import PROJECT, artifact_root
@@ -105,7 +106,7 @@ def is_launcher(pid):
     modules = ('rax.harness.session_launcher', 'rax.harness.launcher')
     if any(arg == '-m' and following in modules for arg, following in zip(argv, argv[1:])):
         return True
-    scripts = {str(PROJECT/'rax/harness/session_launcher.py'), str(PROJECT/'scripts/start_session.sh')}
+    scripts = {str(PROJECT/'rax/harness/session_launcher.py'), str(PROJECT/'scripts/rax')}
     return any(arg in scripts for arg in argv[:2])
 
 
@@ -122,7 +123,7 @@ class Sessions:
         self.telemetry = telemetry
         self.project = Path(project)
         self.python = python or sys.executable
-        self.launcher = launcher or ['bash', str(self.project/'scripts/start_session.sh')]
+        self.launcher = launcher or [self.python, '-m', 'rax.harness.session_launcher']
         self.lock = threading.Lock()
 
     # ----- discovery -------------------------------------------------------------------
@@ -213,7 +214,7 @@ class Sessions:
             'attempts': len(lifecycle.get('attempts', [])) + (1 if lifecycle else 0),
             'running': bool(process), 'process': process,
             'motion': arming.read(root),
-            'requests': operator.pending(root),
+            'requests': operator_requests.pending(root),
             'model': model or 'CLI default',
             'service_tier': service_tier,
             'provider': config.get('agent_provider') if cli == 'claude' else cli,
@@ -230,11 +231,11 @@ class Sessions:
 
     def commands(self, root):
         config = shlex.quote(str(root/'operator-input.json'))
-        script = shlex.quote(str(self.project/'scripts/start_session.sh'))
+        script = shlex.quote(str(self.project/'scripts/rax'))
         here = f'cd {shlex.quote(str(self.project))} && '
-        return {'interactive': f'{here}bash {script} --config {config}',
-                'headless': f'{here}bash {script} --config {config} --non-interactive',
-                'resume': f'{here}bash {script} --config {config} --resume'}
+        return {'interactive': f'{here}{script} start --config {config}',
+                'headless': f'{here}{script} start --config {config} --non-interactive',
+                'resume': f'{here}{script} start --config {config} --resume'}
 
     # ----- configure / launch / stop ---------------------------------------------------
     def configure(self, form):
@@ -243,7 +244,7 @@ class Sessions:
             raise ValueError('task id: letters, digits, _ and - only')
         cli = str(form.get('cli') or DEFAULT_AGENT_CLI)
         effort = str(form.get('effort') or DEFAULT_AGENT_EFFORTS.get(cli, 'xhigh'))
-        command = [self.python, str(self.project/'scripts/configure_session.py'), '--task', task,
+        command = [self.python, '-m', 'rax.operator.configure', '--task', task,
                    '--task-text', str(form.get('task_text', '')), '--robot', self.robot_kind,
                    '--cli', cli, '--agent-effort', effort,
                    '--agent-provider', str(form.get('provider') or Configuration.agent_provider),
@@ -258,7 +259,7 @@ class Sessions:
         result = subprocess.run(command, cwd=self.project, capture_output=True, text=True, timeout=60)
         if result.returncode != 0:
             raise ValueError((result.stderr or result.stdout).strip().splitlines()[-1] if
-                             (result.stderr or result.stdout).strip() else 'configure_session.py failed')
+                             (result.stderr or result.stdout).strip() else 'rax.operator.configure failed')
         path = Path(result.stdout.strip().splitlines()[-1])
         root = path.parent
         return {'id': root.name, 'config_path': str(path), 'commands': self.commands(root)}
@@ -329,7 +330,7 @@ class Sessions:
         return arming.read(root)
 
     def reply(self, session_id, request_id, text, *, done=True):
-        return operator.reply(self.root(session_id), request_id, text, done=done, by='dashboard')
+        return operator_requests.reply(self.root(session_id), request_id, text, done=done, by='dashboard')
 
     def disarm(self, session_id):
         root = self.root(session_id)

@@ -1,34 +1,83 @@
-"""Evo action helpers. All calls use the same MCP tools as interactive control."""
+"""Evo action helpers and arm kinematics. All calls use the same MCP tools as interactive control."""
+from __future__ import annotations
+
 import math
-import sys
 import time
+
+import numpy as np
+
+from .geometry import is_finite_number
 from .runtime import Context
 
 
 def _validate_timeout(timeout_s):
-    if (
-        type(timeout_s) not in (int, float)
-        or not math.isfinite(timeout_s)
-        or timeout_s <= 0
-    ):
+    if not is_finite_number(timeout_s) or float(timeout_s) <= 0:
         raise ValueError("timeout_s must be finite and positive")
-
-
-def _finite(value):
-    return type(value) in (int, float) and abs(value) <= sys.float_info.max
 
 
 def _timing(duration_s=None, speed_scale=None):
     args = {}
     if duration_s is not None:
-        if not _finite(duration_s) or not 0.1 <= duration_s <= 29.9:
+        if not is_finite_number(duration_s) or not 0.1 <= float(duration_s) <= 29.9:
             raise ValueError("duration_s must be between 0.1 and 29.9 seconds")
         args["duration_s"] = duration_s
     if speed_scale is not None:
-        if not _finite(speed_scale) or not 0 < speed_scale <= 1:
+        if not is_finite_number(speed_scale) or not 0 < float(speed_scale) <= 1:
             raise ValueError("speed_scale must be in (0, 1]")
         args["speed_scale"] = speed_scale
     return args
+
+
+def arm_joints(side: str) -> tuple[str, ...]:
+    """Return the ordered 7-DOF arm joint names for ``left`` or ``right``."""
+    if side not in ("left", "right"):
+        raise ValueError("Expected left or right arm")
+    return tuple(f"{side}_joint{i}" for i in range(1, 8))
+
+
+def apply_wrist_model_map(positions: dict[str, float], model_map: dict | None) -> dict[str, float]:
+    """Convert encoder coordinates to model coordinates without changing the input."""
+    result = dict(positions)
+    for joint, rule in (model_map or {}).items():
+        if joint not in result:
+            continue
+        scale, offset = float(rule.get("scale", 1)), float(rule.get("offset", 0))
+        if not np.isfinite([scale, offset, result[joint]]).all() or scale == 0:
+            raise ValueError(f"Invalid model map for {joint}")
+        result[joint] = scale * result[joint] + offset
+    return result
+
+
+def finite_difference_jacobian(
+    fk_fn,
+    positions: dict[str, float],
+    side: str,
+    link: str | None = None,
+    eps: float = 1e-4,
+    *,
+    wrist_model_map: dict | None = None,
+) -> np.ndarray:
+    """Differentiate FK about measured joints. Twists use linear then angular base-frame axes."""
+    from scipy.spatial.transform import Rotation
+
+    if not math.isfinite(eps) or eps <= 0:
+        raise ValueError("Expected a positive FK increment")
+    target_link = link or f"{side}_palm"
+
+    def pose(joint: str, increment: float):
+        q = {**positions, joint: positions[joint] + increment}
+        p = fk_fn(apply_wrist_model_map(q, wrist_model_map))[target_link]
+        return np.asarray(p["position"], dtype=np.float64), Rotation.from_quat(p["quaternion_xyzw"])
+
+    columns = []
+    for joint in arm_joints(side):
+        plus, rp = pose(joint, eps)
+        minus, rm = pose(joint, -eps)
+        columns.append(np.r_[plus - minus, (rp * rm.inv()).as_rotvec()] / (2.0 * eps))
+    jac = np.column_stack(columns)
+    if jac.shape != (6, 7) or not np.isfinite(jac).all():
+        raise ValueError("Invalid FK pose for Jacobian")
+    return jac
 
 
 class Evo:
@@ -80,8 +129,11 @@ class Evo:
                     raise EvoActionFailed(result)
                 return result
             time.sleep(0.05)
-        raise EvoActionFailed({"state": "failed", "reason": "stop verification timeout",
-                               "physical_stop_verified": False})
+        raise EvoActionFailed({
+            "state": "failed",
+            "reason": "stop verification timeout",
+            "physical_stop_verified": False,
+        })
 
     def move(self, tool, **arguments):
         return self.wait(self.context.value(tool, **arguments))
@@ -140,64 +192,82 @@ class Evo:
             if cancelled is not None and cancelled():
                 raise EvoActionFailed({"state": "cancelled", "reason": "cancelled after preview"})
         result = self.wait(self.context.value(tool, **arguments), wait_timeout_s, cancelled)
-        if (
-            result.get("state") != "succeeded"
-            or result.get("physical_stop_verified") is not True
-        ):
+        if result.get("state") != "succeeded" or result.get("physical_stop_verified") is not True:
             raise EvoActionFailed(result)
         return result
 
     def move_body(self, targets, *, duration_s=None, speed_scale=None, preview=False,
                   wait_timeout_s=40, cancelled=None):
         """Move named joints to one endpoint. Evo selects the duration when omitted."""
-        if (not isinstance(targets, dict) or not 1 <= len(targets) <= 64
-                or any(not isinstance(k, str) or not _finite(v) for k, v in targets.items())):
+        if (
+            not isinstance(targets, dict)
+            or not 1 <= len(targets) <= 64
+            or any(not isinstance(k, str) or not is_finite_number(v) for k, v in targets.items())
+        ):
             raise ValueError("targets must contain 1 to 64 named finite joint values")
-        return self.execute("evo_move_body", targets=targets, **_timing(duration_s, speed_scale),
-                            preview=preview, wait_timeout_s=wait_timeout_s, cancelled=cancelled)
+        return self.execute(
+            "evo_move_body", targets=targets, **_timing(duration_s, speed_scale),
+            preview=preview, wait_timeout_s=wait_timeout_s, cancelled=cancelled,
+        )
 
     def move_hip(self, pitch_rad, *, duration_s=None, speed_scale=None, preview=False,
                  wait_timeout_s=40, cancelled=None):
         """Move hip pitch from a stationary start. Positive pitch leans forward."""
-        return self.execute("evo_move_hip", pitch_rad=pitch_rad, **_timing(duration_s, speed_scale),
-                            preview=preview, wait_timeout_s=wait_timeout_s, cancelled=cancelled)
+        return self.execute(
+            "evo_move_hip", pitch_rad=pitch_rad, **_timing(duration_s, speed_scale),
+            preview=preview, wait_timeout_s=wait_timeout_s, cancelled=cancelled,
+        )
 
     def move_carriage(self, position_m, *, duration_s=None, speed_scale=None, preview=False,
                       wait_timeout_s=40, cancelled=None):
-        return self.execute("evo_move_carriage", position_m=position_m, **_timing(duration_s, speed_scale),
-                            preview=preview, wait_timeout_s=wait_timeout_s, cancelled=cancelled)
+        return self.execute(
+            "evo_move_carriage", position_m=position_m, **_timing(duration_s, speed_scale),
+            preview=preview, wait_timeout_s=wait_timeout_s, cancelled=cancelled,
+        )
 
     def move_neck(self, yaw_rad, pitch_rad, *, duration_s=None, speed_scale=None, preview=False,
                   wait_timeout_s=40, cancelled=None):
-        return self.execute("evo_move_neck", yaw_rad=yaw_rad, pitch_rad=pitch_rad, **_timing(duration_s, speed_scale),
-                            preview=preview, wait_timeout_s=wait_timeout_s, cancelled=cancelled)
+        return self.execute(
+            "evo_move_neck", yaw_rad=yaw_rad, pitch_rad=pitch_rad, **_timing(duration_s, speed_scale),
+            preview=preview, wait_timeout_s=wait_timeout_s, cancelled=cancelled,
+        )
 
     def move_joints(self, targets, *, duration_s=None, speed_scale=None, preview=False,
                     wait_timeout_s=40, cancelled=None):
-        return self.execute("evo_move_joints", targets=targets, **_timing(duration_s, speed_scale),
-                            preview=preview, wait_timeout_s=wait_timeout_s, cancelled=cancelled)
+        return self.execute(
+            "evo_move_joints", targets=targets, **_timing(duration_s, speed_scale),
+            preview=preview, wait_timeout_s=wait_timeout_s, cancelled=cancelled,
+        )
 
     def move_eef(self, frame, left=None, right=None, *, duration_s=None, speed_scale=None,
                  preview=False, wait_timeout_s=40, cancelled=None):
         poses = {side: pose for side, pose in (("left", left), ("right", right)) if pose is not None}
-        return self.execute("evo_move_eef", frame=frame, **poses, **_timing(duration_s, speed_scale),
-                            preview=preview, wait_timeout_s=wait_timeout_s, cancelled=cancelled)
+        return self.execute(
+            "evo_move_eef", frame=frame, **poses, **_timing(duration_s, speed_scale),
+            preview=preview, wait_timeout_s=wait_timeout_s, cancelled=cancelled,
+        )
 
     def follow_path(self, frame, waypoints, *, speed_scale=None, preview=False, wait_timeout_s=40, cancelled=None):
         """Set duration_s and optional speed_scale on individual waypoints."""
-        return self.execute("evo_follow_path", frame=frame, waypoints=waypoints, **_timing(speed_scale=speed_scale),
-                            preview=preview, wait_timeout_s=wait_timeout_s, cancelled=cancelled)
+        return self.execute(
+            "evo_follow_path", frame=frame, waypoints=waypoints, **_timing(speed_scale=speed_scale),
+            preview=preview, wait_timeout_s=wait_timeout_s, cancelled=cancelled,
+        )
 
     def move_pair(self, frame, waypoints, *, speed_scale=None, preview=False, wait_timeout_s=40, cancelled=None):
         """Move both palms with one duration per waypoint."""
-        return self.execute("evo_move_pair", frame=frame, waypoints=waypoints, **_timing(speed_scale=speed_scale),
-                            preview=preview, wait_timeout_s=wait_timeout_s, cancelled=cancelled)
+        return self.execute(
+            "evo_move_pair", frame=frame, waypoints=waypoints, **_timing(speed_scale=speed_scale),
+            preview=preview, wait_timeout_s=wait_timeout_s, cancelled=cancelled,
+        )
 
     def normal_slide(self, side, setup, inward_base, travel_m, duration_s, target_n, *,
                      preview=False, wait_timeout_s=40, cancelled=None):
-        return self.execute("evo_normal_slide", side=side, setup=setup, inward_base=inward_base,
-                            travel_m=travel_m, duration_s=duration_s, target_n=target_n,
-                            preview=preview, wait_timeout_s=wait_timeout_s, cancelled=cancelled)
+        return self.execute(
+            "evo_normal_slide", side=side, setup=setup, inward_base=inward_base,
+            travel_m=travel_m, duration_s=duration_s, target_n=target_n,
+            preview=preview, wait_timeout_s=wait_timeout_s, cancelled=cancelled,
+        )
 
     def safe_park(self, rest_targets, *, release_grippers=False, gripper_sides=("left", "right"),
                   open_position_rad=-0.52, duration_s=4.0, preview=True, wait_timeout_s=30):
@@ -208,22 +278,29 @@ class Evo:
             flat = {joint: val for pose in rest_targets.values() for joint, val in pose.items()}
         else:
             flat = dict(rest_targets)
-        if not flat or any(not isinstance(k, str) or not _finite(v) for k, v in flat.items()):
+        if not flat or any(not isinstance(k, str) or not is_finite_number(v) for k, v in flat.items()):
             raise ValueError("rest_targets requires finite named joint values")
         status = self.context.value("evo_status")
-        if (status.get("feedback_fresh") is not True or status.get("armed") is not True
-                or status.get("motion_blocked") is not False
-                or (status.get("state") or {}).get("fault") is not None
-                or status.get("active_action") is not None):
+        if (
+            status.get("feedback_fresh") is not True
+            or status.get("armed") is not True
+            or status.get("motion_blocked") is not False
+            or (status.get("state") or {}).get("fault") is not None
+            or status.get("active_action") is not None
+        ):
             raise RuntimeError("Robot is not idle, armed, and fault-free for safe_park")
         released = []
         if release_grippers:
             for side in gripper_sides:
-                self.execute("evo_set_grip", side=side, position_rad=float(open_position_rad),
-                             retain=False, wait_timeout_s=min(10, wait_timeout_s))
+                self.execute(
+                    "evo_set_grip", side=side, position_rad=float(open_position_rad),
+                    retain=False, wait_timeout_s=min(10, wait_timeout_s),
+                )
                 released.append(side)
-        action = self.move_body(flat, duration_s=float(duration_s),
-                                preview=preview, wait_timeout_s=max(wait_timeout_s, duration_s + 5))
+        action = self.move_body(
+            flat, duration_s=float(duration_s),
+            preview=preview, wait_timeout_s=max(wait_timeout_s, duration_s + 5),
+        )
         return {"ok": True, "parked": True, "released_grippers": released, "action": action, "targets": flat}
 
     def close(self):

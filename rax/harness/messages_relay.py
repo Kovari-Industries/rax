@@ -15,7 +15,8 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from rax.service.config import CLAUDE_API_PROVIDERS, RELAY_DEFAULTS, Configuration
+from rax.service.config import Configuration
+from rax.service.harnesses import CLAUDE_API_PROVIDERS, RELAY_DEFAULTS
 from rax.harness.relay_common import CallCounter, LoopbackHTTPServer, UnixHTTPServer, retry_delay
 
 MAX_BODY = 256*1024*1024

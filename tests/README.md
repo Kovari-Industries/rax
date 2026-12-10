@@ -9,7 +9,7 @@ uv sync --locked --group test
 .venv/bin/ruff check .
 .venv/bin/ty check sdk
 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 PYTHONPATH= .venv/bin/python -m pytest tests/unit -q -ra
-.venv/bin/python scripts/check_markdown_links.py
+.venv/bin/python scripts/ci/check_markdown_links.py
 ```
 
 Covers the Evo v4 adapter (`fixed_sim_joints`, `joint_bounds`, `allowed_actions`, lease recovery, priority/stop lanes, room mapping, elevator), workspace generation and doc-sync gates, `api.tool` / `api.perception` / `api.mapping` / `api.check` / `api.vision` CLIs, `scripts/rax`, dashboard, OpenCode local inference and Bubblewrap isolation, compiled `PolicyBundle` sandboxing/replay, and towel campaign plugins.
@@ -22,7 +22,7 @@ RAX_TEST_OPENCODE_BIN="$HOME/.local/bin/rax-opencode" .venv/bin/python -m pytest
 
 ## Documentation checks
 
-Run `.venv/bin/python scripts/check_markdown_links.py` from the repository root after the locked install above. The same check runs for pull requests targeting `real/evo-v4` and pushes to that branch, including code-only changes. A repository rule must require the job if a failed check should block merging.
+Run `.venv/bin/python scripts/ci/check_markdown_links.py` from the repository root after the locked install above. The same check runs for pull requests targeting `real/evo-v4` and pushes to that branch, including code-only changes. A repository rule must require the job if a failed check should block merging.
 
 Each new `tasks/<task>/TASK.md` is discovered automatically, including local files before staging. Directories containing only helpers are valid. No task registry or CI edit is needed. Commit task inputs and references with the task. See the [workspace lifecycle](../docs/ARCHITECTURE.md#workspace-lifecycle).
 

@@ -5,7 +5,7 @@ import io
 import pytest
 from PIL import Image
 
-from rax.service.gemini.openrouter import GeminiRouter
+from rax.service.gemini.client import GeminiRouter
 from rax.service.gemini.request import MAX_IMAGE_BYTES
 
 

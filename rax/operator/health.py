@@ -1,5 +1,6 @@
-#!/usr/bin/env python3
 """Check the Evo v4 connection, measured state, cameras and calibrated geometry."""
+from __future__ import annotations
+
 import argparse
 import base64
 from io import BytesIO
@@ -13,12 +14,11 @@ import time
 import numpy as np
 from PIL import Image
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from rax.service.config import Configuration
+from rax.robots.evo_v4.backend import EvoV4Backend
+from rax.robots.evo_v4.client import EvoReader
 from rax.robots.evo_v4.contract import BY_NAME, CAMERAS
 from rax.robots.evo_v4.options import DEFAULTS
-from rax.robots.evo_v4.client import EvoReader
-from rax.robots.evo_v4.backend import EvoV4Backend
+from rax.service.config import Configuration
 from rax.storage_root import artifact_root
 
 
@@ -47,10 +47,12 @@ def check_camera(client, name, cam, ident, depth_expected, save_dir):
         require(image.format == 'JPEG' and image.size == (width, height), 'invalid RGB JPEG or dimensions')
         image.load()
     if save_dir:
-        (save_dir/f'{name}.jpg').write_bytes(rgb)
+        (save_dir / f'{name}.jpg').write_bytes(rgb)
 
-    require(depth == (cam.get('depth_png') is not None) and depth == depth_expected,
-            'depth PNG availability differs from the reported capability')
+    require(
+        depth == (cam.get('depth_png') is not None) and depth == depth_expected,
+        'depth PNG availability differs from the reported capability',
+    )
     if depth:
         png = base64.b64decode(cam['depth_png'], validate=True)
         require(png[12:16] == b'IHDR' and png[24:26] == bytes([16, 0]), 'expected grayscale 16-bit depth PNG')
@@ -65,7 +67,7 @@ def check_camera(client, name, cam, ident, depth_expected, save_dir):
         require(finite(scale) and scale > 0, 'invalid depth scale')
         result.update(nonzero_fraction=valid.size / pixels.size, median_depth_m=float(np.median(valid)) * scale)
         if save_dir:
-            (save_dir/f'{name}_depth.png').write_bytes(png)
+            (save_dir / f'{name}_depth.png').write_bytes(png)
     if calibrated:
         pixel = [width // 2, height // 2]
         args = {'observation_id': ident, 'camera': name}
@@ -73,14 +75,23 @@ def check_camera(client, name, cam, ident, depth_expected, save_dir):
             reply = client.read('pixel_to_position', **args, pixels=[pixel], radius=3)
             require(reply['frame'] == 'base_link' and len(reply['points']) == 1, 'invalid depth geometry frame')
             point = reply['points'][0]
-            require(vector3(point.get('position')) and finite(point.get('valid_fraction')) and
-                    0 < point['valid_fraction'] <= 1 and finite(point.get('spread_m')) and point['spread_m'] >= 0,
-                    'invalid center depth point')
+            require(
+                vector3(point.get('position'))
+                and finite(point.get('valid_fraction'))
+                and 0 < point['valid_fraction'] <= 1
+                and finite(point.get('spread_m'))
+                and point['spread_m'] >= 0,
+                'invalid center depth point',
+            )
             result['geometry'] = {'frame': 'base_link', **point}
         else:
             ray = client.read('camera_ray', **args, pixel=pixel)
-            require(ray['frame'] == 'base_link' and vector3(ray['direction']) and
-                    math.isclose(math.hypot(*ray['direction']), 1, abs_tol=1e-6), 'invalid unit camera ray')
+            require(
+                ray['frame'] == 'base_link'
+                and vector3(ray['direction'])
+                and math.isclose(math.hypot(*ray['direction']), 1, abs_tol=1e-6),
+                'invalid unit camera ray',
+            )
             result['geometry'] = {'frame': 'base_link', 'direction': ray['direction']}
     return result
 
@@ -89,15 +100,22 @@ def inspect(client, save_dir=None):
     caps = client.read('capabilities')
     require(caps['robot'] == 'evo-v4' and caps['control'] == 'exclusive_agent', 'unexpected robot or control mode')
     depth = caps['depth_cameras']
-    require(isinstance(depth, list) and set(depth) <= set(CAMERAS) and len(depth) == len(set(depth))
-            and caps['depth'] is bool(depth), 'invalid depth capabilities')
+    require(
+        isinstance(depth, list)
+        and set(depth) <= set(CAMERAS)
+        and len(depth) == len(set(depth))
+        and caps['depth'] is bool(depth),
+        'invalid depth capabilities',
+    )
     require(type(caps['simulated']) is bool, 'invalid simulation flag')
     for feature in ('sam', 'scene'):
         require(type(caps[feature]['configured']) is bool, f'invalid {feature} capability')
     mapping_cap = caps.get('mapping')
     if mapping_cap is not None:
-        require(isinstance(mapping_cap, dict) and type(mapping_cap.get('configured')) is bool,
-                'invalid mapping capability')
+        require(
+            isinstance(mapping_cap, dict) and type(mapping_cap.get('configured')) is bool,
+            'invalid mapping capability',
+        )
     require('evo_pixel_to_position' in BY_NAME, 'client contract lacks evo_pixel_to_position')
     status = client.read('status')
     summary = {k: status[k] for k in ('armed', 'feedback_fresh', 'recording', 'owner', 'active_action')}
@@ -150,24 +168,32 @@ def inspect(client, save_dir=None):
                 results[name] = check_camera(client, name, cams[name], ident, name in depth, save_dir)
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 errors.append(f'{name}: {exc}')
-    stamps = [cam['capture_us'] for cam in cams.values()
-              if isinstance(cam, dict) and type(cam.get('capture_us')) is int and cam['capture_us'] > 0]
+    stamps = [
+        cam['capture_us']
+        for cam in cams.values()
+        if isinstance(cam, dict) and type(cam.get('capture_us')) is int and cam['capture_us'] > 0
+    ]
     cap_summary = {k: caps[k] for k in ('robot', 'control', 'simulated', 'depth', 'depth_cameras', 'sam', 'scene')}
     if mapping_cap is not None:
         cap_summary['mapping'] = mapping_cap
     if 'allowed_actions' in caps:
         cap_summary['allowed_actions'] = caps['allowed_actions']
-    report = {'ok': not errors, 'errors': errors, 'status': summary,
-              'capabilities': cap_summary,
-              'observation_id': ident, 'cameras': results,
-              'capture_skew_ms': (max(stamps) - min(stamps)) / 1000 if stamps else None}
+    report = {
+        'ok': not errors,
+        'errors': errors,
+        'status': summary,
+        'capabilities': cap_summary,
+        'observation_id': ident,
+        'cameras': results,
+        'capture_skew_ms': (max(stamps) - min(stamps)) / 1000 if stamps else None,
+    }
     if mapping_report is not None:
         report['mapping'] = mapping_report
     return report
 
 
 def supervised_hold(options):
-    sessions = artifact_root()/'sessions'
+    sessions = artifact_root() / 'sessions'
     sessions.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='health-', dir=sessions) as directory:
         config = Configuration(root=Path(directory), task='health_check', backend_options=options)
@@ -182,8 +208,10 @@ def supervised_hold(options):
                 require(time.monotonic() < deadline, 'timed out waiting for measured stop verification')
                 result, _ = backend.call('evo_action_status', {'action_id': action['action_id']})
                 time.sleep(0.05)
-            require(result['state'] == 'succeeded' and result.get('physical_stop_verified') is True,
-                    'Evo did not verify a successful physical stop')
+            require(
+                result['state'] == 'succeeded' and result.get('physical_stop_verified') is True,
+                'Evo did not verify a successful physical stop',
+            )
             return result
         finally:
             backend.close()
@@ -216,8 +244,15 @@ def main(argv=None):
         if report.get('cameras'):
             print('Camera | Calibrated | Depth | Nonzero fraction | Median depth (m) | Center geometry')
             for camera, data in report['cameras'].items():
-                print(camera, data['geometry_validated'], data['depth_available'], data.get('nonzero_fraction', '-'),
-                      data.get('median_depth_m', '-'), json.dumps(data.get('geometry')), sep=' | ')
+                print(
+                    camera,
+                    data['geometry_validated'],
+                    data['depth_available'],
+                    data.get('nonzero_fraction', '-'),
+                    data.get('median_depth_m', '-'),
+                    json.dumps(data.get('geometry')),
+                    sep=' | ',
+                )
         for error in report['errors']:
             print(error)
     return 0 if report['ok'] else 1

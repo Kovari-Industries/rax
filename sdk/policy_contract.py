@@ -1,9 +1,9 @@
 """Pixel-Code-Policy standard bundle contract for compiled pure-code policies.
 
 Usable both inside the RAX repository (``sdk.policy_contract``) and inside
-generated agent workspaces (``api.policy_contract``). Uses stdlib only so
-policy bundles can be loaded, verified, fitted, replayed offline, and diagnosed
-without pulling in host-side services or model SDKs.
+generated agent workspaces (``api.policy_contract``). Uses stdlib and NumPy
+geometry validators so policy bundles can be loaded, verified, fitted, replayed
+offline, and diagnosed without pulling in host-side services or model SDKs.
 
 Core principles:
 - Parameters live as explicit data in ``policy.json`` (never scattered magic numbers).
@@ -32,6 +32,8 @@ import subprocess
 import sys
 import time
 from typing import Any, Callable
+
+from .geometry import is_finite_number, is_rigid_matrix, validate_unit_vector
 
 BUNDLE_SCHEMA = "rax.policy-bundle/1"
 POLICY_STATUSES = ("draft", "rehearsed", "frozen")
@@ -460,24 +462,8 @@ def _entrypoint_signature(bundle, verify_hashes):
     raise ValueError(f"Cyclic entrypoint import for {name!r}")
 
 
-def _number(value):
-    return type(value) in (int, float) and math.isfinite(value)
-
-
 def _vector(value, size):
-    return isinstance(value, (list, tuple)) and len(value) == size and all(_number(v) for v in value)
-
-
-def _rigid_matrix(value, size):
-    if not isinstance(value, list) or len(value) != size or not all(_vector(row, size) for row in value):
-        return False
-    if size == 4 and any(abs(a - b) > 1e-8 for a, b in zip(value[3], (0, 0, 0, 1))):
-        return False
-    a, b, c = (row[:3] for row in value[:3])
-    det = (a[0] * (b[1]*c[2] - b[2]*c[1]) - a[1] * (b[0]*c[2] - b[2]*c[0])
-           + a[2] * (b[0]*c[1] - b[1]*c[0]))
-    residuals = [sum(row[i]*row[j] for row in (a, b, c)) - (i == j) for i in range(3) for j in range(3)]
-    return det > 0.99 and math.hypot(*residuals) <= 1e-3
+    return isinstance(value, (list, tuple)) and len(value) == size and all(is_finite_number(v) for v in value)
 
 
 def _bounds(pair, path):
@@ -534,15 +520,16 @@ def _check_parameters(parameters, caps, summary, errors, warnings):
             errors.append(f"{path}: non-finite number")
         if key.endswith(("quaternion_xyzw", "quat_xyzw")):
             q = [value.get(axis) for axis in "xyzw"] if isinstance(value, dict) and len(value) == 4 else value
-            if not _vector(q, 4) or abs(math.hypot(*q) - 1) > 1e-3:
+            ok_q, _ = validate_unit_vector(q, 4, tol=1e-3, label="quaternion")
+            if not ok_q:
                 errors.append(f"{path}: expected a unit XYZW quaternion")
         if key in ("rotation", "R", "transform", "t_cam_from_world") or key.startswith("T_"):
             size = 3 if key in ("rotation", "R") else 4
-            if not _rigid_matrix(value, size):
+            if not is_rigid_matrix(value, size):
                 errors.append(f"{path}: invalid rigid {size}x{size} matrix")
-        if key in limits and not _number(value):
+        if key in limits and not is_finite_number(value):
             errors.append(f"{path}: expected a finite joint position")
-        if key in limits and _number(value):
+        if key in limits and is_finite_number(value):
             lo, hi = limits[key]
             margin = min(value - lo, hi - value)
             if not math.isfinite(margin):

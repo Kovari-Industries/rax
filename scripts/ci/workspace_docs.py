@@ -14,12 +14,12 @@ from rax.harness import launcher
 from rax.robots.evo_v4.contract import CLIENT_TOOLS, CORE_TOOL_NAMES
 from rax.robots.mock import MockBackend
 from rax.service.config import Configuration
+from rax.operator import configure
 from rax.operator.run import build_configure_cmd
-from scripts import configure_session
 from rax.service.frontend import Frontend
 from rax.workspace import Setup
 from rax.workspace.contract_files import manifest
-from scripts.doc_examples import examples
+from scripts.ci.doc_examples import examples
 
 
 @dataclass(frozen=True)
@@ -82,8 +82,8 @@ def description(root, scratch, case):
         file.write_text(case.body)
         kwargs = {"task_file": file, "goal": "Offline example"}
     cmd = build_configure_cmd(task=case.task, preset="sol", project_root=root, **kwargs)
-    args = configure_session.build_parser().parse_args(cmd[2:])
-    return configure_session.task_description(args)
+    args = configure.build_parser().parse_args(cmd[3:])
+    return configure.task_description(args)
 
 
 def registered(config, setup):

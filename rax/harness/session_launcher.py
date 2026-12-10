@@ -15,9 +15,11 @@ import uuid
 
 from rax.harness import environment as agent_env
 from rax.harness import launcher, opencode, policy_sandbox
-from rax.service.config import (
-    AGENT_HARNESS_PRESETS, CLAUDE_API_PROVIDERS, CLIS, CODEX_SERVICE_TIERS, DEFAULT_AGENT_EFFORTS, DEFAULT_AGENT_MODELS,
-    DEFAULT_CODEX_AUTO_COMPACT_TOKENS, Configuration, saved_cli,
+from rax.harness.cli_args import add_session_launcher_arguments
+from rax.service.config import Configuration
+from rax.service.harnesses import (
+    AGENT_HARNESS_PRESETS, CLAUDE_API_PROVIDERS, CODEX_SERVICE_TIERS, DEFAULT_AGENT_EFFORTS, DEFAULT_AGENT_MODELS,
+    DEFAULT_CODEX_AUTO_COMPACT_TOKENS, saved_cli,
 )
 from rax.json_io import write_private_json
 from rax.storage_root import vision_models_dir
@@ -375,17 +377,8 @@ def launch(config, runtime, command, seconds):
 
 
 def build_parser():
-    parser = launcher.argument_parser()
-    parser.description = __doc__
-    parser.add_argument('--cli', choices=CLIS, help='Override the configured CLI')
-    parser.add_argument('--run-policy', type=Path,
-                        help='Run a compiled PolicyBundle (policy.json or directory) directly over RAX MCP')
-    parser.add_argument('--policy-execute', action='store_true',
-                        help='Allow --run-policy to dispatch live robot motions')
-    parser.add_argument('--policy-episodes', type=int, default=1,
-                        help='Number of sequential episodes for --run-policy (default 1)')
-    parser.add_argument('--park-after-policy', type=Path, help=argparse.SUPPRESS)
-    return parser
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    return add_session_launcher_arguments(parser)
 
 
 def main(argv=None):

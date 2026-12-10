@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from rax.service.config import (
+from rax.service.harnesses import (
     DEFAULT_AGENT_PRESET,
     default_observation_profile,
 )
@@ -44,7 +44,8 @@ def build_configure_cmd(
 ) -> list[str]:
     cmd = [
         python_exe,
-        str(project_root / "scripts" / "configure_session.py"),
+        "-m",
+        "rax.operator.configure",
         "--task",
         task,
         "--robot",
@@ -97,8 +98,10 @@ def build_start_cmd(
     prepare_only: bool = False,
     exec_prompt: str | None = None,
     project_root: Path = PROJECT_ROOT,
+    python_exe: str = sys.executable,
 ) -> list[str]:
-    cmd = ["bash", str(project_root / "scripts" / "start_session.sh"), "--config", str(config_path)]
+    del project_root
+    cmd = [python_exe, "-m", "rax.harness.session_launcher", "--config", str(config_path)]
     if policy is not None:
         cmd.extend(["--run-policy", str(policy)])
         if policy_execute:
@@ -144,7 +147,7 @@ def session_command(args, agent_limits, project_root):
 def configure_session(configure_cmd, runner):
     proc = runner(configure_cmd, capture_output=True)
     if proc.returncode != 0:
-        raise RuntimeError(f"configure_session.py failed: {proc.stderr.strip() or proc.stdout.strip()}")
+        raise RuntimeError(f"rax.operator.configure failed: {proc.stderr.strip() or proc.stdout.strip()}")
     return Path(proc.stdout.strip().splitlines()[-1]).resolve()
 
 

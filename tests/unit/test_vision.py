@@ -267,7 +267,7 @@ def test_warmup_measures_uncached_inference_preserves_staged_metrics(tmp_path, m
 
 
 def test_staging_refresh_preserves_build_metrics_and_selection(tmp_path, monkeypatch, capsys):
-    from scripts import stage_vision_models as stage
+    from scripts.models import stage_vision_models as stage
     from rax.vision.discovery import staged_vision_menu
 
     engines = tmp_path / "engines"
@@ -309,7 +309,7 @@ def test_staging_refresh_preserves_build_metrics_and_selection(tmp_path, monkeyp
 
 def test_benchmark_uses_host_interpreter_and_sample_counts(tmp_path, monkeypatch):
     from types import SimpleNamespace
-    from scripts import stage_vision_models as stage
+    from scripts.models import stage_vision_models as stage
 
     monkeypatch.setattr(stage, "find_tensorrt_python", lambda: None)
     assert "warning" in stage.benchmark_staged_engines(tmp_path, ["sam"])
@@ -344,7 +344,7 @@ def test_menu_tolerates_missing_malformed_and_old_manifests(tmp_path):
 
 
 def test_benchmark_only_selects_legacy_dino(tmp_path, monkeypatch):
-    from scripts import stage_vision_models as stage
+    from scripts.models import stage_vision_models as stage
 
     manifest = tmp_path / "manifest.json"
     manifest.write_text(json.dumps({"models": {"dinov2": {"name": "legacy"}}}))

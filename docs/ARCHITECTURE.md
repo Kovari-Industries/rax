@@ -17,23 +17,23 @@ rax/
 ├── pyproject.toml / uv.lock        # Python dependencies and test group
 ├── rax/                            # Core task-agnostic host platform
 │   ├── harness/                    # session launch, model relays, MCP bridge, policy sandbox and its runner
-│   ├── service/                    # session ownership, configuration, MCP transport and dispatch, plugins, Gemini
+│   ├── service/                    # session ownership, harnesses & configuration, requests, MCP transport and dispatch, plugins, Gemini
 │   ├── robots/                     # backend registry, mock adapter, Evo v4 adapter and checked-in contracts
-│   ├── operator/                   # host CLI, run and learn workflows, captures, digests, arming, shipping
+│   ├── operator/                   # host CLI, configure, run/learn workflows, captures, digests, health, controls, arming, shipping
 │   ├── vision/                     # static tool schemas, model discovery, worker client, TensorRT inference
 │   ├── workspace_files.py          # confined file reads and writes shared by vision and robot adapters
 │   ├── workspace/                  # build, setup, recipes, templates, contract_files, skill_library
 │   └── dashboard/                  # Operator loopback web UI (server, sessions, telemetry, static/)
 ├── sdk/                            # Thin workspace SDK (deployed as workspace/api/)
-│   └── runtime, tool, evo, geometry, evo_kinematics, evo_table, evo_wrist_capture, perception, mapping, base, sam, vision, policy_contract, check, trial
+│   └── runtime, tool, evo, geometry, evo_table, evo_wrist_capture, perception/, mapping, base, vision, policy_contract, check, trial
 ├── prompts/                        # Single source of truth for workspace AGENTS.md, blocks/, skills/
 ├── tasks/                          # Task packs (fold_towel/, map_room/, navigate/) and helpers (elevator/)
-├── scripts/                        # Operator CLI entrypoints (rax, start_session.sh, configure_session.py, rax-operator, evo_health_check.py, ...)
+├── scripts/                        # User entrypoints (rax, setup.sh) plus models/, tools/, and ci/ subdirectories
 ├── docs/                           # Hardware and harness guides, qualification procedures
 └── tests/                          # unit/ and integration/
 ```
 
-The [frontend](../rax/service/frontend.py) constructs one session and backend. Both MCP transports use the [dispatcher](../rax/service/dispatch.py) for tool permissions, plugin hooks, and admission to stop, cancel, and wait operations. Agent requests for human help stay in `rax.service.operator`. Human-facing commands live in `rax.operator`.
+The [frontend](../rax/service/frontend.py) constructs one session and backend. Both MCP transports use the [dispatcher](../rax/service/dispatch.py) for tool permissions, plugin hooks, and admission to stop, cancel, and wait operations. Agent requests for human help stay in `rax.service.requests`. Human-facing commands live in `rax.operator`.
 
 The [Evo adapter](../rax/robots/evo_v4/backend.py) routes actions and enforces exclusion between mapping and elevator motion. Its lease owns the session identity, heartbeat, and recovery checks. Mapping and elevator can send RPCs or withdraw the lease when a stop is unverified. Robot adapters do not import host service or operator workflows.
 
@@ -74,9 +74,9 @@ A new session starts with its own memory. Publish reusable skills through the li
 ## CLI ownership
 
 - **Sandboxed agent CLIs (inside `<session>/agent-workspace` over `RAX_MCP_SOCKET`):** `python -m api.tool --help`, `python -m api.perception --help`, `python -m api.mapping --help`, `python -m api.vision --help`, `python -m api.check --help`, `python -m api.policy_contract --help`.
-- **Host operator CLI (human-only on host):** `scripts/rax --help` (`rax/operator/cli.py`) composes `configure_session.py`, `start_session.sh`, `evo_health_check.py`, `rax-operator`, `sdk.check`, and `run_dashboard.sh`.
+- **Host operator CLI (human-only on host):** `scripts/rax --help` (`rax/operator/cli.py`) provides `run`, `learn`, `configure`, `start`, `capture`, `digest`, `health`, `check`, `arm`/`disarm`/`status`/`requests`/`reply`/`ship`, and `dashboard`.
 
-Use **run** for a single mission and **learn** for bounded trials. Both are subcommands of `scripts/rax`. They load the task pack by default. Use **configure** (`scripts/configure_session.py`) to save advanced settings, then **start** (`scripts/start_session.sh`) with the printed path. When configuring directly, supply the task file or text explicitly. See the [quickstart](../README.md#operator-cli--launch-options) and [provider examples](AGENT_HARNESSES.md).
+Use **run** for a single mission and **learn** for bounded trials. Both are subcommands of `scripts/rax` and load the task pack by default. Use **configure** (`scripts/rax configure`) to save advanced settings, then **start** (`scripts/rax start`) with the printed path. When configuring directly, supply the task file or text explicitly. See the [quickstart](../README.md#operator-cli--launch-options) and [provider examples](AGENT_HARNESSES.md).
 
 Each cell shows whether the option takes a value, acts as a flag, or is unavailable (—). The checker compares these columns with the public parsers. Use each command's help for accepted values.
 
@@ -137,7 +137,7 @@ Use the saved configuration path in both cases. The wrapper takes the task ID an
 
 ```bash
 scripts/rax run navigate --resume /path/to/operator-input.json
-scripts/start_session.sh --config /path/to/operator-input.json --resume
+scripts/rax start --config /path/to/operator-input.json --resume
 ```
 
 For a compiled bundle, use `scripts/rax run map_room --policy tasks/map_room/policy` or pass `--run-policy` to the lower-level launcher. Review the [mapping restrictions](../tasks/map_room/TASK.md) when choosing a policy. Use the [harness guide](AGENT_HARNESSES.md) for provider defaults and service tiers.

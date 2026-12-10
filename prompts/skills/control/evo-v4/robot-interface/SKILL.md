@@ -38,7 +38,7 @@ Optional lidar navigation and button detection appear under `evo_capabilities.sc
 
 ## SAM perception
 
-When `evo_capabilities.sam.configured` is true, use `evo_sam_segment` (single frame) or `evo_sam_track` (up to 64 frames, <= 10 s), fetch frames with `evo_sam_result` (or `api.sam.Sam(ctx)`), and cancel with `evo_sam_cancel`. Overlays/masks save under `runtime/sam/`. For `space="rectified"`, map pixels back to captured coordinates with the returned transform before calling ray/depth tools.
+When `evo_capabilities.sam.configured` is true, use `evo_sam_segment` (single frame) or `evo_sam_track` (up to 64 frames, <= 10 s), fetch frames with `evo_sam_result` (or `api.vision.Sam(ctx)`), and cancel with `evo_sam_cancel`. Overlays/masks save under `runtime/sam/`. For `space="rectified"`, map pixels back to captured coordinates with the returned transform before calling ray/depth tools.
 
 ## Related skills
 

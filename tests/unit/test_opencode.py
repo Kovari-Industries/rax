@@ -46,7 +46,7 @@ def test_chat_request_limits_and_media():
 
 
 def test_local_preset_resume_and_native_routing(tmp_path, monkeypatch, mock_uv_sync):
-    from rax.service.config import AGENT_HARNESS_PRESETS
+    from rax.service.harnesses import AGENT_HARNESS_PRESETS
     assert {name: p['cli'] for name, p in AGENT_HARNESS_PRESETS.items()} == {
         'sol': 'codex', 'astra': 'codex', 'opus': 'claude', 'neon': 'agy', 'qwen': 'opencode', 'opencode': 'opencode'}
     cfg = configuration(tmp_path, agent_cli='opencode', agent_model=MODEL)

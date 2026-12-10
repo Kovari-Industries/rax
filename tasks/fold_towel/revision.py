@@ -5,18 +5,18 @@ import shutil
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPTS = ('evo_trial_views.py',)
+SCRIPTS = ('scripts/tools/evo_trial_views.py',)
 ENV_FILES = ('pyproject.toml', 'uv.lock', '.python-version')
 SERVICE_FILES = (
     'rax/__init__.py', 'rax/service/__init__.py', 'rax/service/frontend.py', 'rax/service/dispatch.py',
-    'rax/service/tools.py', 'rax/service/transport.py', 'rax/service/plugins.py',
+    'rax/service/requests.py', 'rax/service/tools.py', 'rax/service/transport.py', 'rax/service/plugins.py',
 )
 
 
 def source_files(root):
     return [*(root/p for p in SERVICE_FILES),
-            *(root/'scripts'/name for name in SCRIPTS),
-            *sorted((root/'sdk').glob('*.py')),
+            *(root/p for p in SCRIPTS),
+            *sorted((root/'sdk').rglob('*.py')),
             *sorted((root/'tasks/fold_towel').glob('*.py'))]
 
 

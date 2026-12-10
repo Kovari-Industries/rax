@@ -10,7 +10,7 @@ import yaml
 
 pytestmark = pytest.mark.usefixtures('mock_uv_sync')
 
-from rax.service.config import CLIS, PROFILES
+from rax.service.harnesses import CLIS, PROFILES
 from rax.workspace import Setup, build, recipe_for, render
 from rax.workspace.templates import LEFTOVERS, environment, registry
 
@@ -101,9 +101,11 @@ def test_generated_workspace_links_and_cli_guidance(tmp_path, cli, profile, robo
 
 def test_thin_sdk_modules_are_available_in_generated_workspace(workspace_for):
     ws = workspace_for(Setup('evo-v4'))
-    for name in ('runtime', 'evo', 'geometry', 'evo_kinematics',
-                 'base', 'evo_table', 'evo_wrist_capture', 'sam', 'trial'):
+    for name in ('runtime', 'evo', 'geometry',
+                 'base', 'evo_table', 'evo_wrist_capture', 'vision', 'trial'):
         assert (ws/'api'/f'{name}.py').read_bytes() == (ROOT/'sdk'/f'{name}.py').read_bytes()
+    for path in sorted((ROOT/'sdk'/'perception').glob('*.py')):
+        assert (ws/'api'/'perception'/path.name).read_bytes() == path.read_bytes()
     # Task-specific helpers must not bloat generic agent workspaces.
     for task_mod in ('cloth.py', 'towel_reset.py', 'towel_planner.py', 'elevator.py'):
         assert not (ws/'api'/task_mod).exists()
@@ -141,7 +143,8 @@ def test_evo_v4_workspace_has_valid_links_no_outside_paths_and_observation_profi
     for md in ws.rglob('*.md'):
         text = md.read_text()
         for forbidden in (
-            'docs/', 'EVO_V4.md', 'scripts/evo_trial_views.py', 'evaluate_trial_geometry', 'CLOTH_PRIMITIVES',
+            'docs/', 'EVO_V4.md', 'scripts/evo_trial_views.py', 'scripts/tools/evo_trial_views.py',
+            'scripts/models/', 'scripts/ci/', 'evaluate_trial_geometry', 'CLOTH_PRIMITIVES',
             'api.cloth', 'api.towel_fold_geometry', 'api.towel_pad_projection',
             'agent.sock', 'evo_ws/src/evo', '/run/evo', '~/.local/evo',
             'scripts/rax', 'scripts/start_session.sh', 'scripts/configure_session.py',
@@ -198,7 +201,7 @@ def test_setup_propagates_station_guards_to_session_contract_and_sdk_loaders(tmp
 def test_configure_session_derives_fixed_sim_joints_from_towel_profile_and_formats_presets(tmp_path):
     import subprocess
     import sys
-    from rax.service.config import AGENT_HARNESS_PRESETS, DEFAULT_AGENT_PRESET, format_harness_presets
+    from rax.service.harnesses import AGENT_HARNESS_PRESETS, DEFAULT_AGENT_PRESET, format_harness_presets
 
     summary = format_harness_presets()
     assert f'--preset {DEFAULT_AGENT_PRESET}' in summary and '(default)' in summary
@@ -222,7 +225,7 @@ def test_configure_session_derives_fixed_sim_joints_from_towel_profile_and_forma
     out_dir = tmp_path/'artifacts'
     proc = subprocess.run(
         [
-            sys.executable, str(ROOT/'scripts/configure_session.py'),
+            sys.executable, '-m', 'rax.operator.configure',
             '--task', 'fold_towel', '--task-file', str(task_file),
             '--towel-profile', str(profile),
         ],
@@ -354,11 +357,13 @@ def test_every_skill_has_valid_frontmatter():
 
 def test_docs_have_no_stale_legacy_references_and_match_harness_presets():
     """Guard against stale legacy names in repo docs and preset drift in docs/AGENT_HARNESSES.md."""
-    from rax.service.config import AGENT_HARNESS_PRESETS, DEFAULT_AGENT_PRESET
+    from rax.service.harnesses import AGENT_HARNESS_PRESETS, DEFAULT_AGENT_PRESET
 
     stale_tokens = (
         'auto_research_agent', 'agent_skills/', 'agent_blocks/',
         'CLOTH_PRIMITIVES', 'evo_pixel_fold.py', 'start_agent.sh',
+        'towel_joint_temperatures.py', 'rax-operator', 'run_dashboard.sh',
+        'configure_session.py', 'start_session.sh', 'evo_health_check.py',
     )
     hits = []
     for md in sorted(ROOT.rglob('*.md')):

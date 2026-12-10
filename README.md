@@ -72,7 +72,7 @@ Run the [offline documentation check](tests/README.md#documentation-checks) befo
 
 ## Operator CLI & launch options
 
-See [which command accepts each option and when to use it](docs/ARCHITECTURE.md#cli-ownership). Activate the locked environment with `source .venv/bin/activate`. Run from this checkout on the Evo host (see `scripts/rax --help`, `python scripts/configure_session.py --help`, and [Model options](docs/AGENT_HARNESSES.md#coding-agent-harness-models)):
+See [which command accepts each option and when to use it](docs/ARCHITECTURE.md#cli-ownership). Activate the locked environment with `source .venv/bin/activate`. Run from this checkout on the Evo host (see `scripts/rax --help`, `scripts/rax configure --help`, and [Model options](docs/AGENT_HARNESSES.md#coding-agent-harness-models)):
 
 ```bash
 scripts/rax health                                              # read-only Evo, camera & mapping check
@@ -85,15 +85,15 @@ scripts/rax check <bundle-or-code>
 scripts/rax status
 
 # Or configure and launch directly:
-python scripts/configure_session.py --task fold_towel --task-file tasks/fold_towel/TASK.md
+scripts/rax configure --task fold_towel --task-file tasks/fold_towel/TASK.md
 # Substitute the printed path.
-bash scripts/start_session.sh --config /path/to/operator-input.json
+scripts/rax start --config /path/to/operator-input.json
 ```
 
 - **Launcher flags:** `--dry-run` prints launch commands; `--prepare-only` builds the workspace without launching; `--non-interactive` runs headless; `--resume <operator-input.json>` continues with remaining budget and refreshes skills/harness; `--allow-network` enables outbound network in the agent sandbox.
 - **Compiled policies (`run --policy`):** Place bundle files in a dedicated subdirectory. Validate with `scripts/rax check ./bundle` on the host or `python -m api.check ./bundle` in the workspace. Policies default to read-only preview. Pass `--policy-execute` for live motion. `learn --mode revise-between` copies the bundle into `agent-workspace/learn-policy` for iterative offline revision.
 - **Workspace CLIs (inside `<session>/agent-workspace`):** `python -m api.perception --help`, `python -m api.mapping --help`, `python -m api.vision --help`, `python -m api.check --help`, `python -m api.policy_contract --help`.
-- **Vision staging:** Run `python3 scripts/stage_vision_models.py --benchmark-only` on the staging host to refresh measured latencies in the workspace menu.
+- **Vision staging:** Run `python3 scripts/models/stage_vision_models.py --benchmark-only` on the staging host to refresh measured latencies in the workspace menu.
 
 ## Host setup
 
@@ -112,7 +112,7 @@ Run operator commands in a second terminal with the same `RAX_ARTIFACT_ROOT` (or
 | `RAX_ARTIFACT_ROOT` | Session and artifact root (default `~/.local/share/rax`) |
 | `RAX_PROTECTED_PATHS` | Colon-separated extra host paths hidden from the Claude sandbox |
 | `RAX_SKILL_LIBRARY` | Override the library parent (default `$RAX_ARTIFACT_ROOT/skill-library/`). RAX appends the robot ID. |
-| `RAX_SHIP_DEST` | Optional `host:/dir` archive destination (`scripts/rax-operator ship --dry-run`) |
+| `RAX_SHIP_DEST` | Optional `host:/dir` archive destination (`scripts/rax ship --dry-run`) |
 
 ## Guides
 

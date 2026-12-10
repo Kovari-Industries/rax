@@ -1,7 +1,7 @@
 {
   // Guard Markdown link & reference integrity across repository documentation.
   // Cross-file targets, cross-file #anchors, and rendered workspace skills are
-  // verified by scripts/check_markdown_links.py in .github/workflows/docs-links.yml.
+  // verified by scripts/ci/check_markdown_links.py in .github/workflows/docs-links.yml.
   "config": {
     "default": false,
     "MD011": true,

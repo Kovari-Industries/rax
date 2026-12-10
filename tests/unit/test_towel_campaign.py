@@ -224,7 +224,8 @@ def test_snapshot_preserves_executable_and_detects_change(tmp_path, changed):
     ident, snapshot = freeze(bundle, tmp_path/'bundles')
     assert freeze(bundle, tmp_path/'bundles') == (ident, snapshot)
     assert (snapshot/'tasks/fold_towel/campaign.py').is_file()
-    assert (snapshot/'sdk/perception.py').is_file()
+    assert (snapshot/'sdk/perception/__init__.py').is_file()
+    assert (snapshot/'sdk/perception/cli.py').is_file()
     assert source_files(snapshot)
     assert (snapshot/changed).is_file()
     (snapshot/changed).write_text('changed')
@@ -961,7 +962,7 @@ def test_reset_motion_and_auto_start(station, monkeypatch, kind, mode):
 
 
 def test_operator_staging_and_evaluation_closes_resets(station, monkeypatch, capsys):
-    from rax.service import operator
+    from rax.service import requests as operator
 
     revision = 'c'*64
     guard = station.plugin.guard
@@ -1332,7 +1333,7 @@ def test_interrupted_cycle_keeps_its_receipts_and_retry_allowance(ledger):
 
 
 def test_operator_request_during_reset_marks_cycle_assisted(station, monkeypatch):
-    from rax.service import operator
+    from rax.service import requests as operator
     campaign = station.plugin.guard.campaign
     cycle = campaign.cycle_start("reset-help", "practice")
     trial = campaign.start("practice")

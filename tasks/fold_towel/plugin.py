@@ -6,7 +6,7 @@ import sys
 from typing import Any
 
 from rax.robots.evo_v4.contract import validate_value
-from rax.service import operator
+from rax.service import requests as operator_requests
 from rax.service.plugins import TaskPlugin, towel_inspection_enabled
 from tasks.fold_towel import sol, views as towel_views
 from tasks.fold_towel.campaign import placement_mode
@@ -134,12 +134,12 @@ class TowelTaskPlugin(TaskPlugin):
             placement = campaign.next_placement(kind, arguments.get('bundle', ''))
             guard.physical()
             if mode == 'operator':
-                req = operator.open_request(
+                req = operator_requests.open_request(
                     frontend.s.config.root, 'reset',
                     f'Stage {placement} relative to the marked towel center. Confirm the towel is flat and the area is clear.',
                 )
                 print(f"OPERATOR REQUEST [reset] {req['message']}", file=sys.stderr, flush=True)
-                if operator.wait(frontend.s.config.root, req, 900).get('done') is not True:
+                if operator_requests.wait(frontend.s.config.root, req, 900).get('done') is not True:
                     raise ValueError('Placement has not been confirmed')
             with guard.lock:
                 guard.idle(guard.check())

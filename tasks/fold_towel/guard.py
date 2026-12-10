@@ -5,7 +5,7 @@ from pathlib import Path
 
 from rax.robots.evo_v4.contract import BY_NAME, validate_value
 from rax.robots.evo_v4.client import EvoRefused
-from rax.service import operator
+from rax.service import requests as operator_requests
 from .campaign import ARM_JOINTS, Campaign, JOINTS
 
 MAX_ZERO_PROGRESS_TIMEOUTS = 4
@@ -123,7 +123,7 @@ class TowelGuard:
             campaign.refresh(status, readings)
             if not previous and campaign.pause:
                 self.observed_at = 0
-                operator.open_request(self.root, 'help', campaign.pause['reason'])
+                operator_requests.open_request(self.root, 'help', campaign.pause['reason'])
             if previous and not campaign.pause:
                 self.stop_requested = None
                 # The verified stop and rearm close outstanding motion from the
@@ -207,7 +207,7 @@ class TowelGuard:
             self.campaign.incident(reason, ident, stopped, safe_park_blocked=safe_park_blocked)
             if new:
                 self.observed_at = 0
-                operator.open_request(self.root, 'help', f'Towel campaign paused: {reason}. Check Evo if intervention is needed.')
+                operator_requests.open_request(self.root, 'help', f'Towel campaign paused: {reason}. Check Evo if intervention is needed.')
 
     def verify_stop(self, status):
         with self.lock, self.campaign.lock:
@@ -253,7 +253,7 @@ class TowelGuard:
                 result, _ = self.backend.call('evo_hold', {})
             except Exception as exc:
                 self.campaign.incident(str(exc))
-                operator.open_request(self.root, 'help', f'Evo stop proof unavailable: {exc}. Inspect and restore the backend.')
+                operator_requests.open_request(self.root, 'help', f'Evo stop proof unavailable: {exc}. Inspect and restore the backend.')
                 return
             stopped = result.get('physical_stop_verified') is True
             if not stopped and result.get('state') not in ('accepted', 'running', 'stopping'):

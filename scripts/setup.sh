@@ -31,7 +31,7 @@ uv sync --locked --group test
 if "$local_cli"; then
     case "$(uname -m)" in aarch64|arm64) arch=arm64 ;; x86_64) arch=x64 ;; *) echo "Unsupported OpenCode architecture" >&2; exit 1 ;; esac
     pkg="cli-linux-$arch"
-    read -r digest archive < <(grep -F "  $pkg-" scripts/opencode.sha512)
+    read -r digest archive < <(grep -F "  $pkg-" rax/harness/opencode.sha512)
     version=${archive#"$pkg-"}
     dest="$HOME/.local/bin/rax-opencode"
     if [[ ! -x "$dest" ]] || [[ "$(HOME="$tmp" "$dest" --version)" != "opencode v${version%.tgz}" ]]; then

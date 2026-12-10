@@ -9,7 +9,7 @@ by hand. For each finished session:
      without it nothing ships) and verify the remote sha256 over ssh;
   3. only after a verified copy: delete the local zip, write <session>/.shipped.json, and
      delete the session directory. A run that was interrupted (status `stopped`) stays
-     on disk so `start_session.sh --resume` still works; it ships again when it ends.
+     on disk so `scripts/rax start --resume` still works; it ships again when it ends.
 
 `--sweep` retries every finished session that has not been shipped since it last
 changed, then, while free space is below RAX_SHIP_MIN_FREE_GB, deletes the oldest

@@ -5,7 +5,7 @@
 - [ ] `.venv/bin/ruff check .`
 - [ ] `.venv/bin/ty check sdk`
 - [ ] `.venv/bin/python -m pytest tests/unit -q -ra`
-- [ ] `.venv/bin/python scripts/check_markdown_links.py`
+- [ ] `.venv/bin/python scripts/ci/check_markdown_links.py`
 
 ## Review Checklist
 *(Complete whenever this PR touches `prompts/`, `sdk/`, `rax/robots/`, or `tasks/`.)*

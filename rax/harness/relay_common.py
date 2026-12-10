@@ -6,7 +6,7 @@ import random
 import socketserver
 import threading
 
-from rax.service.config import RELAY_DEFAULTS
+from rax.service.harnesses import RELAY_DEFAULTS
 
 
 def retry_delay(attempt, retry_after):

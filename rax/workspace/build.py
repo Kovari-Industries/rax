@@ -51,7 +51,7 @@ def apply_role(recipe, setup, workspace):
         target = skills/'fold-towel-in-half'/'scripts'
         target.mkdir(parents=True, exist_ok=True)
         for name in ('evo_trial_views.py',):
-            shutil.copy2(PROJECT/'scripts'/name, target/name)
+            shutil.copy2(PROJECT/'scripts'/'tools'/name, target/name)
     for metadata in sorted(skills.glob('*/agents/openai.yaml')):  # Codex-only skill metadata.
         metadata.unlink()
         if not any(metadata.parent.iterdir()):

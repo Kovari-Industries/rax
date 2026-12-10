@@ -22,8 +22,10 @@ import sys
 import time
 import uuid
 
+from rax.harness.cli_args import add_launcher_arguments
 from rax.harness.messages_relay import ANY_MODEL, Credential, MessagesRelay
-from rax.service.config import CLAUDE_API_PROVIDERS, DEFAULT_AGENT_MODELS, Configuration, saved_cli
+from rax.service.config import Configuration
+from rax.service.harnesses import CLAUDE_API_PROVIDERS, DEFAULT_AGENT_MODELS, saved_cli
 from rax.json_io import write_private_json
 from rax.storage_root import PROJECT
 
@@ -536,21 +538,7 @@ def _interrupt(*_):
 
 def argument_parser():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--config', type=Path, required=True, help='Operator configuration JSON')
-    parser.add_argument('--key-file', type=Path, help='Private API key file for the anthropic or openrouter provider')
-    parser.add_argument('--gemini-key-file', type=Path,
-                        help=f'OpenRouter key enabling gemini_generate (default: {DEFAULT_GEMINI_KEY} if present)')
-    parser.add_argument('--gemini-provider', choices=('openrouter', 'google'))
-    parser.add_argument('--no-gemini', action='store_true', help='Run without gemini_generate')
-    parser.add_argument('--prepare-only', action='store_true', help='Build the session; start no service or model')
-    parser.add_argument('--exec-prompt', help='Run non-interactively with this prompt')
-    parser.add_argument('--non-interactive', action='store_true', help='Run START_PROMPT.md without a terminal UI')
-    parser.add_argument('--resume', action='store_true', help="Continue a stopped session's own conversation")
-    parser.add_argument('--model', help='CLI model override')
-    parser.add_argument('--effort', help='CLI reasoning effort override')
-    parser.add_argument('--defer-shipping', action='store_true', help=argparse.SUPPRESS)
-    parser.add_argument('--revision', action='store_true', help='Start a fresh read-only revision in this session')
-    return parser
+    return add_launcher_arguments(parser)
 
 
 def gemini_options(args, previous=None, *, discover_default=True):
