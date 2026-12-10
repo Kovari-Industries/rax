@@ -2,7 +2,6 @@
 from dataclasses import dataclass
 from functools import cached_property
 from rax.service.harnesses import CLIS, PROFILES, default_observation_profile
-from rax.service.plugins import towel_inspection_enabled
 from rax.vision.tools import VISION_TOOL_NAMES
 from rax.vision.discovery import staged_models_ready, staged_vision_menu
 from rax.robots.evo_v4.contract import CAMERAS, CLIENT_TOOLS as EVO_TOOLS, CORE_TOOL_NAMES as EVO_CORE_TOOLS
@@ -44,11 +43,10 @@ class Setup:
     observation_profile: str | None = None
     subagents: int = 0
     gemini: bool = True
-    towel_campaign: bool = False
     local_vision: bool = False
     fixed_sim_joints: tuple[str, ...] = ()
     joint_bounds: tuple[tuple[str, float, float], ...] = ()
-    towel_inspection: bool = False
+    allow_network: bool = False
 
     def __post_init__(self):
         if self.robot not in ROBOT_FACTS:
@@ -62,7 +60,6 @@ class Setup:
 
     @classmethod
     def from_config(cls, config, *, gemini=True, local_vision=None):
-        campaign = bool(getattr(config, 'towel_station', None))
         has_vision = staged_models_ready() if local_vision is None else bool(local_vision)
         options = getattr(config, 'backend_options', None) or {}
         raw_fixed = options.get('fixed_sim_joints') or ()
@@ -78,9 +75,10 @@ class Setup:
             else ()
         )
         local = config.agent_cli == 'opencode'
+        allow_network = bool(getattr(config, 'allow_network', False)) and not local
         return cls(config.robot, config.task, config.agent_cli, config.observation_profile,
-                   0 if local else config.subagents, gemini and not campaign and not local, campaign, has_vision,
-                   fixed, bounds, campaign and towel_inspection_enabled())
+                   0 if local else config.subagents, gemini and not local, has_vision,
+                   fixed, bounds, allow_network)
 
     @property
     def camera_geometry(self):
@@ -92,9 +90,6 @@ class Setup:
         robot_tools = ROBOT_FACTS[self.robot]['tools']
         return tuple(sorted({'status', 'request_operator', 'skill_library_merge', *robot_tools,
                              *(('rax_wait_action',) if 'evo_action_status' in robot_tools else ()),
-                             *(('towel_cycle_start', 'towel_cycle_finish', 'towel_start', 'towel_finish', 'towel_checkpoint',
-                                'towel_reset_start', 'towel_reset_finish') if self.towel_campaign else ()),
-                             *(('sol_inspect',) if self.towel_campaign and self.towel_inspection else ()),
                              *(VISION_TOOL_NAMES if self.local_vision else ()),
                              *(('gemini_generate',) if self.gemini else ())}))
 
@@ -104,10 +99,7 @@ class Setup:
         robot_tools = ROBOT_FACTS[self.robot]['tools']
         core_robot = ROBOT_FACTS[self.robot]['core_tools']
         return tuple(sorted({'status', 'request_operator', 'skill_library_merge', *core_robot,
-                             *(('rax_wait_action',) if 'evo_action_status' in robot_tools else ()),
-                             *(('towel_cycle_start', 'towel_cycle_finish', 'towel_start', 'towel_finish', 'towel_checkpoint',
-                                'towel_reset_start', 'towel_reset_finish') if self.towel_campaign else ()),
-                             *(('sol_inspect',) if self.towel_campaign and self.towel_inspection else ())}))
+                             *(('rax_wait_action',) if 'evo_action_status' in robot_tools else ())}))
 
     def axes(self):
         """Which skill layers a workspace takes: the robot it controls and how it perceives."""
@@ -127,8 +119,8 @@ class Setup:
             'camera_geometry': self.camera_geometry,
             'subagent_cap': self.subagents,
             'gemini': self.gemini,
-            'towel_campaign': self.towel_campaign,
             'local_vision': self.local_vision,
+            'allow_network': self.allow_network,
             'vision_menu': self.vision_menu,
             'robot': ROBOT_FACTS[self.robot],
         }

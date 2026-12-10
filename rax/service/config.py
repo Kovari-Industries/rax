@@ -14,7 +14,6 @@ from .harnesses import (
     DEFAULT_CODEX_AUTO_COMPACT_TOKENS,
     LOCAL_DEFAULTS,
     PROFILES,
-    PROVIDERS,
     default_observation_profile,
     saved_cli,
 )
@@ -31,9 +30,8 @@ class Configuration:
     # Interpreter for the agent's own scripts (a venv without robot SDKs); None: the launcher's.
     agent_python: str | None = None
     observation_profile: str | None = None
-    agent_provider: str = 'claude-login'
     agent_effort: str | None = None  # Defaults per CLI (xhigh for codex/claude, high for agy).
-    agent_model: str | None = None   # Launcher or provider default when unset.
+    agent_model: str | None = None   # Launcher or CLI default when unset.
     session_seconds: int = 4 * 3600
     max_model_calls: int = 4000
     subagents: int = 0               # 0 disables subagent guidance.
@@ -42,8 +40,6 @@ class Configuration:
     allow_network: bool = False      # Allow outbound network inside agent sandbox when enabled by operator.
     agent_limits: dict = field(default_factory=dict)  # Configurable agent-in-the-loop budgets/limits.
     task_plugin: str | None = None   # Optional dynamic TaskPlugin ("module:Class").
-    towel_station: str | None = None  # Operator-owned campaign and thermal settings.
-    towel_profile: str | None = None  # Native robot-active.yaml used to start this Evo run.
 
     def __post_init__(self):
         if self.observation_profile is None:
@@ -52,17 +48,8 @@ class Configuration:
             raise ValueError(f'agent_cli must be one of {CLIS}')
         if self.agent_effort is None:
             object.__setattr__(self, 'agent_effort', DEFAULT_AGENT_EFFORTS[self.agent_cli])
-        self._validate_towel()
         self._validate_session()
         self._validate_agent()
-
-    def _validate_towel(self):
-        if self.towel_station and (self.robot != 'evo-v4' or not Path(self.towel_station).is_absolute()):
-            raise ValueError('Towel campaigns require physical Evo and an absolute station file')
-        if self.towel_station and (
-            not isinstance(self.towel_profile, (str, Path)) or not Path(self.towel_profile).is_absolute()
-        ):
-            raise ValueError('Towel campaigns require an absolute towel_profile path')
 
     def _validate_session(self):
         object.__setattr__(self, 'root', Path(self.root).resolve())
@@ -91,16 +78,12 @@ class Configuration:
         limit = self.model_auto_compact_token_limit
         if type(limit) is not int or not 0 <= limit <= 2**63 - 1:
             raise ValueError('model_auto_compact_token_limit must be a nonnegative 64-bit integer')
-        if self.agent_limits.get('thermal_trip_c') is not None and (
-            not self.towel_station or self.task_plugin not in (None, 'tasks.fold_towel.plugin:TowelTaskPlugin')
-        ):
-            raise ValueError('thermal_trip_c requires a monitored towel station')
+        if self.agent_limits.get('thermal_trip_c') is not None and not self.task_plugin:
+            raise ValueError('thermal_trip_c requires a task_plugin')
         if self.agent_python is not None and not (
             isinstance(self.agent_python, str) and Path(self.agent_python).is_absolute()
         ):
             raise ValueError('agent_python must be an absolute path to a python executable')
-        if self.agent_provider not in PROVIDERS:
-            raise ValueError(f'agent_provider must be one of {PROVIDERS}')
         if type(self.local_model_port) is not int or not 1 <= self.local_model_port <= 65535:
             raise ValueError('local_model_port must be 1..65535')
         if (self.agent_effort == 'none') != (self.agent_cli == 'opencode'):

@@ -11,7 +11,6 @@ DEFAULT_GEMINI_KEY = Path.home() / '.config/rax/openrouter.key'
 
 def add_launcher_arguments(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
     parser.add_argument('--config', type=Path, required=True, help='Operator configuration JSON')
-    parser.add_argument('--key-file', type=Path, help='Private API key file for the anthropic or openrouter provider')
     parser.add_argument(
         '--gemini-key-file',
         type=Path,

@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler
 import io
 import json
 import os
+import sys
 import threading
 import time
 
@@ -63,7 +64,9 @@ def request_body(body, model, output_limit, vision):
         entry = {'role': role, 'content': content}
         if role == 'assistant' and isinstance(msg.get('reasoning_content'), str):
             entry['reasoning_content'] = msg['reasoning_content']
-        if role == 'assistant' and 'tool_calls' in msg:
+        if role == 'assistant' and msg.get('tool_calls') is not None:
+            if not isinstance(msg['tool_calls'], list):
+                raise ValueError('Invalid tool_calls list')
             entry['tool_calls'] = []
             for call in msg['tool_calls']:
                 fn = call['function']
@@ -75,7 +78,11 @@ def request_body(body, model, output_limit, vision):
         if role == 'tool':
             entry['tool_call_id'] = str(msg['tool_call_id'])
         messages.append(entry)
-    cap = body.get('max_tokens', body.get('max_completion_tokens', output_limit))
+    cap = body.get('max_tokens')
+    if cap is None:
+        cap = body.get('max_completion_tokens')
+    if cap is None:
+        cap = output_limit
     if type(cap) is not int or cap < 1:
         raise ValueError('Invalid output token limit')
     result = {'model': model, 'messages': messages, 'max_tokens': min(cap, output_limit),
@@ -87,7 +94,7 @@ def request_body(body, model, output_limit, vision):
     for key in ('temperature', 'top_p'):
         if isinstance(body.get(key), (int, float)):
             result[key] = body[key]
-    if 'tools' in body:
+    if body.get('tools') is not None:
         functions = body['tools']
         if not isinstance(functions, list) or not all(t['type'] == 'function' and
                 isinstance(t['function'].get('name'), str) for t in functions):
@@ -135,7 +142,8 @@ def relay(config, model, path):
                 if not 0 < size <= MAX_BODY:
                     return self.send_error(413)
                 payload = request_body(json.loads(self.rfile.read(size)), model, output_limit, vision)
-            except (ValueError, OSError, KeyError, TypeError, AttributeError):
+            except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
+                print(f'local_model: rejected request: {exc}', file=sys.stderr, flush=True)
                 return self.send_error(400, 'Invalid local model request')
             if not counter.admit(config.max_model_calls):
                 return self.send_error(402, 'RAX session model call budget exhausted')
@@ -156,15 +164,26 @@ def relay(config, model, path):
                     while line := resp.readline(1 << 20):
                         self.wfile.write(line)
                         if line.startswith(b'data:') and b'"usage"' in line:
-                            usage = json.loads(line[5:]).get('usage')
-                            if usage:
-                                row.update(input_tokens=usage.get('prompt_tokens'), output_tokens=usage.get('completion_tokens'))
+                            try:
+                                parsed = json.loads(line[5:])
+                                usage = parsed.get('usage') if isinstance(parsed, dict) else None
+                                if isinstance(usage, dict):
+                                    row.update(input_tokens=usage.get('prompt_tokens'),
+                                               output_tokens=usage.get('completion_tokens'))
+                            except (ValueError, TypeError, AttributeError):
+                                pass
                 else:
                     data = resp.read(MAX_BODY)
                     self.wfile.write(data)
                     if resp.status == 200:
-                        usage = json.loads(data).get('usage') or {}
-                        row.update(input_tokens=usage.get('prompt_tokens'), output_tokens=usage.get('completion_tokens'))
+                        try:
+                            parsed = json.loads(data)
+                            usage = parsed.get('usage') if isinstance(parsed, dict) else None
+                            if isinstance(usage, dict):
+                                row.update(input_tokens=usage.get('prompt_tokens'),
+                                           output_tokens=usage.get('completion_tokens'))
+                        except (ValueError, TypeError, AttributeError):
+                            pass
             except (OSError, ValueError, http.client.HTTPException):
                 row['error_status'] = 'incomplete'
                 if not sent_headers:

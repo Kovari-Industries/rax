@@ -229,3 +229,75 @@ def test_missing_model_fails_preflight(tmp_path):
             with local_model.relay(replace(cfg, local_model_port=port), 'absent', tmp_path/'relay.sock'):
                 pytest.fail('unavailable model accepted')
     assert not (tmp_path/'relay.sock').exists()
+
+
+def test_local_model_defaults_null_fields_and_resilient_sse_usage(tmp_path):
+    from dataclasses import replace
+    from rax.service.config import LOCAL_DEFAULTS
+
+    assert LOCAL_DEFAULTS['input_tokens'] == 65536 and LOCAL_DEFAULTS['output_tokens'] == 8192
+    body = {
+        'model': MODEL,
+        'messages': [{'role': 'assistant', 'content': 'ok', 'tool_calls': None}, {'role': 'user', 'content': 'hi'}],
+        'max_tokens': None,
+        'max_completion_tokens': None,
+        'tools': None,
+        'stream': True,
+    }
+    payload = local_model.request_body(body, MODEL, 512, False)
+    assert payload['max_tokens'] == 512 and 'tools' not in payload
+    assert 'tool_calls' not in payload['messages'][0]
+
+    # Upstream returns an SSE chunk with a non-JSON "usage" substring; the relay must not abort streaming.
+    class TrickySSE(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.end_headers()
+            self.wfile.write(json.dumps({'data': [{'id': MODEL}]}).encode())
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers['Content-Length']))
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.end_headers()
+            self.wfile.write(b'data: not-json "usage" chunk\n\n')
+            self.wfile.write(b'data: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":3}}\n\n')
+            self.wfile.write(b'data: [DONE]\n\n')
+
+    with running_http_server(ThreadingHTTPServer(('127.0.0.1', 0), TrickySSE)) as server:
+        cfg = replace(configuration(tmp_path, agent_cli='opencode'), local_model_port=server.server_address[1])
+        cfg.root.mkdir()
+        sock_path = tmp_path/'relay.sock'
+        with local_model.relay(cfg, MODEL, sock_path):
+            req = json.dumps(body).encode()
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+                conn.connect(str(sock_path))
+                conn.sendall(
+                    f'POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nContent-Length: {len(req)}\r\nConnection: close\r\n\r\n'.encode()
+                    + req
+                )
+                chunks = []
+                while data := conn.recv(4096):
+                    chunks.append(data)
+            response = b''.join(chunks)
+            assert b'200 OK' in response and b'[DONE]' in response
+        row = json.loads((cfg.root/'model-usage.jsonl').read_text().splitlines()[-1])
+        assert row.get('error_status') is None
+        assert row['input_tokens'] == 12 and row['output_tokens'] == 3
+
+
+def test_opencode_agent_waits_for_bridge_listener():
+    from types import SimpleNamespace
+    from rax.harness import opencode_agent
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as srv:
+        srv.bind(('127.0.0.1', 0))
+        srv.listen(1)
+        port = srv.getsockname()[1]
+        opencode_agent._wait_listening(port, SimpleNamespace(poll=lambda: None, returncode=None), timeout=1.0)
+    with pytest.raises(RuntimeError, match='exited early'):
+        opencode_agent._wait_listening(port, SimpleNamespace(poll=lambda: 1, returncode=1), timeout=0.5)

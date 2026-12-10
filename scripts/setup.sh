@@ -34,7 +34,7 @@ if "$local_cli"; then
     read -r digest archive < <(grep -F "  $pkg-" rax/harness/opencode.sha512)
     version=${archive#"$pkg-"}
     dest="$HOME/.local/bin/rax-opencode"
-    if [[ ! -x "$dest" ]] || [[ "$(HOME="$tmp" "$dest" --version)" != "opencode v${version%.tgz}" ]]; then
+    if [[ ! -x "$dest" ]] || [[ "$(HOME="$tmp" "$dest" --version 2>/dev/null || true)" != "opencode v${version%.tgz}" ]]; then
         curl -fsSL --retry 2 --connect-timeout 15 "https://registry.npmjs.org/@opencode/$pkg/-/$archive" -o "$tmp/$archive"
         (cd "$tmp" && echo "$digest  $archive" | sha512sum --check --status)
         tar -xOzf "$tmp/$archive" package/bin/opencode > "$tmp/opencode"

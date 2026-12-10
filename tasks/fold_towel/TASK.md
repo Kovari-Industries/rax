@@ -24,9 +24,8 @@ folding sequence, and primitives that work reliably from live observations.
 ## Skills and workflow
 
 - Read `robot-interface`, `whole-body-control`, `object-localization`,
-  `visual-servoing`, and `cloth-handling` (and the campaign skill linked from
-  `AGENTS.md` during guarded campaigns) for pickup strategies, visual verification, and autonomous
-  self-recovery.
+  `visual-servoing`, and `cloth-handling` for pickup strategies, visual
+  verification, and autonomous self-recovery.
 - Solve one complete physical quarter-fold manually first; once reliable, package
   it into a dedicated policy bundle (`code/fold_towel_policy/`), verify with
   `python -m api.check code/fold_towel_policy`, and regression-test offline with `api.policy_contract.replay_policy`.

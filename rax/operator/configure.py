@@ -21,10 +21,9 @@ from rax.service.harnesses import (
     DEFAULT_AGENT_EFFORTS,
     DEFAULT_AGENT_PRESET,
     PROFILES,
-    PROVIDERS,
     format_harness_presets,
 )
-from rax.storage_root import PROJECT, artifact_root
+from rax.storage_root import artifact_root
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
@@ -48,8 +47,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
     parser.add_argument('--backend-options', type=Path, help='JSON file of backend settings')
     parser.add_argument('--agent-python', help="Python for the agent's own scripts (a venv without robot SDKs)")
     parser.add_argument('--observation-profile', choices=PROFILES, help='Evo v4 defaults to rgb-only')
-    parser.add_argument('--agent-provider', choices=PROVIDERS, default=Configuration.agent_provider)
-    parser.add_argument('--agent-effort', choices=AGENT_EFFORTS, default=None, help='Reasoning effort override (defaults per CLI)')
+    parser.add_argument(
+        '--agent-effort',
+        choices=AGENT_EFFORTS,
+        default=None,
+        help='Reasoning effort override (defaults per CLI)',
+    )
     parser.add_argument(
         '--local-model-port',
         type=int,
@@ -72,8 +75,6 @@ def add_arguments(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
         help='Override the Codex auto-compaction threshold in tokens (0 omits the override)',
     )
     parser.add_argument('--task-plugin', help='Optional TaskPlugin ("module:Class") attached to the host MCP frontend')
-    parser.add_argument('--towel-station', type=Path, help='Operator station JSON for the physical towel campaign')
-    parser.add_argument('--towel-profile', type=Path, help='Active native Evo configuration for this station')
     parser.add_argument('--session-hours', type=float, default=Configuration.session_seconds / 3600)
     parser.add_argument('--max-model-calls', type=int, default=Configuration.max_model_calls)
     parser.add_argument(
@@ -117,12 +118,7 @@ def write_configuration(args: argparse.Namespace, parser: argparse.ArgumentParse
             parser.error(f"--preset {args.preset} requires --cli {preset['cli']}")
         cli = preset['cli']
         effort = args.agent_effort or preset['effort']
-        if args.agent_model:
-            model = args.agent_model
-        elif cli == 'claude' and args.agent_provider == 'openrouter':
-            model = None  # Use the provider's native model ID.
-        else:
-            model = preset['model']
+        model = args.agent_model or preset['model']
     else:
         cli = args.cli or DEFAULT_AGENT_CLI
         effort = args.agent_effort or DEFAULT_AGENT_EFFORTS[cli]
@@ -141,29 +137,6 @@ def write_configuration(args: argparse.Namespace, parser: argparse.ArgumentParse
         if args.robot != 'evo-v4' or not args.control_socket.is_absolute():
             parser.error('--control-socket requires evo-v4 and an absolute path')
         options['control_socket'] = str(args.control_socket)
-    if args.towel_station:
-        from importlib import import_module
-        import_module('tasks.fold_towel.campaign').station_settings(args.towel_station)
-        if not args.towel_profile:
-            parser.error('Supply the native robot-active.yaml with --towel-profile')
-        if not args.task_text and not args.task_file:
-            args.task_file = PROJECT / 'tasks/fold_towel/TASK.md'
-        args.subagents = 0
-    if args.towel_profile:
-        from importlib import import_module
-        profile = import_module('tasks.fold_towel.guard').physical_profile(args.towel_profile)
-        inferred_sim = []
-        if profile.get('hip', {}).get('mode') != 'real':
-            inferred_sim.append('hip_pitch_joint')
-        if profile['carriage']['mode'] != 'real':
-            inferred_sim.append('carriage_joint')
-        if profile['neck']['mode'] != 'real':
-            inferred_sim.extend(['neck_yaw_joint', 'neck_pitch_joint'])
-        if profile['drivetrain']['mode'] != 'real':
-            inferred_sim.append('drivetrain')
-        if inferred_sim:
-            existing = list(options.get('fixed_sim_joints') or [])
-            options['fixed_sim_joints'] = sorted(set(existing) | set(inferred_sim))
 
     description = task_description(args)
     stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
@@ -178,7 +151,6 @@ def write_configuration(args: argparse.Namespace, parser: argparse.ArgumentParse
         local_model_port=args.local_model_port,
         agent_python=args.agent_python,
         observation_profile=args.observation_profile,
-        agent_provider=args.agent_provider,
         agent_effort=effort,
         agent_model=model,
         allow_network=args.allow_network,
@@ -187,8 +159,6 @@ def write_configuration(args: argparse.Namespace, parser: argparse.ArgumentParse
         session_seconds=int(args.session_hours * 3600),
         max_model_calls=args.max_model_calls,
         subagents=args.subagents,
-        towel_profile=str(args.towel_profile.resolve()) if args.towel_profile else None,
-        towel_station=str(args.towel_station.resolve()) if args.towel_station else None,
     )
     root.mkdir(parents=True, mode=0o700)
     path = root / 'operator-input.json'

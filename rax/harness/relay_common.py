@@ -1,21 +1,9 @@
-"""Small pieces the host model relay shares: call counting, backoff and bounded servers."""
+"""Small pieces the local model relay uses: call counting and bounded Unix server."""
 import json
 import os
 from pathlib import Path
-import random
 import socketserver
 import threading
-
-from rax.service.harnesses import RELAY_DEFAULTS
-
-
-def retry_delay(attempt, retry_after):
-    """Provider Retry-After seconds when given, else jittered exponential backoff."""
-    try:
-        delay = float(retry_after)
-    except (TypeError, ValueError):
-        delay = min(RELAY_DEFAULTS['max_retry_delay'], 2**attempt) * random.uniform(.5, 1)
-    return max(0., min(delay, RELAY_DEFAULTS['max_retry_delay']))
 
 
 class _Bounded:
@@ -45,16 +33,6 @@ class _Bounded:
 
 class UnixHTTPServer(_Bounded, socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     pass
-
-
-class LoopbackHTTPServer(_Bounded, socketserver.ThreadingMixIn, socketserver.TCPServer):
-    """Loopback TCP only: the host-run agent CLI reaches the relay at 127.0.0.1:<port>."""
-    allow_reuse_address = True
-
-    def __init__(self, address, handler):
-        if address[0] not in ('127.0.0.1', 'localhost'):
-            raise ValueError('The model relay listens on loopback only')
-        super().__init__(address, handler)
 
 
 class CallCounter:

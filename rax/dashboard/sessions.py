@@ -21,7 +21,7 @@ from rax.robots.registry import BACKENDS
 from rax.service import requests as operator_requests
 from rax.service.config import Configuration
 from rax.service.harnesses import (
-    CLAUDE_API_PROVIDERS, CODEX_SERVICE_TIERS, DEFAULT_AGENT_CLI, DEFAULT_AGENT_EFFORTS, DEFAULT_AGENT_MODELS,
+    CODEX_SERVICE_TIERS, DEFAULT_AGENT_CLI, DEFAULT_AGENT_EFFORTS, DEFAULT_AGENT_MODELS,
 )
 from rax.robots.evo_v4.contract import CAMERAS
 from rax.storage_root import PROJECT, artifact_root
@@ -191,15 +191,12 @@ class Sessions:
         config = read_json(root/'operator-input.json', {}) or {}
         lifecycle = read_json(root/'agent-lifecycle.json', {}) or {}
         runtime = read_json(root/'session-runtime.json', {}) or {}
-        cli = lifecycle.get('cli') or ('claude' if (root/'model-relay.json').exists() else config.get('agent_cli', 'codex'))
+        cli = lifecycle.get('cli') or config.get('agent_cli', 'codex')
         model = runtime.get('model') or config.get('agent_model')
         service_tier = runtime.get('service_tier')
         if not lifecycle:
             if not model:
-                if cli == 'claude' and config.get('agent_provider') == 'openrouter':
-                    model = CLAUDE_API_PROVIDERS['openrouter']['default_model']
-                else:
-                    model = DEFAULT_AGENT_MODELS.get(cli)
+                model = DEFAULT_AGENT_MODELS.get(cli)
             if cli == 'codex':
                 service_tier = CODEX_SERVICE_TIERS.get(model)
         process = self.process(root)
@@ -217,7 +214,6 @@ class Sessions:
             'requests': operator_requests.pending(root),
             'model': model or 'CLI default',
             'service_tier': service_tier,
-            'provider': config.get('agent_provider') if cli == 'claude' else cli,
             'effort': runtime.get('effort') or config.get('agent_effort'),
             'session_hours': round(config.get('session_seconds', 0) / 3600, 2),
             'observation_profile': config.get('observation_profile'),
@@ -247,7 +243,6 @@ class Sessions:
         command = [self.python, '-m', 'rax.operator.configure', '--task', task,
                    '--task-text', str(form.get('task_text', '')), '--robot', self.robot_kind,
                    '--cli', cli, '--agent-effort', effort,
-                   '--agent-provider', str(form.get('provider') or Configuration.agent_provider),
                    '--session-hours', str(float(form.get('session_hours') or 4)),
                    '--subagents', str(int(form['subagents']) if form.get('subagents') not in (None, '') else 2)]
         if form.get('observation_profile'):
@@ -410,7 +405,7 @@ class Sessions:
 
     def transcript_file(self, root):
         runtime = read_json(root/'session-runtime.json', {}) or {}
-        if runtime.get('provider') == 'claude-login' and runtime.get('session_id'):
+        if runtime.get('session_id'):
             from rax.harness.launcher import native_transcript
             path = native_transcript(root, runtime['session_id'])
             if path.is_file():

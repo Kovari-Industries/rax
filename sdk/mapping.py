@@ -622,6 +622,14 @@ class RoomExplorer:
         # Re-read the measured position at each stop. The planner may return
         # many waypoints. Each admitted goal contains just one bounded segment.
         pose = _finite_vec(self.map.state().get("pose"), 3, "map pose")
+        if not self._route_in_scope(pose[:2], waypoints):
+            return MoveOutcome(
+                state="out_of_scope",
+                physical_stop_verified=True,
+                pose=(pose[0], pose[1], pose[2]),
+                distance_m=0.0,
+                block={"kind": "out_of_scope"},
+            )
         distance = 0.0
         for i, wp in enumerate(waypoints):
             target = np.asarray(_finite_vec(wp, 2, "waypoint"), dtype=np.float64)
@@ -632,6 +640,14 @@ class RoomExplorer:
             for j in range(pieces):
                 pt = segment_points[j]
                 point = [float(segment_points[j, 0]), float(segment_points[j, 1])]
+                if not self._route_in_scope(pose[:2], [point]):
+                    return MoveOutcome(
+                        state="out_of_scope",
+                        physical_stop_verified=True,
+                        pose=(pose[0], pose[1], pose[2]),
+                        distance_m=distance,
+                        block={"kind": "out_of_scope", "target": point},
+                    )
                 budget.remaining(float(np.linalg.norm(pt - np.asarray(pose[:2], dtype=np.float64))))
                 yaw = final_yaw if (i == len(waypoints) - 1 and j + 1 == pieces) else None
                 outcome = self.map.move(waypoints=[point], final_yaw_rad=yaw, _budget=budget)
@@ -687,6 +703,10 @@ class RoomExplorer:
         best_area_m2 = float((initial_state.get("coverage") or {}).get("free_area_m2", 0.0))
 
         home = _finite_vec(initial_state.get("pose"), 3, "initial map pose")
+        if (self.bounds_xy is not None or self.exclude_zones) and not self._point_in_scope(home[:2]):
+            raise MappingError(
+                f"initial map pose {home[:2]} is outside configured bounds_xy / exclude_zones"
+            )
         try:
             if not self.initial_scan(events, budget):
                 raise _Limit("initial_scan_blocked")
@@ -816,9 +836,12 @@ class RoomExplorer:
                 elif not at_home(pose):
                     plan = self.map.plan(goal=home[:2])
                     if plan.get("reachable") and plan.get("waypoints"):
-                        outcome = self._route(plan["waypoints"], budget, final_yaw=home[2])
-                        events.append({"event": "return_to_start", "state": outcome.state,
-                                       "distance_m": round(outcome.distance_m, 3)})
+                        if not self._route_in_scope(pose[:2], plan["waypoints"]):
+                            events.append({"event": "return_to_start", "state": "out_of_scope", "distance_m": 0.0})
+                        else:
+                            outcome = self._route(plan["waypoints"], budget, final_yaw=home[2])
+                            events.append({"event": "return_to_start", "state": outcome.state,
+                                           "distance_m": round(outcome.distance_m, 3)})
                 returned_to_start = at_home(_finite_vec(self.map.state().get("pose"), 3, "map pose"))
 
         except _Limit as stop:

@@ -6,19 +6,19 @@ All agent harnesses launch through `scripts/rax start` (or the `run` or `learn` 
 |---|---|---|
 | Codex CLI (default) | `codex` | `codex login` |
 | Antigravity CLI | `agy` | Signed-in host account, included subscription quota |
-| Claude Code | `claude` | Existing Claude Code sign-in by default. Optional Anthropic or OpenRouter API key. |
+| Claude Code | `claude` | Native Claude Code host sign-in |
 | Local models | `opencode` | Local inference server, optionally with a host-side API key |
 
 ## Coding agent harness models
 
-Canonical presets, provider defaults, local model limits and relay timeouts live in [harnesses.toml](../rax/service/harnesses.toml) (printed dynamically by `scripts/rax configure --help` and `scripts/rax --help`; verified in CI). See [CLI ownership](ARCHITECTURE.md#cli-ownership) for configuration and launch examples. Set defaults with `--agent-model` and `--agent-effort` on the configuration command. Saved sessions retain their configured provider; `--model` and `--effort` on `scripts/rax start` override at launch and persist for `--resume`.
+Canonical presets, local model limits and relay timeouts live in [harnesses.toml](../rax/service/harnesses.toml) (printed dynamically by `scripts/rax configure --help` and `scripts/rax --help`; verified in CI). See [CLI ownership](ARCHITECTURE.md#cli-ownership) for configuration and launch examples. Set defaults with `--agent-model` and `--agent-effort` on the configuration command; `--model` and `--effort` on `scripts/rax start` override at launch and persist for `--resume`.
 
 | Preset (`--preset`) | CLI (`--cli`) | Model ID | Effort | Speed tier |
 |---|---|---|---|---|
 | **`sol` (default)** | **`codex`** | **`gpt-6.2-sol`** | **`xhigh`** | **`ultrafast`** |
 | `astra` | `codex` | `gpt-6.2-astra` | `xhigh` | `fast` |
 | `neon` | `agy` | `gemini-4-neon-high` | `high` | — |
-| `opus` | `claude` | `claude-opus-5-5` (`anthropic/claude-opus-5.5` on OpenRouter) | `xhigh` | — |
+| `opus` | `claude` | `claude-opus-5-5` | `xhigh` | — |
 | `opencode` (alias `qwen`) | `opencode` | `Qwen/Qwen3.5-4B` | `none` | Local server |
 
 ## Local models with OpenCode
@@ -31,7 +31,7 @@ scripts/rax run navigate --preset opencode --agent-model my-local-model --local-
 
 The launcher prints the path of a private, temporary file containing the browser pairing URL and fallback credentials. Open the URL from that file. Over SSH, use the exact port-forward printed by the launcher first. The chat uses its own loopback address. Select the existing RAX conversation in the session list to continue the starter prompt. Keep the launcher running while chatting. To run unattended, add `--non-interactive`. A normal `--resume` reopens the same OpenCode conversation. A legacy Qwen session keeps its workspace and starts a new chat.
 
-OpenCode and its tools run inside Bubblewrap. The sandbox gets the workspace, the session's robot MCP socket, and a model relay limited to that session. It has no host networking or GPU devices. The relay meters calls across restarts, streams the response and records token counts when the server supplies them. If the model server requires a bearer key, set `RAX_LOCAL_MODEL_API_KEY` in the operator's environment. To change the model's advertised context or enable images for a custom vision model, pass e.g. `--agent-limits '{"local_input_tokens":16384,"local_output_tokens":2048,"local_vision":true}'` to `scripts/rax configure`. Match these limits to the deployed server.
+OpenCode and its tools run inside Bubblewrap. The sandbox gets the workspace, the session's robot MCP socket, and a model relay limited to that session. It has no host networking or GPU devices. The relay meters calls across restarts, streams the response and records token counts when the server supplies them. If the model server requires a bearer key, set `RAX_LOCAL_MODEL_API_KEY` in the operator's environment. Defaults in `harnesses.toml` allocate `65536` input and `8192` output tokens (well within Qwen 3.5 4B's 256K native window); to match another deployed server's limits, pass e.g. `--agent-limits '{"local_input_tokens":32768,"local_output_tokens":4096}'` to `scripts/rax configure`.
 
 ## Local Qwen on Thor
 
@@ -100,16 +100,9 @@ export PATH="/opt/antigravity-cli/bin:$PATH"
 
 ## Claude Code
 
-Select `--preset opus` to run the native `claude` CLI using the host's normal Claude Code sign-in (`claude-login`). If already signed in, nothing else is needed. RAX respects `CLAUDE_CONFIG_DIR` when set and does not read, copy or export login tokens. It starts Claude Code v2.1.248 or later in [restricted mode](https://code.claude.com/docs/en/cli-reference#cli-flags) with explicit workspace permissions and the session's robot MCP server. Claude manages its subscription quota. RAX enforces session time and robot limits. Native login does not pass through the request counter.
+Select `--preset opus` to run the native `claude` CLI using the host's normal Claude Code sign-in. If already signed in, nothing else is needed. RAX respects `CLAUDE_CONFIG_DIR` when set and does not read, copy or export login tokens. It starts Claude Code v2.1.248 or later in [restricted mode](https://code.claude.com/docs/en/cli-reference#cli-flags) with explicit workspace permissions and the session's robot MCP server. Claude manages its subscription quota; RAX enforces session time and robot limits.
 
-RAX records the session's conversation ID for [native Claude Code resume](https://code.claude.com/docs/en/sessions#where-transcripts-are-stored). When resuming a session created with the old experiment login, RAX keeps its workspace and starts a fresh native chat. The original transcript stays in the session archive.
-
-For API-key billing or an enforced per-request model-call budget, configure `anthropic` or `openrouter` explicitly. Only these modes start the Messages relay. Supply an owner-only key file outside the workspace or set the provider's API-key environment variable in the operator shell.
-
-```bash
-scripts/rax configure --task navigate --task-file tasks/navigate/TASK.md --goal "Find the blue chair" --preset opus --agent-provider anthropic
-scripts/rax start --config /path/to/operator-input.json --key-file /private/anthropic.key
-```
+RAX records the session's conversation ID for [native Claude Code resume](https://code.claude.com/docs/en/sessions#where-transcripts-are-stored) and archives a copy of the transcript under `claude-home/projects/rax/` on exit.
 
 ## Optional `gemini_generate` tool
 

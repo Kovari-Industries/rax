@@ -26,6 +26,8 @@ DEFAULT_PARAMETERS = {
     "export_every": 5,
     "observe_cameras": False,
     "settle_s": 0.25,
+    "bounds_xy": None,
+    "exclude_zones": None,
 }
 
 STRUCTURE = {

@@ -99,7 +99,7 @@ def test_station_and_task_instructions():
             assert stale not in text, path
     task = (ROOT / "tasks/map_room/TASK.md").read_text()
     assert "only when the mission requests" in task
-    skill = (ROOT / "prompts/skills/control/evo-v4/room-mapping/SKILL.md").read_text()
+    skill = (ROOT / "prompts/skills/navigation/evo-v4/room-mapping/SKILL.md").read_text()
     assert "automatic return route" in skill
     for text in (task, skill):
         assert "Before each translation" not in text and "Before translating, inspect" not in text

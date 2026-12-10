@@ -46,17 +46,9 @@ class TaskPlugin:
         pass
 
 
-def towel_inspection_enabled():
-    """Shared by the campaign plugin and the generated session contract."""
-    import os
-    return os.environ.get('RAX_TOWEL_KIND') not in ('rehearsal', 'evaluation')
-
-
 def default_plugin_spec(config: Any) -> str | None:
     if getattr(config, 'task_plugin', None):
         return config.task_plugin
-    if getattr(config, 'towel_station', None):
-        return 'tasks.fold_towel.plugin:TowelTaskPlugin'
     return None
 
 

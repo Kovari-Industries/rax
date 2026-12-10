@@ -15,8 +15,7 @@ from rax.workspace import Setup, build, recipe_for, render
 from rax.workspace.templates import LEFTOVERS, environment, registry
 
 ROOT = Path(__file__).resolve().parents[2]
-TOWEL_SETUP = Setup('evo-v4', cli='codex', observation_profile='rgbd', subagents=0, gemini=False,
-                    towel_campaign=True)
+OFFLINE_OPENCODE_SETUP = Setup('evo-v4', cli='opencode', observation_profile='rgb-only', subagents=0, gemini=False)
 
 
 @pytest.fixture(scope='module')
@@ -48,7 +47,8 @@ def test_every_template_variable_is_a_setup_fact():
     paths = list((ROOT/'prompts').rglob('*.md'))
     setups = [Setup(robot, cli=cli, observation_profile=profile, subagents=subagents)
               for cli, profile, robot, subagents in product(CLIS, PROFILES, ('mock', 'evo-v4'), (0, 2))]
-    setups.append(TOWEL_SETUP)
+    setups.append(OFFLINE_OPENCODE_SETUP)
+    setups.append(Setup('evo-v4', cli='agy', observation_profile='rgb-only', gemini=False, allow_network=True))
     for path in paths:
         source = path.read_text()
         has_template = any(token != 'data' for _, token, _ in environment().lex(source))
@@ -119,7 +119,8 @@ def test_task_references_are_copied_into_workspace(workspace_for):
 @pytest.mark.parametrize('setup,expected_session,expected_gemini', [
     (Setup('evo-v4', observation_profile='rgbd'), 'depth and camera calibration', 'evo_pixel_to_position'),
     (Setup('evo-v4', observation_profile='rgb-only'), 'calibrated camera rays', 'evo_camera_ray'),
-    (TOWEL_SETUP, 'depth and camera calibration', None),
+    (Setup('evo-v4', cli='agy', observation_profile='rgb-only', gemini=False), 'calibrated camera rays', 'Key practices'),
+    (OFFLINE_OPENCODE_SETUP, 'calibrated camera rays', None),
 ])
 def test_evo_v4_workspace_has_valid_links_no_outside_paths_and_observation_profiles(
         workspace_for, setup, expected_session, expected_gemini):
@@ -129,14 +130,15 @@ def test_evo_v4_workspace_has_valid_links_no_outside_paths_and_observation_profi
     assert expected_session in session_doc
     gemini = ws/'.agents/skills/gemini/SKILL.md'
     if expected_gemini:
-        assert expected_gemini in gemini.read_text()
+        text = gemini.read_text()
+        assert expected_gemini in text
+        if not setup.gemini:
+            assert 'gemini_generate' not in text and 'Key practices' in text
+            assert not (ws/'.agents/skills/gemini/scripts').exists()
+            assert not (ws/'.agents/skills/gemini/references').exists()
     else:
         assert not gemini.exists()
-        assert 'sol_inspect' not in session_doc and 'towel_cycle_start' in session_doc
-        assert (ws/'.agents/skills/fold-towel-in-half/SKILL.md').is_file()
-        instructions = (ws/'AGENTS.md').read_text()
-        assert all(name in instructions for name in ('towel_reset_start', 'towel_reset_finish', 'towel_start(kind="practice")'))
-        assert '`request_operator` (kind `reset`)' not in instructions
+        assert 'uv add' not in (ws/'AGENTS.md').read_text()
     autonomous = (ws/'.agents/skills/autonomous-control/SKILL.md').read_text()
     assert '"subagent": "haiku"' not in autonomous
     assert 'evo_follow_path' in autonomous and 'evo_set_grip' in autonomous
@@ -198,7 +200,7 @@ def test_setup_propagates_station_guards_to_session_contract_and_sdk_loaders(tmp
     assert load_skill('demo-skill', 'policy', root=tmp_path/'skills').ANSWER == 7
 
 
-def test_configure_session_derives_fixed_sim_joints_from_towel_profile_and_formats_presets(tmp_path):
+def test_configure_session_backend_options_and_formats_presets(tmp_path):
     import subprocess
     import sys
     from rax.service.harnesses import AGENT_HARNESS_PRESETS, DEFAULT_AGENT_PRESET, format_harness_presets
@@ -208,17 +210,9 @@ def test_configure_session_derives_fixed_sim_joints_from_towel_profile_and_forma
     for name, preset in AGENT_HARNESS_PRESETS.items():
         assert name in summary and preset['cli'] in summary and preset['model'] in summary
 
-    profile = tmp_path/'towel_profile.yaml'
-    profile.write_text(yaml.safe_dump({
-        'left_arm': {'mode': 'real'},
-        'right_arm': {'mode': 'real'},
-        'left_gripper': {'mode': 'real'},
-        'right_gripper': {'mode': 'real'},
-        'hip': {'mode': 'sim'},
-        'carriage': {'mode': 'disabled'},
-        'neck': {'mode': 'sim'},
-        'drivetrain': {'mode': 'sim'},
-        'evo_agent_backend': {'mode': 'exclusive'},
+    opts = tmp_path/'backend_options.json'
+    opts.write_text(json.dumps({
+        'fixed_sim_joints': ['hip_pitch_joint', 'carriage_joint', 'neck_yaw_joint', 'neck_pitch_joint', 'drivetrain'],
     }))
     task_file = tmp_path/'TASK.md'
     task_file.write_text('Fold the towel.\n')
@@ -227,7 +221,7 @@ def test_configure_session_derives_fixed_sim_joints_from_towel_profile_and_forma
         [
             sys.executable, '-m', 'rax.operator.configure',
             '--task', 'fold_towel', '--task-file', str(task_file),
-            '--towel-profile', str(profile),
+            '--backend-options', str(opts),
         ],
         env={**__import__('os').environ, 'RAX_ARTIFACT_ROOT': str(out_dir)},
         capture_output=True, text=True, check=False,
@@ -308,7 +302,7 @@ def test_every_skill_source_is_mounted_and_documented(workspace_for):
     setups = (
         Setup('evo-v4', cli='codex', observation_profile='rgbd', gemini=True, local_vision=True),
         Setup('evo-v4', cli='codex', observation_profile='rgb-only', gemini=True),
-        TOWEL_SETUP,
+        OFFLINE_OPENCODE_SETUP,
         Setup('mock', cli='codex', observation_profile='rgb-only', gemini=False),
     )
     installed = set()

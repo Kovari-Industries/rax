@@ -1,4 +1,4 @@
-"""Canonical coding-agent harness presets, providers, and relay defaults."""
+"""Canonical coding-agent harness presets and relay defaults."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -27,8 +27,6 @@ LOCAL_MODEL_OPTIONS = {
 }
 LOCAL_DEFAULTS = _catalog['local']
 RELAY_DEFAULTS = _catalog['relay']
-CLAUDE_API_PROVIDERS = _catalog['claude_api']
-PROVIDERS = ('claude-login', *CLAUDE_API_PROVIDERS)
 DEFAULT_CODEX_AUTO_COMPACT_TOKENS = 150_000
 PROFILES = ('rgb-only', 'rgbd')
 
@@ -55,7 +53,7 @@ def format_harness_presets() -> str:
 
 
 def dashboard_options() -> dict:
-    """Canonical harness, effort, provider, profile, and model options for the operator dashboard."""
+    """Canonical harness, effort, profile, and model options for the operator dashboard."""
     return {
         'clis': list(CLIS),
         'default_cli': DEFAULT_AGENT_CLI,
@@ -63,7 +61,6 @@ def dashboard_options() -> dict:
         'default_models': dict(DEFAULT_AGENT_MODELS),
         'default_efforts': dict(DEFAULT_AGENT_EFFORTS),
         'efforts': list(AGENT_EFFORTS),
-        'providers': list(PROVIDERS),
         'profiles': list(PROFILES),
         'presets': {name: dict(spec) for name, spec in AGENT_HARNESS_PRESETS.items()},
     }

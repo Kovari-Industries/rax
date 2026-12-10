@@ -44,11 +44,16 @@ The script installs the locked Python environment and checks Bubblewrap. It does
 
 RAX is not limited to built-in tasks (`navigate`, `map_room`, `fold_towel`) — any task ID matching `[A-Za-z0-9_-]+` works:
 
-- **One-off task (no repo files needed):** Pass `--task-text` or `--task-file` to the `run` or `learn` subcommand (use `--goal` to prepend a `## Mission goal` section to a task's `TASK.md`):
+- **One-off task with CLI flags (no repo files needed):** Pass `--task-text` or `--task-file` to `run` or `learn` alongside any launch flags (for example `--goal` to prepend a `## Mission goal` section, `--preset` to choose a harness, `--observation-profile` to enable RGB-D, or `--session-hours` to cap duration):
 
   ```bash
-  scripts/rax run stack_cups --task-text "Stack the red cup on the blue cup and leave both hands clear."
-  scripts/rax run stack_cups --task-file /path/to/stack_cups.md
+  # Inline task description with harness, observation profile, and session budget:
+  scripts/rax run stack_cups \
+    --task-text "Stack the red cup on the blue cup and leave both hands clear." \
+    --preset sol --observation-profile rgbd --session-hours 2
+
+  # Task loaded from a Markdown file with a per-run mission goal:
+  scripts/rax run stack_cups --task-file /path/to/stack_cups.md --goal "Use the left table."
   ```
 
 - **Reusable task pack (`tasks/<task>/`):**
@@ -60,8 +65,8 @@ RAX is not limited to built-in tasks (`navigate`, `map_room`, `fold_towel`) — 
      ```
 
      (Use `--cameras base` on stations without wrist cameras.)
-  3. *(Optional)* For custom host MCP tools or campaign guards, subclass `TaskPlugin` (`rax/service/plugins.py`) inside `tasks/<task>/` and pass `--task-plugin tasks.<task>.plugin:<ClassName>` (keep `rax/` and `sdk/` task-agnostic; see [Architecture](docs/ARCHITECTURE.md)).
-  4. Launch interactive exploration or bounded trials:
+  3. *(Optional)* For custom host MCP tools or guards, subclass `TaskPlugin` (`rax/service/plugins.py`) inside `tasks/<task>/` and pass `--task-plugin tasks.<task>.plugin:<ClassName>` (keep `rax/` and `sdk/` task-agnostic; see [Architecture](docs/ARCHITECTURE.md)).
+  4. Launch interactive exploration or a bounded multi-trial learning run:
 
      ```bash
      scripts/rax run <task>
@@ -72,53 +77,41 @@ Run the [offline documentation check](tests/README.md#documentation-checks) befo
 
 ## Operator CLI & launch options
 
-See [which command accepts each option and when to use it](docs/ARCHITECTURE.md#cli-ownership). Activate the locked environment with `source .venv/bin/activate`. Run from this checkout on the Evo host (see `scripts/rax --help`, `scripts/rax configure --help`, and [Model options](docs/AGENT_HARNESSES.md#coding-agent-harness-models)):
+Activate the locked environment with `source .venv/bin/activate` and run from this checkout on the Evo host. See [CLI ownership](docs/ARCHITECTURE.md#cli-ownership) for the full option matrix (including workspace-internal `python -m api.*` CLIs) and [Model options](docs/AGENT_HARNESSES.md#coding-agent-harness-models) for harness presets.
 
 ```bash
-scripts/rax health                                              # read-only Evo, camera & mapping check
-scripts/rax run navigate --goal "..."                           # interactive AMP mode (default preset: sol)
-scripts/rax run map_room                                        # autonomous room mapping (mapping profile)
-scripts/rax learn fold_towel --trials 10 --mode revise-between --policy <bundle> --allow-network
-scripts/rax capture <task> --name goal_ideal --cameras base left_arm right_arm
-scripts/rax digest <trial-or-session>
-scripts/rax check <bundle-or-code>
-scripts/rax status
-
-# Or configure and launch directly:
-scripts/rax configure --task fold_towel --task-file tasks/fold_towel/TASK.md
-# Substitute the printed path.
-scripts/rax start --config /path/to/operator-input.json
+scripts/rax health                                              # check Evo status, cameras, allowed actions & mapping
+scripts/rax run navigate --goal "..."                           # launch an interactive agent session (default preset: sol)
+scripts/rax run map_room                                        # launch autonomous room mapping (mapping profile)
+scripts/rax learn fold_towel --trials 10 --mode revise-between --policy <bundle> --allow-network  # run 10 policy trials with offline agent revision between failures
+scripts/rax capture <task> --name goal_ideal --cameras base left_arm right_arm  # save read-only reference frames to tasks/<task>/references/
+scripts/rax check <bundle-or-code>                              # run offline pre-flight checks (syntax, types, policy hashes, geometry, joint limits)
+scripts/rax digest <trial-or-session>                           # generate an offline multimodal review summary (frames, diffs, telemetry)
+scripts/rax status                                              # print active session status and Evo run-binding state
 ```
 
-- **Launcher flags:** `--dry-run` prints launch commands; `--prepare-only` builds the workspace without launching; `--non-interactive` runs headless; `--resume <operator-input.json>` continues with remaining budget and refreshes skills/harness; `--allow-network` enables outbound network in the agent sandbox.
-- **Compiled policies (`run --policy`):** Place bundle files in a dedicated subdirectory. Validate with `scripts/rax check ./bundle` on the host or `python -m api.check ./bundle` in the workspace. Policies default to read-only preview. Pass `--policy-execute` for live motion. `learn --mode revise-between` copies the bundle into `agent-workspace/learn-policy` for iterative offline revision.
-- **Workspace CLIs (inside `<session>/agent-workspace`):** `python -m api.perception --help`, `python -m api.mapping --help`, `python -m api.vision --help`, `python -m api.check --help`, `python -m api.policy_contract --help`.
+For advanced options not exposed on `scripts/rax run` or `scripts/rax learn` (such as `--agent-limits`, `--subagents`, or `--gemini-key-file`), write the session configuration first and then launch it using the printed path:
+
+```bash
+scripts/rax configure --task fold_towel --task-file tasks/fold_towel/TASK.md  # write operator-input.json without launching
+scripts/rax start --config /path/to/operator-input.json                       # launch the configured session (substitute the printed path)
+```
+
+- **Launcher flags:** `--dry-run` prints launch commands without running; `--prepare-only` builds the workspace without launching; `--non-interactive` runs headless; `--resume <operator-input.json>` continues with remaining budget and refreshes skills/harness; `--allow-network` enables outbound network in harnesses that support it.
+- **Compiled policies (`run --policy`):** Place bundle files in a dedicated subdirectory and validate with `scripts/rax check ./bundle` before execution. Policies default to read-only preview; pass `--policy-execute` for live motion. `learn --mode revise-between` copies the bundle into `agent-workspace/learn-policy` for iterative offline revision between failed trials.
 - **Vision staging:** Run `python3 scripts/models/stage_vision_models.py --benchmark-only` on the staging host to refresh measured latencies in the workspace menu.
 
 ## Host setup
 
 1. Run `./scripts/setup.sh` from the checkout. On apt-based Linux it installs missing Git, curl, Bubblewrap and socat, using sudo only if packages are missing. On other Linux distributions, install the listed packages with the distribution package manager and rerun. The script installs `uv` if needed, syncs the lockfile and tests whether the current user can create the sandbox. If the host blocks user namespaces, follow the [Bubblewrap diagnostics](docs/AGENT_HARNESSES.md#bubblewrap-namespace-setup).
-2. Select your harness. Codex, Claude Code and Gemini use the host's `codex`, `claude` and `agy` executables and their normal sign-in. For local models, `./scripts/setup.sh --opencode` also installs the pinned OpenCode executable. Start a compatible model server before launching the session. See [local chat and the Thor example](docs/AGENT_HARNESSES.md#local-models-with-opencode).
+2. Select your harness. Codex, Claude Code and Gemini use the host's native `codex`, `claude` and `agy` executables and their normal sign-in. For local models, `./scripts/setup.sh --opencode` also installs the pinned OpenCode executable; start a compatible model server before launching the session. See [local chat and the Thor example](docs/AGENT_HARNESSES.md#local-models-with-opencode).
 3. Configure Evo's exclusive agent profile with `session_root` set to `$RAX_ARTIFACT_ROOT/sessions` (default `~/.local/share/rax/sessions`, kept outside this checkout and Evo's private runtime). See [Adapt RAX to Evo v4](docs/REAL_ROBOT_ADAPTATION.md).
-
-## Operator controls & environment
-
-Run operator commands in a second terminal with the same `RAX_ARTIFACT_ROOT` (ordinary Evo startup allows observation; `arm` enables the bound Evo backend run, `disarm` revokes across all sessions, `reply` answers `request_operator`, and `dashboard` opens the loopback web UI). See [Evo v4 backend](docs/EVO_V4.md).
-
-| Environment variable | Use |
-|---|---|
-| `EVO_AGENT_SOCKET` | Dashboard telemetry socket (default `~/.local/evo/agent/agent.sock`) |
-| `RAX_PYTHON` / `RAX_AGENT_PYTHON` | Host service Python / optional base interpreter for session `.venv` |
-| `RAX_ARTIFACT_ROOT` | Session and artifact root (default `~/.local/share/rax`) |
-| `RAX_PROTECTED_PATHS` | Colon-separated extra host paths hidden from the Claude sandbox |
-| `RAX_SKILL_LIBRARY` | Override the library parent (default `$RAX_ARTIFACT_ROOT/skill-library/`). RAX appends the robot ID. |
-| `RAX_SHIP_DEST` | Optional `host:/dir` archive destination (`scripts/rax ship --dry-run`) |
 
 ## Guides
 
 | Topic | Guide |
 |---|---|
-| Repository layout, dependency DAG, and CLI split | [Architecture](docs/ARCHITECTURE.md) |
+| Repository layout, dependency DAG, CLI split & operator environment | [Architecture](docs/ARCHITECTURE.md) |
 | Bring-up, calibration, and physical qualification | [Adapt RAX to Evo v4](docs/REAL_ROBOT_ADAPTATION.md) |
 | CLI sign-in, presets, Gemini billing, and sandbox setup | [Agent harnesses](docs/AGENT_HARNESSES.md) |
 | Evo v4 hardware, tool contract, and SAM | [Evo v4 backend](docs/EVO_V4.md) |
