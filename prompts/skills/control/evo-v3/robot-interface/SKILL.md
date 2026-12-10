@@ -5,7 +5,7 @@ description: Use Evo v3 sensing, model queries, motion tools, and measured stop 
 # Evo v3 robot interface
 
 Evo v3 is a real mobile robot (vertical carriage, two 7-DOF arms, two hands, 2-DOF neck)
-owned by `evo_agent_backend`. Use MCP tools (or `api.runtime.Context` / `api.evo.Evo`).
+under exclusive Evo control. Inspect tools outside the core MCP list with `python -m api.tool schema <name>`. Call them through `api.runtime.Context` or `api.evo.Evo`.
 
 ## Frames and units
 
@@ -38,9 +38,9 @@ owned by `evo_agent_backend`. Use MCP tools (or `api.runtime.Context` / `api.evo
 2. **Wait cleanly (avoid tight polling):**
    - In Python, use `Evo(ctx).execute(tool, ...)` (waits until `succeeded` and `physical_stop_verified: true`; pass `preview=True` for an explicit dry run).
    - For direct MCP motion calls, wait with `rax_wait_action(action_id=..., wait_s=5.0)` (up to `10.0 s`; never cancels on timeout). Use `evo_action_status` only for instant non-blocking checks.
-3. **Concurrency lanes:** `evo_cancel` / `evo_hold` use dedicated stop slots; `evo_sam_cancel` uses perception-cancel slots; `evo_status` / `evo_action_status` use the priority lane; `rax_wait_action` sleeps outside locks; ordinary calls (`evo_observe`, motions, `gemini_generate`, `status`) share a single slot and return `"Frontend workers busy"` rather than queuing. Open a second `Context` in Python to cancel while another call is pending.
-4. **Refusals vs stops:** On model/limit/workspace refusals, read the error, re-observe, and adjust. If `physical_stop_verified: false`, a hardware fault occurs, or the lease drops after an ambiguous motion RPC, stop and notify the operator.
-5. **Retained grips:** `evo_cancel`, `evo_hold`, disarm, faults, stale feedback, or lease loss clear retention and hold measured joints without opening the jaws ([grasping](../grasping/SKILL.md)).
+3. **Concurrency lanes:** `evo_cancel` / `evo_hold` use dedicated stop slots; `evo_sam_cancel` uses perception-cancel slots; `evo_status` / `evo_action_status` use the priority lane; `rax_wait_action` sleeps outside locks; ordinary calls (`evo_observe`, motions, `status`) share a single slot and return `"Frontend workers busy"` rather than queuing. Open a second `Context` in Python to cancel while another call is pending.
+4. **Refusals vs stops:** On model/limit/workspace refusals, read the error, re-observe, and adjust. If `physical_stop_verified: false`, `motion_blocked` is latched, a hardware fault occurs, or the lease drops after an ambiguous motion RPC, stop and notify the operator.
+5. For retention and release behavior, see [grasping](../grasping/SKILL.md).
 
 ## Elevator primitives
 
@@ -48,7 +48,7 @@ Optional local lidar navigation and button detection (`rax_scene`, `rax_base_pre
 
 ## SAM perception
 
-Check `evo_capabilities.sam`. Use `evo_sam_segment` (single image) or `evo_sam_track` (up to 64 ordered frames, ≤ 10 s), polling via `evo_sam_result` or `api.sam.Sam(ctx)` (`evo_sam_cancel` discards pending jobs). Overlays/masks save under `runtime/sam/`. Map `space="rectified"` pixels back with the returned transform before calling `evo_pixel_to_position` or `evo_camera_ray`.
+Check `evo_capabilities.sam`. Use `evo_sam_segment` (single image) or `evo_sam_track` (up to 64 ordered frames, ≤ 10 s), polling via `evo_sam_result` or `api.vision.Sam(ctx)` (`evo_sam_cancel` discards pending jobs). Overlays/masks save under `runtime/sam/`. Map `space="rectified"` pixels back with the returned transform before calling `evo_pixel_to_position` or `evo_camera_ray`.
 
 ## Related skills
 

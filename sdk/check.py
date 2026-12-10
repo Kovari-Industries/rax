@@ -1,21 +1,22 @@
 """Fast, ground-truth-free pre-flight validator CLI for RAX controllers and policies.
 
 Usable both inside generated agent workspaces (``python -m api.check``) and on the
-host (``scripts/rax check`` / ``python -m sdk.check``). Uses stdlib and relative
-SDK imports only, with zero robot motion.
+host (``scripts/rax check`` / ``python -m sdk.check``). Uses stdlib, NumPy, and
+relative SDK imports only, with zero robot motion.
 
 Checks performed in one deterministic pass:
 1. Python syntax (``ast.parse``) across target ``.py`` files.
 2. RAX paradigm / confinement static check (no direct host/ROS/CAN/Evo-socket imports).
 3. Optional static lint (``ruff check``) and type check (``ty check``) when installed.
 4. ``PolicyBundle`` contract validation: schema, SHA-256 ``source_hashes``,
-   importable entrypoint signature ``(ctx, parameters, ...)``, and provenance.
+   declared entrypoint signature ``(ctx, parameters, ...)``, and provenance.
 5. Coordinate-convention & geometric invariants across ``policy.json``,
    ``structure.json``, and checked JSON files: finite values, unit quaternions,
    unit surface normals, proper SO(3) rotations (orthogonal, ``det == +1``),
    SE(3) 4x4 homogeneous transforms, and valid camera intrinsics ``K``.
 6. Joint-limit & soft-margin validation against documented Evo v3 bounds (or
-   explicit ``--limits <json>`` / read-only ``--live-limits`` via ``evo_capabilities``).
+   explicit ``--limits <json>`` / read-only ``--live-limits`` via ``evo_capabilities``),
+   plus workspace ``MCP_CONTRACT.json`` ``fixed_sim_joints`` and ``joint_bounds``.
 """
 from __future__ import annotations
 
@@ -32,7 +33,15 @@ import sys
 import time
 from typing import Any
 
-from .policy_contract import PolicyBundle, load_policy
+from .geometry import (
+    as_matrix,
+    is_finite_number,
+    validate_intrinsics,
+    validate_se3,
+    validate_so3,
+    validate_unit_vector,
+)
+from .policy_contract import PolicyBundle, _entrypoint_signature
 
 DEFAULT_ARM_SOFT_LIMIT_MARGIN_RAD = 0.015
 DEFAULT_WRIST_SOFT_LIMIT_MARGIN_RAD = 0.25
@@ -131,79 +140,11 @@ _NON_TARGET_JOINT_DICT_TOKENS = (
 )
 
 
-def _is_finite_num(value: Any) -> bool:
-    return type(value) in (int, float) and math.isfinite(float(value))
-
-
-def _as_float_list(value: Any, length: int) -> list[float] | None:
-    if not isinstance(value, list) or len(value) != length:
+def _try_matrix(value: Any, rows: int, cols: int) -> Any:
+    try:
+        return as_matrix(value, rows, cols)
+    except ValueError:
         return None
-    if not all(_is_finite_num(v) for v in value):
-        return None
-    return [float(v) for v in value]
-
-
-def _as_matrix(value: Any, rows: int, cols: int) -> list[list[float]] | None:
-    if not isinstance(value, list) or len(value) != rows:
-        return None
-    out: list[list[float]] = []
-    for row in value:
-        parsed = _as_float_list(row, cols)
-        if parsed is None:
-            return None
-        out.append(parsed)
-    return out
-
-
-def _det3(m: list[list[float]]) -> float:
-    return (
-        m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
-        - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
-        + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
-    )
-
-
-def _check_so3(mat: list[list[float]], *, tol: float = 1e-3) -> tuple[bool, str]:
-    max_ortho = 0.0
-    for i in range(3):
-        for j in range(3):
-            dot = sum(mat[k][i] * mat[k][j] for k in range(3))
-            expected = 1.0 if i == j else 0.0
-            max_ortho = max(max_ortho, abs(dot - expected))
-    det = _det3(mat)
-    if max_ortho > tol:
-        return False, f"not orthogonal (max |R^T R - I| = {max_ortho:.4g} > {tol})"
-    if abs(det - 1.0) > tol:
-        return False, f"not proper right-handed SO(3) (det(R) = {det:+.4f}, expected +1)"
-    return True, "ok"
-
-
-def _check_se3(mat: list[list[float]], *, tol: float = 1e-3) -> tuple[bool, str]:
-    rot = [row[:3] for row in mat[:3]]
-    ok_r, msg_r = _check_so3(rot, tol=tol)
-    if not ok_r:
-        return False, f"upper-left 3x3 {msg_r}"
-    bottom = mat[3]
-    bottom_err = max(abs(bottom[0]), abs(bottom[1]), abs(bottom[2]), abs(bottom[3] - 1.0))
-    if bottom_err > 1e-6:
-        return False, f"bottom row must be [0, 0, 0, 1] (got {bottom})"
-    return True, "ok"
-
-
-def _check_intrinsics(raw: Any) -> tuple[bool, str] | None:
-    mat = _as_matrix(raw, 3, 3)
-    if mat is None:
-        flat = _as_float_list(raw, 9)
-        if flat is not None:
-            mat = [flat[0:3], flat[3:6], flat[6:9]]
-    if mat is None:
-        return None
-    fx, fy = mat[0][0], mat[1][1]
-    if fx <= 0.0 or fy <= 0.0:
-        return False, f"focal lengths must be positive (fx={fx}, fy={fy})"
-    if abs(mat[1][0]) > 1e-6 or abs(mat[2][0]) > 1e-6 or abs(mat[2][1]) > 1e-6 or abs(mat[2][2] - 1.0) > 1e-6:
-        return False, "expected upper-triangular camera matrix with bottom row [0, 0, 1]"
-    return True, "ok"
 
 
 def _is_quat_key(key: str) -> bool:
@@ -445,10 +386,9 @@ def _check_policy_bundles(bundle_paths: Sequence[Path]) -> list[dict[str, Any]]:
             }
         )
 
-        # Verify entrypoint imports cleanly and matches (ctx, parameters, ...) contract.
+        # Verify the declared call signature without executing any policy code.
         try:
-            _, fn = load_policy(manifest, verify_hashes=False)
-            sig = inspect.signature(fn)
+            sig = _entrypoint_signature(bundle, verify_hashes=True)
             params = list(sig.parameters.values())
             positional_ok = (
                 sum(
@@ -474,7 +414,7 @@ def _check_policy_bundles(bundle_paths: Sequence[Path]) -> list[dict[str, Any]]:
                 has_execute = "execute" in sig.parameters or any(
                     p.kind == inspect.Parameter.VAR_KEYWORD for p in params
                 )
-                msg = f"entrypoint {bundle.entrypoint!r} importable with signature {sig}"
+                msg = f"entrypoint {bundle.entrypoint!r} declares signature {sig}"
                 warnings = []
                 if not has_execute:
                     warnings.append("entrypoint does not accept 'execute' kwarg (recommended for dry-run/live --run-policy)")
@@ -540,7 +480,7 @@ def _load_joint_limits(
         if not isinstance(raw_bounds, Mapping):
             return
         for jname, entry in raw_bounds.items():
-            if isinstance(entry, list) and len(entry) == 2 and all(_is_finite_num(v) for v in entry):
+            if isinstance(entry, list) and len(entry) == 2 and all(is_finite_number(v) for v in entry):
                 lo, hi = float(entry[0]), float(entry[1])
                 if lo < hi:
                     configured_bounds[str(jname)] = (lo, hi)
@@ -556,7 +496,7 @@ def _load_joint_limits(
         if not isinstance(raw, Mapping):
             raise ValueError("Joint limits JSON must be an object")
         motion = raw.get("motion")
-        if isinstance(motion, Mapping) and _is_finite_num(motion.get("arm_soft_limit_margin_rad")):
+        if isinstance(motion, Mapping) and is_finite_number(motion.get("arm_soft_limit_margin_rad")):
             margin = float(motion["arm_soft_limit_margin_rad"])
         raw_fixed = raw.get("fixed_sim_joints")
         if isinstance(raw_fixed, list):
@@ -568,9 +508,9 @@ def _load_joint_limits(
         elif isinstance(raw.get("limits"), Mapping):
             table = raw["limits"]
         for jname, entry in table.items():
-            if isinstance(entry, Mapping) and _is_finite_num(entry.get("lower")) and _is_finite_num(entry.get("upper")):
+            if isinstance(entry, Mapping) and is_finite_number(entry.get("lower")) and is_finite_number(entry.get("upper")):
                 lo, hi = float(entry["lower"]), float(entry["upper"])
-            elif isinstance(entry, list) and len(entry) == 2 and all(_is_finite_num(v) for v in entry):
+            elif isinstance(entry, list) and len(entry) == 2 and all(is_finite_number(v) for v in entry):
                 lo, hi = float(entry[0]), float(entry[1])
             else:
                 continue
@@ -640,7 +580,7 @@ def _walk_json_invariants(
 
     skip_joint_bounds = _is_non_target_dict(parent_key)
     if not skip_joint_bounds:
-        numeric_keys = {str(k) for k, v in obj.items() if _is_finite_num(v)}
+        numeric_keys = {str(k) for k, v in obj.items() if is_finite_number(v)}
         for side in ("left", "right"):
             upper_arm = {f"{side}_joint{i}" for i in range(1, 5)}
             if (numeric_keys & upper_arm) and f"{side}_joint5" not in numeric_keys:
@@ -654,51 +594,43 @@ def _walk_json_invariants(
 
         # 1. Unit quaternions
         if _is_quat_key(key_str) and isinstance(val, list):
-            q = _as_float_list(val, 4)
             stats["quaternions"] += 1
-            if q is None:
-                geom_errors.append(f"{child_path}: expected 4 finite numbers for quaternion")
-            else:
-                norm = math.sqrt(sum(x * x for x in q))
-                if abs(norm - 1.0) > 1e-3:
-                    geom_errors.append(f"{child_path}: quaternion is not unit length (||q|| = {norm:.6f})")
+            ok, reason = validate_unit_vector(val, 4, tol=1e-3, label="quaternion")
+            if not ok:
+                geom_errors.append(f"{child_path}: {reason}")
             continue
 
         # 2. Unit surface normals / axes
         if _is_normal_key(key_str) and isinstance(val, list):
-            n = _as_float_list(val, 3)
             stats["normals"] += 1
-            if n is None:
-                geom_errors.append(f"{child_path}: expected 3 finite numbers for unit normal")
-            else:
-                norm = math.sqrt(sum(x * x for x in n))
-                if abs(norm - 1.0) > 1e-3:
-                    geom_errors.append(f"{child_path}: normal is not unit length (||n|| = {norm:.6f})")
+            ok, reason = validate_unit_vector(val, 3, tol=1e-3, label="normal")
+            if not ok:
+                geom_errors.append(f"{child_path}: {reason}")
             continue
 
         # 3. 4x4 SE(3) homogeneous transforms
         if _is_se3_key(key_str):
-            m4 = _as_matrix(val, 4, 4)
+            m4 = _try_matrix(val, 4, 4)
             if m4 is not None:
                 stats["transforms"] += 1
-                ok, reason = _check_se3(m4)
+                ok, reason = validate_se3(m4)
                 if not ok:
                     geom_errors.append(f"{child_path}: invalid SE(3) transform: {reason}")
                 continue
 
         # 4. 3x3 SO(3) rotation matrices
         if _is_rot_key(key_str):
-            m3 = _as_matrix(val, 3, 3)
+            m3 = _try_matrix(val, 3, 3)
             if m3 is not None:
                 stats["rotations"] += 1
-                ok, reason = _check_so3(m3)
+                ok, reason = validate_so3(m3)
                 if not ok:
                     geom_errors.append(f"{child_path}: invalid SO(3) rotation: {reason}")
                 continue
 
         # 5. Camera intrinsics K
         if key_str.lower() == "k":
-            k_res = _check_intrinsics(val)
+            k_res = validate_intrinsics(val)
             if k_res is not None:
                 stats["intrinsics"] += 1
                 ok, reason = k_res
@@ -707,7 +639,7 @@ def _walk_json_invariants(
                 continue
 
         # 6. Fixed/simulated joints, configured joint_bounds, and URDF/soft-margin checks
-        if not skip_joint_bounds and _is_finite_num(val) and (
+        if not skip_joint_bounds and is_finite_number(val) and (
             key_str in fixed_sim_joints or key_str in joint_bounds or key_str in joint_limits
         ):
             q_val = float(val)
@@ -726,20 +658,17 @@ def _walk_json_invariants(
                     continue
             if key_str in joint_limits:
                 lo, hi = joint_limits[key_str]
-                margin = (
-                    max(arm_margin_rad, wrist_margin_rad)
-                    if key_str in _WRIST_MARGIN_JOINTS
-                    else (arm_margin_rad if key_str in _ARM_JOINT_NAMES else 0.0)
-                )
+                margin = arm_margin_rad if key_str in _ARM_JOINT_NAMES else 0.0
+                if key_str in _WRIST_MARGIN_JOINTS:
+                    margin = max(margin, wrist_margin_rad)
                 if q_val < lo or q_val > hi:
                     joint_errors.append(
                         f"{child_path}: {q_val:+.4f} exceeds hard limit [{lo:+.4f}, {hi:+.4f}]"
                     )
                 elif margin > 0.0 and (q_val < lo + margin or q_val > hi - margin):
                     clearance = min(q_val - lo, hi - q_val)
-                    kind = "wrist" if key_str in _WRIST_MARGIN_JOINTS else "arm"
                     joint_errors.append(
-                        f"{child_path}: {q_val:+.4f} violates {kind} soft-limit margin {margin:.3f} rad "
+                        f"{child_path}: {q_val:+.4f} violates {'wrist' if key_str in _WRIST_MARGIN_JOINTS else 'arm'} soft-limit margin {margin:.3f} rad "
                         f"(clearance {clearance:.4f} rad from [{lo:+.4f}, {hi:+.4f}])"
                     )
             continue
@@ -824,7 +753,7 @@ def run_preflight_checks(
             wrist_warnings=wrist_warnings,
             joint_limits=joint_limits,
             arm_margin_rad=effective_margin,
-            wrist_margin_rad=float(wrist_margin_rad),
+            wrist_margin_rad=wrist_margin_rad,
             fixed_sim_joints=fixed_joints,
             joint_bounds=configured_bounds,
             stats=stats,
@@ -853,14 +782,14 @@ def run_preflight_checks(
             "status": "passed" if not joint_errors else "failed",
             "severity": "error",
             "message": (
-                f"checked {stats['joints']} joint target(s) against {limits_source} "
-                f"(arm margin {effective_margin:.3f} rad, wrist margin {wrist_margin_rad:.2f} rad)"
+                f"checked {stats['joints']} joint target(s) against {limits_source} (arm margin {effective_margin:.3f} rad, wrist margin {wrist_margin_rad:.2f} rad)"
                 if not joint_errors
                 else f"{len(joint_errors)} joint-limit or margin violation(s)"
             ),
             "details": joint_errors,
         }
     )
+
     if wrist_warnings:
         checks.append(
             {
@@ -929,12 +858,8 @@ def build_cli_parser(prog: str = "python -m api.check") -> argparse.ArgumentPars
         default=DEFAULT_ARM_SOFT_LIMIT_MARGIN_RAD,
         help=f"Arm soft-limit inward margin in radians (default {DEFAULT_ARM_SOFT_LIMIT_MARGIN_RAD})",
     )
-    parser.add_argument(
-        "--wrist-margin-rad",
-        type=float,
-        default=DEFAULT_WRIST_SOFT_LIMIT_MARGIN_RAD,
-        help=f"Wrist joint5 soft-limit inward margin in radians (default {DEFAULT_WRIST_SOFT_LIMIT_MARGIN_RAD})",
-    )
+    parser.add_argument("--wrist-margin-rad", type=float, default=DEFAULT_WRIST_SOFT_LIMIT_MARGIN_RAD,
+                        help="Inward soft limit for wrist joint5, in radians")
     parser.add_argument(
         "--fixed-sim-joints",
         nargs="+",

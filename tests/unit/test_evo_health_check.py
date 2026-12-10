@@ -7,8 +7,10 @@ import numpy as np
 from PIL import Image
 import pytest
 
-from scripts import evo_health_check as health
-from rax.robots.evo_v3.backend import CAMERAS, DEFAULTS, EvoReader
+from rax.operator import health
+from rax.robots.evo_v3.contract import CAMERAS
+from rax.robots.evo_v3.options import DEFAULTS
+from rax.robots.evo_v3.client import EvoReader
 from test_evo_v3_backend import service
 
 
@@ -44,7 +46,9 @@ class EvoFixture:
 
 def test_read_only_checks_save_original_images(tmp_path):
     client = EvoFixture()
+    client.caps["allowed_actions"] = ["move_body"]
     result = health.inspect(client, tmp_path)
+    assert result["capabilities"]["allowed_actions"] == ["move_body"]
     assert result['ok'] and result['capture_skew_ms'] == 2 and result['status']['joint_count'] == 1
     assert result['cameras']['left_arm']['median_depth_m'] == 1
     assert result['cameras']['left_arm']['nonzero_fraction'] == .75

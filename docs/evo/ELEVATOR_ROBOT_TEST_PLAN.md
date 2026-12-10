@@ -1,75 +1,42 @@
 # Elevator robot test plan
 
-Status: **planned** (no physical test completion or qualified limits recorded). Start on a
-lab button panel and mock doorway before a reserved elevator; record exact RAX and Evo
-revisions for every run. See [Elevator primitives](ELEVATOR_PRIMITIVES.md) for interfaces,
-runtime contract, and software ceilings.
+**Status: planned** (not physically qualified; requires a station with configured lidar `scene` and fresh point clouds). See the [Evo v3 optional scene interface](ELEVATOR_PRIMITIVES.md) for runtime capabilities. Record deployed RAX/Evo revisions, calibration IDs, and acceptance limits for every run.
 
-## Command sizes & control behavior
+## Preparation
 
-Use task-scale high-level primitive goals (do not treat software ceilings as operating
-targets, and do not split valid goals into arbitrary tiny operator commands):
+- Validate a dedicated live agent profile (real actuators, measured camera/lidar/tip transforms, complete compact `travel_joints` envelope, local detector models staged offline).
+- Keep replay isolated from the robot. Note router port mismatch: elevator perception client uses loopback port `7447`, while the generic agent simulation profile uses `17447`.
+- Use task-scale goals (base translation 0.25–0.5 m, rotation 30–90°, full carriage/arm viewing poses, clear-space approach then observed contact steps) within calibrated speeds/accelerations. Base pulses stop between lidar updates — measure total time, pulse count, and steering oscillation without bypassing freshness/stop checks.
 
-| Primitive | Main trial command | Basis for extension |
-|---|---|---|
-| Base translation | 0.25–0.5 m (forward, reverse, lateral) | Extend to alignment/crossing distance within configured limits. |
-| Base rotation | 30–90° (both directions) | Extend to exterior/interior panel turns. |
-| Carriage / arm view | Full target height & calibrated bent-elbow pose | Verify tracking, swept path, and wrist view across range. |
-| Button approach & press | Clear-space approach, short observed steps near contact, measured stroke | Qualify contact on a compliant fixture before an elevator panel. |
+### Software ceilings
 
-Because the base controller stops between lidar-verified pulses, measure travel time,
-pulse count, vibration, steering behavior, and tracking error; stop and review the
-controller rather than bypassing freshness/deadline/stop checks if pulsing is unreliable.
+Use stricter calibrated values at the fixture. Configure local lidar scene data and button detection on Evo. A label detection alone cannot confirm button activation.
 
-## Preparation & isolated replay
-
-- Validate a dedicated live agent profile (shipped agent profile uses mock hardware):
-  actuator modes, joint limits, collision exclusions, exclusive ownership, recorder
-  coverage of all cameras/clouds, and `session_root` / socket.
-- Measure and record camera intrinsics, sensor/tip transforms, label-to-press offsets,
-  viewing poses, carriage targets, and complete compact envelope (including attachments).
-- Pre-stage Evo build, sensor drivers, detector caches, and profiles before disconnecting
-  network; run stored Python tasks without cloud models.
-- Assign an operator to stop controls and an observer to clearance/external measurements.
-- Run isolated sensor replay before live motion. Note the current local router port
-  mismatch (elevator perception loopback `7447` vs. generic sim profile `17447`) — use an
-  isolated host or network namespace rather than allowing remote endpoints.
-
-## Test stages and gates
-
-| Stage | Procedure | Gate to proceed |
-|---|---|---|
-| 1. Offline startup & replay | Disconnect internet; start services; query sensors/detector/status; replay moving doors and missing evidence. | All assets load locally; missing/invalid evidence refuses cleanly. |
-| 2. Stationary sensing | Disarmed: compare panel pose, doorway width, floor height, and button positions against independent measurements. | Correct labels/directions; zero false-open; lidar walls constrain heading. |
-| 3. Tracking & stops | Check stationary holds, free-space arm/carriage moves, independent tip error, cancel, and disarm. | Acceptable tracking, no drift, physical stop verified by feedback and observer. |
-| 4. Base alignment | Compact posture: test translation/rotation goals and `align_base_*`. | Independent pose/yaw within tolerance; lost lidar stops without wheel-yaw fallback. |
-| 5. Wrist views & arm selection | Test `prepare_button_view`, `search_button`, `select_press_arm` across both/one/neither feasible arms. | Correct label/press point; approach/press/retract previews pass or refuse cleanly. |
-| 6. Fixture button press | Compliant fixture with force gauge: align, approach, single press, retract; test pre-contact and near-contact interruption. | Loads/targeting within limits; normal retraction; no stow/carriage/base move while contact unresolved; no auto-repeat. |
-| 7. Mock doorway | Test `wait_for_door_open`, alignment, entry, exit, and controlled closure during traversal (never close a real elevator door on the robot). | Starts only on stable open; closure/obstruction/lost evidence stops; full-envelope clearance verified. |
-| 8. Reserved elevator | Exterior panel first, entry/exit with facility door-hold, then interior turn/view/press. | Repeatable contact-free completion; operator confirms activation and floor arrival. |
-
-## Fault tests and recovery
-
-Inject each fault in replay first, then during bounded clear-space motion after Stage 3:
-
-| Fault | Required response |
-|---|---|
-| Stale/missing cloud, bad frame, lost lidar reference | Refuse next pulse or stop; never switch to wheel-only arrival. |
-| Missing/delayed/unavailable detector | Refuse targeting; must not block cancel or hold. |
-| RAX disconnect, lost lease, or expired drive deadline | Evo stops independently; no stale pulse refresh or auto-resume. |
-| Recorder loss or disarm | Withdraw authority and verify physical stop. |
-| Cancel while dispatch pending | Reconcile late acceptance, stop, and halt progression. |
-| Door closes or obstacle enters path | Stop and fail; never report success while straddling. |
-| Unconfirmed stop or interrupted press | Halt progression; inspect clearance and retract explicitly before stow/carriage/base motion; no auto-repeat. |
-
-## Commissioning acceptance & evidence
-
-| Gate item | Requirement |
+| Software ceiling (not operating targets — supply stricter calibrated values) | Limit |
 |---|---:|
-| Consecutive passes per tested condition (both directions/arms, entry & exit) | 5 |
-| Wrong-button selections / false-open decisions / unverified stops / auto-repeats | 0 |
+| Cloud age / source skew / cloud-joint association | 0.5 s / 0.05 s / 0.02 s |
+| Floor sampling interval / height tolerance | 0.025–0.1 m / 0.03 m |
+| Per-action translation / rotation / base timeout | 2 m / π rad / 90 s |
+| Linear / angular speed | 0.15 m/s / 0.15 rad/s |
+| Press depth beyond measured surface / dwell | 0.03 m / 2 s |
 
-Retain per attempt: robot/site/revisions/config/calibration/limits, MCAP + detector images
-+ scene/action IDs + residuals + stop receipts, independent measurements + clearance +
-contact loads, and separate pass/fail/not-run records (note software reports
-`stroke_complete_unconfirmed` even when an operator confirms activation).
+## Qualification stages
+
+| Stage | Procedure | Gate |
+|---|---|---|
+| 1. Offline replay | Disconnect internet; start services; replay changing doors & missing sensor inputs. | Assets load locally; missing/invalid evidence refuses motion. |
+| 2. Stationary sensing | While disarmed, compare panel pose, doorway width, floor height, and button detections against physical measurements across open/closed/obstructed doors. | Correct labels/frames; zero false-open; wall geometry constrains heading. |
+| 3. Tracking & stops | Free-space carriage/arm/base moves; test cancel and disarm mid-motion. | Independent tip/base measurements match; physical stop verified. |
+| 4. Base alignment | Compact posture; test translations, rotations, and `align_base_*`. | Independent pose/yaw within tolerance; lost lidar stops without wheel-yaw fallback. |
+| 5. Wrist views & arm selection | Test `prepare_button_view`, `search_button`, `select_press_arm` across both arms, sides, and heights. | Correct label/press point; previews pass or cleanly request reposition. |
+| 6. Fixture button press | Compliant force-instrumented fixture; test align, approach, single press, retract, and mid-approach interruption. | Contact loads within limit; retracts along panel normal; zero automatic repeat; no stow/carriage/base motion before explicit retract. |
+| 7. Mock doorway | Test `wait_for_door_open`, alignment, entry/exit, and injected closure/obstruction. | Moves only on stable open evidence; stops on closure/obstruction; full envelope clears sill. |
+| 8. Reserved elevator | Exterior panel first, held-open entry/exit, then interior panel; combine only passed stages. | Repeatable contact-free completion (operator confirms activation/floor). |
+
+## Fault tests (inject in replay first, then clear-space motion)
+
+Verify safe refusal/stop on: (1) stale/missing cloud, bad frame, or lost lidar reference; (2) missing/delayed detector (never blocks cancel/hold); (3) RAX disconnect/lease loss (no resume on reconnect); (4) expired drive deadline; (5) recorder loss or disarm; (6) cancel during pending dispatch; (7) door closing or obstacle entering path; (8) unconfirmed stop or interrupted press (blocks progression until checked recovery).
+
+## Commissioning acceptance
+
+5 consecutive passes per tested condition (both directions/arms, entry & exit), 0 wrong-button selections, 0 false-open decisions, 0 unverified stops accepted, 0 automatic retries on uncertain press (`allow_repeat=False`). Retain MCAPs, detector images, action/stop receipts, independent measurements, and operator activation notes (`stroke_complete_unconfirmed` never proves activation).

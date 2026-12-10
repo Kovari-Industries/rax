@@ -15,8 +15,8 @@ import pytest
 
 from sdk.evo import Evo
 from sdk.runtime import Context
-from sdk.sam import Sam
-from rax.service import arming
+from sdk.vision import Sam
+from rax.operator import arming
 from rax.service.config import Configuration
 from rax.service.frontend import Frontend
 from rax.service.session import Session

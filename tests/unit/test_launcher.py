@@ -1,7 +1,6 @@
-"""Host-run Claude Code launcher: workspace confinement, sandbox, credentials and resume."""
+"""Host-run native Claude Code launcher: workspace confinement, sandbox, credentials and resume."""
 import json
 from pathlib import Path
-import time
 
 import pytest
 
@@ -13,14 +12,11 @@ pytestmark = pytest.mark.usefixtures('mock_uv_sync')
 
 @pytest.fixture
 def deployed(tmp_path):
-    key = tmp_path/'anthropic.key'
-    key.write_text('sk-ant-api-secret')
-    key.chmod(0o600)
     binary = tmp_path/'bin/claude'
     binary.parent.mkdir()
     binary.write_text('')
-    config = configuration(tmp_path, provider='anthropic', subagents=0)
-    return config, launcher.deploy(config, key_file=key, claude=binary)
+    config = configuration(tmp_path, agent_cli='claude', subagents=0)
+    return config, launcher.deploy(config, claude=binary)
 
 
 def test_deploy_builds_the_workspace_and_private_session_files(deployed):
@@ -30,9 +26,10 @@ def test_deploy_builds_the_workspace_and_private_session_files(deployed):
     assert (workspace/'.claude/skills').resolve() == (workspace/'.agents/skills').resolve()
     assert 'Stack the red cup' in (workspace/'TASK.md').read_text()
     assert (workspace/'api/runtime.py').is_file()
-    for name in ('configuration.json', 'model-relay.json'):
+    for name in ('configuration.json', 'session-runtime.json'):
         assert (config.root/name).stat().st_mode & 0o077 == 0
-    assert 'sk-ant' not in (config.root/'model-relay.json').read_text()
+    runtime = json.loads((config.root/'session-runtime.json').read_text())
+    assert runtime['cli'] == 'claude' and runtime['session_id']
     assert not list(workspace.rglob('*.key'))
     # the persistent skill library: cloned on the session's own branch, outside the read-only skills
     clone = workspace/'skill-library'
@@ -56,13 +53,13 @@ def test_settings_confine_tools_to_the_workspace_and_sandbox_bash(deployed):
     assert sandbox['filesystem']['allowWrite'] == [workspace]
     denied = sandbox['filesystem']['denyRead']
     for protected in (launcher.PROJECT, Path.home()/'.claude', Path.home()/'.ssh', Path.home()/'.config/rax',
-                      config.root/'model-relay.json', config.root/'mcp.jsonl'):
+                      config.root/'session-runtime.json', config.root/'mcp.jsonl'):
         assert str(protected) in denied
         assert f'Read(/{protected})' in permissions['deny']
     assert sandbox['network'] == {'allowAllUnixSockets': True, 'allowLocalBinding': False, 'allowedDomains': [],
                                   'deniedDomains': []}
     net_settings = launcher.settings(
-        configuration(config.root.parent, provider='anthropic', subagents=0, allow_network=True),
+        configuration(config.root.parent, subagents=0, allow_network=True),
         d['workspace'], d['socket'],
     )
     assert 'WebFetch' in net_settings['permissions']['allow'] and 'WebFetch' not in net_settings['permissions']['deny']
@@ -118,32 +115,22 @@ def test_mcp_config_bridges_to_the_robot_service_socket(deployed):
         str(launcher.PROJECT/'rax/harness/mcp_bridge.py'), str(d['socket'])]
 
 
-def test_cli_arguments_and_environment_hold_no_credential(deployed):
+def test_cli_arguments_and_environment_hold_no_credential(deployed, monkeypatch):
     _, d = deployed
+    monkeypatch.setenv('ANTHROPIC_API_KEY', 'sk-ant-do-not-forward')
     args = launcher.claude_arguments(d, prompt='go')
     assert args[:2] == ['-p', '--model'] and args[-2:] == ['--', 'go']
     assert args[args.index('--permission-mode')+1] == 'dontAsk' and 'Agent' in args
     assert args[args.index('--effort')+1] == 'xhigh'
-    environment = launcher.agent_environment(d, ('127.0.0.1', 4242))
-    assert environment['ANTHROPIC_BASE_URL'] == 'http://127.0.0.1:4242'
-    assert environment['HOME'] == environment['CLAUDE_CONFIG_DIR'] == str(d['claude_home'])
+    environment = launcher.agent_environment(d)
+    assert environment['HOME'] == str(Path.home())
     assert 'sk-ant' not in json.dumps(environment) + ' '.join(args)
 
 
 def test_a_used_session_root_is_refused(deployed, tmp_path):
     config, _ = deployed
     with pytest.raises(FileExistsError):
-        launcher.deploy(config, key_file=tmp_path/'anthropic.key', claude=tmp_path/'bin/claude')
-
-
-def test_resume_picks_the_newest_top_level_conversation(tmp_path):
-    project = tmp_path/'projects/-ws'
-    (project/'old/subagents').mkdir(parents=True)
-    (project/'old.jsonl').write_text('{}')
-    time.sleep(.01)
-    (project/'new.jsonl').write_text('{}')
-    (project/'old/subagents/agent-x.jsonl').write_text('{}')
-    assert launcher.latest_claude_session(tmp_path) == 'new'
+        launcher.deploy(config, claude=tmp_path/'bin/claude')
 
 
 def test_resume_budget_excludes_usage_waits(tmp_path):
@@ -154,7 +141,7 @@ def test_resume_budget_excludes_usage_waits(tmp_path):
 
 
 def test_agent_python_prefers_the_session_then_the_operator_environment(tmp_path, monkeypatch):
-    config = configuration(tmp_path, provider='anthropic')
+    config = configuration(tmp_path)
     monkeypatch.setenv('RAX_AGENT_PYTHON', '/opt/agent/bin/python')
     assert launcher.agent_python(config) == Path('/opt/agent/bin')
     from dataclasses import replace
@@ -162,29 +149,25 @@ def test_agent_python_prefers_the_session_then_the_operator_environment(tmp_path
 
 
 def _deploy(tmp_path, **overrides):
-    key = tmp_path/'anthropic.key'
-    key.write_text('sk-ant-api-secret')
-    key.chmod(0o600)
     binary = tmp_path/'bin/claude'
     binary.parent.mkdir(exist_ok=True)
     binary.write_text('')
-    config = configuration(tmp_path, provider='anthropic', **overrides)
-    return config, launcher.deploy(config, key_file=key, claude=binary)
+    config = configuration(tmp_path, agent_cli='claude', **overrides)
+    return config, launcher.deploy(config, claude=binary)
 
 
-def test_native_subagents_every_model_and_pinned_aliases(tmp_path):
+def test_native_subagents_use_provider_model_aliases(tmp_path):
     config, d = _deploy(tmp_path, subagents=2)
     allow = json.loads((d['claude_home']/'settings.json').read_text())['permissions']['allow']
     assert 'Agent' in allow and not (d['claude_home']/'agents').exists()
-    assert json.loads((config.root/'model-relay.json').read_text())['models'] == ['*']
-    env = launcher.agent_environment(d, ('127.0.0.1', 1))
-    assert env['ANTHROPIC_DEFAULT_HAIKU_MODEL'] == 'claude-haiku-5-5'
-    assert env['ANTHROPIC_DEFAULT_SONNET_MODEL'] == 'claude-sonnet-5-5'
-    assert env['ANTHROPIC_DEFAULT_OPUS_MODEL'] == 'claude-opus-5-5'
+    env = launcher.agent_environment(d)
+    assert not any(key.startswith('ANTHROPIC_DEFAULT_') for key in env)
     assert 'haiku' in (d['workspace']/'AGENTS.md').read_text()
 
 
-def test_resume_refreshes_the_harness_and_keeps_the_agents_work(tmp_path):
+def test_resume_refreshes_the_harness_and_keeps_the_agents_work(tmp_path, monkeypatch):
+    monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.delenv('CLAUDE_CONFIG_DIR', raising=False)
     config, d = _deploy(tmp_path, subagents=2)
     workspace, home = d['workspace'], d['claude_home']
     (workspace/'AGENTS.md').write_text('old instructions')
@@ -193,18 +176,61 @@ def test_resume_refreshes_the_harness_and_keeps_the_agents_work(tmp_path):
     (workspace/'code'/'mine.py').write_text('x = 1')
     (home/'agents').mkdir()
     (home/'agents'/'perception-check.md').write_text('stale')
-    relay = json.loads((config.root/'model-relay.json').read_text())
-    relay['models'] = ['claude-opus-5-5']
-    (config.root/'model-relay.json').write_text(json.dumps(relay))
-    (config.root/'model-relay.json').chmod(0o600)
-    (home/'projects'/'ws').mkdir(parents=True)
-    (home/'projects'/'ws'/'conversation-1.jsonl').write_text('{}\n')  # the conversation being resumed
+    transcript = launcher.native_transcript(config.root, d['session_id'])
+    transcript.parent.mkdir(parents=True)
+    transcript.write_text('{}\n')
     redeployed = launcher.redeploy(config, claude=d['claude'])
-    assert redeployed['resume_session'] == 'conversation-1'
+    assert redeployed['resume_session'] == d['session_id']
     assert 'AGENTS.md' in redeployed['refreshed']
     assert (workspace/'AGENTS.md').read_text() != 'old instructions' and not (workspace/'.agents/skills/old-skill').exists()
     assert (workspace/'.agents/skills/continual-learning/SKILL.md').is_file()
     assert (workspace/'memory'/'PROGRESS.md').read_text() == 'my progress' and (workspace/'code'/'mine.py').is_file()
     assert not (home/'agents'/'perception-check.md').exists()
-    assert json.loads((config.root/'model-relay.json').read_text())['models'] == ['*']
     assert 'Agent' in json.loads((home/'settings.json').read_text())['permissions']['allow']
+
+
+def test_host_sign_in_needs_no_relay_or_second_login(tmp_path, monkeypatch):
+    profile = tmp_path/'already-signed-in'
+    monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(profile))
+    monkeypatch.setenv('ANTHROPIC_API_KEY', 'do-not-forward')
+    monkeypatch.setenv('ANTHROPIC_AUTH_TOKEN', 'do-not-forward')
+    binary = tmp_path/'claude'
+    binary.write_text('')
+    config = configuration(tmp_path, agent_cli='claude')
+    d = launcher.deploy(config, claude=binary)
+    env = launcher.agent_environment(d)
+    assert env['CLAUDE_CONFIG_DIR'] == str(profile) and env['HOME'] == str(tmp_path)
+    assert not profile.exists() and not any(k.startswith('ANTHROPIC_') for k in env)
+    assert not (config.root/'model-relay.json').exists()
+    runtime = json.loads((config.root/'session-runtime.json').read_text())
+    assert runtime['cli'] == 'claude'
+    assert not {'key_file', 'account', 'base_url'} & runtime.keys()
+    assert str(profile) in json.loads((d['claude_home']/'settings.json').read_text())['sandbox']['filesystem']['denyRead']
+    args = launcher.claude_arguments(d, prompt='offline')
+    assert '--strict-mcp-config' in args and '--restricted' in args and '--session-id' in args
+
+    # No robot service or model. Exercise the native launch path with a harmless stand-in.
+    binary.write_text('#!/bin/sh\ntest -z "${ANTHROPIC_BASE_URL:-}"\n')
+    binary.chmod(0o700)
+    monkeypatch.setattr(launcher, 'start_robot_service', lambda *a, **kw: None)
+    assert launcher.launch(config, d, prompt='offline', interactive=False) == 0
+
+
+def test_native_resume_selects_only_this_conversation(tmp_path, monkeypatch):
+    monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.delenv('CLAUDE_CONFIG_DIR', raising=False)
+    binary = tmp_path/'claude'
+    binary.touch()
+    config = configuration(tmp_path, agent_cli='claude')
+    d = launcher.deploy(config, claude=binary)
+    assert 'CLAUDE_CONFIG_DIR' not in launcher.agent_environment(d)
+    transcript = launcher.native_transcript(config.root, d['session_id'])
+    transcript.parent.mkdir(parents=True)
+    transcript.write_text('{}')
+    (transcript.parent/'other.jsonl').write_text('{}')
+    resumed = launcher.redeploy(config, claude=binary)
+    args = launcher.claude_arguments(resumed, prompt='go')
+    assert args[args.index('--resume')+1] == d['session_id']
+    revised = launcher.redeploy(config, claude=binary, resume=False, revision=True)
+    assert revised['session_id'] != d['session_id'] and revised['resume_session'] is None

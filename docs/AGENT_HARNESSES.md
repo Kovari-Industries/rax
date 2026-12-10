@@ -1,122 +1,111 @@
-# Agent harnesses and model providers
+# Evo agent harnesses and model providers
 
-Every agent harness runs inside a launcher-managed session workspace (`scripts/start_session.sh` or `scripts/rax run|learn`) and reaches Evo exclusively through the `robot` MCP server / `RAX_MCP_SOCKET`. See [AGENTS.md](../AGENTS.md) for role boundaries and [README](../README.md) for general launch flags (`--prepare-only`, `--non-interactive`, `--resume`).
+All agent harnesses launch through `scripts/rax start` (or the `run` or `learn` subcommand of `scripts/rax`) and reach Evo exclusively through the RAX tool interface ([AGENTS.md](../AGENTS.md)). Sessions default to `evo-v3` and `rgbd` under `$RAX_ARTIFACT_ROOT/sessions` (default `~/.local/share/rax/sessions`, outside this checkout and Evo's private runtime).
 
-| Harness | CLI | Launch path | Model authentication |
-|---|---|---|---|
-| Codex CLI (default) | `codex` | `scripts/start_session.sh` | `codex login` |
-| Antigravity CLI | `agy` | `scripts/start_session.sh` | Google OAuth, ADC, or Gemini API key |
-| Claude Code | `claude` | `scripts/start_session.sh` | Host Messages relay |
+| Harness | CLI | Auth |
+|---|---|---|
+| Codex CLI (default) | `codex` | `codex login` |
+| Antigravity CLI | `agy` | Signed-in host account, included subscription quota |
+| Claude Code | `claude` | Native Claude Code host sign-in |
+| Local models | `opencode` | Local inference server, optionally with a host-side API key |
 
 ## Coding agent harness models
 
-Presets are defined in `rax/service/config.py` (`AGENT_HARNESS_PRESETS`; verified in CI against this table and printed by `scripts/configure_session.py --help`):
+Canonical presets, local model limits and relay timeouts live in [harnesses.toml](../rax/service/harnesses.toml) (printed dynamically by `scripts/rax configure --help` and `scripts/rax --help`; verified in CI). See [CLI ownership](ARCHITECTURE.md#cli-ownership) for configuration and launch examples. Set defaults with `--agent-model` and `--agent-effort` on the configuration command; `--model` and `--effort` on `scripts/rax start` override at launch and persist for `--resume`.
 
 | Preset (`--preset`) | CLI (`--cli`) | Model ID | Effort | Speed tier |
 |---|---|---|---|---|
 | **`sol` (default)** | **`codex`** | **`gpt-6.2-sol`** | **`xhigh`** | **`ultrafast`** |
 | `astra` | `codex` | `gpt-6.2-astra` | `xhigh` | `fast` |
 | `neon` | `agy` | `gemini-4-neon-high` | `high` | — |
-| `opus` | `claude` | `claude-opus-5-5` (`anthropic/claude-opus-5.5` on OpenRouter) | `xhigh` | — |
+| `opus` | `claude` | `claude-opus-5-5` | `xhigh` | — |
+| `opencode` (alias `qwen`) | `opencode` | `Qwen/Qwen3.5-4B` | `none` | Local server |
 
-At launch, `--model` and `--effort` override configured values and are saved for `--resume`.
-[Codex service tiers](https://learn.chatgpt.com/docs/config-file/config-reference) · [Antigravity models](https://antigravity.google/docs/models)
+## Local models with OpenCode
+
+Run `./scripts/setup.sh --opencode` once. Keep your inference server running on the host and use its exact model ID. It must list that ID at `GET /v1/models` and support streaming and function calls at `POST /v1/chat/completions`. The server stays warm across browser turns and RAX sessions. To use an existing native OpenCode v2 executable, set `RAX_OPENCODE_BIN` to its absolute path.
+
+```bash
+scripts/rax run fold_towel --preset opencode --agent-model my-local-model --local-model-port 8080
+```
+
+The launcher prints the path of a private, temporary file containing the browser pairing URL and fallback credentials. Open the URL from that file. Over SSH, use the exact port-forward printed by the launcher first. The chat uses its own loopback address. Select the existing RAX conversation in the session list to continue the starter prompt. Keep the launcher running while chatting. To run unattended, add `--non-interactive`. A normal `--resume` reopens the same OpenCode conversation. A legacy Qwen session keeps its workspace and starts a new chat.
+
+OpenCode and its tools run inside Bubblewrap. The sandbox gets the workspace, the session's robot MCP socket, and a model relay limited to that session. It has no host networking or GPU devices. The relay meters calls across restarts, streams the response and records token counts when the server supplies them. If the model server requires a bearer key, set `RAX_LOCAL_MODEL_API_KEY` in the operator's environment. Defaults in `harnesses.toml` allocate `65536` input and `8192` output tokens (well within Qwen 3.5 4B's 256K native window); to match another deployed server's limits, pass e.g. `--agent-limits '{"local_input_tokens":32768,"local_output_tokens":4096}'` to `scripts/rax configure`.
+
+## Local Qwen on Thor
+
+On the target Jetson Thor, export once with JetPack 7.1, TensorRT, `uv` and internet for initial staging. The first command builds the language and vision engines and checks synthetic color images. The second serves the export on loopback through [NVIDIA's TensorRT Edge-LLM HTTP server](https://github.com/NVIDIA/TensorRT-Edge-LLM/blob/v0.11.1/docs/source/user_guide/examples/experimental-server.md). Leave it running in a separate terminal.
+
+```bash
+scripts/models/export_qwen_thor.sh
+scripts/models/serve_qwen_thor.sh
+```
+
+Launch with `scripts/rax run fold_towel --preset qwen` on the configured station. The preset enables vision and disables thinking for this Qwen model. Rebuild after changing GPU, TensorRT or engine profile. Use `RAX_QWEN_HOME` to override the export directory.
+
+### Bubblewrap namespace setup
+
+Run `python -m rax.harness.bwrap` as the session user (starts no model or robot service). On Ubuntu 24.04 with `kernel.apparmor_restrict_unprivileged_userns=1`, a failure prints the exact AppArmor remediation command (`apparmor-profiles` + `/etc/apparmor.d/bwrap-userns-restrict` + `apparmor_parser -r`) or `aa-status`/`journalctl` diagnostics directly from `rax/harness/bwrap.py`. Keep `kernel.apparmor_restrict_unprivileged_userns=1` enabled.
+
+### Thor verification
+
+The export records its model revision, engine profile and synthetic image timings in `${RAX_QWEN_HOME:-~/.cache/rax/qwen}/ready.json`. The server verifies the manifest before loading the engine. These timings measure engine inference only. For OpenCode session latency, use the `latency_ms` field in the session's `model-usage.jsonl`. No end-to-end Thor performance measurement for this adapter is included. The [offline test guide](../tests/README.md#offline-unit-suite-ci) covers the browser, MCP images and resume without a GPU or robot.
+
+For reference, the previous Thor engine test on `jetson-112` recorded the following direct calls on TensorRT 10.13.3.9 and Edge-LLM 0.11.1. Both used a synthetic 224×224 image and excluded engine load and robot I/O.
+
+| Engine measurement | Latency |
+|---|---:|
+| First image | 154 ms |
+| Warm images | 146 ms median (142–160 ms) |
 
 ## Codex CLI
 
-RAX sets the top-level Codex setting `model_auto_compact_token_limit` to 150,000 tokens
-in the workspace configuration and on the Codex command line. To change the limit for
-a new session, pass `--codex-auto-compact-tokens 100000` to `scripts/rax run` or
-`scripts/rax learn`. With `scripts/configure_session.py`, pass
-`--agent-limits '{"model_auto_compact_token_limit": 100000}'`. A value of `0` omits
-the RAX override and lets Codex select its threshold.
-
-Run `codex login` (or `codex login --device-auth` on headless hosts; check with `codex login status`). The launcher writes the `robot` MCP definition and shell permission profile to `<workspace>/.codex/config.toml`. Confirm `robot` is connected in `/mcp`. [Codex CLI setup](https://developers.openai.com/codex/cli/) · [Codex permissions](https://developers.openai.com/codex/permissions)
+Run `codex login` (or `codex login --device-auth` over SSH; check `codex login status`). The launcher writes `.codex/config.toml` with the `robot` MCP server and `permissions.rax` filesystem/Unix-socket confinement (disabling outbound web access unless `--allow-network`), and sets `model_auto_compact_token_limit` to `150000` (override with `--codex-auto-compact-tokens <N>`, or `0` for Codex default; persisted on resume).
 
 ## Antigravity CLI (`agy`)
 
-Antigravity loads the workspace `AGENTS.md`, `.agents/skills/*/SKILL.md`, and `.agents/mcp_config.json` natively and writes its session log to `agy.log`.
-
-### Install and authenticate
-
-```bash
-curl -fsSL https://antigravity.google/cli/install.sh | bash
-agy --version
-```
-
-| Auth method | Setup |
-|---|---|
-| Google OAuth | Run `agy` and select **Google OAuth** (opens browser locally or prints auth URL over SSH). |
-| Google Cloud / Gemini Enterprise | Select **Use a Google Cloud project** (or BYOID/WIF SSO). Headless ADC: `gcloud auth application-default login --project <PROJECT>` and `export AGY_ADC_AUTH=true`. |
-| Gemini API key | Set `"modelProvider": "gemini"` in `~/.gemini/antigravity-cli/settings.json` and export `GEMINI_API_KEY` (optional `GOOGLE_GEMINI_BASE_URL`). |
+For Neon, sign in to Antigravity on the host with an account on an included-quota plan. Check the plan in the CLI before first use or after switching accounts. A [Google Cloud Pay As You Go login](https://antigravity.google/docs/pay-as-you-go/) bills every model request and has no included quota. It is unsupported for this preset. RAX does not inspect private login records to identify the plan. The managed CLI uses the signed-in account and passes `useG1Credits=false` for interactive and unattended sessions. After the included quota runs out, wait for refresh. RAX supplies no ADC override, Gemini API key or alternate endpoint to this process. The launcher keeps the terminal sandbox and workspace access restrictions enabled. These are session settings and do not modify account preferences. See Google's [CLI settings](https://antigravity.google/docs/cli/reference/) and [credit-overage controls](https://antigravity.google/docs/cli/credits/).
 
 ### Sandbox and permissions
 
-Configure `~/.gemini/antigravity-cli/settings.json` with absolute paths (not `~`) before physical use, and confirm **Sandbox Mode** and **Tool Permission** in `/config` on the mock service. If `/config` hides Sandbox Mode or `agy.log` reports `Terminal sandbox unavailable`, apply the AppArmor profile below. [Sandbox availability](https://antigravity.google/docs/sandbox#antigravity-cli)
-
-- Rules evaluate `deny > ask > allow`; denying `read_file` hides the path in the sandbox.
-- Keep `RAX_ARTIFACT_ROOT` outside the RAX checkout and `~/.local/evo` so denying the checkout does not block `<session>/agent-workspace`.
-- Avoid defining a global `robot` server in `~/.gemini/config/mcp_config.json`.
-- Add `read_file(<agent_venv_root>)` if `RAX_AGENT_PYTHON` is outside `/usr`, `write_file(/tmp/rax-<uid>)` for `RAX_MCP_SOCKET`, and every `RAX_PROTECTED_PATHS` entry under `permissions.deny`.
+Configure host `permissions` in `~/.gemini/antigravity-cli/settings.json` with absolute paths (and avoid a global `robot` server in `~/.gemini/config/mcp_config.json`):
 
 ```json
 {
-  "agentMode": "accept-edits",
-  "enableTerminalSandbox": true,
-  "toolPermission": "proceed-in-sandbox",
-  "allowNonWorkspaceAccess": false,
   "permissions": {
-    "allow": [
-      "mcp(robot/*)",
-      "read_file(/home/<user>/envs/rax-agent)",
-      "write_file(/tmp/rax-<uid>)"
-    ],
-    "deny": [
-      "read_file(/abs/path/to/rax)",
-      "read_file(/home/<user>/.config/rax)",
-      "read_file(/home/<user>/.gemini)",
-      "read_file(/home/<user>/.local/evo)",
-      "read_file(/home/<user>/evo_ws)",
-      "read_file(/run/evo)"
-    ]
+    "allow": ["mcp(robot/*)", "read_file(/home/<user>/envs/rax-agent)", "write_file(/tmp/rax-<uid>)"],
+    "deny": ["read_file(/abs/path/to/rax)", "read_file(/home/<user>/.config/rax)", "read_file(/home/<user>/.gemini)",
+             "read_file(/home/<user>/.local/evo)", "read_file(/home/<user>/evo_ws)", "read_file(/run/evo)"]
   }
 }
 ```
 
+Add each `RAX_PROTECTED_PATHS` entry to `permissions.deny`. Verify **Sandbox Mode** in `/config` (and check `<session>/agy.log` for `Terminal sandbox unavailable`).
+
 ### Ubuntu AppArmor setup for Antigravity
 
-If `agy.log` cites `kernel.apparmor_restrict_unprivileged_userns`, grant userns access to a root-owned copy of the verified `agy` binary instead of disabling host restrictions ([Ubuntu 24.04 release notes](https://documentation.ubuntu.com/release-notes/24.04/#unprivileged-user-namespace-restrictions)):
+If `agy.log` cites `kernel.apparmor_restrict_unprivileged_userns`, install the verified binary at a root-owned path and attach a userns profile (re-copy after CLI updates):
 
 ```bash
 sudo install -D -o root -g root -m 0755 "$HOME/.local/bin/agy" /opt/antigravity-cli/bin/agy
 sudo tee /etc/apparmor.d/antigravity-cli >/dev/null <<'EOF'
 abi <abi/4.0>,
 include <tunables/global>
-
-profile antigravity-cli /opt/antigravity-cli/bin/agy flags=(unconfined) {
-  userns,
-}
+profile antigravity-cli /opt/antigravity-cli/bin/agy flags=(unconfined) { userns, }
 EOF
 sudo apparmor_parser -r /etc/apparmor.d/antigravity-cli
 export PATH="/opt/antigravity-cli/bin:$PATH"
-command -v agy   # must print /opt/antigravity-cli/bin/agy
 ```
-
-Verify on the mock service that `readlink /proc/self/ns/user` differs between host and agent sandbox. Repeat `sudo install` after upgrading `agy`.
 
 ## Claude Code
 
-`scripts/start_session.sh` (`--cli claude` / `--preset opus`) runs a host Messages relay so credentials never enter the sandbox:
+Select `--preset opus` to run the native `claude` CLI using the host's normal Claude Code sign-in. If already signed in, nothing else is needed. RAX respects `CLAUDE_CONFIG_DIR` when set and does not read, copy or export login tokens. It starts Claude Code v2.1.248 or later in [restricted mode](https://code.claude.com/docs/en/cli-reference#cli-flags) with explicit workspace permissions and the session's robot MCP server. Claude manages its subscription quota; RAX enforces session time and robot limits.
 
-| `--agent-provider` | Credential |
-|---|---|
-| `claude-login` (default) | Setup token via `bash scripts/setup_claude_experiment_login.sh` (stored in `~/.config/rax/`, override with `RAX_CLAUDE_EXPERIMENT_DIR`) |
-| `anthropic` / `openrouter` | Pass `--key-file /abs/private/key` to `scripts/start_session.sh` (owner-readable, outside checkout) |
+RAX records the session's conversation ID for [native Claude Code resume](https://code.claude.com/docs/en/sessions#where-transcripts-are-stored) and archives a copy of the transcript under `claude-home/projects/rax/` on exit.
+
+On the first reattach of a workspace created by the older Claude relay, RAX starts a new native conversation in the existing workspace. The earlier transcripts stay in the session's `claude-home/projects/` directory.
 
 ## Optional `gemini_generate` tool
 
-The optional `gemini_generate` MCP tool uses Gemini 4 Neon separately from the main coding harness and keeps credentials strictly on the host:
-
-- **Default (OpenRouter):** `~/.config/rax/openrouter.key` (`google/gemini-4-neon`). Override key with `--gemini-key-file` or disable with `--no-gemini`.
-- **Google endpoint (`--gemini-provider google --gemini-key-file /abs/private/key`):** Uses the [OpenAI-compatible Gemini endpoint](https://ai.google.dev/gemini-api/docs/openai) (`gemini-4-neon`), refuses redirects, rejects OpenRouter-only `reasoning` fields, and fetches no remote URLs. Because Google omits billed USD on this endpoint, RAX retains the full conservative cost reservation (use provider-side quotas for a hard billing cap).
-- [OpenRouter pricing](https://openrouter.ai/google/gemini-4-neon) · [Google Gemini pricing](https://aistudio.google.com/docs/pricing)
+Set these options on `scripts/rax start`. For Neon, the optional API tool requires an explicit `--gemini-key-file`. The launcher remembers that choice on resume. Legacy Neon sessions without a recorded opt-in require the key path again. Other eligible harnesses can use the default OpenRouter key. API calls share a $10 session reservation ledger. Subscription quota and credits are separate. The tool uses Gemini 4 Neon via OpenRouter (`~/.config/rax/openrouter.key`, model `google/gemini-4-neon`) or Google (`--gemini-provider google --gemini-key-file ...`, model `gemini-4-neon`); omit with `--no-gemini`. Keys stay on the host frontend with a separate session budget. Google's [OpenAI-compatible endpoint](https://ai.google.dev/gemini-api/docs/openai) does not report billed USD here. RAX retains the full estimated reservation for each Google call. The local ledger cannot enforce an account-wide invoice cap.

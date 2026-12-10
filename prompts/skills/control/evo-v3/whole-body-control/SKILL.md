@@ -1,6 +1,7 @@
 ---
 name: whole-body-control
 description: Plan Evo v3 reaches and coordinated motions across the base, carriage, two arms, and neck. Check frames, sign conventions, and live limits.
+uses: [robot-interface]
 ---
 # Whole-body control
 

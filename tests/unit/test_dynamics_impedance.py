@@ -179,12 +179,12 @@ CONTACT_STOP = dict(side="left", normal_base=[0, 0, -1], max_normal_n=3., min_z_
 @pytest.mark.parametrize("options", [{}, {"speed_scale": 0.4}, {"duration_s": 2.0}])
 def test_move_body_preview_and_dispatch(tmp_path, monkeypatch, options):
     backend = EvoV3Backend(SimpleNamespace(root=tmp_path, backend_options={}))
-    monkeypatch.setattr(backend, "_ensure_session", Mock())
+    monkeypatch.setattr(backend.lease, "ensure", Mock())
     status = dict(state="succeeded", physical_stop_verified=True)
     responses = {"preview": {"valid": True}, "move_body": {"state": "accepted", "action_id": "offline"},
                  "action_status": status}
     rpc = Mock(side_effect=lambda method, args, **kw: responses[method])
-    monkeypatch.setattr(backend, "_rpc", rpc)
+    monkeypatch.setattr(backend.lease, "rpc", rpc)
     evo = Evo(SimpleNamespace(value=lambda tool, **args: backend.call(tool, args)[0]))
     payload = dict(targets={"left_joint3": .15}, **options)
     assert evo.move_body(preview=True, **payload) == status
@@ -243,8 +243,8 @@ def test_backend_discovers_optional_contract_validates_and_uses_lease(tmp_path, 
     def rpc(method, args):
         calls.append(method)
         return dict(tools=optional) if method == "capabilities" else dict(ok=True)
-    monkeypatch.setattr(backend, "_rpc", rpc)
-    monkeypatch.setattr(backend, "_ensure_session", lambda: leased.append(True))
+    monkeypatch.setattr(backend.lease, "rpc", rpc)
+    monkeypatch.setattr(backend.lease, "ensure", lambda: leased.append(True))
     assert set(names) <= {t["name"] for t in backend.call("evo_capabilities", {})[0]["tools"]}
     for n in names:
         with pytest.raises(ValueError):
@@ -256,7 +256,8 @@ def test_backend_discovers_optional_contract_validates_and_uses_lease(tmp_path, 
 
 def test_mcap_audit_config_and_thermal_ramps(tmp_path):
     from mcap_ros2.writer import Writer
-    from scripts.evo_dynamics_audit import audit
+    from rax.operator.dynamics_audit import audit
+    from rax.operator.digest import build_digest
     path = tmp_path / "actuators.mcap"
     separator = "\n" + "=" * 80 + "\n"
     with path.open("wb") as stream, Writer(stream) as writer:
@@ -281,6 +282,8 @@ def test_mcap_audit_config_and_thermal_ramps(tmp_path):
     result = audit(path)
     assert result["active_config"]["left"]["control_mode"][:2] == ("pos_force","pos_force")
     assert result["active_config"]["right"] is None
+    assert build_digest(tmp_path)["telemetry"]["mcap_audit"] == result
+    assert build_digest(tmp_path / "digest", mcap_path=path)["telemetry"]["mcap_audit"] == result
     assert result["motors"]["left_joint4"]["thermal_ramps"]["windows"][0] == pytest.approx([5.,6.,3.])
     assert result["tracking"]["left_joint4"]["static_error_rad"]["mean"] == pytest.approx(.01)
     assert result["gravity_sag"]["static_load_model_rad"]["left_joint4"]["mean"] == pytest.approx(-5*.57/60)
@@ -335,6 +338,19 @@ def test_native_mapped_gravity_and_jacobian_use_encoder_coordinates(gravity):
     assert result["tau_gravity"][4] == -2. and result["jacobian_6x7"][4,4] == -1.
     expected = dyn.predict_gravity_sag(result["jacobian_6x7"], [2., 2., 2., 2., -2., 2., 2.], cfg)
     np.testing.assert_allclose(result["sag"]["joint_sag_rad"], expected["joint_sag_rad"])
+
+
+def test_compact_capabilities_resolve_native_wrist_map_schema():
+    model_map = {"left_joint5": {"scale": -1, "offset": 0.02}}
+    ctx = SimpleNamespace(
+        value=Mock(side_effect=[{"tools": [{"name": "evo_dynamics"}]}, {"native": True}]),
+        list_tools=Mock(return_value=[{
+            "name": "evo_dynamics", "inputSchema": {"properties": {"wrist_model_map": {}}},
+        }]),
+    )
+    assert query_dynamics(ctx, "left", wrist_model_map=model_map) == {"native": True}
+    ctx.list_tools.assert_called_once_with(scope="full")
+    ctx.value.assert_called_with("evo_dynamics", side="left", wrist_model_map=model_map)
 
 
 def test_digest_estimates_from_torques_without_inventing_sag_measurements():

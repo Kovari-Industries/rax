@@ -1,1 +1,1 @@
-All robot interaction and Gemini requests go through the MCP tools `MCP_SESSION.md` lists.
+The launcher generates `MCP_SESSION.md` and `MCP_CONTRACT.json` in this workspace. Eager MCP `tools/list` exposes only the core tools to keep context lean; discover and call any session tool on demand with `python -m api.tool list`, `python -m api.tool schema <name>`, `python -m api.tool call <name> ...`, or `api.runtime.Context`.{% if robot.cameras %} Check `evo_capabilities` and `evo_status` for current availability and permission.{% endif %}

@@ -1,61 +1,47 @@
 ---
 name: gemini
-description: Use Gemini 4 Neon through MCP for text/image prompts, structured JSON output, client function calling and API usage tracking. Use for interactive prompt testing or model calls inside Python controllers.
+description: Inspect visual evidence with Gemini in the available session mode. Verify model output against measured Evo state.
+requires: [gemini_or_agy]
 ---
-
 # Gemini
 
-Use `gemini_generate` directly or via `ctx.call("gemini_generate", ...)` (`from api.runtime import Context`). It adds no perception instructions or action logic.
+{% if agent_cli == 'agy' %}
+## Included subscription quota
+
+Use the signed-in host account through this managed Neon session. Inspect saved frames in the current conversation. The launcher disables additional AI credits. When included quota is exhausted, wait for it to refresh or stop. Do not launch another CLI or switch to a paid key on quota exhaustion.
+{% endif %}
+{% if gemini %}
+## Separate API calls
+
+Call `gemini_generate` directly via MCP or from Python (`ctx.call("gemini_generate", ...)`). It uses an OpenRouter-style chat-completions schema (routed by the host over OpenRouter or Google's endpoint; credentials stay on the host). See [API reference](references/api.md) for request fields, structured output, function calling, and limits.
 
 ## Helper module (`scripts/vlm.py`)
 
-Prefer loading [`scripts/vlm.py`](scripts/vlm.py) via `api.runtime.load_module` (do not
-copy it) — it automatically handles 640 px JPEG downscaling, `max_tokens=16384`, low
-reasoning effort (dropping `reasoning` on Google endpoints), `[y, x]` 0–1000 pixel
-decoding, polygon coordinate ordering, budget floor checks, and `{ok, ..., why}` error
-wrapping:
+The [Python helper](scripts/vlm.py) sends JPEGs through the session tool and maps results back to the saved image. The host reserves API dollars before dispatch. This helper does not draw from subscription quota.
 
 ```python
-from api.runtime import Context, load_module
+from api.runtime import load_module
 
-vlm = load_module(".agents/skills/gemini/scripts/vlm.py")
-# vlm.check(ctx, image, question)
-# vlm.point(ctx, image, prompt, {name: description})
-# vlm.segment(ctx, image, what)
-# vlm.usage()
+vlm = load_module(".agents/skills/gemini/scripts/vlm.py", name="vlm")
+# vlm.check(ctx, image, question) | vlm.point(ctx, image, prompt, {name: desc})
+# vlm.segment(ctx, image, what)   | vlm.usage()
 ```
+{% endif %}
 
-`image` accepts a file path, BGR array, or observation frame directory (with `camera=`).
+## Key practices
 
-## Practice and limits
-
-- **2-D semantics via Gemini, 3-D geometry via calibrated tools:** Use Gemini for object
-  identity, visibility, gross state, points, and masks (not small 3-D changes like
-  "lifted?" or "touching?"). Draw a new prompt's points/polygons on the image once before
-  trusting it; ask for several points or a mask rather than two sparse points.
-- **Calls share the ordinary MCP lane:** Ask between robot motions so a slow call does not
-  delay robot tools.
-- **Treat failures as no answer:** Check `finish_reason == "stop"`, `refusal`, and
-  remaining `budget`; never act on truncated (`finish_reason == "length"`) output.
+- Use the model to suggest labels, image points and masks. Confirm contact and distance using measured state and capture-time geometry.
+- Ask for normalized `[y, x]` points. Overlay the results on the source frame before using them for a reach.
+- Make visual reasoning calls between motions rather than while the robot is moving.
 {% if robot.cameras %}
-- **Multi-view triangulation:** Ask for the same distinctive feature across views and
-{% if camera_geometry %}
-  accept only when `{{ robot.pixel }}` (or `{{ robot.ray }}` triangulation on RGB-only views) agrees in `base_link` ([object-localization](../object-localization/SKILL.md)).
-{% elif robot.calibrated_rays %}
-  triangulate full-resolution pixels with `{{ robot.ray }}` and check `residual_m` ([object-localization](../object-localization/SKILL.md)).
-{% else %}
-  confirm across views and measured motion ([object-localization](../object-localization/SKILL.md)); keep a non-Gemini fallback.
+- **Multi-view triangulation:** Ask for the same distinctive feature in each view.{% if camera_geometry %} Accept points only when `{{ robot.pixel }}` agrees across views (or fall back to `{{ robot.ray }}` triangulation for RGB-only cameras).{% elif robot.calibrated_rays %} Pass captured pixels to `{{ robot.ray }}` and triangulate ([object-localization](../object-localization/SKILL.md)), checking ray residual.{% else %} Confirm every view marks the same physical feature ([object-localization](../object-localization/SKILL.md)).{% endif %}
 {% endif %}
-{% endif %}
-
-## Raw MCP calls
-
-`gemini_generate` uses the OpenAI/OpenRouter chat-completions schema (see the live MCP
-tool schema and [API reference](references/api.md) for structured outputs, function
-calling, conversation history, and spending limits). Pass inline image blocks (or reuse
-blocks returned by `ctx.call("{{ robot.observe }}")`) rather than paths or URLs; never
-print large base64 payloads into agent context.
 {% if robot.observe == 'evo_observe' %}
-For calibrated pixel coordinates, pass the saved full-resolution RGB file to the Python helper.
-Inline `evo_observe` images can have a smaller pixel grid.
+- **Use full-resolution saved RGB files for calibrated pixel coordinates:** Inline `evo_observe` previews can be downscaled; inspect or pass the saved full-resolution RGB file path under `{{ vocab.frames }}` and use the resulting full-resolution pixels with capture-time rays or registered depth.
+{% endif %}
+{% if gemini %}
+- The helper encodes a JPEG with a default longest edge of 640 px. The tool also accepts single-frame PNG/JPEG image blocks from `{{ robot.observe }}`. See the [wire limits](references/api.md#images--wire-limits) before sending several views.
+- Choose `max_tokens` for the expected response. Reasoning shares the output allowance. A truncated or refused response is unusable.
+- Check the [remaining API budget](references/api.md#spending-limit) and treat a timeout as an unknown outcome.
+- **Function calls are data only:** Validate and dispatch `message.tool_calls` explicitly in Python, and preserve the complete assistant `message` (including `reasoning_details`) in follow-up turns.
 {% endif %}

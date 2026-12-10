@@ -1,15 +1,15 @@
 [project]
 name = "rax-agent"
 version = "0.1.0"
-requires-python = ">=3.12"
+requires-python = ">=3.14"
 dependencies = [
     "numpy==2.5.5",
     "scipy==1.18.1",
     "opencv-python-headless==5.1.0.95",
     "pillow==13.0.0",
     "mcap>=1.2,<2",
-    "PyYAML>=6,<7",
     "mcap-ros2-support>=0.5,<1",
+    "PyYAML>=6,<7",
     "osqp>=1.0,<2",
     "daqp>=0.12,<1",
     "pydantic>=2.10,<3",
@@ -19,11 +19,10 @@ dependencies = [
     "scikit-learn>=1.9.1",
     "matplotlib>=3.11.2",
     "trimesh>=5.2.2",
-    "wandb",
 ]
 
 [dependency-groups]
-test = ["pytest==9.1.1", "pytest-xdist>=3.6,<4", "Jinja2==3.1.6"]
+test = ["pytest==9.*", "pytest-xdist>=3.6,<4", "Jinja2==3.1.6"]
 
 [tool.uv]
 package = false
@@ -37,7 +36,7 @@ default = true
 
 [tool.ruff]
 line-length = 120
-target-version = "py312"
+target-version = "py314"
 extend-exclude = [".venv", ".local-runtime", "node_modules"]
 
 [tool.ruff.lint]

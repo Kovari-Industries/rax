@@ -2,73 +2,48 @@
 name: continual-learning
 description: Read, run and grow the persistent skill library in skill-library/ that carries verified, executable task skills across sessions and tasks on this {{ robot.name }}. Read it at the start of every session; contribute and merge with skill_library_merge before the session ends.
 ---
-
 # Continual learning: the skill library
 
-`skill-library/` is a git clone of this robot's persistent **skill library** on your
-session branch `session/<this session>`. Calling `skill_library_merge` validates your
-committed changes against the rules in `skill-library/README.md` and merges them into
-`main` for future sessions.
+`skill-library/` is a git clone of this robot's persistent skill library on branch `session/<this session>`. Keep knowledge separated: `.agents/skills/` (read-only harness skills), `memory/` (this task's notes/runs), and `skill-library/` (executable sub-task skills shared across sessions via `skill_library_merge`). Harness skills and live MCP schemas always take precedence over library skills.
 
-- `.agents/skills/` (harness-owned, read-only) and live tool schemas always take precedence.
-- `memory/` holds task-local notes (`PROGRESS.md`, `TIPS.md`, `RUNS.md`).
-- `skill-library/` holds reusable, executable procedures shared across tasks and sessions.
+## 1. Read and reuse
 
-## 1. Read and reuse at session start
+1. Read `skill-library/INDEX.md` (after resume, run `git -C skill-library merge origin/main`). Open only skills whose **When to use** matches your task (plus their `uses:`). Prefer `verified` over `draft`; ignore `deprecated` except as failure history.
+2. Check **Preconditions**, tested ranges, and tool compatibility against fresh observations. Load and run with `api.runtime.load_skill` (reuse instead of copying):
+   ```python
+   import json
+   from api.runtime import Context, load_skill
 
-1. Read `skill-library/INDEX.md` (and `git -C skill-library merge origin/main` after resume).
-2. Load only skills relevant to `TASK.md` and their `uses:` dependencies; prefer `verified`
-   over `draft`, and treat `deprecated` only as negative lessons.
-3. Verify each skill's **Preconditions** and tested parameter ranges against a fresh
-   observation before running it, and upgrade skills whose tools are superseded (bumping
-   `version` and re-verifying).
-4. Load and run library skills via `api.runtime.load_skill` (no copying):
-
-```python
-import json
-from api.runtime import Context, load_skill
-
-skill = load_skill("<slug>")                      # skill-library/skills/<slug>/code/run.py
-# helper = load_skill("localize-box", "perception")
-with Context() as ctx:
-    print(json.dumps(skill.main(ctx, param="value"), indent=1))
-```
+   skill = load_skill("<slug>")  # loads skill-library/skills/<slug>/code/run.py
+   with Context() as ctx:
+       print(json.dumps(skill.main(ctx, param="value"), indent=1))
+   ```
 
 ## 2. Design composable skills
 
-Contribute a skill once a procedure **worked on the robot** and generalizes beyond one
-layout (or improve/deprecate an existing one — never delete another session's skill or
-evidence). Follow [autonomous-control](../autonomous-control/SKILL.md) for object-frame
-invariants, fresh re-localization, and perception checkpoints:
+Contribute reusable sub-tasks (new skills, widened ranges/fixes, or `deprecated` notices; never delete prior evidence). Split at stable robot states into object-frame primitives `fn(ctx, ...) -> {"ok": bool, "measured": {...}, "why": str}` that re-observe fresh state, take scene inputs as parameters (no one-run coordinates or globals), check preconditions, and stop safely on failure. Declare dependencies in frontmatter `uses: [...]` and import via `load_skill`. Bump `version` on behavioral changes (reverting `verified` to `draft` until re-verified).
 
-- **One sub-task per skill** with a lowercase hyphenated slug (`pick-box-floor-two-hands`),
-  split at stable robot states rather than mid-contact.
-- **Explicit contract:** stateless `def primitive(ctx, ..., log=print) -> dict` returning
-  `{"ok": bool, "measured": {...}, "why": str}` (plus `frames` / optional `checkpoint`),
-  named constants with tested ranges, safe stop on failure, and `ctx`-only robot access.
-- **Compose instead of copying:** import peer skills via `load_skill(...)` and declare
-  them in frontmatter `uses: [...]`. Bump `version` whenever behavior changes; verified
-  skills drop back to `draft` until new unattended runs pass.
+## 3. Required format (enforced by `skill_library_merge`)
 
-## 3. Format, evidence, and merge
-
-`skill_library_merge` deterministically validates every rule in `skill-library/README.md`
-(directory layout, frontmatter, required sections including `### Perception checkpoints`
-under `## Checks`, compiling `main(ctx, ...)`, `evidence/runs.jsonl` keys, image size
-limits, `INDEX.md` row, `uses:` targets, and `verified` ≥ 2 unattended runs) and returns
-the exact `problems` list to fix.
-
-Record failures as well as successes in `evidence/runs.jsonl` (append only; set
-`unattended: true` only when the code ran start-to-end without intervention). Only
-committed changes under `INDEX.md` and `skills/` merge:
-
-```bash
-cd skill-library
-git add -A && git commit -m "<slug>: what changed"
-git merge origin/main
+```text
+skill-library/
+  INDEX.md                          | [<slug>](skills/<slug>/SKILL.md) | <status> | what | when |
+  skills/<slug>/
+    SKILL.md                        frontmatter + 7 sections below
+    code/run.py                     main(ctx, ...) -> {ok, measured, why}
+    evidence/runs.jsonl             append-only run records (never rewrite prior lines)
+    evidence/images/*.jpg           ≤ 400 kB visual references (e.g. 640 px JPEG)
 ```
 
-Then call `skill_library_merge(message="...")`. If `conflicts` are returned, run
-`git merge origin/main` in `skill-library/`, keep both sessions' evidence, commit, and
-call `skill_library_merge` again. Always merge before ending the session or writing your
-final report.
+- **Frontmatter:** `name` (= folder), `description`, `status` (`draft` | `verified` | `deprecated`), `robot: {{ robot.name }}`, `entry: code/run.py`, `version`, optional `uses: [...]`.
+- **Required sections:** `## When to use`, `## Preconditions`, `## Procedure`, `## Code`, `## Checks` (must include `### Perception checkpoints` table or `None`), `## Failure modes`, `## Evidence` (summarizing `runs.jsonl` + `![start](evidence/images/...)`).
+- **`evidence/runs.jsonl` entry:** `{"session", "date", "commit", "outcome", "unattended", "conditions", "checks", "images", "notes"}` (`unattended: true` only when run end-to-end without manual intervention).
+- **Status bar:** `draft` (7 sections, compiling `main(ctx, ...)`, ≥1 image); `verified` (+ ≥2 unattended successful runs with images in `runs.jsonl`, ideally across varied layouts); `deprecated` (why + replacement).
+
+## 4. Commit and merge
+
+```bash
+cd skill-library && git add -A && git commit -m "<slug>: what changed" && git merge origin/main
+```
+
+Call `skill_library_merge(message=...)` when a skill is automated, updated, or verified, and always before ending the session. Fix any returned `problems` or resolve `conflicts` (preserving both sessions' evidence), commit, and call again. Merges may modify only `INDEX.md` and `skills/`.

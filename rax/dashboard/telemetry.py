@@ -1,7 +1,8 @@
 """Read status and capabilities from the operator's Evo socket."""
 import os
 
-from rax.robots.evo_v3.backend import DEFAULTS, EvoReader
+from rax.robots.evo_v3.options import DEFAULTS
+from rax.robots.evo_v3.client import EvoReader
 
 
 class EvoTelemetry:
@@ -14,9 +15,12 @@ class EvoTelemetry:
             status = client.read('status')
             caps = client.read('capabilities')
             joints = status['state']['positions']
-            return {'kind': 'evo-v3', 'ok': True,
-                    **{k: caps[k] for k in ('robot', 'simulated', 'depth', 'depth_cameras')},
-                    **{k: status[k] for k in ('armed', 'feedback_fresh', 'recording', 'owner', 'active_action')},
-                    'joint_count': len(joints), 'positions': joints}
+            result = {'kind': 'evo-v3', 'ok': True,
+                      **{k: caps[k] for k in ('robot', 'simulated', 'depth', 'depth_cameras')},
+                      **{k: status[k] for k in ('armed', 'feedback_fresh', 'recording', 'owner', 'active_action')},
+                      'joint_count': len(joints), 'positions': joints}
+            if 'allowed_actions' in caps:
+                result['allowed_actions'] = caps['allowed_actions']
+            return result
         except (OSError, ValueError, KeyError, TypeError) as exc:
             return {'kind': 'evo-v3', 'ok': False, 'error': str(exc)}

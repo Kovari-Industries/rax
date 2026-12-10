@@ -7,18 +7,41 @@ import pytest
 from conftest import configuration, frontend
 from rax.service.frontend import Frontend
 from rax.service.session import Session
-from rax.service.vision import (
-    VISION_TOOL_NAMES,
-    LocalVisionService,
-    _workspace_path,
-    staged_models_ready,
-)
+from rax.vision.tools import VISION_TOOL_NAMES
+from rax.vision.client import LocalVisionService, _workspace_path
+from rax.vision.discovery import staged_models_ready
 from rax.robots.mock import MockBackend
 from rax.workspace import Setup, build, recipe_for
 
 
 def _text(result):
     return json.loads(result['content'][0]['text'])
+
+
+def test_worker_wire_protocol_without_gpu(tmp_path, monkeypatch):
+    from io import StringIO
+    from unittest.mock import Mock
+    from rax.vision import worker
+
+    engine = Mock()
+    engine.status.return_value = {'loaded': ['rfdetr']}
+    engine.detect.return_value = {'boxes': []}
+    monkeypatch.setattr(worker, 'LocalVisionEngine', lambda models, workspace: engine)
+
+    class Stream(StringIO):
+        def __iter__(self):
+            return iter(['{"op":"detect","args":{"image_path":"sample.jpg"}}', '{"op":"unknown"}',
+                         '{"op":"shutdown"}'])
+
+    stream = Stream()
+    worker._serve(tmp_path, tmp_path, stream)
+    ready, detected, error, shutdown = map(json.loads, stream.getvalue().splitlines())
+    assert ready == {'ready': True, 'status': engine.status.return_value}
+    assert detected == {'ok': True, 'result': {'boxes': []}}
+    assert error['ok'] is False and 'unknown' in error['error']
+    assert shutdown == {'ok': True, 'result': {'stopped': True}}
+    engine.detect.assert_called_once_with(image_path='sample.jpg')
+    engine.close.assert_called_once()
 
 
 def test_staged_models_ready_requires_manifest_and_engine(tmp_path):
@@ -114,7 +137,7 @@ def test_workspace_includes_local_vision_skill_and_sdk_when_enabled(tmp_path):
 
 
 def test_vision_output_is_atomic_and_nested(tmp_path):
-    from rax.service.vision_files import open_image, write_output
+    from rax.workspace_files import open_image, write_output
 
     dest = tmp_path / 'runtime' / 'vision' / 'test.png'
     with write_output(tmp_path, dest) as f:
@@ -133,7 +156,7 @@ def test_vision_output_is_atomic_and_nested(tmp_path):
 
 def test_dino_restricts_refinement_and_feature_output(tmp_path):
     import numpy as np
-    from rax.service.vision_worker import LocalVisionEngine
+    from rax.vision.engine import LocalVisionEngine
 
     engine = LocalVisionEngine.__new__(LocalVisionEngine)
     engine.workspace = tmp_path
@@ -158,7 +181,7 @@ def test_dino_restricts_refinement_and_feature_output(tmp_path):
 def test_vision_stalled_worker_is_reaped_and_next_call_restarts(tmp_path, monkeypatch, stall):
     import subprocess
     import sys
-    from rax.service import vision
+    from rax.vision import client as vision
 
     popen = subprocess.Popen
     procs = []
@@ -195,3 +218,189 @@ sock.sendall(b'{"ok":true,"result":{"healthy":true}}\\n')
     finally:
         service.close()
     assert all(p.poll() is not None for p in procs)
+
+
+def test_warmup_measures_uncached_inference_preserves_staged_metrics(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from rax.vision import engine as worker
+
+    clock = [0.]
+    monkeypatch.setattr(worker.time, "perf_counter", lambda: clock[0])
+
+    class Runner:
+        def __init__(self, name, durations):
+            self.path = tmp_path / name
+            self.path.write_bytes(bytes(30))
+            self.io_buffer_bytes = 100
+            self.elapsed = iter(durations)
+            self.calls = 0
+
+        def infer(self, feed):
+            self.calls += 1
+            if self.path.name == "sam_decoder":
+                assert "image_embeddings.0" in feed and "input_boxes" in feed
+            else:
+                assert feed["pixel_values"].shape == (1, 3, 8, 16)
+            clock[0] += next(self.elapsed) / 1000
+            return {"image_embeddings.0": self.calls}
+
+    models = {"rfdetr": {"input_hw": [8, 16], "warm_median_ms": 12, "warm_p95_ms": 14, "id2label": {}},
+              "dinov3": {"input_hw": [8, 16], "build_s": 20, "warm_median_ms": None, "warm_p95_ms": None}, "sam": {"input_hw": [8, 16]}}
+    engine = worker.LocalVisionEngine.__new__(worker.LocalVisionEngine)
+    engine.models_dir = tmp_path
+    engine.manifest = {"models": models}
+    engine._trt = SimpleNamespace(__version__="fake")
+    engine._dino_cache, engine._sam_cache = {}, {}
+    engine._runners = {
+        name: Runner(name, durations) for name, durations in {
+            "rfdetr": [500], "dinov3": [500, 3, 5, 7],
+            "sam_encoder": [500, 10, 8, 7], "sam_decoder": [500, 2, 2, 9]}.items()}
+    engine._measurements = engine._warmup()
+    result = engine.status()
+    assert result["loaded"] == sorted(engine._runners)
+    rf, dino, sam = (result["models"][key] for key in models)
+    assert "id2label" not in rf and rf["warm_median_ms"] == 12 and engine._runners["rfdetr"].calls == 1
+    assert dino["warm_median_ms"] == 5 and dino["warm_p95_ms"] == 6.8
+    assert sam["warm_median_ms"] == 12 and sam["warm_p95_ms"] == 15.6
+    assert sam["encoder_median_ms"] == 8 and sam["decoder_median_ms"] == 2
+    assert sam["engine_mb"] == 60 / 1e6 and sam["device_io_mb"] == 200 / 1e6
+
+
+def test_staging_refresh_preserves_build_metrics_and_selection(tmp_path, monkeypatch, capsys):
+    from scripts.models import stage_vision_models as stage
+    from rax.vision.discovery import staged_vision_menu
+
+    engines = tmp_path / "engines"
+    engines.mkdir()
+    for spec in stage.MODEL_SOURCES.values():
+        for key in ("engine", "encoder_engine", "decoder_engine"):
+            if key in spec:
+                (tmp_path / spec[key]).write_bytes(b"engine")
+    manifest = stage.write_manifest(tmp_path, {"rfdetr": {"trtexec_median_ms": 7}, "dinov3": {"build_s": 30},
+        "sam": {"encoder": {"trtexec_p99_ms": 8}, "decoder": {"trtexec_median_ms": 2}}})
+    (tmp_path / stage.MODEL_SOURCES["sam"]["encoder_engine"]).write_bytes(b"rebuilt")
+    stage.write_manifest(tmp_path, {"sam": {"encoder": {"trtexec_p99_ms": 9}}})
+    before = json.loads(manifest.read_text())["models"]
+
+    def benchmark(root, selected):
+        assert root == tmp_path and selected == ["dinov3"]
+        return {"host": {"machine": "fixture", "gpu_name": "mock", "memory_gib": 32, "tensorrt_version": "test"},
+                "models": {"dinov3": {"warm_median_ms": 11.25, "warm_p95_ms": 12.567, "engine_mb": 62.5}}}
+
+    monkeypatch.setattr(stage, "benchmark_staged_engines", benchmark)
+    for name in ("download_sources", "build_engines", "write_manifest"):
+        monkeypatch.setattr(stage, name, lambda *a, **kw: pytest.fail("benchmark-only rebuilt or downloaded"))
+    argv = ["--dir", str(tmp_path), "--models", "dinov3", "--benchmark-only"]
+    assert stage.main(argv) == 0
+    manifest_data = json.loads(manifest.read_text())
+    models = manifest_data["models"]
+    assert manifest_data["host"]["gpu_name"] == "mock"
+    assert models["sam"] == before["sam"] and models["rfdetr"] == before["rfdetr"]
+    assert models["sam"]["decoder"]["trtexec_median_ms"] == 2 and models["sam"]["encoder"]["trtexec_p99_ms"] == 9
+    assert models["rfdetr"]["trtexec_median_ms"] == 7 and models["dinov3"]["build_s"] == 30
+    rows = staged_vision_menu(tmp_path)
+    assert rows[1] == {"tool": "vision_dino_match", "model": "dinov3_vits16", "input_hw": [576, 576],
+                       "latency_ms": 11.25, "engine_mb": 62.5, "summary": "[~11.25 ms warm, 62.5 MB engine, offline]"}
+    assert rows[0]["latency_ms"] is None and "unmeasured" in rows[0]["summary"]
+    monkeypatch.setattr(stage, "benchmark_staged_engines", lambda *a: {"models": {}, "warning": "TRT unavailable"})
+    assert stage.main(argv) == 1
+    assert "TRT unavailable" in capsys.readouterr().err and json.loads(manifest.read_text()) == manifest_data
+
+
+def test_benchmark_uses_host_interpreter_and_sample_counts(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from scripts.models import stage_vision_models as stage
+
+    monkeypatch.setattr(stage, "find_tensorrt_python", lambda: None)
+    assert "warning" in stage.benchmark_staged_engines(tmp_path, ["sam"])
+    with pytest.raises(ValueError):
+        stage.benchmark_staged_engines(tmp_path, ["sam"], iterations=0)
+    monkeypatch.setattr(stage, "find_tensorrt_python", lambda: "/host/python")
+    def run(cmd, **kwargs):
+        assert cmd == ["/host/python", "-m", "rax.vision.worker", "--benchmark", str(tmp_path), "2", "4", "sam"]
+        return SimpleNamespace(returncode=0, stdout='TRT diagnostics\n{"models":{"sam":{"warm_median_ms":3.8}}}\n')
+    monkeypatch.setattr(stage.subprocess, "run", run)
+    assert stage.benchmark_staged_engines(tmp_path, ["sam"], warmup=2, iterations=4)["models"]["sam"]["warm_median_ms"] == 3.8
+
+
+def test_menu_tolerates_missing_malformed_and_old_manifests(tmp_path):
+    from rax.vision.discovery import staged_vision_menu
+
+    manifest = tmp_path / "manifest.json"
+    assert staged_vision_menu(tmp_path) == []
+    for raw in ("{", "null", '{"models":1}', '{"models":{"sam":[]}}'):
+        manifest.write_text(raw)
+        assert staged_vision_menu(tmp_path) == []
+    manifest.write_text(json.dumps({"models": {"dinov2": {"name": "legacy"}, "sam": {
+        "encoder_bytes": 1_500_000, "decoder_bytes": 500_000, "warm_median_ms": float("nan")}}}))
+    legacy, sam = staged_vision_menu(tmp_path)
+    assert legacy["engine_mb"] is None and legacy["latency_ms"] is None
+    assert sam["engine_mb"] == 2.0 and sam["latency_ms"] is None
+    manifest.write_text(json.dumps({"models": {"rfdetr": {"input_hw": 512, "engine": [],
+                                                         "warm_median_ms": 10**400}}}))
+    row, = staged_vision_menu(tmp_path)
+    assert row["latency_ms"] is None and row["input_hw"] is None
+    assert not staged_models_ready(tmp_path)
+
+
+def test_benchmark_only_selects_legacy_dino(tmp_path, monkeypatch):
+    from scripts.models import stage_vision_models as stage
+
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps({"models": {"dinov2": {"name": "legacy"}}}))
+    def benchmark(root, selected):
+        assert root == tmp_path and selected == ["dinov2"]
+        return {"host": {"gpu_name": "fixture"}, "models": {"dinov2": {"warm_median_ms": 3}}}
+    monkeypatch.setattr(stage, "benchmark_staged_engines", benchmark)
+    assert stage.main(["--dir", str(tmp_path), "--benchmark-only"]) == 0
+    assert json.loads(manifest.read_text())["models"]["dinov2"]["warm_median_ms"] == 3
+
+
+def test_host_benchmark_uses_selected_engines_excludes_cold_runs_and_closes(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from rax.vision import engine as worker
+    import sys
+
+    models = {"rfdetr": {"input_hw": [4, 4], "warm_median_ms": 999, "warm_p95_ms": 999},
+              "dinov3": {"input_hw": [4, 4]}}
+    (tmp_path / "manifest.json").write_text(json.dumps({"models": models}))
+    path = tmp_path / "fixture.engine"
+    path.write_bytes(b"fixture")
+    clock = [0.]
+    states = []
+    durations = iter([1000, 500, 1, 3, 7, 9])
+
+    class Runner:
+        io_buffer_bytes = 25
+
+        def __init__(self):
+            self.path = path
+
+        def infer(self, feed):
+            clock[0] += next(durations) / 1000
+            states.append("infer")
+            return {}
+
+        def close(self):
+            states.append("close")
+
+    def load(engine, *, benchmark):
+        assert benchmark
+        assert list(engine.manifest["models"]) == ["rfdetr"]
+        engine._runners["rfdetr"] = Runner()
+
+    monkeypatch.setitem(sys.modules, "tensorrt", SimpleNamespace(
+        Logger=type("Logger", (), {"ERROR": 0, "__init__": lambda self, level: None}),
+        Runtime=lambda logger: object(), __version__="fixture"))
+    monkeypatch.setattr(worker, "_load_cudart", lambda: object())
+    monkeypatch.setattr(worker.LocalVisionEngine, "_load_all", load)
+    monkeypatch.setattr(worker.time, "perf_counter", lambda: clock[0])
+    from rax.vision import worker as worker_cli
+    monkeypatch.setattr(worker_cli.ctypes, "CDLL", lambda name: object())
+    report = worker_cli.benchmark_models(tmp_path, ["rfdetr"], 2, 4)
+    assert states == ["infer"] * 6 + ["close"]
+    rf = report["models"]["rfdetr"]
+    assert rf["warm_median_ms"] == 5 and rf["warm_p95_ms"] == 8.7
+    assert rf["engine_mb"] == len(b"fixture") / 1e6
+    assert report["host"]["tensorrt_version"] == "fixture" and "hostname" not in report["host"]
+    assert report["host"]["machine"] and report["host"]["memory_gib"] > 0

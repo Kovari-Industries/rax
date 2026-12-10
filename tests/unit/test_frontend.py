@@ -25,18 +25,32 @@ def test_tools_are_status_plus_backend_tools(tmp_path):
         f.close()
 
 
-def test_legacy_config_without_towel_station(tmp_path):
+def test_stdio_recovers_from_invalid_json_and_uses_session_dispatch(tmp_path):
+    from io import StringIO
+
+    f = frontend(tmp_path)
+    reader = StringIO('invalid\n{"jsonrpc":"2.0","method":"notifications/initialized"}\n'
+                      '{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"status"}}\n')
+    writer = StringIO()
+    try:
+        f.serve(reader, writer)
+        invalid, status = map(json.loads, writer.getvalue().splitlines())
+        assert invalid['error']['code'] == -32700
+        assert status['id'] == 7 and text(status['result'])['robot_status']['robot'] == 'mock'
+    finally:
+        f.close()
+
+
+def test_default_evo_frontend_has_no_task_plugin(tmp_path):
     from types import SimpleNamespace
     from rax.service.frontend import Frontend
     from rax.robots.evo_v3.backend import EvoV3Backend
-    from rax.workspace.setup import Setup
 
     config = SimpleNamespace(root=tmp_path, robot='evo-v3', task='inspect', agent_cli='codex',
                              backend_options={}, observation_profile='rgbd', subagents=0)
-    setup = Setup.from_config(config)
     frontend = Frontend(SimpleNamespace(config=config, close=lambda: None), EvoV3Backend(config))
     try:
-        assert frontend.plugin is None and not setup.towel_campaign
+        assert frontend.plugin is None
         assert 'towel_reset_start' not in {t['name'] for t in frontend.tools()}
     finally:
         frontend.close()
@@ -113,17 +127,18 @@ def test_backend_tools_may_not_shadow_harness_tools(tmp_path, name):
         session.close()
 
 
-@pytest.mark.parametrize('name', ['sol_inspect', 'towel_start', 'towel_finish', 'towel_checkpoint',
-                                  'towel_reset_start', 'towel_reset_finish'])
+@pytest.mark.parametrize('name', ['plugin_start', 'plugin_finish'])
 def test_backend_tools_may_not_shadow_active_plugin_tools(tmp_path, name, monkeypatch):
     from rax.service.frontend import Frontend
     from rax.service.plugins import TaskPlugin
     from rax.service.session import Session
-    from tasks.fold_towel.plugin import SOL_INSPECT, TOWEL_TOOLS
 
     class FakePlugin(TaskPlugin):
         def tools(self):
-            return [*TOWEL_TOOLS, SOL_INSPECT]
+            return [
+                {'name': 'plugin_start', 'description': '', 'inputSchema': {'type': 'object'}},
+                {'name': 'plugin_finish', 'description': '', 'inputSchema': {'type': 'object'}},
+            ]
 
     class Shadow:
         def tools(self):
@@ -164,7 +179,7 @@ def test_socket_serves_the_agent_cli_bridge_and_python_scripts(tmp_path, monkeyp
 
 
 def test_request_operator_waits_for_the_reply(tmp_path):
-    from rax.service import operator
+    from rax.service import requests as operator
     f = frontend(tmp_path)
     root = f.s.config.root
 
@@ -292,13 +307,13 @@ def test_preview_filters_discovery_and_rejects_direct_calls(tmp_path):
 
 
 def test_thermal_cap_requires_monitor(tmp_path):
-    with pytest.raises(ValueError, match='monitored towel station'):
+    with pytest.raises(ValueError, match='task_plugin'):
         configuration(tmp_path, agent_limits={'thermal_trip_c': 55})
 
 
 def test_request_operator_timeout_guides_autonomous_continuation(tmp_path):
-    from rax.service import operator
-    from rax.service.frontend import OPERATOR
+    from rax.service import requests as operator
+    from rax.service.tools import OPERATOR
     assert 'strategy hints' in OPERATOR['description']
     assert 'continue autonomously' in OPERATOR['description']
     req = operator.open_request(tmp_path, 'help', 'testing timeout')

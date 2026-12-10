@@ -2,7 +2,7 @@
 // Operator dashboard client. Same-origin fetches carry the HttpOnly token cookie.
 
 const $ = (id) => document.getElementById(id);
-const state = { sessions: [], selected: localStorage.getItem('selected') || null, tab: 'transcript', frameId: null };
+const state = { sessions: [], selected: localStorage.getItem('selected') || null, tab: 'transcript', frameId: null, options: null };
 let frameRequest = 0;
 let lastFrameResponse = 0;
 
@@ -105,7 +105,7 @@ function renderDetail() {
       el('tr', {}, el('td', {}, 'status'), el('td', {}, badgeFor(s.status, s.running),
         s.returncode !== undefined && s.returncode !== null ? ` returncode ${s.returncode}` : '',
         s.process ? ` pid ${s.process.pid} (${s.process.source})` : '')),
-      el('tr', {}, el('td', {}, 'model'), el('td', {}, [s.model, s.provider, `effort ${s.effort}`, s.service_tier].filter(Boolean).join(' · '))),
+      el('tr', {}, el('td', {}, 'model'), el('td', {}, [s.model, s.cli, `effort ${s.effort}`, s.service_tier].filter(Boolean).join(' · '))),
       el('tr', {}, el('td', {}, 'budget'), el('td', {}, `${s.session_hours} h · ${s.observation_profile} · attempts ${s.attempts}`)),
       el('tr', {}, el('td', {}, 'times'), el('td', {}, `created ${when(s.created)} · started ${when(s.started_at)} · finished ${when(s.finished_at)}`)),
       el('tr', {}, el('td', {}, 'usage'), el('td', {},
@@ -242,8 +242,37 @@ async function pollRobot() {
   }
 }
 
+async function loadOptions() {
+  try {
+    const opts = await api('/api/options');
+    state.options = opts;
+    const cliSel = $('cli');
+    cliSel.replaceChildren(...opts.clis.map((cli) => {
+      const bits = [opts.default_models[cli], opts.default_efforts[cli]].filter(Boolean);
+      const tag = cli === opts.default_cli ? ' — default' : '';
+      return el('option', { value: cli }, `${cli} (${bits.join(' · ')}${tag})`);
+    }));
+    cliSel.value = opts.default_cli;
+    const profSel = $('observation_profile');
+    profSel.replaceChildren(
+      el('option', { value: '' }, 'Robot default'),
+      ...opts.profiles.map((p) => el('option', { value: p }, p)),
+    );
+    const effortSel = $('effort');
+    effortSel.replaceChildren(...opts.efforts.map((e) => el('option', { value: e }, e)));
+    effortSel.value = opts.default_efforts[opts.default_cli] || opts.efforts[0] || '';
+    const modelList = $('agent-models');
+    modelList.replaceChildren(...Object.entries(opts.presets).map(([name, spec]) => {
+      const parts = [name, spec.cli, spec.effort, spec.service_tier].filter(Boolean);
+      const tag = name === opts.default_preset ? ' · default' : '';
+      return el('option', { value: spec.model }, `${parts.join(' · ')}${tag}`);
+    }));
+  } catch (error) { toast(`options: ${error.message}`, true); }
+}
+
 $('cli').addEventListener('change', (event) => {
-  $('effort').value = event.target.value === 'agy' ? 'high' : 'xhigh';
+  const defaults = (state.options && state.options.default_efforts) || {};
+  if (defaults[event.target.value]) $('effort').value = defaults[event.target.value];
 });
 
 $('new-session').addEventListener('submit', async (event) => {
@@ -299,6 +328,7 @@ for (const button of document.querySelectorAll('.tabs button')) {
   });
 }
 
+loadOptions();
 refresh();
 pollRobot();
 setInterval(pollRobot, 1000);

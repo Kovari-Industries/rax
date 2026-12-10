@@ -10,13 +10,14 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import json
 import math
+import os
 from pathlib import Path
-import tempfile
 import time
 from typing import Any
 
-from rax.json_io import write_private_json
+from rax.workspace_files import write_bytes, write_output
 from sdk.evo_wrist_capture import decode_evr1, parse_evr1_header
 
 from .camera_images import inline_jpeg
@@ -386,94 +387,84 @@ def attach_wrist_frames(
     import cv2
     from PIL import Image
 
-    if include_evr_snapshot:
-        handoff = handoff_dir or (workspace / "runtime" / "wrist-snapshots")
-        handoff.mkdir(mode=0o700, parents=True, exist_ok=True)
-    else:
-        handoff = None
-
-    any_depth = False
+    handoff = handoff_dir or (workspace / "runtime" / "wrist-snapshots")
+    staged_files: list[tuple[Path, bytes]] = []
     cameras = {}
-    inline_images = []
-    with tempfile.TemporaryDirectory(dir=frame_dir) as staging:
-        staged_files: list[tuple[Path, Path]] = []
-        for name, (meta, stamp, raw) in wrists.items():
-            decoded_meta, bgr, depth_u16 = decode_evr1(raw)
-            ok, jpeg_buf = cv2.imencode(".jpg", bgr)
-            if not ok:
-                raise ValueError(f"Cannot encode {name} wrist RGB")
-            jpeg_bytes = bytes(jpeg_buf)
-            rgb_target = frame_dir / f"{name}.jpg"
-            rgb_stage = Path(staging) / rgb_target.name
-            rgb_stage.write_bytes(jpeg_bytes)
-            staged_files.append((rgb_stage, rgb_target))
+    new_images = []
+    for name, (_, stamp, raw) in wrists.items():
+        decoded_meta, bgr, depth_u16 = decode_evr1(raw)
+        ok, jpeg_buf = cv2.imencode(".jpg", bgr)
+        if not ok:
+            raise ValueError(f"Cannot encode {name} wrist RGB")
+        jpeg_bytes = bytes(jpeg_buf)
+        rgb_target = frame_dir / f"{name}.jpg"
+        staged_files.append((rgb_target, jpeg_bytes))
 
-            cam_entry: dict[str, Any] = {
-                "width": decoded_meta["width"],
-                "height": decoded_meta["height"],
-                "capture_us": stamp,
-                "serial": decoded_meta["serial"],
-                "registered": bool(decoded_meta.get("registered", False)),
-                "depth_available": include_depth_png or include_evr_snapshot,
-                "geometry_validated": False,
-                "path": str(rgb_target.relative_to(workspace)),
-                "rgb_sha256": hashlib.sha256(jpeg_bytes).hexdigest(),
-                "rgb_bytes": len(jpeg_bytes),
-            }
-            for optional_key in ("depth_scale_m", "k", "distortion", "sequence"):
-                if optional_key in decoded_meta:
-                    cam_entry[optional_key] = decoded_meta[optional_key]
+        cam_entry: dict[str, Any] = {
+            "width": decoded_meta["width"],
+            "height": decoded_meta["height"],
+            "capture_us": stamp,
+            "serial": decoded_meta["serial"],
+            "registered": bool(decoded_meta.get("registered", False)),
+            "path": str(rgb_target.relative_to(workspace)),
+            "rgb_sha256": hashlib.sha256(jpeg_bytes).hexdigest(),
+            "rgb_bytes": len(jpeg_bytes),
+        }
+        for optional_key in ("depth_scale_m", "k", "distortion", "sequence"):
+            if optional_key in decoded_meta:
+                cam_entry[optional_key] = decoded_meta[optional_key]
 
-            if include_depth_png:
-                ok_d, depth_buf = cv2.imencode(".png", depth_u16)
-                if not ok_d:
-                    raise ValueError(f"Cannot encode {name} wrist depth PNG")
-                depth_target = frame_dir / f"{name}_depth.png"
-                depth_stage = Path(staging) / depth_target.name
-                depth_stage.write_bytes(bytes(depth_buf))
-                staged_files.append((depth_stage, depth_target))
-                cam_entry["depth_path"] = str(depth_target.relative_to(workspace))
+        if include_depth_png:
+            ok_d, depth_buf = cv2.imencode(".png", depth_u16)
+            if not ok_d:
+                raise ValueError(f"Cannot encode {name} wrist depth PNG")
+            depth_target = frame_dir / f"{name}_depth.png"
+            staged_files.append((depth_target, bytes(depth_buf)))
+            cam_entry["depth_path"] = str(depth_target.relative_to(workspace))
 
-            if handoff is not None:
-                raw_path = handoff / f"{name}.evr"
-                raw_stage = Path(staging) / raw_path.name
-                raw_stage.write_bytes(raw)
-                staged_files.append((raw_stage, raw_path))
-                cam_entry["evr_snapshot_path"] = str(raw_path.relative_to(workspace))
-                cam_entry["evr_sha256"] = hashlib.sha256(raw).hexdigest()
+        if include_evr_snapshot:
+            raw_path = handoff / f"{name}.evr"
+            staged_files.append((raw_path, raw))
+            cam_entry["evr_snapshot_path"] = str(raw_path.relative_to(workspace))
+            cam_entry["evr_sha256"] = hashlib.sha256(raw).hexdigest()
 
-            any_depth |= cam_entry["depth_available"]
-            side = name[:-4] if name.endswith("_arm") else name
-            dev_cfg = (devices or {}).get(side) or {}
-            if "camera_in_palm" in dev_cfg:
-                cam_entry["camera_in_palm"] = copy.deepcopy(dev_cfg["camera_in_palm"])
-                cam_entry["palm_link"] = dev_cfg.get("palm_link", f"{side}_palm")
-            if "fk_joint_map" in dev_cfg:
-                cam_entry["fk_joint_map"] = copy.deepcopy(dev_cfg["fk_joint_map"])
-            cam_to_base = (camera_to_base_by_name or {}).get(name)
-            if cam_to_base is not None:
-                cam_entry["camera_to_base"] = copy.deepcopy(cam_to_base)
-                cam_entry["geometry_validated"] = bool(dev_cfg.get("geometry_validated", True))
+        side = name.removesuffix("_arm")
+        device = (devices or {}).get(side, {})
+        cam_entry["depth_available"] = include_depth_png or include_evr_snapshot
+        cam_entry["geometry_validated"] = False
+        if "camera_in_palm" in device:
+            cam_entry["camera_in_palm"] = copy.deepcopy(device["camera_in_palm"])
+            cam_entry["palm_link"] = device.get("palm_link", f"{side}_palm")
+        if "fk_joint_map" in device:
+            cam_entry["fk_joint_map"] = copy.deepcopy(device["fk_joint_map"])
+        pose = (camera_to_base_by_name or {}).get(name)
+        if pose is not None and device.get("geometry_validated"):
+            cam_entry["camera_to_base"] = copy.deepcopy(pose)
+            cam_entry["geometry_validated"] = True
+            cam_entry["provenance"] = (
+                f"Station wrist calibration for {decoded_meta['serial']} composed with "
+                f"Evo base_link FK at matched feedback for the {stamp} us exposure"
+            )
+        cameras[name] = cam_entry
+        if images is not None:
+            size = (decoded_meta["width"], decoded_meta["height"])
+            with Image.frombytes("RGB", size, bgr, "raw", "BGR") as pixels:
+                new_images.append(inline_jpeg(jpeg_bytes, pixels, inline_image_max_dim))
 
-            cameras[name] = cam_entry
-            if images is not None:
-                size = (decoded_meta["width"], decoded_meta["height"])
-                with Image.frombytes("RGB", size, bgr, "raw", "BGR") as pixels:
-                    inline_images.append(inline_jpeg(jpeg_bytes, pixels, inline_image_max_dim))
-
-        for src, dst in staged_files:
-            src.replace(dst)
-
+    for path, data in staged_files:
+        write_bytes(workspace, path, data)
     observation.setdefault("cameras", {}).update(cameras)
+    if images is not None:
+        images.extend(new_images)
     if isinstance(observation.get("errors"), dict):
         for name in cameras:
             observation["errors"].pop(name, None)
-    if images is not None:
-        images.extend(inline_images)
-    if any_depth and "depth_available" in observation:
+        if not observation["errors"] and observation.get("ok") is False:
+            observation["ok"] = True
+    if "depth_available" in observation and any(cam["depth_available"] for cam in cameras.values()):
         observation["depth_available"] = True
-    if observation.get("ok") is False and isinstance(observation.get("errors"), dict) and not observation["errors"]:
-        observation["ok"] = True
-
     if write_meta:
-        write_private_json(frame_dir / "meta.json", observation)
+        with write_output(workspace, frame_dir / "meta.json") as stream:
+            stream.write((json.dumps(observation, indent=2, sort_keys=True) + "\n").encode())
+            stream.flush()
+            os.fsync(stream.fileno())
