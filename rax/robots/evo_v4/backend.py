@@ -8,7 +8,7 @@ import uuid
 
 from .artifacts import ObservationStore
 from .client import EvoRefused, read_query
-from .contract import BY_NAME, MOTION, validate_value
+from .contract import BY_NAME, CORE_TOOL_NAMES, MOTION, validate_value
 from .elevator import ElevatorRuntime
 from .lease import EvoLease
 from .mapping import MappingRuntime
@@ -34,6 +34,7 @@ def _compact_preview(plan):
 
 
 class EvoV4Backend:
+    core_tools = CORE_TOOL_NAMES
     stop_tools = frozenset({"evo_cancel", "evo_hold"})
     cancel_tools = frozenset({"evo_sam_cancel"})
     mutating = MOTION | {"rax_move_base", "rax_map_move"}
@@ -54,6 +55,20 @@ class EvoV4Backend:
 
     def tools(self):
         return self.station.tools()
+
+    def full_tools(self):
+        return self.station.full_tools()
+
+    def probe_capabilities(self, *, timeout=1.0):
+        """Best-effort read-only capabilities probe before advertising tools/list."""
+        try:
+            value = self.lease.rpc("capabilities", {}, timeout=timeout)
+        except Exception:
+            return False
+        if isinstance(value, dict):
+            self.station.apply_capabilities(value)
+            return True
+        return False
 
     def read(self, method, **params):
         return read_query(self.lease.rpc, method, params)

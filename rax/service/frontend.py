@@ -20,7 +20,7 @@ from rax.robots.registry import make_backend
 from rax.vision.client import LocalVisionService
 
 from .config import Configuration
-from .dispatch import ToolDispatcher
+from .dispatch import MCP_SURFACES, ToolDispatcher
 from .gemini.openrouter import GeminiRouter, load_key
 from .plugins import load_task_plugin
 from .session import Session
@@ -30,8 +30,10 @@ from .transport import MCPTransport
 class Frontend(ToolDispatcher):
     """Own the components of one trusted session and expose them through MCP."""
 
-    def __init__(self, session, backend, gemini=None, *, started_at=None, read_only=False, vision=None):
-        super().__init__(session, backend, gemini, started_at=started_at, read_only=read_only)
+    def __init__(self, session, backend, gemini=None, *, started_at=None, read_only=False, vision=None,
+                 mcp_surface='core'):
+        super().__init__(session, backend, gemini, started_at=started_at, read_only=read_only,
+                         mcp_surface=mcp_surface)
         self.plugin = load_task_plugin(session.config, backend)
         if self.plugin and self.plugin.disables_gemini:
             self.gemini = None
@@ -68,6 +70,8 @@ def main():
     parser.add_argument('--key-file', type=Path, help='OpenRouter key for gemini_generate (optional)')
     parser.add_argument('--started-at', type=float, help='Launch wall-clock start (epoch seconds)')
     parser.add_argument('--read-only', action='store_true')
+    parser.add_argument('--mcp-surface', choices=MCP_SURFACES, default='core',
+                        help='MCP tools/list surface: core (progressive discovery via api.tool) or full')
     args = parser.parse_args()
     config = Configuration.load(args.config)
     key = load_key(args.key_file) if args.key_file else None
@@ -77,10 +81,13 @@ def main():
     except BaseException:
         session.close()
         raise
+    if hasattr(backend, 'probe_capabilities'):
+        backend.probe_capabilities()
     from .gemini.google import GoogleGeminiRouter
     router = GoogleGeminiRouter if args.gemini_provider == 'google' else GeminiRouter
     frontend = Frontend(session, backend, router(key) if key else None,
-                        started_at=args.started_at, read_only=args.read_only)
+                        started_at=args.started_at, read_only=args.read_only,
+                        mcp_surface=args.mcp_surface)
     def stop(*_):
         raise SystemExit(0)
     signal.signal(signal.SIGTERM, stop)

@@ -5,7 +5,7 @@ from rax.service.config import CLIS, PROFILES, default_observation_profile
 from rax.service.plugins import towel_inspection_enabled
 from rax.vision.tools import VISION_TOOL_NAMES
 from rax.vision.discovery import staged_models_ready, staged_vision_menu
-from rax.robots.evo_v4.contract import CAMERAS, CLIENT_TOOLS as EVO_TOOLS
+from rax.robots.evo_v4.contract import CAMERAS, CLIENT_TOOLS as EVO_TOOLS, CORE_TOOL_NAMES as EVO_CORE_TOOLS
 
 # Words shared sources use for the robot instead of branching on it. Tool names are the
 # backend's MCP tools. Evo names come from the checked-in contract.
@@ -15,6 +15,7 @@ ROBOT_FACTS = {
              'pixel': 'evo_pixel_to_position', 'ray': 'evo_camera_ray',
              'calibrated_rays': True,
              'tools': tuple(t['name'] for t in EVO_TOOLS),
+             'core_tools': tuple(sorted(EVO_CORE_TOOLS)),
              'overview_camera': 'base', 'overview': 'head camera (`base`)',
              'cameras': CAMERAS,
              'body': 'mobile two-arm robot with hip pitch, carriage, swerve base, and neck', 'move_joints': 'evo_move_joints',
@@ -27,6 +28,7 @@ ROBOT_FACTS = {
              'read_tools': ('evo_capabilities', 'evo_status', 'evo_observe', 'evo_history', 'evo_fk', 'evo_ik', 'evo_preview', 'evo_action_status', 'rax_wait_action', 'evo_camera_ray', 'evo_pixel_to_position', 'evo_camera_geometry', 'rax_scene', 'rax_base_preview', 'rax_camera_ray', 'rax_detect_buttons', 'rax_map_state', 'rax_map_plan', 'rax_map_preview', 'rax_map_export', 'evo_sam_segment', 'evo_sam_track', 'evo_sam_result', 'evo_sam_cancel')},
     'mock': {'name': 'mock robot', 'status': 'status', 'observe': 'mock_observe', 'move': 'mock_move',
              'gripper': 'mock_move', 'pixel': 'mock_observe', 'ray': None, 'calibrated_rays': False, 'tools': ('mock_observe', 'mock_move'),
+             'core_tools': ('mock_observe', 'mock_move'),
              'overview_camera': 'none', 'overview': 'no camera', 'cameras': (),
              'body': 'simulated arm', 'move_joints': 'mock_move', 'neutral': 'the mock at rest',
              'motion_example': 'ctx.value("mock_move", position=[x, y, z])', 'grasp_example': None,
@@ -95,6 +97,17 @@ class Setup:
                              *(('sol_inspect',) if self.towel_campaign and self.towel_inspection else ()),
                              *(VISION_TOOL_NAMES if self.local_vision else ()),
                              *(('gemini_generate',) if self.gemini else ())}))
+
+    @property
+    def mcp_tools(self):
+        """Eager MCP tools/list surface advertised directly to the LLM harness, sorted."""
+        robot_tools = ROBOT_FACTS[self.robot]['tools']
+        core_robot = ROBOT_FACTS[self.robot]['core_tools']
+        return tuple(sorted({'status', 'request_operator', 'skill_library_merge', *core_robot,
+                             *(('rax_wait_action',) if 'evo_action_status' in robot_tools else ()),
+                             *(('towel_cycle_start', 'towel_cycle_finish', 'towel_start', 'towel_finish', 'towel_checkpoint',
+                                'towel_reset_start', 'towel_reset_finish') if self.towel_campaign else ()),
+                             *(('sol_inspect',) if self.towel_campaign and self.towel_inspection else ())}))
 
     def axes(self):
         """Which skill layers a workspace takes: the robot it controls and how it perceives."""

@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from rax.harness import launcher
-from rax.robots.evo_v4.contract import CLIENT_TOOLS
+from rax.robots.evo_v4.contract import CLIENT_TOOLS, CORE_TOOL_NAMES
 from rax.robots.mock import MockBackend
 from rax.service.config import Configuration
 from rax.operator.run import build_configure_cmd
@@ -87,18 +87,25 @@ def description(root, scratch, case):
 
 
 def registered(config, setup):
-    # Frontend.tools() assembles the real initial schemas. Supply static backend data
-    # and omit station initialization, GPU discovery and external services.
-    backend = MockBackend(config) if setup.robot == "mock" else SimpleNamespace(tools=lambda: CLIENT_TOOLS)
+    # Frontend.tools() assembles the full callable catalog and mcp_tools() assembles
+    # the eager MCP surface. Supply static backend data offline.
+    backend = (
+        MockBackend(config)
+        if setup.robot == "mock"
+        else SimpleNamespace(tools=lambda: CLIENT_TOOLS, core_tools=CORE_TOOL_NAMES)
+    )
     with (
         patch("tasks.fold_towel.plugin.TowelGuard"),
         patch("rax.service.frontend.LocalVisionService.try_create", return_value=None),
     ):
         frontend = Frontend(SimpleNamespace(config=config), backend, gemini=setup.gemini, vision=setup.local_vision)
-        return {tool["name"] for tool in frontend.tools()}
+        return (
+            {tool["name"] for tool in frontend.tools()},
+            {tool["name"] for tool in frontend.mcp_tools()},
+        )
 
 
-def contract_errors(ws, setup, tools):
+def contract_errors(ws, setup, tools, *, mcp_tools=None):
     for name in (
         "AGENTS.md",
         "START_PROMPT.md",
@@ -107,6 +114,7 @@ def contract_errors(ws, setup, tools):
         "MCP_CONTRACT.json",
         "skill-library/INDEX.md",
         "api/runtime.py",
+        "api/tool.py",
     ):
         if not (ws / name).is_file():
             yield f"{name}:1: missing startup file"
@@ -124,6 +132,8 @@ def contract_errors(ws, setup, tools):
             yield "MCP_CONTRACT.json:1: contract differs from configuration"
         if set(data["tools"]) != tools:
             yield f"MCP_CONTRACT.json:1: registration mismatch {sorted(set(data['tools']) ^ tools)}"
+        if mcp_tools is not None and set(data.get("mcp_tools", ())) != mcp_tools:
+            yield f"MCP_CONTRACT.json:1: mcp_tools mismatch {sorted(set(data.get('mcp_tools', ())) ^ mcp_tools)}"
     path = ws / "MCP_SESSION.md"
     if path.exists():
         listing = path.read_text().partition("Tools: ")[2].split(".", 1)[0]
@@ -153,7 +163,7 @@ def check_case(root, scratch, case, check_links, counts, mounted, sources):
     ws = config.root / "agent-workspace"
     setup = Setup.from_config(config, gemini=case.gemini)
     built = launcher.populate_workspace(config, ws, gemini=case.gemini)
-    tools = registered(config, setup)
+    tools, mcp_tools = registered(config, setup)
     phases = ["fresh", "resume"] if case.resume else ["fresh"]
     for phase in phases:
         if phase == "resume":
@@ -164,7 +174,7 @@ def check_case(root, scratch, case, check_links, counts, mounted, sources):
             if (ws / "memory/PROGRESS.md").read_text() != "saved":
                 yield "memory/PROGRESS.md:1: lost on resume"
         counts["workspaces"] += 1
-        yield from contract_errors(ws, setup, tools)
+        yield from contract_errors(ws, setup, tools, mcp_tools=mcp_tools)
         skills = ws / ".agents/skills"
         mounted.update(p.parent.name for p in skills.glob("*/SKILL.md"))
         cache = {}

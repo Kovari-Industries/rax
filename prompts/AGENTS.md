@@ -105,7 +105,7 @@ Offline GPU TensorRT engines are kept warm on the host ([local-vision](.agents/s
 - **Python & MCP:** Use `.venv/bin/python` (`uv add` + keep `pyproject.toml`/`uv.lock`
   updated). Call tools via `from api.runtime import Context` (`ctx.call` / `ctx.value`);
   never run two motion scripts concurrently.{% if robot.status == 'evo_status' %} Use `evo_fk`, `evo_ik`, and `evo_preview` for kinematic/model checks.{% endif %}
-- **Workspace CLIs:** `python -m api.check <path>` (pre-flight syntax, confinement, lint,
+- **Workspace CLIs:** `python -m api.tool --help` (progressive discovery and typed invocation of all session tools over `RAX_MCP_SOCKET`), `python -m api.check <path>` (pre-flight syntax, confinement, lint,
   policy layout/hashes, geometry, joint limits).{% if robot.cameras %} See [camera inspection](.agents/skills/camera-inspection/SKILL.md#check-the-overlay) for the reprojection check.{% endif %}
 - **Files & compaction:** Write only inside this workspace (`{{ vocab.frames }}` frames,
   `output/` scratch, `code/` controllers, `memory/` notes). Maintain `memory/PROGRESS.md`

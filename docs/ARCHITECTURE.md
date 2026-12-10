@@ -25,7 +25,7 @@ rax/
 │   ├── workspace/                  # build, setup, recipes, templates, contract_files, skill_library
 │   └── dashboard/                  # Operator loopback web UI (server, sessions, telemetry, static/)
 ├── sdk/                            # Thin workspace SDK (deployed as workspace/api/)
-│   └── runtime, evo, geometry, evo_kinematics, evo_table, evo_wrist_capture, perception, mapping, base, sam, vision, policy_contract, check, trial
+│   └── runtime, tool, evo, geometry, evo_kinematics, evo_table, evo_wrist_capture, perception, mapping, base, sam, vision, policy_contract, check, trial
 ├── prompts/                        # Single source of truth for workspace AGENTS.md, blocks/, skills/
 ├── tasks/                          # Task packs (fold_towel/, map_room/, navigate/) and helpers (elevator/)
 ├── scripts/                        # Operator CLI entrypoints (rax, start_session.sh, configure_session.py, rax-operator, evo_health_check.py, ...)
@@ -73,7 +73,7 @@ A new session starts with its own memory. Publish reusable skills through the li
 
 ## CLI ownership
 
-- **Sandboxed agent CLIs (inside `<session>/agent-workspace` over `RAX_MCP_SOCKET`):** `python -m api.perception --help`, `python -m api.mapping --help`, `python -m api.vision --help`, `python -m api.check --help`, `python -m api.policy_contract --help`.
+- **Sandboxed agent CLIs (inside `<session>/agent-workspace` over `RAX_MCP_SOCKET`):** `python -m api.tool --help`, `python -m api.perception --help`, `python -m api.mapping --help`, `python -m api.vision --help`, `python -m api.check --help`, `python -m api.policy_contract --help`.
 - **Host operator CLI (human-only on host):** `scripts/rax --help` (`rax/operator/cli.py`) composes `configure_session.py`, `start_session.sh`, `evo_health_check.py`, `rax-operator`, `sdk.check`, and `run_dashboard.sh`.
 
 Use **run** for a single mission and **learn** for bounded trials. Both are subcommands of `scripts/rax`. They load the task pack by default. Use **configure** (`scripts/configure_session.py`) to save advanced settings, then **start** (`scripts/start_session.sh`) with the printed path. When configuring directly, supply the task file or text explicitly. See the [quickstart](../README.md#operator-cli--launch-options) and [provider examples](AGENT_HARNESSES.md).

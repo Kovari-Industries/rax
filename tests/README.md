@@ -12,7 +12,7 @@ PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 PYTHONPATH= .venv/bin/python -m pytest tests/un
 .venv/bin/python scripts/check_markdown_links.py
 ```
 
-Covers the Evo v4 adapter (`fixed_sim_joints`, `joint_bounds`, `allowed_actions`, lease recovery, priority/stop lanes, room mapping, elevator), workspace generation and doc-sync gates, `api.perception` / `api.mapping` / `api.check` / `api.vision` CLIs, `scripts/rax`, dashboard, OpenCode local inference and Bubblewrap isolation, compiled `PolicyBundle` sandboxing/replay, and towel campaign plugins.
+Covers the Evo v4 adapter (`fixed_sim_joints`, `joint_bounds`, `allowed_actions`, lease recovery, priority/stop lanes, room mapping, elevator), workspace generation and doc-sync gates, `api.tool` / `api.perception` / `api.mapping` / `api.check` / `api.vision` CLIs, `scripts/rax`, dashboard, OpenCode local inference and Bubblewrap isolation, compiled `PolicyBundle` sandboxing/replay, and towel campaign plugins.
 
 To include the real OpenCode browser and resume fixture, run the following after `./scripts/setup.sh --opencode`. The fixture uses a deterministic loopback model and a synthetic MCP image with no hardware or provider credentials.
 

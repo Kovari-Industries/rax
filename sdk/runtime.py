@@ -89,6 +89,11 @@ class Context:
                 raise RuntimeError('MCP tool failed: ' + json.dumps({'error': response['error']}, allow_nan=False))
             return response['result']
 
+    def list_tools(self, *, scope=None):
+        """List session tools from the host service (`scope`: None/'mcp', 'all', or 'full')."""
+        params = {'scope': scope} if scope is not None else {}
+        return self.request('tools/list', params)['tools']
+
     def call(self, tool, **arguments):
         """Call one MCP tool; returns {'content': [...]} or raises on a tool error."""
         result = self.request('tools/call', {'name': tool, 'arguments': arguments})

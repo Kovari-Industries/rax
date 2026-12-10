@@ -2,7 +2,7 @@
 import copy
 
 from .client import EvoRefused
-from .contract import CLIENT_TOOLS, MOTION
+from .contract import CLIENT_TOOLS, MOTION, slim_tool_schema
 
 
 class StationProfile:
@@ -36,6 +36,13 @@ class StationProfile:
         return True
 
     def tools(self):
+        return [
+            slim_tool_schema(tool, allowed_actions=self._allowed_actions)
+            for tool in CLIENT_TOOLS
+            if self._tool_allowed(tool["name"])
+        ]
+
+    def full_tools(self):
         return [copy.deepcopy(tool) for tool in CLIENT_TOOLS if self._tool_allowed(tool["name"])]
 
     def _check_fixed_sim_joints(self, name, arguments):
@@ -163,7 +170,7 @@ class StationProfile:
             section = value.get(key)
             if isinstance(section, dict) and isinstance(section.get("configured"), bool):
                 setattr(self, attr, section["configured"])
-        value["tools"] = self.tools()
+        value["tools"] = [{"name": t["name"], "description": t["description"]} for t in self.tools()]
         if self._fixed_sim_joints:
             value["fixed_sim_joints"] = sorted(self._fixed_sim_joints)
         if self._joint_bounds:

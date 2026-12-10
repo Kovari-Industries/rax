@@ -30,7 +30,19 @@ class MCPTransport:
             elif method == 'ping':
                 result = {}
             elif method == 'tools/list':
-                result = {'tools': self.dispatcher.tools()}
+                params = request.get('params')
+                if params is not None and not isinstance(params, dict):
+                    raise ValueError('tools/list params must be an object')
+                scope = (params or {}).get('scope')
+                if scope in (None, 'mcp'):
+                    tools = self.dispatcher.mcp_tools()
+                elif scope == 'all':
+                    tools = self.dispatcher.tools()
+                elif scope == 'full':
+                    tools = self.dispatcher.full_tools()
+                else:
+                    raise ValueError(f'Unsupported tools/list scope: {scope!r}')
+                result = {'tools': tools}
             elif method == 'tools/call':
                 params = request['params']
                 result = self.dispatcher.call(params['name'], params.get('arguments', {}))

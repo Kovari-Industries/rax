@@ -1,4 +1,5 @@
 """Checked-in Evo tool definitions and input validation for offline and live consumers."""
+import copy
 import json
 import math
 from pathlib import Path
@@ -9,6 +10,16 @@ MAPPING_TOOLS = json.loads(Path(__file__).with_name("mapping_tools.json").read_t
 CLIENT_TOOLS = TOOLS + ELEVATOR_TOOLS + MAPPING_TOOLS
 CAMERAS = ("base", "left_arm", "right_arm")
 BY_NAME = {tool["name"]: tool for tool in CLIENT_TOOLS}
+CORE_TOOL_NAMES = frozenset(
+    {
+        "evo_capabilities",
+        "evo_status",
+        "evo_observe",
+        "evo_history",
+        "evo_hold",
+        "evo_cancel",
+    }
+)
 MOTION = frozenset(
     "evo_" + name
     for name in (
@@ -26,6 +37,59 @@ MOTION = frozenset(
         "normal_slide",
     )
 )
+ACTION_KINDS = tuple(sorted(name.removeprefix("evo_") for name in MOTION))
+
+
+def _compact_schema(node):
+    if isinstance(node, dict):
+        out = {}
+        for key, val in node.items():
+            if key == "required" and val == []:
+                continue
+            out[key] = _compact_schema(val)
+        return out
+    if isinstance(node, list):
+        return [_compact_schema(item) for item in node]
+    return node
+
+
+def slim_tool_schema(tool, *, allowed_actions=None):
+    """Return a compact wire copy of a checked-in tool schema.
+
+    Full strict validation always uses `BY_NAME[name]["inputSchema"]`.
+    """
+    if tool["name"] == "evo_preview":
+        kinds = [
+            kind for kind in ACTION_KINDS
+            if allowed_actions is None or kind in allowed_actions
+        ]
+        action_kind = {"type": "string", **({"enum": kinds} if kinds else {})}
+        return {
+            "name": "evo_preview",
+            "description": (
+                "Dry-run trajectory, limit, workspace and self-collision check. "
+                "action takes {kind, ...matching evo_<kind> args}."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "include_trajectory": {"type": "boolean", "default": False},
+                    "action": {
+                        "type": "object",
+                        "properties": {"kind": action_kind},
+                        "required": ["kind"],
+                        "additionalProperties": True,
+                    },
+                },
+                "required": ["action"],
+                "additionalProperties": False,
+            },
+        }
+    return {
+        "name": tool["name"],
+        "description": tool["description"],
+        "inputSchema": _compact_schema(copy.deepcopy(tool["inputSchema"])),
+    }
 
 
 def validate_value(value, schema):

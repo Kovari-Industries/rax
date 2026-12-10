@@ -29,10 +29,16 @@ PREVIEW_TOOLS = frozenset({
 })
 
 
+MCP_SURFACES = ('core', 'full')
+
+
 class ToolDispatcher:
     """Apply one session's tool permissions, concurrency policy, and audit hooks."""
-    def __init__(self, session, backend, gemini, *, started_at, read_only):
+    def __init__(self, session, backend, gemini, *, started_at, read_only, mcp_surface='core'):
+        if mcp_surface not in MCP_SURFACES:
+            raise ValueError(f'mcp_surface must be one of {MCP_SURFACES}, got {mcp_surface!r}')
         self.read_only = read_only
+        self.mcp_surface = mcp_surface
         self.s, self.backend, self.gemini = session, backend, gemini
         self.plugin = self.vision = None
         self.started_at = started_at
@@ -45,6 +51,8 @@ class ToolDispatcher:
         self._priority_tools = frozenset(getattr(backend, "priority_tools", ()))
         self._stop_tools = frozenset(getattr(backend, "stop_tools", ()))
         self._cancel_tools = frozenset(getattr(backend, "cancel_tools", ()))
+        core_tools = getattr(backend, "core_tools", None)
+        self._core_backend_tools = None if core_tools is None else frozenset(core_tools)
         self._backend_tools = {t['name']: t for t in backend.tools()}
         self._has_wait_action = 'evo_action_status' in self._backend_tools
         self._wait_tools = frozenset({'rax_wait_action'}) if self._has_wait_action else frozenset()
@@ -76,15 +84,39 @@ class ToolDispatcher:
                 return 'priority'
         return 'ordinary'
 
-    def tools(self):
+    def _assemble_tools(self, backend_tools, *, include_cli_only):
         plugin_tools = self.plugin.tools() if self.plugin else ()
-        vision_tools = VISION_TOOLS if self.vision else ()
+        vision_tools = VISION_TOOLS if (self.vision and include_cli_only) else ()
         wait_tools = (WAIT_ACTION,) if self._has_wait_action else ()
+        gemini_tools = (GEMINI,) if (self.gemini and include_cli_only) else ()
+        skill_tools = (SKILL_MERGE,) if self.library else ()
         if self.read_only:
-            return [STATUS, *wait_tools, *vision_tools, *(t for n, t in self._backend_tools.items() if n in PREVIEW_TOOLS)]
+            return [STATUS, *wait_tools, *vision_tools, *(t for t in backend_tools if t['name'] in PREVIEW_TOOLS)]
         return [STATUS, OPERATOR, *wait_tools, *plugin_tools, *vision_tools,
-                *self._backend_tools.values(), *([GEMINI] if self.gemini else []),
-                *([SKILL_MERGE] if self.library else [])]
+                *backend_tools, *gemini_tools, *skill_tools]
+
+    def tools(self):
+        """All tools callable in this session (slim wire schemas)."""
+        return self._assemble_tools(list(self._backend_tools.values()), include_cli_only=True)
+
+    def full_tools(self):
+        """All tools callable in this session with full un-slimmed schemas."""
+        if hasattr(self.backend, 'full_tools'):
+            allowed = self._backend_tools.keys()
+            backend_tools = [t for t in self.backend.full_tools() if t['name'] in allowed]
+        else:
+            backend_tools = list(self._backend_tools.values())
+        return self._assemble_tools(backend_tools, include_cli_only=True)
+
+    def mcp_tools(self):
+        """Eager MCP tools/list surface advertised to the LLM harness."""
+        if self.mcp_surface == 'full':
+            return self.tools()
+        backend_tools = [
+            t for n, t in self._backend_tools.items()
+            if self._core_backend_tools is None or n in self._core_backend_tools
+        ]
+        return self._assemble_tools(backend_tools, include_cli_only=False)
 
     def status(self):
         config = self.s.config

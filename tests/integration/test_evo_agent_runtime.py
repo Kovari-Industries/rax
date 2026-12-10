@@ -65,7 +65,8 @@ def test_all_actuators_and_stop_paths(monkeypatch):
             capabilities["simulated"] is True
         ), "refusing to arm a non-simulation runtime"
         assert capabilities["control"] == "exclusive_agent"
-        assert capabilities["tools"] == backend.tools()
+        assert [t["name"] for t in capabilities["tools"]] == [t["name"] for t in backend.tools()]
+        assert all("inputSchema" not in t for t in capabilities["tools"])
         depth_cameras = capabilities["depth_cameras"]
         assert isinstance(depth_cameras, list) and set(depth_cameras) <= {"base", "left_arm", "right_arm"}
         assert capabilities["depth"] is bool(depth_cameras)
