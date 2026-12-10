@@ -1,6 +1,5 @@
 """Prepare and run a managed local or cloud agent session."""
 from contextlib import nullcontext
-from importlib import import_module
 import argparse
 from dataclasses import replace
 import json
@@ -16,20 +15,11 @@ import uuid
 from rax.harness import environment as agent_env
 from rax.harness import launcher, opencode, policy_sandbox
 from rax.service.config import (
-    AGENT_HARNESS_PRESETS, CLAUDE_API_PROVIDERS, CLIS, CODEX_SERVICE_TIERS, DEFAULT_AGENT_EFFORTS, DEFAULT_AGENT_MODELS,
+    CLIS, CODEX_SERVICE_TIERS, DEFAULT_AGENT_EFFORTS, DEFAULT_AGENT_MODELS,
     DEFAULT_CODEX_AUTO_COMPACT_TOKENS, Configuration, saved_cli,
 )
 from rax.json_io import write_private_json
 from rax.storage_root import vision_models_dir
-
-APPROVED_CAMPAIGN_MODELS = frozenset({
-    *(preset['model'] for preset in AGENT_HARNESS_PRESETS.values()),
-    *(p['default_model'] for p in CLAUDE_API_PROVIDERS.values() if 'default_model' in p),
-})
-
-
-def _towel_campaign_mod():
-    return import_module('tasks.fold_towel.campaign')
 
 
 def bridge_arguments(sock):
@@ -120,12 +110,12 @@ MCP_TOOL_TIMEOUT_SECONDS = 3660
 
 SHELL_ENV_ALLOWLIST = (
     'PATH', 'HOME', 'USER', 'SHELL', 'TMPDIR', 'LANG', 'LC_ALL', 'TERM', 'COLORTERM',
-    'RAX_MCP_SOCKET', 'PYTHONPATH', 'PYTHONDONTWRITEBYTECODE', 'RAX_TOWEL_CAMPAIGN',
+    'RAX_MCP_SOCKET', 'PYTHONPATH', 'PYTHONDONTWRITEBYTECODE',
     *agent_env.GPU_ENV_VARS, 'RAX_VISION_MODELS_DIR',
 )
 
 
-def codex_settings(sock, campaign=None, *, allow_network=False, workspace=None,
+def codex_settings(sock, *, allow_network=False, workspace=None,
                    auto_compact_tokens=DEFAULT_CODEX_AUTO_COMPACT_TOKENS):
     # Supply these trusted settings at invocation too. A fresh, non-Git workspace
     # can be untrusted in headless Codex, which skips project configuration.
@@ -149,8 +139,8 @@ def codex_settings(sock, campaign=None, *, allow_network=False, workspace=None,
     # Always permit the session's private RAX_MCP_SOCKET so workspace Python
     # (`api.runtime.Context`, `python -m api.perception`) works without escalation,
     # while keeping outbound web access/search disabled unless allow_network=True.
-    # Host-side `sol_inspect` and `gemini_generate` run in rax.service.frontend outside
-    # this sandbox and keep their own API connectivity.
+    # Host-side `gemini_generate` runs in rax.service.frontend outside
+    # this sandbox and keeps its own API connectivity.
     unix_sockets = '{' + f'{json.dumps(str(sock))} = "allow"' + '}'
     network = (
         {'enabled': 'true', 'unix_sockets': unix_sockets}
@@ -162,7 +152,7 @@ def codex_settings(sock, campaign=None, *, allow_network=False, workspace=None,
         top['model_auto_compact_token_limit'] = str(auto_compact_tokens)
     if not allow_network:
         top['web_search'] = '"disabled"'
-    settings = {
+    return {
         '': top,
         'shell_environment_policy': {
             'inherit': '"all"',
@@ -172,18 +162,9 @@ def codex_settings(sock, campaign=None, *, allow_network=False, workspace=None,
         'permissions.rax.network': network,
         'mcp_servers.robot': server,
     }
-    if campaign:
-        station = _towel_campaign_mod().station_settings(campaign)
-        # Host attaches registered wrist RGB-D and EVR1 snapshots inside the workspace;
-        # never expose host /dev/shm wrist directories to the agent sandbox.
-        if station.get('sensors_file'):
-            settings['permissions.rax.filesystem'][json.dumps(str(Path(station['sensors_file']).parent))] = '"read"'
-        settings['features'] = {'view_image': 'false', 'image_generation': 'false', 'multi_agent': 'false',
-                                'multi_agent_v2': 'false'}
-    return settings
 
 
-def write_mcp_configs(workspace, sock, campaign=None, *, allow_network=False,
+def write_mcp_configs(workspace, sock, *, allow_network=False,
                       auto_compact_tokens=DEFAULT_CODEX_AUTO_COMPACT_TOKENS):
     for name in ('.codex', '.agents'):
         directory = workspace/name
@@ -191,7 +172,7 @@ def write_mcp_configs(workspace, sock, campaign=None, *, allow_network=False,
             raise ValueError(f'Unsafe workspace configuration directory: {name}')
         directory.mkdir(exist_ok=True)
     lines = []
-    settings = codex_settings(sock, campaign, allow_network=allow_network, workspace=workspace,
+    settings = codex_settings(sock, allow_network=allow_network, workspace=workspace,
                               auto_compact_tokens=auto_compact_tokens)
     for section, entries in settings.items():
         if section:
@@ -228,7 +209,7 @@ def prepare(config, args, *, reattach=False):
     gemini = launcher.gemini_options(args, runtime, discover_default=not subscription)
     if subscription and not explicit_api:
         gemini['gemini_key_file'] = None
-    if config.towel_station or config.agent_cli == 'opencode':
+    if config.agent_cli == 'opencode':
         gemini['gemini_key_file'] = None
     if subscription:
         runtime['gemini_api_opt_in'] = bool(gemini['gemini_key_file'])
@@ -236,11 +217,6 @@ def prepare(config, args, *, reattach=False):
     if key and Path(key).resolve().is_relative_to(workspace):
         raise ValueError('Store the Gemini credential outside the agent workspace')
     model = args.model or runtime.get('model') or config.agent_model or DEFAULT_AGENT_MODELS[config.agent_cli]
-    if config.towel_station:
-        station = _towel_campaign_mod().station_settings(config.towel_station)
-        allowed = config.agent_limits.get('allowed_models') or station.get('allowed_models') or APPROVED_CAMPAIGN_MODELS
-        if model not in allowed:
-            raise ValueError(f'Towel campaign requires an allowed model ({sorted(allowed)}), got {model!r}')
     effort = args.effort or runtime.get('effort') or config.agent_effort or DEFAULT_AGENT_EFFORTS[config.agent_cli]
     if config.agent_cli == 'opencode':
         if effort != 'none':
@@ -258,7 +234,7 @@ def prepare(config, args, *, reattach=False):
         manifest = launcher.populate_workspace(config, workspace, gemini=bool(key))
         write_private_json(root/'workspace-manifest.json', manifest)
     if config.agent_cli in ('codex', 'agy'):
-        write_mcp_configs(workspace, launcher.socket_path(root), config.towel_station,
+        write_mcp_configs(workspace, launcher.socket_path(root),
                           allow_network=config.allow_network, auto_compact_tokens=config.model_auto_compact_token_limit)
     write_private_json(private, runtime)
     write_private_json(root/'configuration.json', config.to_dict())
@@ -292,7 +268,7 @@ def cli_command(config, runtime, prompt, *, interactive, resume):
     if service_tier:
         command.extend(['-c', f'service_tier={json.dumps(service_tier)}'])
     workspace = config.root/launcher.WORKSPACE_NAME
-    settings = codex_settings(launcher.socket_path(config.root), config.towel_station,
+    settings = codex_settings(launcher.socket_path(config.root),
                               allow_network=config.allow_network, workspace=workspace,
                               auto_compact_tokens=config.model_auto_compact_token_limit)
     for section, entries in settings.items():
@@ -314,8 +290,6 @@ def agent_environment(config, binary, workspace, sock):
     env.update(RAX_MCP_SOCKET=str(sock), PYTHONDONTWRITEBYTECODE='1',
                **agent_env.gpu_environment(),
                **agent_env.shell_environment(workspace, launcher.agent_python(config), [Path(binary).parent]))
-    if config.towel_station:
-        env['RAX_TOWEL_CAMPAIGN'] = '1'
     return env
 
 
@@ -333,10 +307,6 @@ def launch(config, runtime, command, seconds):
             raise FileNotFoundError(f'Install {command[0]} on the host before launch')
         if runtime.get('policy_bundle') or local:
             env = {'PATH': '/usr/bin:/bin'}
-        elif runtime.get('frozen_revision'):
-            env = dict(RAX_MCP_SOCKET=str(sock), PYTHONDONTWRITEBYTECODE='1',
-                       PATH=f'{Path(binary).parent}:/usr/local/bin:/usr/bin:/bin')
-            env['RAX_TOWEL_CAMPAIGN'] = '1'
         else:
             env = agent_environment(config, binary, workspace, sock)
         server = agent = None
@@ -345,22 +315,11 @@ def launch(config, runtime, command, seconds):
                                                   timeout=min(120, seconds), runtime=runtime)
             options = {'stdin': stdin if stdin is not None else subprocess.DEVNULL} if local or runtime.get('policy_bundle') else {}
             agent = subprocess.Popen([binary, *command[1:]], env=env, cwd=workspace, **options)
-            if config.towel_station:
-                tc = _towel_campaign_mod()
-                ledger = tc.ledger_path(tc.station_settings(config.towel_station))
-                start = time.time()
-                while agent.poll() is None:
-                    remaining = deadline - time.monotonic() + tc.launcher_pause(ledger, start, time.time())
-                    if remaining <= 0:
-                        raise subprocess.TimeoutExpired(command, seconds)
-                    try:
-                        agent.wait(timeout=min(2, remaining))
-                    except subprocess.TimeoutExpired:
-                        pass
-            else:
-                agent.wait(timeout=max(0, deadline - time.monotonic()))
+            if local and stdin is not None:
+                stdin.close()
+            agent.wait(timeout=max(0, deadline - time.monotonic()))
             if 'park_targets' in runtime and (runtime['policy_output']/'result.json').is_file():
-                # Keep the same session owner, campaign monitor and motion admission checks.
+                # Keep the same session owner and motion admission checks.
                 from sdk.evo import Evo
                 from sdk.runtime import Context
                 with Context(str(sock)) as context:
@@ -408,13 +367,8 @@ def main(argv=None):
         parser.error('--policy-episodes must be >= 1')
     if cli == 'claude' and not args.run_policy:
         return launcher.main(config=config, args=args)
-    if args.key_file:
-        parser.error('--key-file selects a Claude model credential; use --gemini-key-file for gemini_generate')
     with launcher.launch_attempt(config, args) as (record, lifecycle, seconds, prepared):
-        if cli == 'claude' and (config.root/'model-relay.json').is_file():
-            runtime = {}
-        else:
-            runtime = prepare(config, args, reattach=prepared or args.resume)
+        runtime = prepare(config, args, reattach=prepared or args.resume)
         runtime['revision'] = args.revision
         if args.prepare_only:
             lifecycle['status'] = 'prepared-only'

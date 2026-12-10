@@ -17,7 +17,7 @@ The front depth sensor points down at 60° and mainly sees surfaces at or below 
 
 ### Optional mission boundaries
 
-Apply room limits only if the mission requests them. In that case, use measured map coordinates. `--bounds` and `--exclude-zone` (Python `bounds_xy` and `exclude_zones`) filter candidate exploration routes. They do not check the automatic return route. The bundled mapping policy does not pass these options. For a restricted mission, review each route, including the return, before dispatch with the mapping tools. Stop if you cannot verify the boundary.
+Apply room limits only if the mission requests them. In that case, use measured map coordinates. `--bounds` and `--exclude-zone` (Python `bounds_xy` and `exclude_zones`, also supported as optional parameters in the bundled mapping policy) are enforced in code on the initial pose, every candidate exploration route, every dispatched segment, and the automatic return route. If the planned return route leaves the configured scope, `RoomExplorer` refuses it without moving (`state: "out_of_scope"`) and exports the map cleanly.
 
 ### Exploration steps
 

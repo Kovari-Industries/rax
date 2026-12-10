@@ -5,6 +5,7 @@ import http.client
 import json
 import os
 import secrets
+import shutil
 import signal
 import socket
 import subprocess
@@ -13,14 +14,35 @@ import threading
 import time
 
 
-def browser_clients(channel, port):
+def _socat_binary():
+    binary = shutil.which('socat', path='/usr/bin:/bin')
+    if not binary:
+        raise RuntimeError('socat binary not found in /usr/bin:/bin')
+    return binary
+
+
+def _wait_listening(port, proc, *, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while True:
+        if proc.poll() is not None:
+            raise RuntimeError(f'Model bridge exited early (returncode {proc.returncode})')
+        try:
+            with socket.create_connection(('127.0.0.1', port), timeout=0.2):
+                return
+        except OSError:
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f'Model bridge did not start listening on 127.0.0.1:{port}')
+            time.sleep(0.05)
+
+
+def browser_clients(channel, port, socat):
     # Send only the bytes of an accepted connection to the sandbox's own loopback server.
     slots = threading.BoundedSemaphore(32)
 
     def forward(client):
         try:
             with client:
-                subprocess.run(['/usr/bin/socat', '-', f'TCP4:127.0.0.1:{port}'], stdin=client, stdout=client)
+                subprocess.run([socat, '-', f'TCP4:127.0.0.1:{port}'], stdin=client, stdout=client)
         finally:
             slots.release()
     while True:
@@ -46,13 +68,15 @@ def stop(proc):
 
 
 def run(port, model_port, model_ref, session_id, prompt):
+    socat = _socat_binary()
     with ExitStack() as stack:
         def start(argv, **kwargs):
             proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, **kwargs)
             stack.callback(stop, proc)
             return proc
-        model = start(['/usr/bin/socat', f'TCP4-LISTEN:{model_port},bind=127.0.0.1,reuseaddr,fork',
+        model = start([socat, f'TCP4-LISTEN:{model_port},bind=127.0.0.1,reuseaddr,fork',
                        'UNIX-CONNECT:/run/model.sock'])
+        _wait_listening(model_port, model)
         cli = '/runtime/opencode'
         args = ['--session', session_id, '--model', model_ref, '--agent', 'rax', '--auto', '--', prompt]
         if not port:
@@ -80,7 +104,7 @@ def run(port, model_port, model_ref, session_id, prompt):
                 conn.close()
         channel = stack.enter_context(socket.socket(fileno=os.dup(0)))
         channel.sendall(f'{code}\n{password}'.encode())
-        threading.Thread(target=browser_clients, args=(channel, port), daemon=True).start()
+        threading.Thread(target=browser_clients, args=(channel, port, socat), daemon=True).start()
         first = start([cli, 'run', '--server', url, *args], env=env)
         while web.poll() is None and model.poll() is None:
             if first.poll() not in (None, 0):

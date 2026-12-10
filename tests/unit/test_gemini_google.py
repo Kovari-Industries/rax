@@ -24,7 +24,7 @@ def test_explicit_gemini_key_is_hidden_from_agent(tmp_path):
     from types import SimpleNamespace
     from rax.harness.launcher import protected_paths
     key=tmp_path/'outside-credentials'/'key'
-    (tmp_path/'model-relay.json').write_text(json.dumps({'gemini_key_file':str(key)}))
+    (tmp_path/'session-runtime.json').write_text(json.dumps({'gemini_key_file':str(key)}))
     assert key.resolve() in protected_paths(SimpleNamespace(root=tmp_path))
 
 

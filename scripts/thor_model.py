@@ -10,7 +10,8 @@ import tomllib
 
 with (Path(__file__).resolve().parents[1]/'rax/service/harnesses.toml').open('rb') as source:
     catalog = tomllib.load(source)
-MODEL = catalog['presets']['qwen']['model']
+_qwen_preset = catalog['aliases'].get('qwen', 'qwen')
+MODEL = catalog['presets'][_qwen_preset]['model']
 THOR, LOCAL = catalog['thor'], catalog['local']
 PROFILE = dict(max_input_len=LOCAL['input_tokens'], max_kv_cache_capacity=LOCAL['input_tokens'] + LOCAL['output_tokens'],
                max_batch_size=1, max_image_tokens=THOR['max_image_tokens'],

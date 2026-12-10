@@ -17,7 +17,7 @@ Use this guide on the host running RAX for Evo v4. The reference embodiment has 
 | Agent cameras | Three Waveshare 1080p YUYV RGB cameras: `base` (head), `left_arm` / `right_arm` (link 7). |
 | Base-shroud sensors | Front Orbbec Gemini 335Lg RGB-D enabled in opt-in mapping profile; additional Orbbecs and three ME450 LiDARs opt-in after commissioning. |
 
-Sessions default to `rgb-only` (`--observation-profile rgbd` when registered depth is available). Guarded towel campaigns require a `temperature_file` backed by a verified telemetry source for both hybrid arms and grippers.
+Sessions default to `rgb-only` (`--observation-profile rgbd` when registered depth is available).
 
 ## Capture-time camera and jaw geometry
 
@@ -35,7 +35,7 @@ Nominal mounting geometry from SolidWorks CAD (`base_camera` on `head_link`, wri
 
 - **Schemas & fixtures:** Static copies live in `rax/robots/evo_v4/` (base `tools.json`, optional scene schema `elevator_tools.json`, optional mapping schema `mapping_tools.json`, and `protocol_fixtures.json`). See `prompts/skills/control/evo-v4/robot-interface/SKILL.md` for tool behavior, units, and retained-grip semantics.
 - **Compact MCP responses:** `evo_observe` always saves full-resolution RGB JPEGs (and any 16-bit depth PNGs) plus `rgb_bytes`/`rgb_sha256` under `runtime/frames/<frame_id>/`; inline RGB previews are downscaled to `inline_image_max_dim` (default `768`, `0`/`null` for original, or `include_images: false` for paths/metadata only, which `python -m api.perception observe` uses by default). `evo_preview` summarizes trajectories longer than two samples as endpoints plus count (`point_count`/`sample_count`/`trajectory_count`); pass `include_trajectory: true` for all intermediate samples.
-- **Operator `backend_options`:** `control_socket` (default `~/.local/evo/agent/agent.sock`), `socket_timeout_s`, `inline_image_max_dim`, optional `wrist_captures` (host EVR1 registered depth; matches measured joints within 20 ms and checks shared EVR SHA-256 digests), `fixed_sim_joints` (auto-derived from `--towel-profile`), and `joint_bounds`. Unknown options are refused. The generated [workspace summaries](ARCHITECTURE.md#workspace-lifecycle) include configured fixed joints and joint bounds. Check live capabilities for allowed actions, status for permission, and MCP schemas for arguments.
+- **Operator `backend_options`:** `control_socket` (default `~/.local/evo/agent/agent.sock`), `socket_timeout_s`, `inline_image_max_dim`, optional `wrist_captures` (host EVR1 registered depth; matches measured joints within 20 ms and checks shared EVR SHA-256 digests), `fixed_sim_joints`, and `joint_bounds`. Unknown options are refused. The generated [workspace summaries](ARCHITECTURE.md#workspace-lifecycle) include configured fixed joints and joint bounds. Check live capabilities for allowed actions, status for permission, and MCP schemas for arguments.
 - **Arming & lease recovery:** Start Evo's exclusive profile with `session_root=$RAX_ARTIFACT_ROOT/sessions` (ordinary startup allows observation; `evo up active --supervised` authorizes all trials on that backend run; `scripts/rax-operator arm|disarm` toggles the bound backend run's permission file). After heartbeat timeout, RAX keeps the owner ID exclusively for priority stops and checks original run, ownership, arming, freshness, and last-action stop evidence before reopening a lease. Never retry an action with an unknown outcome.
 
 ```mermaid

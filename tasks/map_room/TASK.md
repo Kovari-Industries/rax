@@ -6,7 +6,7 @@ artifacts under `maps/room_map/`.
 
 ## Goal and constraints
 
-- Apply room boundaries only when the mission requests them. In that case, check the full route, including the return, against the requested area. See the room-mapping skill for the limits of automatic exploration.
+- Apply room boundaries only when the mission requests them (pass `--bounds` / `--exclude-zone` to `python -m api.mapping explore`, or `bounds_xy` / `exclude_zones` to `RoomExplorer` / the bundled mapping policy; both exploration and return routes are enforced in code).
 - Follow the `room-mapping` skill (or run `python -m api.mapping explore --name room_map` / `api.mapping.RoomExplorer`).
 - Avoid people and overhanging obstacles. Use camera views when map clearance is uncertain.
 - Verify readiness first (`python -m api.mapping check --include-png`), complete an initial 360° in-place scan before translating, explore reachable frontiers in the mission area while replanning around any `state == "blocked"` obstacles, return to the measured starting pose for loop closure, and export `room_map` (or export the partial map if the initial sweep is blocked).

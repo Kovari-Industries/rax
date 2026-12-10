@@ -25,8 +25,6 @@ for _name, _canonical in _catalog['aliases'].items():
 LOCAL_MODEL_OPTIONS = {AGENT_HARNESS_PRESETS[name]['model']: options for name, options in _catalog['local_models'].items()}
 LOCAL_DEFAULTS = _catalog['local']
 RELAY_DEFAULTS = _catalog['relay']
-CLAUDE_API_PROVIDERS = _catalog['claude_api']
-PROVIDERS = ('claude-login', *CLAUDE_API_PROVIDERS)
 DEFAULT_CODEX_AUTO_COMPACT_TOKENS = 150_000
 PROFILES = ('rgb-only', 'rgbd')
 
@@ -53,7 +51,7 @@ def format_harness_presets() -> str:
 
 
 def dashboard_options() -> dict:
-    """Canonical harness, effort, provider, profile, and model options for the operator dashboard."""
+    """Canonical harness, effort, profile, and model options for the operator dashboard."""
     return {
         'clis': list(CLIS),
         'default_cli': DEFAULT_AGENT_CLI,
@@ -61,7 +59,6 @@ def dashboard_options() -> dict:
         'default_models': dict(DEFAULT_AGENT_MODELS),
         'default_efforts': dict(DEFAULT_AGENT_EFFORTS),
         'efforts': list(AGENT_EFFORTS),
-        'providers': list(PROVIDERS),
         'profiles': list(PROFILES),
         'presets': {name: dict(spec) for name, spec in AGENT_HARNESS_PRESETS.items()},
     }
@@ -78,9 +75,8 @@ class Configuration:
     # Interpreter for the agent's own scripts (a venv without robot SDKs); None: the launcher's.
     agent_python: str | None = None
     observation_profile: str | None = None
-    agent_provider: str = 'claude-login'
     agent_effort: str | None = None  # Defaults per CLI (xhigh for codex/claude, high for agy).
-    agent_model: str | None = None  # Launcher or provider default when unset.
+    agent_model: str | None = None  # Launcher or CLI default when unset.
     session_seconds: int = 4 * 3600
     max_model_calls: int = 4000
     subagents: int = 0              # 0 disables subagent guidance.
@@ -90,19 +86,9 @@ class Configuration:
     agent_limits: dict = field(default_factory=dict)  # Configurable agent-in-the-loop budgets/limits.
     task_plugin: str | None = None  # Optional dynamic TaskPlugin ("module:Class").
 
-    towel_station: str | None = None  # Operator-owned campaign and thermal settings.
-
-    towel_profile: str | None = None  # Native robot-active.yaml used to start this Evo run.
-
     def __post_init__(self):
         if self.observation_profile is None:
             object.__setattr__(self, 'observation_profile', default_observation_profile(self.robot))
-        if self.towel_station and (self.robot != 'evo-v4'
-                                   or not Path(self.towel_station).is_absolute()):
-            raise ValueError('Towel campaigns require physical Evo and an absolute station file')
-        if self.towel_station and (not isinstance(self.towel_profile, (str, Path))
-                                   or not Path(self.towel_profile).is_absolute()):
-            raise ValueError('Towel campaigns require an absolute towel_profile path')
         if self.agent_cli not in CLIS:
             raise ValueError(f'agent_cli must be one of {CLIS}')
         if self.agent_effort is None:
@@ -114,9 +100,8 @@ class Configuration:
         limit = self.model_auto_compact_token_limit
         if type(limit) is not int or not 0 <= limit <= 2**63 - 1:
             raise ValueError('model_auto_compact_token_limit must be a nonnegative 64-bit integer')
-        if self.agent_limits.get('thermal_trip_c') is not None and (
-                not self.towel_station or self.task_plugin not in (None, 'tasks.fold_towel.plugin:TowelTaskPlugin')):
-            raise ValueError('thermal_trip_c requires a monitored towel station')
+        if self.agent_limits.get('thermal_trip_c') is not None and not self.task_plugin:
+            raise ValueError('thermal_trip_c requires a task_plugin')
         if self.task_plugin is not None and not (isinstance(self.task_plugin, str) and ':' in self.task_plugin):
             raise ValueError('task_plugin must be "module:Class"')
         object.__setattr__(self, 'root', Path(self.root).resolve())
@@ -137,8 +122,6 @@ class Configuration:
             raise ValueError('agent_python must be an absolute path to a python executable')
         if self.observation_profile not in PROFILES:
             raise ValueError(f'observation_profile must be one of {PROFILES}')
-        if self.agent_provider not in PROVIDERS:
-            raise ValueError(f'agent_provider must be one of {PROVIDERS}')
         if type(self.local_model_port) is not int or not 1 <= self.local_model_port <= 65535:
             raise ValueError('local_model_port must be 1..65535')
         if (self.agent_effort == 'none') != (self.agent_cli == 'opencode'):

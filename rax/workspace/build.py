@@ -16,9 +16,10 @@ IGNORE = shutil.ignore_patterns('__pycache__', '*.pyc')
 TEMPLATE_IGNORE = shutil.ignore_patterns('__pycache__', '*.pyc', 'runtime', 'robot-model')
 
 
-def install_skills(skills, layers, source=SKILL_SOURCE):
+def install_skills(skills, layers, source=None):
     """Copy each layer's skill directories in order; later layers add or replace files."""
     skills = Path(skills)
+    source = SKILL_SOURCE if source is None else source
     for layer in layers:
         root = Path(source) / layer
         if not root.is_dir():
@@ -46,12 +47,10 @@ def apply_role(recipe, setup, workspace):
     if not setup.gemini and (skills / 'gemini').is_dir():
         # Subscription inspection happens in the conversation. Only API sessions get these resources.
         for directory in ('scripts', 'references'):
-            shutil.rmtree(skills / 'gemini' / directory)
-    if setup.towel_campaign:
-        target = skills/'fold-towel-in-half'/'scripts'
-        target.mkdir(parents=True, exist_ok=True)
-        for name in ('evo_trial_views.py',):
-            shutil.copy2(PROJECT/'scripts'/name, target/name)
+            path = skills / 'gemini' / directory
+            if path.exists():
+                _no_link(path, 'skills')
+                shutil.rmtree(path)
     for metadata in sorted(skills.glob('*/agents/openai.yaml')):  # Codex-only skill metadata.
         metadata.unlink()
         if not any(metadata.parent.iterdir()):

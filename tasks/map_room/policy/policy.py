@@ -69,5 +69,7 @@ def run(
         export_every=int(parameters.get("export_every", 5)),
         observe_cameras=bool(parameters.get("observe_cameras", False)),
         settle_s=float(parameters.get("settle_s", 0.25)),
+        bounds_xy=parameters.get("bounds_xy"),
+        exclude_zones=parameters.get("exclude_zones"),
     )
     return explorer.explore()
