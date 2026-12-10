@@ -7,7 +7,7 @@ trial.
 
 ## 1. Host & offline verification
 
-1. Follow host setup in [the operator guide](QUICKSTART.md#prepare-the-host-once) (exclusive Evo agent profile,
+1. Follow host setup in [README](../README.md#host-setup) (exclusive Evo agent profile,
    trusted `session_root`, CLI auth/sandbox, and `--control-socket` / `--backend-options`
    if non-default).
 2. Run the [unit tests and isolated Evo simulation checks](../tests/README.md) before
