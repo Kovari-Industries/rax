@@ -33,11 +33,7 @@ Use Codex subagents for read-only analysis of saved frames.
 {% endif %}
 Keep one agent commanding the robot at a time and verify subagent claims against measured geometry. Return a `checkpoint` dict (`{"viewer": "fast", "frames": [...], "question": ..., "pass_if": ..., "on_fail": ...}`) from decisive steps and list checkpoints in `code/<project>/README.md`.
 {% else %}
-{% if towel_campaign %}
-Record observation IDs and measured cloth travel for asynchronous development review; have decisive steps return `frames` alongside `{ok, measured, why}`.
-{% else %}
 This session has no subagents: inspect decisive step `frames` directly{% if gemini %} or with Gemini{% endif %} and note checks in `code/<project>/README.md`.
-{% endif %}
 {% endif %}
 
 ## Compiled policy bundles

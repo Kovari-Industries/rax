@@ -34,8 +34,6 @@ def build_configure_cmd(
     agent_limits: dict[str, Any] | None = None,
     control_socket: Path | None = None,
     backend_options: Path | None = None,
-    towel_station: Path | None = None,
-    towel_profile: Path | None = None,
     task_plugin: str | None = None,
     observation_profile: str | None = None,
     session_hours: float | None = None,
@@ -74,10 +72,6 @@ def build_configure_cmd(
         cmd.extend(["--control-socket", str(control_socket)])
     if backend_options is not None:
         cmd.extend(["--backend-options", str(backend_options)])
-    if towel_station is not None:
-        cmd.extend(["--towel-station", str(towel_station)])
-    if towel_profile is not None:
-        cmd.extend(["--towel-profile", str(towel_profile)])
     if task_plugin:
         cmd.extend(["--task-plugin", task_plugin])
     cmd.extend(["--observation-profile", observation_profile or default_observation_profile(robot)])
@@ -132,8 +126,6 @@ def session_command(args, agent_limits, project_root):
         agent_limits=agent_limits,
         control_socket=args.control_socket,
         backend_options=args.backend_options,
-        towel_station=args.towel_station,
-        towel_profile=args.towel_profile,
         task_plugin=args.task_plugin,
         observation_profile=args.observation_profile,
         session_hours=args.session_hours,

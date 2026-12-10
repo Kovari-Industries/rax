@@ -77,23 +77,15 @@ Offline GPU TensorRT engines are kept warm on the host ([local-vision](.agents/s
    remains: switch strategy and keep iterating.
 2. **Automate and verify from fresh observations (after Step 1 succeeds).** Build a
    modular controller under `code/<project>/` with observation-driven re-localization and
-   outcome checks at key transitions ([autonomous-control](.agents/skills/autonomous-control/SKILL.md){% if gemini or (agent_cli == 'agy' and not towel_campaign) %},
+   outcome checks at key transitions ([autonomous-control](.agents/skills/autonomous-control/SKILL.md){% if gemini or agent_cli == 'agy' %},
    [gemini](.agents/skills/gemini/SKILL.md){% endif %}). Run `python -m api.check <path>`
    before hardware execution and {% if robot.cameras %}[the camera overlay check](.agents/skills/camera-inspection/SKILL.md#check-the-overlay){% else %}the applicable model checks{% endif %} before tight contact.
 3. **Test end to end on the real scene.**
-{% if towel_campaign %}
-   Follow [fold-towel-in-half](.agents/skills/fold-towel-in-half/SKILL.md). Between
-   practice trials, call `towel_reset_start`, stage under the guard, call
-   `towel_reset_finish`, then `towel_start(kind="practice")`. Record each run in
-   `memory/RUNS.md` (one hypothesis, one change, observed effect) and hand the calibrated
-   revision to the operator for rehearsal and five independent placements.
-{% else %}
    Request scene resets with `request_operator` (kind `reset`), run unattended across
    varied layouts, and log each run in `memory/RUNS.md`. Reserve `request_operator`
    (kind `help`) for genuine external blocks (fault, disarmed/unreachable state, dropped
    object, unclear task)—never for grasp angles or strategy hints. If a request times out
    and the robot is healthy, re-observe and continue autonomously with a different approach.
-{% endif %}
 4. **Teach later sessions.** After completing the task end to end, contribute reusable
    verified procedures to `skill-library/` and merge with `skill_library_merge` before
    ending ([continual-learning](.agents/skills/continual-learning/SKILL.md)).
@@ -102,8 +94,8 @@ Offline GPU TensorRT engines are kept warm on the host ([local-vision](.agents/s
 
 {{ block("session.contract-pointer") }}
 
-- **Python & MCP:** Use `.venv/bin/python` (`uv add` + keep `pyproject.toml`/`uv.lock`
-  updated). Call tools via `from api.runtime import Context` (`ctx.call` / `ctx.value`);
+- **Python & MCP:** Use `.venv/bin/python`{% if allow_network %} (`uv add` + keep `pyproject.toml`/`uv.lock`
+  updated){% else %} (pre-installed offline environment){% endif %}. Call tools via `from api.runtime import Context` (`ctx.call` / `ctx.value`);
   never run two motion scripts concurrently.{% if robot.status == 'evo_status' %} Use `evo_fk`, `evo_ik`, and `evo_preview` for kinematic/model checks.{% endif %}
 - **Workspace CLIs:** `python -m api.tool --help` (progressive discovery and typed invocation of all session tools over `RAX_MCP_SOCKET`), `python -m api.check <path>` (pre-flight syntax, confinement, lint,
   policy layout/hashes, geometry, joint limits).{% if robot.cameras %} See [camera inspection](.agents/skills/camera-inspection/SKILL.md#check-the-overlay) for the reprojection check.{% endif %}

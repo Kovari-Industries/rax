@@ -22,9 +22,10 @@ Each Evo v4 hand has one actuated finger and one fixed finger with a wide jaw ho
 
 ## Bimanual folding and clean release
 
-- Grasp both near corners (or anchor one edge while moving the opposite corner) and move synchronously with `evo_move_pair` or one `evo_move_body` endpoint. End path actions and verify the stop before grasp, proof lift, lay-down, or release.
+- Grasp both near corners (or anchor one edge while moving the opposite corner) and confirm both sides lift on a small proof lift before transferring. If only one side lifts, support the cloth and recover the missed corner before the bimanual move. Move synchronously with `evo_move_pair` or one `evo_move_body` endpoint. End path actions and verify the stop before grasp, proof lift, lay-down, or release.
+- **Slip recovery:** Evo clears retained grips after force/sensor stops or timeouts; support slipped fabric and check each held edge in fresh wrist views before re-grasping.
 - **Asymmetric-jaw release:** With folded cloth supported on the table, open the moving finger, keep the fixed toe clear of the tabletop and withdraw away from the cloth, and confirm the cloth stays settled across two consecutive observations.
-- For multi-fold targets (e.g. quarter-fold), verify fold #1 lies flat (~50% area) and cleanly released before fold #2 (~25% area).
+- For multi-fold targets (e.g. quarter-fold), verify fold #1 lies flat (~50% area) and cleanly released before fold #2 (~25% area); locate the new corners on the folded stack and verify the intended layers move together.
 
 ## Autonomous self-recovery
 
@@ -37,6 +38,6 @@ Do not default to `request_operator` after a crooked or partial fold; raised dou
 | Ripples / bunched hem | Pin stable side and sweep bunched edge outward, or pinch two adjacent corners and pull taut with `evo_move_pair`. |
 | Twisted / crumpled heap | Grasp two separated edges, lift clear, spread with `evo_move_pair`, lower bottom hem at far side, and draw backward to drape-flatten. |
 
-Bound recovery to 2–3 cycles (check monitored joint temperatures in a guarded campaign); flatten until ~90%+ rectangular unfolded footprint inside reach. Call `request_operator` only if cloth leaves the table, moves out of reach, or stays tangled after bounded recovery.
+Bound recovery to 2–3 cycles; flatten until ~90%+ rectangular unfolded footprint inside reach. Call `request_operator` only if cloth leaves the table, moves out of reach, or stays tangled after bounded recovery.
 
 See [visual-servoing](../visual-servoing/SKILL.md), [grasping](../grasping/SKILL.md), [whole-body-control](../whole-body-control/SKILL.md), and [object-localization](../object-localization/SKILL.md).

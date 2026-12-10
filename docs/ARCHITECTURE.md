@@ -16,7 +16,7 @@ rax/
 ├── AGENTS.md / README.md           # Role boundaries, quickstart, guide index
 ├── pyproject.toml / uv.lock        # Python dependencies and test group
 ├── rax/                            # Core task-agnostic host platform
-│   ├── harness/                    # session launch, model relays, MCP bridge, policy sandbox and its runner
+│   ├── harness/                    # session launch, local model relay, MCP bridge, policy sandbox and its runner
 │   ├── service/                    # session ownership, configuration, MCP transport and dispatch, plugins, Gemini
 │   ├── robots/                     # backend registry, mock adapter, Evo v4 adapter and checked-in contracts
 │   ├── operator/                   # host CLI, run and learn workflows, captures, digests, arming, shipping
@@ -94,8 +94,6 @@ Each cell shows whether the option takes a value, acts as a flag, or is unavaila
 | `--robot` | value | value | value | — | Select the backend (default evo-v4). |
 | `--control-socket` | value | value | value | — | Specify the absolute host socket path for a custom station. |
 | `--backend-options` | value | value | value | — | Read backend settings from a JSON file. |
-| `--towel-station` | value | value | value | — | Supply guarded campaign station JSON with the matching profile. |
-| `--towel-profile` | value | value | value | — | Read hardware settings from the native profile file. |
 | `--task-plugin` | value | value | value | — | Load a host plugin by module and class. |
 | `--observation-profile` | value | value | value | — | Select rgb-only (Evo default) or rgbd with registered depth. |
 | `--session-hours` | value | value | value | — | Set the session budget in hours (default 4). |
@@ -108,21 +106,19 @@ Each cell shows whether the option takes a value, acts as a flag, or is unavaila
 | `--mode` | — | value | — | — | Choose explore (default) or revise-between with a policy. |
 | `--reset-mode` | — | value | — | — | Choose operator (default) or auto resets. |
 | `--max-trial-min` | — | value | — | — | Limit active minutes per trial. |
-| `--thermal-trip-c` | — | value | — | — | Set a temperature threshold in Celsius for a monitored campaign. |
+| `--thermal-trip-c` | — | value | — | — | Set a temperature threshold in Celsius for a custom monitored task plugin. |
 | `--rest-targets` | — | value | — | — | Supply a JSON joint pose for parking between trials. |
 | `--stop-on-success` | — | flag | — | — | End the series on success. |
 | `--task` | — | — | value | — | Required task ID. Run and learn take it positionally. |
 | `--cli` | — | — | value | value | Select the agent executable when configuring or launching. |
 | `--agent-python` | — | — | value | — | Choose the base interpreter for the workspace environment. |
-| `--agent-provider` | — | — | value | — | Select the Claude authentication provider. |
 | `--agent-effort` | — | — | value | — | Save a reasoning effort override. |
 | `--agent-model` | value | value | value | — | Save a model override. |
 | `--local-model-port` | value | value | value | — | Select the local OpenCode inference server port. |
 | `--agent-limits` | — | — | value | — | Supply budget settings as JSON or a file. |
-| `--max-model-calls` | — | — | value | — | Set the request cap for OpenCode or a Claude API-key relay (default 4000). |
+| `--max-model-calls` | — | — | value | — | Set the request cap for the OpenCode local model relay (default 4000). |
 | `--subagents` | — | — | value | — | Set the analysis agent limit (default 2). |
 | `--config` | — | — | — | value | Required path to the saved operator configuration. |
-| `--key-file` | — | — | — | value | Supply a host API key for an explicit Claude API provider. |
 | `--gemini-key-file` | — | — | — | value | Supply a host API key for the dollar-metered Gemini tool. Neon requires explicit opt-in. |
 | `--gemini-provider` | — | — | — | value | Choose openrouter or google for the Gemini tool. |
 | `--no-gemini` | — | — | — | flag | Omit the optional Gemini tool. |
@@ -140,7 +136,20 @@ scripts/rax run navigate --resume /path/to/operator-input.json
 scripts/start_session.sh --config /path/to/operator-input.json --resume
 ```
 
-For a compiled bundle, use `scripts/rax run map_room --policy tasks/map_room/policy` or pass `--run-policy` to the lower-level launcher. Review the [mapping restrictions](../tasks/map_room/TASK.md) when choosing a policy. Use the [harness guide](AGENT_HARNESSES.md) for provider defaults and service tiers.
+For a compiled bundle, use `scripts/rax run map_room --policy tasks/map_room/policy` or pass `--run-policy` to the lower-level launcher. Review the [mapping restrictions](../tasks/map_room/TASK.md) when choosing a policy. Use the [harness guide](AGENT_HARNESSES.md) for harness defaults and service tiers.
+
+## Operator controls & environment
+
+Run operator commands in a second terminal with the same `RAX_ARTIFACT_ROOT` (ordinary Evo startup allows observation; `scripts/rax arm` enables the bound Evo backend run, `scripts/rax disarm` revokes across all sessions, `scripts/rax reply` answers `request_operator`, and `scripts/rax dashboard` opens the loopback web UI). See [Evo v4 backend](EVO_V4.md).
+
+| Environment variable | Use |
+|---|---|
+| `EVO_AGENT_SOCKET` | Dashboard telemetry socket (default `~/.local/evo/agent/agent.sock`) |
+| `RAX_PYTHON` / `RAX_AGENT_PYTHON` | Host service Python / optional base interpreter for session `.venv` |
+| `RAX_ARTIFACT_ROOT` | Session and artifact root (default `~/.local/share/rax`) |
+| `RAX_PROTECTED_PATHS` | Colon-separated extra host paths hidden from the Claude sandbox |
+| `RAX_SKILL_LIBRARY` | Override the library parent (default `$RAX_ARTIFACT_ROOT/skill-library/`). RAX appends the robot ID. |
+| `RAX_SHIP_DEST` | Optional `host:/dir` archive destination (`scripts/rax-operator ship --dry-run`) |
 
 ## Module dependency rules (enforced by CI)
 

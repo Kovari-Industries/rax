@@ -550,3 +550,60 @@ def test_nonblocking_move_validates_and_forwards_budgets():
         with pytest.raises(ValueError, match=name):
             rm.start_move(delta=[0.5, 0.0, 0.0], preview_first=True, **{name: invalid})
     assert [tool for tool, _ in ctx.calls] == ["evo_capabilities", "rax_map_move"]
+
+
+def test_room_explorer_refuses_out_of_scope_initial_pose_and_return_route():
+    # 1. Initial pose outside bounds raises before any motion.
+    bad_start = SyntheticRoomContext(block_once_on_frontier=None)
+    bad_start.pose = [3.0, 0.0, 0.0]
+    with pytest.raises(MappingError, match="outside configured bounds_xy"):
+        RoomExplorer(RoomMap(bad_start), bounds_xy=(-1.0, 2.0, -1.0, 2.0), settle_s=0.0).explore()
+    assert not any(tool == "rax_map_move" for tool, _ in bad_start.calls)
+
+    # 2. Return route that detours outside bounds / through an exclude zone is refused without moving.
+    class DetourReturnCtx(SyntheticRoomContext):
+        def value(self, tool, **kwargs):
+            if tool == "rax_map_plan" and kwargs.get("goal") == [0.0, 0.0]:
+                self.calls.append((tool, kwargs))
+                return {"reachable": True, "waypoints": [[0.6, 1.5], [0.0, 0.0]]}
+            return super().value(tool, **kwargs)
+
+    ctx = DetourReturnCtx(block_once_on_frontier=None)
+    explorer = RoomExplorer(
+        RoomMap(ctx),
+        initial_scan_steps=2,
+        max_iterations=3,
+        bounds_xy=(-0.5, 2.0, -1.0, 1.0),
+        exclude_zones=[(0.0, 0.8, 0.35)],
+        return_to_start=True,
+        settle_s=0.0,
+    )
+    summary = explorer.explore()
+    assert summary["ok"] is True
+    assert summary["returned_to_start"] is False
+    ret_events = [e for e in summary["events"] if e["event"] == "return_to_start"]
+    assert ret_events and ret_events[-1]["state"] == "out_of_scope"
+    # No dispatched waypoint ever left bounds_xy (-0.5..2.0, -1.0..1.0).
+    for tool, args in ctx.calls:
+        if tool == "rax_map_move" and "waypoints" in args:
+            for wx, wy in args["waypoints"]:
+                assert -0.5 <= wx <= 2.0 and -1.0 <= wy <= 1.0
+
+
+def test_map_room_policy_forwards_bounds_and_exclude_zones():
+    from tasks.map_room.policy import policy as map_policy
+
+    ctx = SyntheticRoomContext(block_once_on_frontier=None)
+    result = map_policy.run(
+        ctx,
+        {
+            "initial_scan_steps": 2,
+            "max_iterations": 10,
+            "settle_s": 0.0,
+            "bounds_xy": [-0.5, 2.0, -1.0, 2.0],
+            "exclude_zones": [[0.0, 0.8, 0.35]],
+        },
+        execute=True,
+    )
+    assert result["ok"] is True
+    assert ctx.visited == {"f0"}

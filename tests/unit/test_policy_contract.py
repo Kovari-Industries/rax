@@ -316,45 +316,6 @@ def test_safe_park_host_and_sdk():
     assert sdk_receipt["ok"] is True and sdk_receipt["released_grippers"] == ["left", "right"]
 
 
-def test_towel_campaign_configurable_agent_limits(tmp_path, monkeypatch):
-    from tasks.fold_towel.campaign import Campaign, JOINTS
-
-    monkeypatch.setenv("RAX_ARTIFACT_ROOT", str(tmp_path / "artifacts"))
-    station = tmp_path / "station.json"
-    station.write_text(json.dumps({
-        "campaign_id": "limits_test",
-        "temperature_file": str(tmp_path / "temps.json"),
-        "limits_c": {j: [60, 55] for j in JOINTS},
-        "practice": [f"p{i}" for i in range(20)],
-        "evaluation": [f"e{i}" for i in range(5)],
-    }))
-    now = [1000.0]
-    cfg = SimpleNamespace(
-        root=tmp_path / "artifacts" / "sessions" / "s1",
-        towel_station=str(station),
-        agent_limits={
-            "attempt_seconds": 600,
-            "reset_seconds": 180,
-            "query_limit": 120,
-            "token_limit": 5_000_000,
-            "query_reserve": 5,
-            "token_reserve": 100_000,
-        },
-    )
-    camp = Campaign(cfg, clock=lambda: now[0])
-    try:
-        st = camp.status()
-        assert st["limits"]["attempt_seconds"] == 600.0
-        assert st["limits"]["reset_seconds"] == 180.0
-        assert st["queries_available"] == 115
-        assert st["tokens_available"] == 4_900_000
-        camp.start("practice", reset_mode="auto")
-        now[0] += 50.0
-        assert camp.remaining() == pytest.approx(550.0)
-    finally:
-        camp.owner.close()
-
-
 @pytest.mark.parametrize("execute", [False, True])
 def test_managed_policy_series(tmp_path, monkeypatch, execute):
     from rax.harness import session_launcher

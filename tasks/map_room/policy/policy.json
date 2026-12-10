@@ -3,6 +3,8 @@
   "parameters": {
     "blacklist_radius_m": 0.45,
     "blacklist_ttl_steps": 6,
+    "bounds_xy": null,
+    "exclude_zones": null,
     "export_every": 5,
     "initial_scan_steps": 6,
     "local_scan_on_block": true,
@@ -18,13 +20,13 @@
     "settle_s": 0.25
   },
   "provenance": {
-    "fitted_at_unix_s": 1796762936.426,
+    "fitted_at_unix_s": 1796933675.452,
     "method": "default_jetson_112_room_mapping_profile",
     "notes": "Bounded 60 deg initial scan steps, conservative footprint avoidance, loop-closure return."
   },
   "schema": "rax.policy-bundle/1",
   "source_hashes": {
-    "policy.py": "5021169fb82f9d0c3b0bfdc8f2d9600e6113804aac906255cab44db8024ddb43"
+    "policy.py": "6c8a2cc3e5194bc0ca6f7fa8090148ad5a6cf3dec602700bfdfbfa5f3170795d"
   },
   "status": "draft",
   "structure": {
