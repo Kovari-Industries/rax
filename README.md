@@ -12,33 +12,39 @@ flowchart LR
     E[Operator] -->|Arm / disarm run| C
 ```
 
-## Host setup
+## Quickstart on real/evo-v4
 
-1. Install your chosen agent CLI, Git, `uv`, Bubblewrap (`bwrap`, for compiled policies and local Qwen / Claude sandboxes), and Python with Jinja2, NumPy, and Pillow. Set `RAX_PYTHON` if the service interpreter differs from `python3`.
-2. Start Evo's exclusive agent profile with `session_root` set to `$RAX_ARTIFACT_ROOT/sessions` (default `~/.local/share/rax/sessions`, kept outside this checkout and Evo's private runtime).
-3. Authenticate your CLI (see [Agent harnesses](docs/AGENT_HARNESSES.md)) and run `scripts/rax health` before arming.
+Use a configured Evo station with the exclusive agent profile selected. For first use, see [host setup and the RAX command reference](docs/QUICKSTART.md).
 
-## Start a session
+On jetson-112, use the drive-only mapping profile. If it is not the station default, follow the [explicit profile startup](docs/JETSON_112_SLAM.md#operator-workflow) and [arm after binding](docs/QUICKSTART.md#choose-when-to-authorize-motion). The documented station has no physical grippers.
 
-Run from this checkout on the Evo host (see `scripts/rax --help`, `scripts/configure_session.py --help`, and [Model options](docs/AGENT_HARNESSES.md#coding-agent-harness-models)):
+**Terminal 1 · Evo host.** Clear the work area. Stay at the emergency stop. Supervised startup authorizes motion for the whole Evo run, including later sessions. Keep Evo running.
 
 ```bash
-scripts/rax health                                              # read-only Evo, camera & mapping check
-scripts/rax run fold_towel                                      # interactive AMP mode (default preset: sol)
-scripts/rax run map_room --robot evo-v4                         # autonomous room mapping (opt-in mapping profile)
-scripts/rax learn fold_towel --trials 10 --mode revise-between --policy <bundle> --allow-network
-scripts/rax capture fold_towel --name goal_ideal --cameras base left_arm right_arm
-scripts/rax digest <trial-or-session>
-scripts/rax arm | disarm | status | requests | reply | ship | dashboard
-
-# Or configure and launch directly:
-session_config=$("${RAX_PYTHON:-python3}" scripts/configure_session.py \
-  --robot evo-v4 --task fold_towel --task-file tasks/fold_towel/TASK.md)
-bash scripts/start_session.sh --config "$session_config"
+evo up active --supervised
 ```
 
+**Terminal 2 · RAX checkout.** Start in this branch's repository root.
+
+```bash
+source .venv/bin/activate
+./scripts/rax health
+```
+
+Check for `EVO HEALTH: OK`, fresh feedback, the intended physical robot and permission for motion. For navigation, check that mapping is configured, the sensors are fresh and the station permits base motion. The agent must also check live detector and planner readiness. Resolve any errors before launch.
+
+```bash
+./scripts/rax run navigate --goal "Find the blue chair in this room. Stop when it is visible and report its location."
+```
+
+Use `./scripts/rax run map_room` to build a room map with a mapping-enabled station. The default observation profile is `rgb-only`. Select `--observation-profile rgbd` only when registered depth is available.
+
+The default preset opens Codex in a managed workspace. Check the workspace path and the `robot` connection in `/mcp`. Follow the task prompt there. Use another host shell for `./scripts/rax status` or operator requests. When finished, run `./scripts/rax disarm` and confirm the physical stop on Evo.
+
+## Other launch options
+
 - **Launcher flags:** `--prepare-only` builds the workspace without launching; `--non-interactive` runs headless; `--resume` continues with remaining budget and refreshes skills/harness.
-- **Compiled policies (`--run-policy`):** Place bundle files in a dedicated subdirectory (enforced by `python -m api.check` / `python -m api.policy_contract check --help`). Frontend defaults to read-only preview; pass `--policy-execute` for live motion. `learn --mode revise-between` copies the bundle into `agent-workspace/learn-policy` for iterative offline revision.
+- **Compiled policies (`run --policy`):** Place bundle files in a dedicated subdirectory (enforced by `python -m api.check` / `python -m api.policy_contract check --help`). Frontend defaults to read-only preview; pass `--policy-execute` for live motion. `learn --mode revise-between` copies the bundle into `agent-workspace/learn-policy` for iterative offline revision.
 - **Workspace CLIs (inside `<session>/agent-workspace`):** `python -m api.perception --help`, `python -m api.mapping --help`, `python -m api.vision --help`, `python -m api.check --help`, `python -m api.policy_contract --help`.
 - **Vision staging:** Run `python3 scripts/stage_vision_models.py --benchmark-only` on the staging host to refresh measured latencies in the workspace menu.
 
@@ -53,7 +59,7 @@ Run operator commands in a second terminal with the same `RAX_ARTIFACT_ROOT` (or
 | `RAX_ARTIFACT_ROOT` | Session and artifact root (default `~/.local/share/rax`) |
 | `RAX_PROTECTED_PATHS` | Colon-separated extra host paths hidden from the Claude sandbox |
 | `RAX_SKILL_LIBRARY` | Override skill library directory (default `$RAX_ARTIFACT_ROOT/skill-library/evo-v4/`) |
-| `RAX_SHIP_DEST` | Optional `host:/dir` archive destination (`scripts/rax ship --dry-run`) |
+| `RAX_SHIP_DEST` | Optional `host:/dir` archive destination (`scripts/rax-operator ship --dry-run`) |
 
 ## Guides
 
