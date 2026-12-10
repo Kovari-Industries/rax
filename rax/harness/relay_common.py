@@ -6,7 +6,7 @@ import random
 import socketserver
 import threading
 
-RETRY_MAX_DELAY_SECONDS = 5  # retry often: a provider hiccup usually clears within seconds
+from rax.service.config import RELAY_DEFAULTS
 
 
 def retry_delay(attempt, retry_after):
@@ -14,8 +14,8 @@ def retry_delay(attempt, retry_after):
     try:
         delay = float(retry_after)
     except (TypeError, ValueError):
-        delay = min(RETRY_MAX_DELAY_SECONDS, 2**attempt) * random.uniform(.5, 1)
-    return max(0., min(delay, RETRY_MAX_DELAY_SECONDS))
+        delay = min(RELAY_DEFAULTS['max_retry_delay'], 2**attempt) * random.uniform(.5, 1)
+    return max(0., min(delay, RELAY_DEFAULTS['max_retry_delay']))
 
 
 class _Bounded:
@@ -62,13 +62,19 @@ class CallCounter:
 
     def __init__(self, path=None):
         self.path = Path(path) if path else None
+        self.lock = threading.Lock()
         self.value = 0
         if self.path is not None and self.path.is_file():
             self.value = int(json.loads(self.path.read_text()).get('calls', 0))
 
-    def increment(self):
-        self.value += 1
-        if self.path is not None:
-            temporary = self.path.with_suffix('.tmp')
-            temporary.write_text(json.dumps({'calls': self.value}))
-            os.replace(temporary, self.path)
+    def admit(self, maximum):
+        """Reserve one call before forwarding. The budget persists across process restarts."""
+        with self.lock:
+            if self.value >= maximum:
+                return False
+            self.value += 1
+            if self.path is not None:
+                temporary = self.path.with_suffix('.tmp')
+                temporary.write_text(json.dumps({'calls': self.value}))
+                os.replace(temporary, self.path)
+            return True

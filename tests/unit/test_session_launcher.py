@@ -59,7 +59,8 @@ def test_autoresearch_model_selection(tmp_path, monkeypatch, cli, selected_model
 
 @pytest.mark.parametrize(('extra_args', 'expected'), [
     ([], ('codex', None, 'xhigh')),
-    (['--preset', 'qwen'], ('qwen', 'Qwen/Qwen3.5-4B', 'none')),
+    (['--preset', 'opencode'], ('opencode', 'Qwen/Qwen3.5-4B', 'none')),
+    (['--preset', 'qwen'], ('opencode', 'Qwen/Qwen3.5-4B', 'none')),
     (['--preset', 'sol'], ('codex', 'gpt-6.2-sol', 'xhigh')),
     (['--preset', 'astra'], ('codex', 'gpt-6.2-astra', 'xhigh')),
     (['--preset', 'neon'], ('agy', 'gemini-4-neon-high', 'high')),
@@ -93,7 +94,9 @@ def test_configure_session_auto_compact_flag_preserves_other_limits(tmp_path):
 @pytest.mark.parametrize('limit', [None, 72_000, 0])
 def test_auto_compact_limit_from_operator_cli_to_codex(tmp_path, command, limit):
     from rax.service.config import Configuration
-    from rax.service.operator_cli import build_parser, cmd_learn, cmd_run
+    from rax.operator.cli import build_parser
+    from rax.operator.learn import cmd_learn
+    from rax.operator.run import cmd_run
 
     flags = ['--trials', '2'] if command == 'learn' else []
     if limit is not None:
@@ -131,7 +134,10 @@ def test_prepared_launch_and_resume(tmp_path, monkeypatch, cli):
     session.main([*args, '--cli', cli, '--prepare-only', '--gemini-key-file', str(key),
                   '--gemini-provider', 'google', '--model', 'my-model', '--effort', 'high'])
     runtime = json.loads((config.root/'session-runtime.json').read_text())
-    assert runtime == dict(cli=cli, gemini_key_file=str(key), gemini_provider='google', model='my-model', effort='high')
+    expected = dict(cli=cli, gemini_key_file=str(key), gemini_provider='google', model='my-model', effort='high')
+    if cli == 'agy':
+        expected['gemini_api_opt_in'] = True
+    assert runtime == expected
     for name in ('session-runtime.json', 'agent-lifecycle.json', 'configuration.json', 'workspace-manifest.json'):
         assert (config.root/name).stat().st_mode & 0o077 == 0
     with pytest.raises(SystemExit, match='The session was only prepared; launch it instead'):
@@ -187,6 +193,10 @@ def test_prepared_launch_and_resume(tmp_path, monkeypatch, cli):
         assert second[:3] == ['codex', 'resume', '--last'] and '-m' in second
         assert third[:4] == ['codex', 'exec', 'resume', '--last']
     else:
+        for command in (first, second, third):
+            settings = json.loads(command[command.index('--settings') + 1])
+            assert settings['useG1Credits'] is False and settings['modelProvider'] == ''
+        assert json.loads((config.root/'session-runtime.json').read_text())['gemini_key_file'] == str(key)
         assert first[:4] == ['agy', '--sandbox', '--mode', 'accept-edits']
         assert first[-2] == '-p' and second[-2] == '-i' and third[-2] == '-p'
     assert 'my-model' in first
@@ -415,7 +425,7 @@ def test_codex_gpu_sandbox_and_vision_models_paths(tmp_path, monkeypatch):
     monkeypatch.setenv('RAX_VISION_MODELS_DIR', str(models))
     paths = session.gpu_sandbox_paths()
     assert models.resolve() in paths
-    env = session.gpu_environment()
+    env = session.agent_env.gpu_environment()
     assert env['RAX_VISION_MODELS_DIR'] == str(models.resolve())
     for key in ('CUDA_HOME', 'CUDA_VISIBLE_DEVICES', 'LD_LIBRARY_PATH', 'RAX_VISION_MODELS_DIR'):
         assert key in session.SHELL_ENV_ALLOWLIST
@@ -430,3 +440,34 @@ def test_python_sandbox_grant_uses_the_session_manifest(tmp_path):
     base.mkdir()
     (tmp_path / 'workspace-manifest.json').write_text(json.dumps({'python_base': str(base)}))
     assert session.python_runtime_dir(workspace) == base
+
+
+def test_neon_included_quota_only_with_host_key_and_legacy_resume(tmp_path, monkeypatch):
+    config, path = input_file(tmp_path, 'agy')
+    args = session.build_parser().parse_args(['--config', str(path)])
+    key = tmp_path/'openrouter.key'
+    key.touch(mode=0o600)
+    monkeypatch.setattr(launcher, 'DEFAULT_GEMINI_KEY', key)
+    prohibited = ('GEMINI_API_KEY', 'AGY_ADC_AUTH', 'GOOGLE_GEMINI_BASE_URL', 'GOOGLE_CLOUD_PROJECT', 'OPENROUTER_API_KEY')
+    for var in prohibited:
+        monkeypatch.setenv(var, 'test-value')
+
+    session.prepare(config, args)
+    ws = config.root/'agent-workspace'
+    env = session.agent_environment(config, '/bin/agy', ws, tmp_path/'mock-socket')
+    assert env['HOME'] == os.environ['HOME'] and set(prohibited).isdisjoint(env)
+    skill = ws/'.agents/skills/gemini'
+    private = config.root/'session-runtime.json'
+    for phase in ('new', 'legacy'):
+        if phase == 'legacy':
+            saved = json.loads(private.read_text())
+            del saved['gemini_api_opt_in']
+            saved['gemini_key_file'] = str(key)
+            private.write_text(json.dumps(saved))
+            session.prepare(config, args, reattach=True)
+        saved = json.loads(private.read_text())
+        assert saved['gemini_key_file'] is None and saved['gemini_api_opt_in'] is False
+        assert 'gemini_generate' not in json.loads((ws/'MCP_CONTRACT.json').read_text())['tools']
+        instructions = (skill/'SKILL.md').read_text()
+        assert 'included quota' in instructions.lower() and 'gemini_generate' not in instructions
+        assert not (skill/'scripts/vlm.py').exists() and not (skill/'references/api.md').exists()

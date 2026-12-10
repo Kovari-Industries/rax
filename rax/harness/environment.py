@@ -5,7 +5,9 @@ from pathlib import Path
 import shutil
 import subprocess
 
-ROOT = Path(__file__).resolve().parents[2]
+from rax.storage_root import PROJECT, vision_models_dir
+
+GPU_ENV_VARS = ('CUDA_HOME', 'CUDA_VISIBLE_DEVICES', 'LD_LIBRARY_PATH')
 PROJECT_FILES = ('pyproject.toml', 'uv.lock', '.python-version')
 
 
@@ -30,7 +32,7 @@ def sync(project, venv, python=None):
 def prepare(workspace, config, *, new):
     if new:
         for name in PROJECT_FILES:
-            shutil.copyfile(ROOT/name, workspace/name)
+            shutil.copyfile(PROJECT/name, workspace/name)
     else:
         manifest = json.loads((config.root/'workspace-manifest.json').read_text())
         if manifest.get('python_environment') != 'uv' and not (workspace/'uv.lock').is_file():
@@ -59,4 +61,18 @@ def shell_environment(workspace, legacy_bin, extra_path=()):
         paths = [legacy_bin, *extra_path]
         env = {'PYTHONPATH': f'{workspace}:{workspace}/.pylib'}
     env['PATH'] = ':'.join(map(str, [*paths, '/usr/local/bin', '/usr/bin', '/bin']))
+    return env
+
+
+def gpu_environment():
+    """CUDA / staged vision model environment variables present on this host."""
+    env = {}
+    for key in GPU_ENV_VARS:
+        if key in os.environ:
+            env[key] = os.environ[key]
+    if 'CUDA_HOME' not in env and Path('/usr/local/cuda').exists():
+        env['CUDA_HOME'] = str(Path('/usr/local/cuda').resolve())
+    models = vision_models_dir()
+    if models.is_dir():
+        env['RAX_VISION_MODELS_DIR'] = str(models)
     return env

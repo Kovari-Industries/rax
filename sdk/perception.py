@@ -1946,7 +1946,7 @@ def main(argv: list[str] | None = None, *, context_factory: Any | None = None) -
                 )
             else:
                 parser.error(f"Unknown command: {cmd}")
-    print(json.dumps(result, indent=2, sort_keys=True, allow_nan=False))
+    print(json.dumps(result, separators=(",", ":"), sort_keys=True, allow_nan=False))
     return 0 if result.get("ok", True) else 1
 
 

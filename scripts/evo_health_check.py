@@ -15,7 +15,10 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from rax.service.config import Configuration
-from rax.robots.evo_v4.backend import BY_NAME, CAMERAS, DEFAULTS, EvoReader, EvoV4Backend
+from rax.robots.evo_v4.contract import BY_NAME, CAMERAS
+from rax.robots.evo_v4.options import DEFAULTS
+from rax.robots.evo_v4.client import EvoReader
+from rax.robots.evo_v4.backend import EvoV4Backend
 from rax.storage_root import artifact_root
 
 

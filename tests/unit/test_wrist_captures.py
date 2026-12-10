@@ -104,7 +104,7 @@ def test_evo_v4_backend_attaches_unified_wrist_rgbd_on_live_observe(tmp_path, mo
         assert method == "observe" and params == {}
         return head_payload
 
-    monkeypatch.setattr(backend, "_rpc", observe)
+    monkeypatch.setattr(backend.lease, "rpc", observe)
     obs, images = backend.call("evo_observe", {} if include_images else {"include_images": False})
     ws = session_root / "agent-workspace"
     assert set(obs["cameras"]) == {"base", "left_arm", "right_arm"}
@@ -131,7 +131,7 @@ def test_evo_v4_backend_attaches_unified_wrist_rgbd_on_live_observe(tmp_path, mo
         assert len(cam["k"]) == 9
 
     # Historical replay (_save_observation with attach_live_wrists=False) never reads live wrists.
-    hist_obs, hist_images = backend._save_observation(head_payload, attach_live_wrists=False)
+    hist_obs, hist_images = backend.artifacts.save_observation(head_payload, attach_live_wrists=False)
     assert set(hist_obs["cameras"]) == {"base"} and len(hist_images) == 1
 
 
@@ -158,7 +158,7 @@ def test_evo_v4_backend_optional_wrist_captures_records_error_instead_of_raising
             }
         },
     }
-    obs, images = backend._save_observation(head_payload, attach_live_wrists=True)
+    obs, images = backend.artifacts.save_observation(head_payload, attach_live_wrists=True)
     assert set(obs["cameras"]) == {"base"} and len(images) == 1
     assert "wrist_captures" in obs.get("errors", {})
 
@@ -233,7 +233,7 @@ def test_wrist_captures_clears_stale_errors_and_publishes_calibrated_extrinsics(
         fk_calls.append(params["joints"])
         return {"frame": "base_link", "poses": {"left_palm": palm_l, "right_palm": palm_r}}
 
-    monkeypatch.setattr(backend, "_rpc", fake_rpc)
+    monkeypatch.setattr(backend.lease, "rpc", fake_rpc)
 
     head_payload = {
         "ok": False,
@@ -252,7 +252,7 @@ def test_wrist_captures_clears_stale_errors_and_publishes_calibrated_extrinsics(
             }
         },
     }
-    obs, _ = backend._save_observation(head_payload, attach_live_wrists=True)
+    obs, _ = backend.artifacts.save_observation(head_payload, attach_live_wrists=True)
     assert obs["ok"] is True
     assert obs["depth_available"] is True
     assert obs["errors"] == {}
@@ -321,17 +321,17 @@ def test_each_wrist_uses_feedback_at_its_exposure(tmp_path, monkeypatch):
         link, = params["links"]
         return {"frame": frame, "poses": {link: pose | {"position": [params["joints"]["left_joint1"], 0, 0]}}}
 
-    monkeypatch.setattr(backend, "_rpc", rpc)
-    measured = backend._resolve_wrist_camera_to_base(obs, devices, wrists)
+    monkeypatch.setattr(backend.lease, "rpc", rpc)
+    measured = backend.artifacts._resolve_wrist_camera_to_base(obs, devices, wrists)
     assert measured["left_arm"]["position"][0] == 1.0
     assert measured["right_arm"]["position"][0] == 0.0
     history.clear()
-    assert set(backend._resolve_wrist_camera_to_base(obs, devices, wrists)) == {"right_arm"}
+    assert set(backend.artifacts._resolve_wrist_camera_to_base(obs, devices, wrists)) == {"right_arm"}
     frame = "carriage_link"
-    assert backend._resolve_wrist_camera_to_base(obs, devices, wrists) == {}
+    assert backend.artifacts._resolve_wrist_camera_to_base(obs, devices, wrists) == {}
     frame = "base_link"
     q.pop("hip_pitch_joint")
-    assert backend._resolve_wrist_camera_to_base(obs, devices, wrists) == {}
+    assert backend.artifacts._resolve_wrist_camera_to_base(obs, devices, wrists) == {}
 
 
 def test_saved_wrist_requires_matching_depth_and_validated_geometry(tmp_path):

@@ -1,6 +1,7 @@
 """Host-run Claude Code launcher: workspace confinement, sandbox, credentials and resume."""
 import json
 from pathlib import Path
+from types import SimpleNamespace
 import time
 
 import pytest
@@ -124,7 +125,7 @@ def test_cli_arguments_and_environment_hold_no_credential(deployed):
     assert args[:2] == ['-p', '--model'] and args[-2:] == ['--', 'go']
     assert args[args.index('--permission-mode')+1] == 'dontAsk' and 'Agent' in args
     assert args[args.index('--effort')+1] == 'xhigh'
-    environment = launcher.agent_environment(d, ('127.0.0.1', 4242))
+    environment = launcher.agent_environment(d, SimpleNamespace(address=('127.0.0.1', 4242), client_token='local-only'))
     assert environment['ANTHROPIC_BASE_URL'] == 'http://127.0.0.1:4242'
     assert environment['HOME'] == environment['CLAUDE_CONFIG_DIR'] == str(d['claude_home'])
     assert 'sk-ant' not in json.dumps(environment) + ' '.join(args)
@@ -172,15 +173,13 @@ def _deploy(tmp_path, **overrides):
     return config, launcher.deploy(config, key_file=key, claude=binary)
 
 
-def test_native_subagents_every_model_and_pinned_aliases(tmp_path):
+def test_native_subagents_use_provider_model_aliases(tmp_path):
     config, d = _deploy(tmp_path, subagents=2)
     allow = json.loads((d['claude_home']/'settings.json').read_text())['permissions']['allow']
     assert 'Agent' in allow and not (d['claude_home']/'agents').exists()
     assert json.loads((config.root/'model-relay.json').read_text())['models'] == ['*']
-    env = launcher.agent_environment(d, ('127.0.0.1', 1))
-    assert env['ANTHROPIC_DEFAULT_HAIKU_MODEL'] == 'claude-haiku-5-5'
-    assert env['ANTHROPIC_DEFAULT_SONNET_MODEL'] == 'claude-sonnet-5-5'
-    assert env['ANTHROPIC_DEFAULT_OPUS_MODEL'] == 'claude-opus-5-5'
+    env = launcher.agent_environment(d, SimpleNamespace(address=('127.0.0.1', 1), client_token='local-only'))
+    assert not any(key.startswith('ANTHROPIC_DEFAULT_') for key in env)
     assert 'haiku' in (d['workspace']/'AGENTS.md').read_text()
 
 
@@ -208,3 +207,50 @@ def test_resume_refreshes_the_harness_and_keeps_the_agents_work(tmp_path):
     assert not (home/'agents'/'perception-check.md').exists()
     assert json.loads((config.root/'model-relay.json').read_text())['models'] == ['*']
     assert 'Agent' in json.loads((home/'settings.json').read_text())['permissions']['allow']
+
+
+def test_host_sign_in_needs_no_relay_or_second_login(tmp_path, monkeypatch):
+    profile = tmp_path/'already-signed-in'
+    monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(profile))
+    monkeypatch.setenv('ANTHROPIC_API_KEY', 'do-not-forward')
+    monkeypatch.setenv('ANTHROPIC_AUTH_TOKEN', 'do-not-forward')
+    binary = tmp_path/'claude'
+    binary.write_text('')
+    config = configuration(tmp_path, agent_cli='claude', provider='claude-login')
+    d = launcher.deploy(config, claude=binary)
+    env = launcher.agent_environment(d)
+    assert env['CLAUDE_CONFIG_DIR'] == str(profile) and env['HOME'] == str(tmp_path)
+    assert not profile.exists() and not any(k.startswith('ANTHROPIC_') for k in env)
+    assert not (config.root/'model-relay.json').exists()
+    runtime = json.loads((config.root/'session-runtime.json').read_text())
+    assert not {'key_file', 'account', 'base_url'} & runtime.keys()
+    assert str(profile) in json.loads((d['claude_home']/'settings.json').read_text())['sandbox']['filesystem']['denyRead']
+    args = launcher.claude_arguments(d, prompt='offline')
+    assert '--strict-mcp-config' in args and '--restricted' in args and '--session-id' in args
+
+    # No robot service or model. Exercise the native launch path with a harmless stand-in.
+    binary.write_text('#!/bin/sh\ntest -z "${ANTHROPIC_BASE_URL:-}"\n')
+    binary.chmod(0o700)
+    monkeypatch.setattr(launcher, 'start_robot_service', lambda *a, **kw: None)
+    monkeypatch.setattr(launcher, 'start_relay', lambda *a, **kw: pytest.fail('unexpected relay'))
+    assert launcher.launch(config, d, prompt='offline', interactive=False) == 0
+
+
+def test_native_resume_selects_only_this_conversation(tmp_path, monkeypatch):
+    monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.delenv('CLAUDE_CONFIG_DIR', raising=False)
+    binary = tmp_path/'claude'
+    binary.touch()
+    config = configuration(tmp_path, agent_cli='claude', provider='claude-login')
+    d = launcher.deploy(config, claude=binary)
+    assert 'CLAUDE_CONFIG_DIR' not in launcher.agent_environment(d)
+    transcript = launcher.native_transcript(config.root, d['session_id'])
+    transcript.parent.mkdir(parents=True)
+    transcript.write_text('{}')
+    (transcript.parent/'other.jsonl').write_text('{}')
+    resumed = launcher.redeploy(config, claude=binary)
+    args = launcher.claude_arguments(resumed, prompt='go')
+    assert args[args.index('--resume')+1] == d['session_id']
+    revised = launcher.redeploy(config, claude=binary, resume=False, revision=True)
+    assert revised['session_id'] != d['session_id'] and revised['resume_session'] is None

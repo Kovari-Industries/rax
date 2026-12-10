@@ -4,16 +4,22 @@ description: Develop and execute a two-arm half-fold on a flat towel at the phys
 ---
 # Fold a flat towel in half
 
-Observe the towel with head and wrist cameras (`evo_observe`) and check live `evo_capabilities` / `MCP_SESSION.md` guards (the v4.3 profile enables arms, grippers, hip, carriage, drivetrain, and neck; if using `evo_move_hip`, verify stationary odometry and recheck clearances). Use [robot-interface](../robot-interface/SKILL.md), [object-localization](../object-localization/SKILL.md), [grasping](../grasping/SKILL.md), and [cloth-handling](../cloth-handling/SKILL.md) for primitives and retention checks.
+Use this skill for a half-fold stage in a guarded towel campaign. Read the actual terminal criteria in `TASK.md`. A quarter-fold requires a second perpendicular fold. Check the live capabilities and session guards before choosing a posture. Set carriage height and any permitted hip lean with stationary odometry, then capture fresh head and wrist views. See [cloth-handling](../cloth-handling/SKILL.md) for the OpenArm pickup and release checks.
 
 ```text
 locate → seat each pad → close → test lift & pull → transfer → lay down → release → withdraw → inspect
 ```
 
+## Verify the fold
+
+Identify the two near corners and their far-edge partners in the head view. Before transfer, confirm each gripper retains its own corner on a small proof lift. A stationary finger or a successful action receipt alone cannot establish that both hems were caught. If only one side lifts, support the cloth and recover the missed corner before the bimanual move.
+
+After lay-down, open over supported cloth and withdraw both palms without sweeping a fixed toe through the fold. Inspect the exposed edge and footprint with the hands clear. For a second fold, locate the new corners on the folded stack and verify the intended layers move together. Use registered depth only when the active camera provides it.
+
 ## Campaign execution rules
 
 - Record each cycle (`towel_cycle_start` / `towel_cycle_finish`), phase outcome, and physical effect in one Python process reusing a single `Context` (zero model calls inside the execution loop). Record fold and guarded reset (`towel_reset_start` / `towel_reset_finish`) outcomes separately; allow at most one ambiguity view and one physical retry per phase per cycle.
-- Package reusable controllers as compiled `api.policy_contract` bundles (`policy.json` + `fit.py` + `policy.py`), validate with `python -m api.check`, and run rehearsal/held-out evaluation via the host frozen runner (`--run-policy <bundle>`).
+- Package reusable controllers as compiled `api.policy_contract` bundles (`policy.json` + `fit.py` + `policy.py`), validate with `python -m api.check code/fold_towel_policy` (substitute your bundle path), and give the operator the revision for rehearsal and held-out evaluation.
 - Use `evo_follow_path` / `evo_move_pair` for cleared Cartesian moves, one `evo_move_body(targets=rest_targets)` for joint-space rest return, and `evo_normal_slide` only with a validated fixture load model.
 
 ## Fault handling, pauses, and review

@@ -10,7 +10,7 @@
 
 ### Spending limit
 
-Session Gemini spending is capped at **$10** (shared across direct MCP calls and scripts). `budget` / `status.api_budget` report `session_cost_limit_usd`, `session_cost_reported_usd`, `session_cost_reserved_usd`, `session_cost_remaining_usd`, and `session_cost_blocked`. Max cost is reserved before each call and reconciled on valid provider cost (missing cost or timeout retains the reservation; Google endpoint always retains conservative reservation). No automatic retries.
+The host enforces a **$10 per-session API reservation budget** (shared across direct MCP calls and scripts). `budget` / `status.api_budget` report `session_cost_limit_usd`, `session_cost_reported_usd`, `session_cost_reserved_usd`, `session_cost_remaining_usd`, and `session_cost_blocked`. Max cost is reserved before each call and reconciled on valid provider cost (missing cost or timeout retains the reservation; Google endpoint always retains conservative reservation). The ledger persists on resume. It covers the RAX API tool only. Google does not provide a billing receipt here. For an account-wide monetary limit, configure the provider account separately. The helper never retries an ambiguous provider outcome.
 
 ## Structured output & function calling
 
@@ -54,4 +54,15 @@ assert final["finish_reason"] == "stop" and not final["message"].get("refusal")
 ## Images & wire limits
 
 - Inline bytes only: `{"type": "image", "mimeType": "image/png"|"image/jpeg", "data": "<base64>"}` or `{"type": "image_url", "image_url": {"url": "data:image/png;base64,..."}}` (no paths or remote URLs).
-- Limits (enforced by frontend): 32 blocks/message, 8 images/call, 4 MiB/image, 8 MiB combined images, <= 4096×4096 px, 16 KiB/schema, 256 KiB non-image text/history, 12 MiB total request.
+
+| Limit | Boundary |
+|---|---|
+| 32 blocks | Per multipart message |
+| 8 images | Across all messages in a call |
+| 4 MiB per image, 8 MiB combined | Decoded compressed file bytes, before base64 expansion |
+| 16,777,216 pixels per image | Width times height. Neither axis has a separate 4096 px ceiling. Animated images are refused. |
+| 16 KiB | Each serialized schema |
+| 256 KiB | Counted text, message metadata and request options including schemas |
+| 12 MiB | Serialized tool arguments. The complete JSON-RPC request on the session socket must also fit, including the envelope, base64 encoding and terminating newline. |
+
+Pass a saved file to the Python helper. Pass encoded bytes to the MCP tool. Do not send an observation path or a remote URL as image content.

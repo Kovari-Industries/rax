@@ -9,4 +9,4 @@ if [[ ! -x "$PYTHON" ]]; then
 fi
 [[ -x "$PYTHON" ]] || { echo "Missing Python executable (set RAX_PYTHON)" >&2; exit 2; }
 cd "$PROJECT_ROOT"
-PYTHONPATH="$PROJECT_ROOT" exec "$PYTHON" -m rax.service.operator_cli "$@"
+PYTHONPATH="$PROJECT_ROOT" exec "$PYTHON" -m rax.operator.cli "$@"

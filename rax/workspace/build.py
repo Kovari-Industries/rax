@@ -43,6 +43,10 @@ def apply_role(recipe, setup, workspace):
             if path.exists():
                 _no_link(path, 'skills')
                 shutil.rmtree(path)
+    if not setup.gemini and (skills / 'gemini').is_dir():
+        # Subscription inspection happens in the conversation. Only API sessions get these resources.
+        for directory in ('scripts', 'references'):
+            shutil.rmtree(skills / 'gemini' / directory)
     if setup.towel_campaign:
         target = skills/'fold-towel-in-half'/'scripts'
         target.mkdir(parents=True, exist_ok=True)

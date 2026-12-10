@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import json
 import shutil
 import subprocess
 
@@ -22,6 +23,18 @@ def isolation(*, label: str = 'Bubblewrap', which=None) -> list[str]:
         bwrap, '--unshare-all', '--unshare-user', '--disable-userns', '--die-with-parent',
         '--new-session', '--cap-drop', 'ALL', '--clearenv', '--proc', '/proc', '--dev', '/dev',
     ]
+
+
+def runtime_mounts(root=None):
+    """Read-only OS runtime, plus the trusted Python base recorded during session preparation."""
+    paths = [Path(p) for p in ('/usr', '/bin', '/lib', '/lib64', '/etc/ld.so.cache') if Path(p).exists()]
+    if root is not None:
+        base = json.loads((root/'workspace-manifest.json').read_text()).get('python_base')
+        if not base or not Path(base).is_absolute() or Path(base) == Path('/'):
+            raise ValueError('Prepare a new session to record the trusted Python installation')
+        if not Path(base).is_relative_to('/usr'):
+            paths.extend(Path(base)/p for p in ('bin', 'lib'))
+    return [arg for p in paths for arg in ('--ro-bind', str(p), str(p))]
 
 
 def apparmor_hint(
@@ -55,9 +68,7 @@ def apparmor_hint(
 def preflight(*, label: str = 'Bubblewrap', which=None, run=None) -> None:
     """Verify Bubblewrap namespace creation before acquiring any robot lease."""
     args = isolation(label=label, which=which)
-    for path in ('/usr', '/bin', '/lib', '/lib64'):
-        if Path(path).exists():
-            args.extend(['--ro-bind', path, path])
+    args.extend(runtime_mounts())
     runner = subprocess.run if run is None else run
     result = runner([*args, '--', '/usr/bin/true'], capture_output=True, text=True, timeout=10)
     if result.returncode:
@@ -73,5 +84,5 @@ def preflight(*, label: str = 'Bubblewrap', which=None, run=None) -> None:
 
 
 if __name__ == '__main__':
-    preflight(label='Qwen')
+    preflight()
     print('PASS: Bubblewrap sandbox')

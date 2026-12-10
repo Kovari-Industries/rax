@@ -14,7 +14,8 @@ from tasks.fold_towel.campaign import ATTEMPT_SECONDS, JOINTS, RESET_SECONDS, Ca
 from tasks.fold_towel.campaign import validate_station_settings
 from tasks.fold_towel.campaign import QUERY_ALLOWANCE, QUERY_LIMIT, QUERY_RESERVE, TOKEN_LIMIT, TOKEN_RESERVE
 from tasks.fold_towel.guard import TowelGuard, physical_profile
-from rax.robots.evo_v4.backend import EvoRefused, EvoV4Backend
+from rax.robots.evo_v4.client import EvoRefused
+from rax.robots.evo_v4.backend import EvoV4Backend
 
 
 REST = {side: {f'{side}_joint{i}': i / 10 for i in range(1, 8)} for side in ('left', 'right')}
@@ -213,7 +214,10 @@ def test_reject_mixed_profile(tmp_path, component):
         physical_profile(path)
 
 
-def test_snapshot_preserves_executable_and_detects_change(tmp_path):
+@pytest.mark.parametrize('changed', [
+    'tasks/fold_towel/campaign.py', 'rax/service/dispatch.py', 'rax/service/transport.py', 'rax/service/tools.py',
+])
+def test_snapshot_preserves_executable_and_detects_change(tmp_path, changed):
     from tasks.fold_towel.revision import freeze, source_files
     bundle = tmp_path/'input.json'
     bundle.write_text('{}')
@@ -222,7 +226,8 @@ def test_snapshot_preserves_executable_and_detects_change(tmp_path):
     assert (snapshot/'tasks/fold_towel/campaign.py').is_file()
     assert (snapshot/'sdk/perception.py').is_file()
     assert source_files(snapshot)
-    (snapshot/'tasks/fold_towel/campaign.py').write_text('changed')
+    assert (snapshot/changed).is_file()
+    (snapshot/changed).write_text('changed')
     with pytest.raises(ValueError, match='changed'):
         freeze(bundle, tmp_path/'bundles')
 
@@ -276,7 +281,7 @@ def capture_views(station, ident, index):
         raw = camera_jpeg(80 + index, 60 + index, color=(50 * channel, 0, 0))
         cameras[name] = dict(width=80 + index, height=60 + index, capture_us=stamp,
                              jpeg=base64.b64encode(raw).decode())
-    station.backend.call.return_value = station.backend._save_observation(
+    station.backend.call.return_value = station.backend.artifacts.save_observation(
         dict(observation_id=ident, cameras=cameras), include_images=index == 0, inline_image_max_dim=32)
     call(station, 'evo_observe', include_images=index == 0)
 
@@ -1084,7 +1089,7 @@ def test_capture_retries_prestart_head_and_skewed_wrists_in_one_frame_folder(tmp
         time_ns=lambda: round(clock.now*1e9), monotonic_ns=lambda: round(clock.now*1e9), sleep=sleep))
     jpeg = camera_jpeg(2, 2)
     def head(ident, stamp):
-        return backend._save_observation(dict(observation_id=ident, cameras={'base': dict(width=2, height=2,
+        return backend.artifacts.save_observation(dict(observation_id=ident, cameras={'base': dict(width=2, height=2,
             capture_us=round(stamp*1e6), jpeg=base64.b64encode(jpeg).decode())}))
 
     observation, _ = head('old', clock.now - .025)

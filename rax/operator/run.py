@@ -1,0 +1,189 @@
+"""Build operator session commands and launch a single run."""
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+from rax.service.config import (
+    DEFAULT_AGENT_PRESET,
+    default_observation_profile,
+)
+from rax.storage_root import PROJECT as PROJECT_ROOT
+
+
+def _default_task_file(task: str, *, project_root: Path = PROJECT_ROOT) -> Path | None:
+    candidate = project_root / "tasks" / task / "TASK.md"
+    return candidate if candidate.is_file() else None
+
+
+def build_configure_cmd(
+    *,
+    task: str,
+    preset: str = DEFAULT_AGENT_PRESET,
+    task_file: Path | None = None,
+    task_text: str | None = None,
+    goal: str | None = None,
+    robot: str = "evo-v4",
+    agent_model: str | None = None,
+    local_model_port: int | None = None,
+    allow_network: bool = False,
+    agent_limits: dict[str, Any] | None = None,
+    control_socket: Path | None = None,
+    backend_options: Path | None = None,
+    towel_station: Path | None = None,
+    towel_profile: Path | None = None,
+    task_plugin: str | None = None,
+    observation_profile: str | None = None,
+    session_hours: float | None = None,
+    project_root: Path = PROJECT_ROOT,
+    python_exe: str = sys.executable,
+) -> list[str]:
+    cmd = [
+        python_exe,
+        str(project_root / "scripts" / "configure_session.py"),
+        "--task",
+        task,
+        "--robot",
+        robot,
+        "--preset",
+        preset,
+    ]
+    if task_file is not None:
+        cmd.extend(["--task-file", str(task_file)])
+    elif task_text is not None:
+        cmd.extend(["--task-text", task_text])
+    else:
+        default_tf = _default_task_file(task, project_root=project_root)
+        if default_tf is not None:
+            cmd.extend(["--task-file", str(default_tf)])
+    if agent_model:
+        cmd.extend(["--agent-model", agent_model])
+    if local_model_port is not None:
+        cmd.extend(["--local-model-port", str(local_model_port)])
+    if goal:
+        cmd.extend(["--goal", goal])
+    if allow_network:
+        cmd.append("--allow-network")
+    if agent_limits:
+        cmd.extend(["--agent-limits", json.dumps(agent_limits, sort_keys=True)])
+    if control_socket is not None:
+        cmd.extend(["--control-socket", str(control_socket)])
+    if backend_options is not None:
+        cmd.extend(["--backend-options", str(backend_options)])
+    if towel_station is not None:
+        cmd.extend(["--towel-station", str(towel_station)])
+    if towel_profile is not None:
+        cmd.extend(["--towel-profile", str(towel_profile)])
+    if task_plugin:
+        cmd.extend(["--task-plugin", task_plugin])
+    cmd.extend(["--observation-profile", observation_profile or default_observation_profile(robot)])
+    if session_hours is not None:
+        cmd.extend(["--session-hours", str(session_hours)])
+    return cmd
+
+
+def build_start_cmd(
+    config_path: Path,
+    *,
+    policy: Path | None = None,
+    policy_execute: bool = False,
+    policy_episodes: int = 1,
+    resume: bool = False,
+    non_interactive: bool = False,
+    prepare_only: bool = False,
+    exec_prompt: str | None = None,
+    project_root: Path = PROJECT_ROOT,
+) -> list[str]:
+    cmd = ["bash", str(project_root / "scripts" / "start_session.sh"), "--config", str(config_path)]
+    if policy is not None:
+        cmd.extend(["--run-policy", str(policy)])
+        if policy_execute:
+            cmd.append("--policy-execute")
+        if policy_episodes != 1:
+            cmd.extend(["--policy-episodes", str(policy_episodes)])
+    if resume:
+        cmd.append("--resume")
+    if non_interactive:
+        cmd.append("--non-interactive")
+    if prepare_only:
+        cmd.append("--prepare-only")
+    if exec_prompt is not None:
+        cmd.extend(["--exec-prompt", exec_prompt])
+    return cmd
+
+
+def default_exec(cmd: list[str], *, capture_output: bool = False) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(cmd, check=False, text=True, capture_output=capture_output)
+
+
+def session_command(args, agent_limits, project_root):
+    return build_configure_cmd(
+        task=args.task,
+        preset=args.preset, agent_model=args.agent_model, local_model_port=args.local_model_port,
+        task_file=args.task_file,
+        task_text=args.task_text,
+        goal=args.goal,
+        robot=args.robot,
+        allow_network=args.allow_network,
+        agent_limits=agent_limits,
+        control_socket=args.control_socket,
+        backend_options=args.backend_options,
+        towel_station=args.towel_station,
+        towel_profile=args.towel_profile,
+        task_plugin=args.task_plugin,
+        observation_profile=args.observation_profile,
+        session_hours=args.session_hours,
+        project_root=project_root,
+    )
+
+
+def configure_session(configure_cmd, runner):
+    proc = runner(configure_cmd, capture_output=True)
+    if proc.returncode != 0:
+        raise RuntimeError(f"configure_session.py failed: {proc.stderr.strip() or proc.stdout.strip()}")
+    return Path(proc.stdout.strip().splitlines()[-1]).resolve()
+
+
+def cmd_run(args: argparse.Namespace, *, runner=default_exec, project_root: Path = PROJECT_ROOT) -> dict[str, Any]:
+    """Execute one task in interactive AMP mode or compiled --policy mode."""
+    if args.resume is not None:
+        config_path = Path(args.resume).resolve()
+        configure_cmd = None
+    else:
+        limits = ({"model_auto_compact_token_limit": args.codex_auto_compact_tokens}
+                  if args.codex_auto_compact_tokens is not None else None)
+        configure_cmd = session_command(args, limits, project_root)
+        if args.dry_run:
+            config_path = Path("<configured-operator-input.json>")
+        else:
+            config_path = configure_session(configure_cmd, runner)
+
+    start_cmd = build_start_cmd(
+        config_path,
+        policy=args.policy,
+        policy_execute=args.policy_execute,
+        policy_episodes=args.policy_episodes,
+        resume=args.resume is not None,
+        non_interactive=args.non_interactive,
+        prepare_only=args.prepare_only,
+        exec_prompt=args.exec_prompt,
+        project_root=project_root,
+    )
+    if args.dry_run:
+        return {
+            "ok": True,
+            "dry_run": True,
+            "configure_cmd": configure_cmd,
+            "start_cmd": start_cmd,
+        }
+    res = runner(start_cmd, capture_output=False)
+    return {
+        "ok": res.returncode == 0,
+        "returncode": res.returncode,
+        "config": str(config_path),
+        "start_cmd": start_cmd,
+    }

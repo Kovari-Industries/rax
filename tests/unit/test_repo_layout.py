@@ -1,6 +1,9 @@
 """Structural CI guardrails enforcing docs/ARCHITECTURE.md layout and dependency DAG."""
 import ast
+from importlib.util import resolve_name
 from pathlib import Path
+import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -26,9 +29,10 @@ def test_intended_top_level_layout_and_no_legacy_trees():
         'rax/service',
         'rax/robots',
         'rax/robots/evo_v4/wrist_captures.py',
-        'rax/service/policy_runner.py',
-        'rax/service/safe_park.py',
-        'rax/service/operator_cli.py',
+        'rax/harness/policy_runner.py',
+        'rax/robots/evo_v4/safe_park.py',
+        'rax/operator/cli.py',
+        'rax/vision',
         'scripts/rax',
         'rax/workspace',
         'rax/dashboard',
@@ -78,6 +82,40 @@ def test_core_rax_never_statically_imports_tasks_or_experiments():
         if bad:
             violations.append(f'{py_file.relative_to(ROOT)} imports {sorted(bad)}')
     assert not violations, 'Core rax/ violated dependency DAG:\n' + '\n'.join(violations)
+
+
+def test_robot_adapters_do_not_import_the_host_service_or_operator_workflows():
+    for path in (ROOT / 'rax/robots').rglob('*.py'):
+        package = '.'.join(path.parent.relative_to(ROOT).parts)
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.Import):
+                imports = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                module = resolve_name('.' * node.level + (node.module or ''), package)
+                imports = [module, *(f'{module}.{alias.name}' for alias in node.names)]
+            else:
+                continue
+            for name in imports:
+                assert name.split('.')[:2] not in (['rax', 'service'], ['rax', 'operator']), (path, name)
+
+
+def test_contract_generation_and_offline_digest_do_not_load_runtime_implementations(tmp_path):
+    # A fresh interpreter avoids hiding eager imports behind pytest's module cache.
+    subprocess.run([sys.executable, '-c', """
+import sys
+from pathlib import Path
+from rax.workspace import Setup, write_contract
+from rax.operator.cli import main
+
+root = Path(sys.argv[1])
+write_contract(root, Setup(robot='evo-v4', local_vision=True))
+assert 'vision_detect' in (root / 'MCP_CONTRACT.json').read_text()
+assert main(['digest', str(root)]) == 0
+forbidden = {'rax.robots.evo_v4.backend', 'rax.robots.evo_v4.lease', 'rax.robots.evo_v4.client',
+             'rax.service.frontend', 'rax.harness.launcher', 'rax.vision.worker', 'rax.vision.client',
+             'rax.vision.tensorrt', 'rax.vision.engine', 'tensorrt'}
+assert not (loaded := forbidden.intersection(sys.modules)), sorted(loaded)
+""", str(tmp_path)], cwd=ROOT, check=True)
 
 
 def test_sdk_never_statically_imports_host_rax_or_tasks():

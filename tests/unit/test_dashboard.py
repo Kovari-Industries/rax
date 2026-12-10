@@ -10,6 +10,7 @@ import sys
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from rax.robots.evo_v4 import run_binding
 import pytest
 
 from conftest import running_http_server
@@ -17,7 +18,7 @@ from rax.dashboard import sessions as sessions_module
 from rax.dashboard.server import COOKIE, make_server
 from rax.dashboard.sessions import Sessions
 from rax.service.config import Configuration
-from rax.service import arming
+from rax.operator import arming
 
 PROJECT = Path(__file__).resolve().parents[2]
 
@@ -34,7 +35,7 @@ def bind_evo_run(tmp_path):
             owner = resources.enter_context((run/'owner').open('wb'))
             fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
             for root in roots:
-                arming.bind_evo_run(root, runtime/'evo.sock', run.name)
+                run_binding.bind_evo_run(root, runtime/'evo.sock', run.name)
 
         yield bind
 
@@ -369,7 +370,7 @@ def test_telemetry_uses_only_read_calls(monkeypatch, tmp_path):
     calls = []
     def read(client, method):
         calls.append(method)
-        assert client.session_id is None and client.options['socket_timeout_s'] == .5
+        assert not hasattr(client, 'lease') and client.options['socket_timeout_s'] == .5
         if method == 'status':
             return {'state': {'positions': {'j': .1}}, 'armed': False, 'feedback_fresh': True,
                     'recording': True, 'owner': None, 'active_action': None}

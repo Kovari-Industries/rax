@@ -142,7 +142,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         else:
             raise ValueError(args.cmd)
-    print(json.dumps(out, indent=2))
+    print(json.dumps(out, separators=(',', ':'), allow_nan=False))
     return 0
 
 

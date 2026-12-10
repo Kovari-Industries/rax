@@ -5,7 +5,8 @@ import json
 
 import pytest
 
-from rax.service.gemini import GeminiRouter, MODEL, MAX_TEXT_BYTES
+from rax.service.gemini.openrouter import GeminiRouter, MODEL
+from rax.service.gemini.request import MAX_TEXT_BYTES
 from test_gemini_images import picture
 
 QUESTION = [{'role': 'user', 'content': 'Add 2 and 3.'}]
@@ -166,3 +167,25 @@ def test_skill_python_examples_follow_the_contract():
         exec(compile(snippet, str(reference), 'exec'), scope)
     assert len(seen) == 3
     assert seen[-1]['messages'][1] == ASSISTANT
+
+
+def test_workspace_client_counts_wire_envelope_before_writing(monkeypatch):
+    import io
+    import threading
+    from sdk import runtime
+    args = {'name': 'gemini_generate', 'arguments': {'messages': QUESTION}}
+    rpc = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': args}
+    wire = json.dumps(rpc) + '\n'
+    client = object.__new__(runtime.Context)
+    client._lock = threading.RLock()
+    client._sequence = 0
+    client._writer = io.StringIO()
+    client._reader = io.StringIO('{"id":1,"result":{}}\n')
+    monkeypatch.setattr(runtime, 'MAX_REQUEST_BYTES', len(wire) - 1)
+    with pytest.raises(ValueError, match='wire limit'):
+        client.request('tools/call', args)
+    assert client._writer.getvalue() == ''
+    client._sequence = 0
+    monkeypatch.setattr(runtime, 'MAX_REQUEST_BYTES', len(wire))
+    assert client.request('tools/call', args) == {}
+    assert client._writer.getvalue() == wire

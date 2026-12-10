@@ -7,7 +7,10 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ('evo_trial_views.py',)
 ENV_FILES = ('pyproject.toml', 'uv.lock', '.python-version')
-SERVICE_FILES = ('rax/__init__.py', 'rax/service/__init__.py', 'rax/service/frontend.py', 'rax/service/plugins.py')
+SERVICE_FILES = (
+    'rax/__init__.py', 'rax/service/__init__.py', 'rax/service/frontend.py', 'rax/service/dispatch.py',
+    'rax/service/tools.py', 'rax/service/transport.py', 'rax/service/plugins.py',
+)
 
 
 def source_files(root):

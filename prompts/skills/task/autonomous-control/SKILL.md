@@ -40,14 +40,14 @@ This session has no subagents: inspect decisive step `frames` directly{% if gemi
 {% endif %}
 {% endif %}
 
-## Compiled policy bundles (`--run-policy`)
+## Compiled policy bundles
 
 When promoting a verified controller for unattended zero-LLM-latency runs or `revise-between` learning:
 
 1. **Dedicated directory:** Put `policy.json`, `policy.py`, `fit.py`, and `structure.json` inside `code/<project>_policy/` (never workspace root — enforced by `python -m api.check`).
 2. **Zero magic numbers:** Fit thresholds/offsets via `api.policy_contract.fit_bundle(...)` in `fit.py` (recording `provenance`, `structure`, and SHA-256 `source_hashes`).
 3. **Entrypoint:** Implement `policy.py:run(ctx, parameters, *, workspace=None, execute=False, output_dir=None)` returning `PolicyStepResult`; observe and preview in both modes, command motion only when `execute=True`.
-4. **Pre-flight & replay:** Run `python -m api.check <bundle_dir>` (or `python -m api.policy_contract check <bundle_dir> --live`), `python -m api.perception overlay` before dispatch, and `api.policy_contract.replay_policy(...)` offline before touching hardware. After a failure, inspect `failure.json` / `digest.json`, refit, replay, and re-test.
+4. **Pre-flight & replay:** Run `python -m api.check <bundle_dir>` (or `python -m api.policy_contract check <bundle_dir> --live`), {% if robot.cameras %}[the camera overlay check](../camera-inspection/SKILL.md#check-the-overlay){% else %}the applicable model checks{% endif %} before dispatch, and `api.policy_contract.replay_policy(...)` offline before touching hardware. After a failure, inspect `failure.json` / `digest.json`, refit, replay, and re-test.
 
 ## Ordinary Python and end-to-end testing
 

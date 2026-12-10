@@ -967,7 +967,7 @@ def main(argv: list[str] | None = None) -> int:
                 exclude_zones=args.exclude_zone,
             )
             out = explorer.explore()
-    print(json.dumps(out, indent=2, allow_nan=False))
+    print(json.dumps(out, separators=(",", ":"), allow_nan=False))
     return 0
 
 

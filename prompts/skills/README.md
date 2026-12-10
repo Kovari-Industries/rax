@@ -6,5 +6,5 @@ Single source of truth for workspace skills rendered by `rax/workspace/build.py`
 | --- | --- |
 | `task/` | `manual-robot-control`, `autonomous-control`, `experience-memory`, `continual-learning`, `in-context-action-learning` |
 | `perception/common/` | `live-stream`, `camera-inspection`, `object-localization` (profile-rendered for `rgbd` / `rgb-only`), `local-vision` (when staged GPU models are present) |
-| `control/evo-v4/` | `robot-interface`, `whole-body-control`, `grasping`, `visual-servoing`, `base-navigation`, `room-mapping`, `elevator-button-pressing`, `doorway-traversal`, `cloth-handling`, `fold-towel-in-half` |
-| `auto-research/` | `gemini` (when enabled) |
+| `control/evo-v4/` | `robot-interface`, `whole-body-control`, `grasping`, `visual-servoing`, `base-navigation`, `room-mapping`, `elevator-button-pressing`, `doorway-traversal`, `cloth-handling`, `fold-towel-in-half` (guarded towel campaigns only) |
+| `auto-research/` | `gemini` (included quota for managed Neon, or the separate API tool when enabled) |

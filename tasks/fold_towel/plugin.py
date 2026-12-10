@@ -5,9 +5,9 @@ import os
 import sys
 from typing import Any
 
-from rax.robots.evo_v4.backend import validate_value
+from rax.robots.evo_v4.contract import validate_value
 from rax.service import operator
-from rax.service.plugins import TaskPlugin
+from rax.service.plugins import TaskPlugin, towel_inspection_enabled
 from tasks.fold_towel import sol, views as towel_views
 from tasks.fold_towel.campaign import placement_mode
 from tasks.fold_towel.guard import TowelGuard
@@ -80,7 +80,7 @@ class TowelTaskPlugin(TaskPlugin):
 
     @property
     def live_sol_enabled(self) -> bool:
-        return os.environ.get('RAX_TOWEL_KIND') not in ('rehearsal', 'evaluation')
+        return towel_inspection_enabled()
 
     def tools(self) -> list[dict[str, Any]]:
         return [*TOWEL_TOOLS, *([SOL_INSPECT] if self.live_sol_enabled else [])]

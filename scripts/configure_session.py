@@ -19,7 +19,7 @@ from rax.service.config import (  # noqa: E402
 from rax.storage_root import artifact_root  # noqa: E402
 
 
-def main():
+def build_parser():
     parser = argparse.ArgumentParser(
         description=__doc__,
         epilog=f'Supported coding-agent harness presets (default: {DEFAULT_AGENT_PRESET}):\n' + format_harness_presets(),
@@ -38,9 +38,10 @@ def main():
     parser.add_argument('--backend-options', type=Path, help='JSON file of backend settings')
     parser.add_argument('--agent-python', help="Python for the agent's own scripts (a venv without robot SDKs)")
     parser.add_argument('--observation-profile', choices=PROFILES, help="Evo v4 defaults to rgb-only")
-    parser.add_argument('--agent-provider', choices=PROVIDERS, default='claude-login')
+    parser.add_argument('--agent-provider', choices=PROVIDERS, default=Configuration.agent_provider)
     parser.add_argument('--agent-effort', choices=AGENT_EFFORTS, default=None,
                         help='Reasoning effort override (defaults per CLI)')
+    parser.add_argument('--local-model-port', type=int, default=Configuration.local_model_port, help='OpenCode model server port on 127.0.0.1')
     parser.add_argument('--agent-model', help='Override the default model for the selected CLI')
     parser.add_argument('--allow-network', action='store_true',
                         help='Allow outbound network inside the agent sandbox (private sockets/paths remain hidden)')
@@ -51,10 +52,28 @@ def main():
     parser.add_argument('--task-plugin', help='Optional TaskPlugin ("module:Class") attached to the host MCP frontend')
     parser.add_argument('--towel-station', type=Path, help='Operator station JSON for the physical towel campaign')
     parser.add_argument('--towel-profile', type=Path, help='Active native Evo configuration for this station')
-    parser.add_argument('--session-hours', type=float, default=4.0)
-    parser.add_argument('--max-model-calls', type=int, default=4000)
+    parser.add_argument('--session-hours', type=float, default=Configuration.session_seconds / 3600)
+    parser.add_argument('--max-model-calls', type=int, default=Configuration.max_model_calls)
     parser.add_argument('--subagents', type=int, default=2,
                         help='Subagents for read-only perception and analysis (0 disables subagent guidance)')
+    return parser
+
+
+def task_description(args):
+    description = args.task_file.read_text() if args.task_file else (args.task_text or '')
+    if args.goal:
+        goal_text = args.goal.strip()
+        if goal_text:
+            description = (
+                f"## Mission goal\n\n{goal_text}\n\n---\n\n{description}"
+                if description.strip()
+                else f"## Mission goal\n\n{goal_text}\n"
+            )
+    return description
+
+
+def main():
+    parser = build_parser()
     args = parser.parse_args()
     if args.task_file and args.task_text:
         parser.error('use --task-file or --task-text, not both')
@@ -67,7 +86,7 @@ def main():
         if args.agent_model:
             model = args.agent_model
         elif cli == 'claude' and args.agent_provider == 'openrouter':
-            model = None  # Let the OpenRouter relay default to anthropic/claude-opus-5.5.
+            model = None  # Use the provider's native model ID.
         else:
             model = preset['model']
     else:
@@ -110,20 +129,12 @@ def main():
         if inferred_sim:
             existing = list(options.get('fixed_sim_joints') or [])
             options['fixed_sim_joints'] = sorted(set(existing) | set(inferred_sim))
-    description = args.task_file.read_text() if args.task_file else (args.task_text or '')
-    if args.goal:
-        goal_text = args.goal.strip()
-        if goal_text:
-            description = (
-                f"## Mission goal\n\n{goal_text}\n\n---\n\n{description}"
-                if description.strip()
-                else f"## Mission goal\n\n{goal_text}\n"
-            )
+    description = task_description(args)
     stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
     root = artifact_root()/'sessions'/f'{stamp}_{args.task}_{secrets.token_hex(3)}'
     config = Configuration(
         root=root, task=args.task, task_description=description, robot=args.robot,
-        agent_cli=cli, backend_options=options,
+        agent_cli=cli, backend_options=options, local_model_port=args.local_model_port,
         agent_python=args.agent_python,
         observation_profile=args.observation_profile, agent_provider=args.agent_provider,
         agent_effort=effort, agent_model=model,

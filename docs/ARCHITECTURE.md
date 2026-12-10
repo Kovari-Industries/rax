@@ -1,13 +1,13 @@
-# RAX Architecture & Intended Repository Layout
+# RAX architecture and workspace reference
 
-Codifies RAX's architecture, module boundaries, and Evo-decoupling contract. Structural and import-DAG rules are enforced in CI by `tests/unit/test_repo_layout.py` and `tests/unit/test_workspace.py`.
+Use this guide as the reference for repository structure, workspace generation, and CLI ownership. Structural and import-DAG rules are enforced in CI by `tests/unit/test_repo_layout.py` and `tests/unit/test_workspace.py`.
 
 ## Core principles
 
 1. **Mandatory tool-interface boundary:** Robot-facing agents run only inside launcher-managed workspaces and talk to Evo exclusively via `robot` MCP tools or `api.runtime.Context` over `RAX_MCP_SOCKET` ([AGENTS.md](../AGENTS.md)).
 2. **Evo decoupling:** Evo (`evo_agent_backend` on `agent.sock`) is a capability-negotiated boundary discovered via `evo_capabilities` and tested offline against `rax/robots/evo_v4/protocol_fixtures.json`. Never couple RAX code, tests, or workspaces to `/home/benson/evo_ws/src/evo`.
-3. **Task-agnostic core + self-contained task packs:** Core platform (`rax/`) and agent SDK (`sdk/`) are task-agnostic (AMP1-style interactive explore/revise + Pixel-Code-Policy compiled `--run-policy` bundles). Task packs live under `tasks/<task>/` (supporting both state-defined tasks with terminal references like `fold_towel` and process/exploration tasks like `map_room`); `tasks/<task>/references/` is copied into `agent-workspace/references/`.
-4. **Configurable limits & presets:** Network access (`allow_network`), session/trial/thermal budgets (`agent_limits`), and harness presets (`rax/service/config.py`, `sol` default; [Agent harnesses](AGENT_HARNESSES.md#coding-agent-harness-models)) are operator-configured rather than hardcoded.
+3. **Task-agnostic core + self-contained task packs:** Core platform (`rax/`) and agent SDK (`sdk/`) are task-agnostic (AMP1-style interactive explore/revise + Pixel-Code-Policy compiled policy bundles). Task packs live under `tasks/<task>/` (supporting both state-defined tasks with terminal references like `fold_towel` and process/exploration tasks like `map_room`); `tasks/<task>/references/` is copied into `agent-workspace/references/`.
+4. **Configurable limits & presets:** Network access (`allow_network`), session/trial/thermal budgets (`agent_limits`), and harness presets ([harnesses.toml](../rax/service/harnesses.toml), `sol` default; [Agent harnesses](AGENT_HARNESSES.md#coding-agent-harness-models)) are operator-configured rather than hardcoded.
 
 ## Repository layout
 
@@ -16,24 +16,131 @@ rax/
 ├── AGENTS.md / README.md           # Role boundaries, quickstart, guide index
 ├── pyproject.toml / uv.lock        # Python dependencies and test group
 ├── rax/                            # Core task-agnostic host platform
-│   ├── harness/                    # launcher, session_launcher, bwrap, policy_sandbox, qwen*, mcp_bridge, environment, claude_*
-│   ├── service/                    # frontend, config, arming, billing, operator, operator_cli, plugins, policy_runner, safe_park, vision*
-│   ├── robots/                     # registry, mock, evo_v4/ (backend, elevator, mapping, wrist_captures, schemas, fixtures)
+│   ├── harness/                    # session launch, model relays, MCP bridge, policy sandbox and its runner
+│   ├── service/                    # session ownership, configuration, MCP transport and dispatch, plugins, Gemini
+│   ├── robots/                     # backend registry, mock adapter, Evo v4 adapter and checked-in contracts
+│   ├── operator/                   # host CLI, run and learn workflows, captures, digests, arming, shipping
+│   ├── vision/                     # static tool schemas, model discovery, worker client, TensorRT inference
+│   ├── workspace_files.py          # confined file reads and writes shared by vision and robot adapters
 │   ├── workspace/                  # build, setup, recipes, templates, contract_files, skill_library
 │   └── dashboard/                  # Operator loopback web UI (server, sessions, telemetry, static/)
 ├── sdk/                            # Thin workspace SDK (deployed as workspace/api/)
-│   └── runtime, evo, geometry, evo_kinematics, evo_wrist_capture, perception, mapping, base, sam, vision, policy_contract, check, trial
+│   └── runtime, tool, evo, geometry, evo_kinematics, evo_table, evo_wrist_capture, perception, mapping, base, sam, vision, policy_contract, check, trial
 ├── prompts/                        # Single source of truth for workspace AGENTS.md, blocks/, skills/
-├── tasks/                          # Self-contained task packs (fold_towel/, map_room/, elevator/)
+├── tasks/                          # Task packs (fold_towel/, map_room/, navigate/) and helpers (elevator/)
 ├── scripts/                        # Operator CLI entrypoints (rax, start_session.sh, configure_session.py, rax-operator, evo_health_check.py, ...)
-├── docs/                           # Hardware, harness, SLAM/mapping, adaptation, and elevator guides
+├── docs/                           # Hardware and harness guides, qualification procedures
 └── tests/                          # unit/ and integration/
 ```
 
-## Strict two-CLI separation (agent vs. host operator)
+The [frontend](../rax/service/frontend.py) constructs one session and backend. Both MCP transports use the [dispatcher](../rax/service/dispatch.py) for tool permissions, plugin hooks, and admission to stop, cancel, and wait operations. Agent requests for human help stay in `rax.service.operator`. Human-facing commands live in `rax.operator`.
 
-- **Sandboxed agent CLIs (inside `<session>/agent-workspace` over `RAX_MCP_SOCKET`):** `python -m api.perception --help`, `python -m api.mapping --help`, `python -m api.vision --help`, `python -m api.check --help`, `python -m api.policy_contract --help`.
-- **Host operator CLI (human-only on host):** `scripts/rax --help` (`rax/service/operator_cli.py`) composes `configure_session.py`, `start_session.sh`, `evo_health_check.py`, `rax-operator`, `sdk.check`, and `run_dashboard.sh`.
+The [Evo adapter](../rax/robots/evo_v4/backend.py) routes actions and enforces exclusion between mapping and elevator motion. Its lease owns the session identity, heartbeat, and recovery checks. Mapping and elevator can send RPCs or withdraw the lease when a stop is unverified. Robot adapters do not import host service or operator workflows.
+
+The workspace builder reads the [static Evo contract](../rax/robots/evo_v4/contract.py), vision tool schemas, and staged model metadata. It can describe tools without importing the motion backend or starting a GPU worker. The live backend filters that contract against station capabilities.
+
+## Workspace lifecycle
+
+The launcher prepares `<session>/agent-workspace/` before the agent reads its startup prompt. Resolve paths in rendered instructions from that workspace. The repository and operator files stay outside the agent sandbox.
+
+```mermaid
+flowchart LR
+    Templates[Prompts and SDK] --> Builder[Workspace builder]
+    Config[Saved configuration] --> Builder
+    Config --> Launcher[Session launcher]
+    Pack[Task text and references] --> Launcher
+    Builder --> Workspace[Agent workspace]
+    Launcher --> Workspace
+    Library[Persistent library] -->|Session clone| Workspace
+    Workspace -->|Reviewed skill merge| Library
+```
+
+| Workspace path | Source and availability | Resume behavior |
+|---|---|---|
+| `AGENTS.md`, `START_PROMPT.md` | Rendered prompt templates | Refreshed |
+| `CLAUDE.md` | Claude entry point | Refreshed for Claude |
+| `.agents/skills/` | Selected [skill layers](../prompts/skills/README.md) flattened by name | Refreshed |
+| `api/` | Copy of the SDK | Refreshed |
+| `MCP_SESSION.md`, `MCP_CONTRACT.json` | [Generated summaries](../rax/workspace/contract_files.py) of configured tools, observation profile and joint restrictions | Regenerated |
+| `TASK.md` | Launcher writes the saved task description, including any mission goal | Retained |
+| `references/` | Copied from the task pack when available | Retained |
+| `skill-library/INDEX.md` | Session clone of the robot library | Session branch retained, upstream reference refreshed |
+| `memory/`, `code/`, `output/`, `runtime/frames/` | Launcher creates directories. Notes, programs and captures appear during work. | Retained |
+
+The live MCP schemas define arguments. Check current capabilities, status, and permissions before relying on a tool. Registration alone cannot establish availability. For example, the mapping profile permits base motion while both grippers remain installed.
+
+A new session starts with its own memory. Publish reusable skills through the library for other sessions. The operator can inspect build provenance in the session's `workspace-manifest.json`.
+
+## CLI ownership
+
+- **Sandboxed agent CLIs (inside `<session>/agent-workspace` over `RAX_MCP_SOCKET`):** `python -m api.tool --help`, `python -m api.perception --help`, `python -m api.mapping --help`, `python -m api.vision --help`, `python -m api.check --help`, `python -m api.policy_contract --help`.
+- **Host operator CLI (human-only on host):** `scripts/rax --help` (`rax/operator/cli.py`) composes `configure_session.py`, `start_session.sh`, `evo_health_check.py`, `rax-operator`, `sdk.check`, and `run_dashboard.sh`.
+
+Use **run** for a single mission and **learn** for bounded trials. Both are subcommands of `scripts/rax`. They load the task pack by default. Use **configure** (`scripts/configure_session.py`) to save advanced settings, then **start** (`scripts/start_session.sh`) with the printed path. When configuring directly, supply the task file or text explicitly. See the [quickstart](../README.md#operator-cli--launch-options) and [provider examples](AGENT_HARNESSES.md).
+
+Each cell shows whether the option takes a value, acts as a flag, or is unavailable (—). The checker compares these columns with the public parsers. Use each command's help for accepted values.
+
+| Option | Run | Learn | Configure | Start | When to use it |
+|---|---|---|---|---|---|
+| `--preset` | value | value | value | — | Select a harness preset (default sol). |
+| `--policy` | value | value | — | — | Supply a bundle directory or policy.json for a run or revision series. |
+| `--policy-execute` | flag | flag | — | flag | Permit policy motion after normal authorization. Default is preview. |
+| `--policy-episodes` | value | — | — | value | Set the episode count (default 1). |
+| `--allow-network` | flag | flag | flag | — | Allow network access for harnesses that support it. |
+| `--resume` | value | — | — | flag | Run takes the saved configuration path. Start takes this switch alongside --config. |
+| `--task-file` | value | value | value | — | Read Markdown from a file instead of the built-in description. |
+| `--task-text` | value | value | value | — | Supply one-off task text instead of a file. |
+| `--goal` | value | value | value | — | Prepend the mission to the description. |
+| `--robot` | value | value | value | — | Select the backend (default evo-v4). |
+| `--control-socket` | value | value | value | — | Specify the absolute host socket path for a custom station. |
+| `--backend-options` | value | value | value | — | Read backend settings from a JSON file. |
+| `--towel-station` | value | value | value | — | Supply guarded campaign station JSON with the matching profile. |
+| `--towel-profile` | value | value | value | — | Read hardware settings from the native profile file. |
+| `--task-plugin` | value | value | value | — | Load a host plugin by module and class. |
+| `--observation-profile` | value | value | value | — | Select rgb-only (Evo default) or rgbd with registered depth. |
+| `--session-hours` | value | value | value | — | Set the session budget in hours (default 4). |
+| `--non-interactive` | flag | flag | — | flag | Start without a terminal UI. |
+| `--prepare-only` | flag | — | — | flag | Build a workspace for inspection. |
+| `--exec-prompt` | value | — | — | value | Supply a custom non-interactive launch prompt. |
+| `--dry-run` | flag | flag | — | — | Print commands for review. |
+| `--codex-auto-compact-tokens` | value | value | value | — | Override the token threshold. Zero uses the CLI default. |
+| `--trials` | — | value | — | — | Required number of learning trials. |
+| `--mode` | — | value | — | — | Choose explore (default) or revise-between with a policy. |
+| `--reset-mode` | — | value | — | — | Choose operator (default) or auto resets. |
+| `--max-trial-min` | — | value | — | — | Limit active minutes per trial. |
+| `--thermal-trip-c` | — | value | — | — | Set a temperature threshold in Celsius for a monitored campaign. |
+| `--rest-targets` | — | value | — | — | Supply a JSON joint pose for parking between trials. |
+| `--stop-on-success` | — | flag | — | — | End the series on success. |
+| `--task` | — | — | value | — | Required task ID. Run and learn take it positionally. |
+| `--cli` | — | — | value | value | Select the agent executable when configuring or launching. |
+| `--agent-python` | — | — | value | — | Choose the base interpreter for the workspace environment. |
+| `--agent-provider` | — | — | value | — | Select the Claude authentication provider. |
+| `--agent-effort` | — | — | value | — | Save a reasoning effort override. |
+| `--agent-model` | value | value | value | — | Save a model override. |
+| `--local-model-port` | value | value | value | — | Select the local OpenCode inference server port. |
+| `--agent-limits` | — | — | value | — | Supply budget settings as JSON or a file. |
+| `--max-model-calls` | — | — | value | — | Set the request cap for OpenCode or a Claude API-key relay (default 4000). |
+| `--subagents` | — | — | value | — | Set the analysis agent limit (default 2). |
+| `--config` | — | — | — | value | Required path to the saved operator configuration. |
+| `--key-file` | — | — | — | value | Supply a host API key for an explicit Claude API provider. |
+| `--gemini-key-file` | — | — | — | value | Supply a host API key for the dollar-metered Gemini tool. Neon requires explicit opt-in. |
+| `--gemini-provider` | — | — | — | value | Choose openrouter or google for the Gemini tool. |
+| `--no-gemini` | — | — | — | flag | Omit the optional Gemini tool. |
+| `--model` | — | — | — | value | Override the saved model at launch. |
+| `--effort` | — | — | — | value | Override the saved reasoning effort at launch. |
+| `--revision` | — | — | — | flag | Start a fresh read-only revision. |
+| `--run-policy` | — | — | — | value | Launch a compiled bundle from a path with the saved configuration. |
+
+### Resume examples
+
+Use the saved configuration path in both cases. The wrapper takes the task ID and a path after `--resume`. The lower-level launcher reads the path from `--config`. Choose one command.
+
+```bash
+scripts/rax run navigate --resume /path/to/operator-input.json
+scripts/start_session.sh --config /path/to/operator-input.json --resume
+```
+
+For a compiled bundle, use `scripts/rax run map_room --policy tasks/map_room/policy` or pass `--run-policy` to the lower-level launcher. Review the [mapping restrictions](../tasks/map_room/TASK.md) when choosing a policy. Use the [harness guide](AGENT_HARNESSES.md) for provider defaults and service tiers.
 
 ## Module dependency rules (enforced by CI)
 

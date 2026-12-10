@@ -8,10 +8,10 @@ Choose the method that matches your session capabilities (`evo_capabilities.scen
 
 ## Option 1 — Direct visual crossing (any Evo v4)
 
-On `jetson-112` the three Waveshare cameras supply RGB. The installed LiDARs await backend integration. Include forward torso lean in the travel envelope. If the travel posture requires a hip change, stop the base, verify stationary odometry, and use `evo_move_hip` before crossing.
+Use fresh head and wrist RGB views when the optional lidar scene is unavailable. Include forward torso lean in the travel envelope. If the travel posture requires a hip change, stop the base, verify stationary odometry, and use `evo_move_hip` before crossing.
 
 1. **Tuck arms compactly** inside the base footprint so hands and elbows clear the jambs.
-2. **Inspect the doorway and floor** with fresh torso and wrist `evo_observe` images — confirm the door is fully open, the sill/floor is clear, and there is space on the far side.
+2. **Inspect the doorway and floor** with fresh head and wrist `evo_observe` images — confirm the door is fully open, the sill/floor is clear, and there is space on the far side.
 3. **Align and cross:** Use bounded `evo_drive` pulses ([base-navigation](../base-navigation/SKILL.md)) to face and center on the opening, then drive straight through in clear increments. Confirm the full robot body has cleared the threshold before turning or extending arms, and re-observe the new space.
 
 ## Option 2 — Optional lidar-monitored traversal (`evo_capabilities.scene.configured`)
@@ -32,7 +32,6 @@ flowchart LR
   - `base.observe_scene()["doorway"]` and `base.wait_for_door_open(doorway_id)` (waits for `state == "open"` and `stable_samples >= 3`)
   - `base.align_to_doorway(doorway_id, staging_gap_m=...)` with `staging_gap_m > footprint[0] + margin_m`
   - `base.translate_base(dx, dy, doorway_id=door["id"])` to cross with `goal_depth_m > footprint[0] + margin_m` past the sill
-- **With `api.elevator.Elevator`:** `align_to_doorway`, `navigate_into_elevator(doorway_id, goal_depth_m=...)`, and `navigate_out_of_elevator(doorway_id, goal_depth_m=...)` handle stowing, waiting, aligning, and crossing in one call (note: `Elevator` also requires `evo_follow_path`, though doorway methods do not require `button_detection`).
 - **Direct tools:** Stow to `travel_joints`, optionally check `rax_base_preview`, then send `[dx, dy, 0]` (pure translation) or `[0, 0, yaw]` (pure rotation) with `doorway_id` to `rax_move_base`. A closing/closed door, obstacle, or lost lidar stops the move cleanly.
 
 ### Checking clearance
