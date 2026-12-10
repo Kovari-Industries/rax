@@ -12,39 +12,38 @@ flowchart LR
     E[Operator] -->|Arm / disarm| C
 ```
 
-## Host setup
+## Quickstart on real/evo-v3
 
-1. Install your chosen agent CLI, Git, `uv`, Bubblewrap (`bwrap`, for compiled policies and managed Claude), and Python with Jinja2, NumPy, and Pillow. Set `RAX_PYTHON` if the service interpreter differs from `python3` (RAX builds a locked `.venv` per session workspace).
-2. Start Evo's exclusive agent profile with `session_root` set to `$RAX_ARTIFACT_ROOT/sessions` (default `~/.local/share/rax/sessions`, outside this checkout and `~/.local/evo`).
-3. Authenticate your CLI and configure host sandbox settings; see [Agent harnesses](docs/AGENT_HARNESSES.md).
+Use a configured Evo station with the exclusive agent profile selected. For first use, see [host setup and the RAX command reference](docs/QUICKSTART.md).
 
-## Start a session
-
-Run from this checkout on the Evo host (see `scripts/rax --help`, `scripts/configure_session.py --help`, and [Model presets](docs/AGENT_HARNESSES.md#coding-agent-harness-models); default preset is `sol`):
+**Terminal 1 · Evo host.** Clear the work area. Stay at the emergency stop. Supervised startup authorizes motion for the whole Evo run, including later sessions. Keep Evo running.
 
 ```bash
-# Unified host operator CLI (recommended):
-scripts/rax run fold_towel                                      # interactive AMP mode
-scripts/rax learn fold_towel --trials 10 --mode revise-between --policy <bundle> --allow-network
-scripts/rax capture fold_towel --name goal_ideal --cameras base left_arm right_arm
-scripts/rax digest <trial-or-session>
-scripts/rax health
-scripts/rax check <bundle-or-code>
-scripts/rax arm | disarm | status | requests | reply | ship | dashboard
-
-# Or configure and launch directly:
-session_config=$("${RAX_PYTHON:-python3}" scripts/configure_session.py \
-  --robot evo-v3 --task fold_towel --task-file tasks/fold_towel/TASK.md)
-bash scripts/start_session.sh --config "$session_config"
+evo up active --supervised
 ```
 
-Inside a session workspace, the sandboxed agent uses `python -m api.perception --help`, `python -m api.check --help`, and (when staged) `python -m api.vision --help` strictly over `RAX_MCP_SOCKET`.
+**Terminal 2 · RAX checkout.** Start in this branch's repository root.
+
+```bash
+source .venv/bin/activate
+./scripts/rax health
+```
+
+Check for `EVO HEALTH: OK`, fresh feedback, the intended physical robot and permission for motion. Check the camera rows for the calibration and depth that the task needs. Resolve any errors before launch.
+
+```bash
+./scripts/rax run fold_towel
+```
+
+Start with a flat towel in reach. The goal is a quarter-fold with both hands clear. The default observation profile is `rgbd`. If the station supplies only color images, use `./scripts/rax run fold_towel --observation-profile rgb-only`.
+
+The default preset opens Codex in a managed workspace. Check the workspace path and the `robot` connection in `/mcp`. Follow the task prompt there. Use another host shell for `./scripts/rax status` or operator requests. When finished, run `./scripts/rax disarm` and confirm the physical stop on Evo.
 
 ### Launch modes & compiled policies
 
 - **Prepare / headless / resume:** Pass `--prepare-only` to inspect the workspace before launch, `--non-interactive` (or `--exec-prompt`) for headless runs, and `--resume` to continue with remaining session time (refreshing harness files and skill-library `origin/main`).
 - **Compiled policies (`--policy` / `--run-policy`):** Place `policy.json`, `policy.py`, `fit.py`, and data in a dedicated bundle directory; Bubblewrap mounts it read-only and connects it to `RAX_MCP_SOCKET`. Dry-run/preview is the default — pass `--policy-execute` to permit motion. In `learn --mode revise-between`, RAX copies the bundle to `agent-workspace/learn-policy` and revises between trials after saving receipts and multimodal digests.
-- **Operator controls:** Ordinary Evo startup permits observation; supervised startup (`evo up active --supervised`) or `scripts/rax arm` / the dashboard (`scripts/rax dashboard`) authorizes motion for the Evo backend run (`scripts/rax disarm` revokes it across sessions). Use `scripts/rax reply "done"` to answer operator requests and `scripts/rax ship --dry-run` to preview archive shipping. See [Evo v3 backend](docs/EVO_V3.md).
+- **Operator controls:** Ordinary Evo startup permits observation; supervised startup (`evo up active --supervised`) or `scripts/rax arm` / the dashboard (`scripts/rax dashboard`) authorizes motion for the Evo backend run (`scripts/rax disarm` revokes it across sessions). Use `scripts/rax reply "done"` to answer operator requests and `scripts/rax-operator ship --dry-run` to preview archive shipping. See [Evo v3 backend](docs/EVO_V3.md).
 
 ## Environment variables
 
