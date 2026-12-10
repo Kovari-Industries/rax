@@ -210,7 +210,8 @@ def test_prepared_launch_and_resume(tmp_path, monkeypatch, cli):
         session.main([*args, '--resume'])
 
 
-def test_prepared_claude_launch_without_transcript(tmp_path, monkeypatch):
+@pytest.mark.parametrize('legacy_relay', [False, True])
+def test_prepared_claude_launch_without_transcript(tmp_path, monkeypatch, legacy_relay):
     monkeypatch.setenv('RAX_SHIP', '0')
     config, path = input_file(tmp_path, 'claude')
     binary = tmp_path/'claude'
@@ -218,6 +219,12 @@ def test_prepared_claude_launch_without_transcript(tmp_path, monkeypatch):
     monkeypatch.setenv('PATH', str(tmp_path)+':'+os.environ['PATH'])
     inputs = ['--config', str(path)]
     session.main([*inputs, '--prepare-only', '--no-gemini'])
+    if legacy_relay:
+        (config.root/'session-runtime.json').unlink()
+        (config.root/'model-relay.json').write_text(json.dumps({
+            'provider': 'claude-login', 'model': 'saved-claude', 'effort': 'high',
+            'key_file': str(tmp_path/'old-credential'),
+        }))
     (config.root/'agent-workspace/CLAUDE.md').write_text('obsolete')
     launched = []
     monkeypatch.setattr(launcher, 'launch', lambda config, deployed, **kwargs: launched.append(deployed) or 0)
@@ -225,6 +232,14 @@ def test_prepared_claude_launch_without_transcript(tmp_path, monkeypatch):
         session.main(inputs)
     assert exit.value.code == 0 and launched[0]['resume_session'] is None
     assert (config.root/'agent-workspace/CLAUDE.md').read_text() == '@AGENTS.md\n'
+    if legacy_relay:
+        runtime = json.loads((config.root/'session-runtime.json').read_text())
+        assert (runtime['model'], runtime['effort']) == ('saved-claude', 'high')
+        assert 'key_file' not in runtime
+        assert tmp_path/'old-credential' in launcher.protected_paths(config)
+        with pytest.raises(SystemExit) as resumed:
+            session.main([*inputs, '--resume'])
+        assert resumed.value.code == 0 and launched[-1]['session_id'] == runtime['session_id']
 
 
 def test_native_claude_interoperates_with_run_policy_and_revision(tmp_path, monkeypatch):

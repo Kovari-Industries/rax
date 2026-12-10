@@ -35,7 +35,7 @@ DENIED_TOOLS = ('WebSearch', 'Workflow', 'CronCreate', 'CronDelete', 'CronList',
                 'RemoteTrigger', 'SendMessage', 'ListAgents', 'EnterWorktree', 'ExitWorktree', 'PushNotification')
 SUBAGENT_TOOLS = ('Agent', 'Task')  # 'Task' is the tool's former name.
 # Session files only the launcher and the robot service read.
-PRIVATE_FILES = ('configuration.json', 'state.json', 'mcp.jsonl', 'frontend.log',
+PRIVATE_FILES = ('configuration.json', 'model-relay.json', 'state.json', 'mcp.jsonl', 'frontend.log',
                  'model-usage.jsonl', 'model-calls.json', 'agent-lifecycle.json', 'workspace-manifest.json', 'session-runtime.json')
 # Credentials and the harness itself: the agent's tools never read them.
 PRIVATE_HOME_PATHS = ('.config/rax', '.claude', '.claude.json', '.codex', '.ssh', '.gemini', '.aws',
@@ -112,6 +112,10 @@ def protected_paths(config):
     runtime_file = config.root/'session-runtime.json'
     runtime = json.loads(runtime_file.read_text()) if runtime_file.is_file() else {}
     credentials = [Path(runtime['gemini_key_file']).expanduser().resolve()] if runtime.get('gemini_key_file') else []
+    legacy_file = config.root/'model-relay.json'
+    if legacy_file.is_file():
+        legacy = json.loads(legacy_file.read_text())
+        credentials.extend(Path(legacy[k]).expanduser().resolve() for k in ('key_file', 'gemini_key_file') if legacy.get(k))
     paths = [PROJECT, native_profile(), config.root/HOME_NAME, *(Path.home()/p for p in PRIVATE_HOME_PATHS),
              *site_protected_paths(), *credentials, *evo_paths, *(config.root/name for name in PRIVATE_FILES)]
     return list(dict.fromkeys(paths))
@@ -247,6 +251,21 @@ def runtime_path(config):
     return config.root/'session-runtime.json'
 
 
+def load_runtime(config):
+    """Read saved launch settings, migrating a v3 Claude relay workspace on first reattach."""
+    path = runtime_path(config)
+    legacy_file = config.root/'model-relay.json'
+    if path.exists() or config.agent_cli != 'claude' or not legacy_file.is_file():
+        return json.loads(path.read_text())
+    legacy = json.loads(legacy_file.read_text())
+    model = legacy.get('model') if legacy.get('provider') in ('claude-login', 'anthropic') else None
+    runtime = dict(cli='claude', model=model or DEFAULT_AGENT_MODELS['claude'],
+                   effort=legacy.get('effort') or config.agent_effort, session_id=str(uuid.uuid4()),
+                   gemini_key_file=legacy.get('gemini_key_file'), gemini_provider=legacy.get('gemini_provider', 'openrouter'))
+    write_private_json(path, runtime)
+    return runtime
+
+
 def deployed_paths(config, binary, model):
     root = config.root
     return {'root': root, 'workspace': root/WORKSPACE_NAME, 'claude_home': root/HOME_NAME, 'claude': binary,
@@ -325,7 +344,7 @@ def redeploy(config, claude=None, *, resume=True, revision=False):
     config = claude_config(config)
     protected_paths(config)
     runtime_file = runtime_path(config)
-    runtime = json.loads(runtime_file.read_text())
+    runtime = load_runtime(config)
     deployed = deployed_paths(config, claude_binary(claude), runtime['model'])
     deployed['effort'] = runtime.get('effort', config.agent_effort)
     for key in ('workspace', 'configuration', 'runtime_file'):
@@ -555,7 +574,7 @@ def main(argv=None, *, config=None, args=None):
     with launch_attempt(config, args) as (record, lifecycle, seconds, prepared):
         reattach = args.resume or prepared
         runtime_file = runtime_path(config)
-        runtime = json.loads(runtime_file.read_text()) if reattach else {}
+        runtime = load_runtime(config) if reattach else {}
         gemini = gemini_options(args, runtime)
         warn_unsafe_defaults(config)
         if reattach:

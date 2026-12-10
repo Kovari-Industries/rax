@@ -15,7 +15,7 @@ import traceback
 from typing import Any
 
 from rax.json_io import write_private_json
-from sdk.policy_contract import PolicyStepResult, load_policy, policy_call_arguments, write_failure_bundle
+from sdk.policy_contract import load_policy, policy_call_arguments, policy_result_value, write_failure_bundle
 from sdk.runtime import Context
 
 
@@ -62,8 +62,7 @@ def run_policy_bundle(
                 raw_outcome = _invoke_policy(
                     fn, ctx, bundle, workspace=ws, execute=execute, output_dir=ep_dir
                 )
-                if isinstance(raw_outcome, PolicyStepResult):
-                    raw_outcome = raw_outcome.to_dict()
+                raw_outcome = policy_result_value(raw_outcome)
                 ok = bool(raw_outcome.get("ok")) if isinstance(raw_outcome, dict) else bool(raw_outcome)
                 entry: dict[str, Any] = {"episode": idx, "ok": ok, "result": raw_outcome}
                 if not ok:

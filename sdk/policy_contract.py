@@ -98,6 +98,12 @@ class PolicyStepResult:
         }
 
 
+def policy_result_value(outcome: Any) -> Any:
+    """Serialize a step receipt from either the workspace api or the host sdk."""
+    to_dict = getattr(outcome, "to_dict", None)
+    return to_dict() if callable(to_dict) else outcome
+
+
 @dataclass(frozen=True)
 class PolicyBundle:
     """Immutable manifest for a compiled pure-code policy bundle."""
@@ -272,9 +278,7 @@ def replay_policy(
         else:
             ep_name, ctx = f"episode_{idx + 1}", item
         try:
-            outcome = fn(ctx, bundle.parameters)
-            if isinstance(outcome, PolicyStepResult):
-                outcome = outcome.to_dict()
+            outcome = policy_result_value(fn(ctx, bundle.parameters))
             ok = bool(outcome.get("ok")) if isinstance(outcome, dict) else bool(outcome)
             results.append({"episode": ep_name, "ok": ok, "result": outcome})
             if ok:

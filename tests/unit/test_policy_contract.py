@@ -136,6 +136,8 @@ def test_policy_runner_over_real_rax_mcp_socket(tmp_path, monkeypatch):
     session_root = tmp_path / "artifacts" / "sessions" / "policy-test"
     ws = session_root / "agent-workspace"
     ws.mkdir(parents=True)
+    shutil.copytree(Path(__file__).resolve().parents[2] / "sdk", ws / "api")
+    monkeypatch.syspath_prepend(str(ws))
     cfg = Configuration(root=session_root, task="demo_policy", robot="mock")
     session = Session(cfg)
     frontend = Frontend(session, MockBackend(cfg))
@@ -177,9 +179,11 @@ def run(ctx, params, execute=False):
         _write_sample_policy(
             fail_dir,
             """
+from api.policy_contract import PolicyStepResult
+
 def run(ctx, params):
     ctx.value("status")
-    return {"ok": False, "step": "verify", "why": "target_missing", "measured": {"area": 0}}
+    return PolicyStepResult(step="verify", ok=False, why="target_missing", measured={"area": 0})
 """,
         )
         fit_bundle(
@@ -195,6 +199,9 @@ def run(ctx, params):
         assert fb.is_file()
         fb_data = json.loads(fb.read_text())
         assert fb_data["step"] == "verify" and fb_data["error"] == "target_missing"
+        replay = replay_policy(fail_dir, [SimpleNamespace(value=lambda name: {})])
+        assert replay["failed"] == 1
+        assert replay["results"][0]["result"] == fail_summary["outcomes"][0]["result"]
     finally:
         stop.set()
         server.join(timeout=3.0)

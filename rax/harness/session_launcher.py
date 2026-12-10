@@ -194,10 +194,10 @@ def prepare(config, args, *, reattach=False):
     private = root/'session-runtime.json'
     runtime = {}
     if reattach:
-        for path in (private, root/'configuration.json', root/'workspace-manifest.json', workspace/'TASK.md'):
+        for path in (root/'configuration.json', root/'workspace-manifest.json', workspace/'TASK.md'):
             if not path.is_file():
                 raise FileNotFoundError(f'Cannot reattach: {path} is missing')
-        runtime = json.loads(private.read_text())
+        runtime = launcher.load_runtime(config)
         runtime['cli'] = saved_cli(runtime['cli'])
         if runtime['cli'] != config.agent_cli:
             raise ValueError('Session CLI does not match the prepared workspace')

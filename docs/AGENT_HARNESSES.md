@@ -104,6 +104,8 @@ Select `--preset opus` to run the native `claude` CLI using the host's normal Cl
 
 RAX records the session's conversation ID for [native Claude Code resume](https://code.claude.com/docs/en/sessions#where-transcripts-are-stored) and archives a copy of the transcript under `claude-home/projects/rax/` on exit.
 
+On the first reattach of a workspace created by the older Claude relay, RAX starts a new native conversation in the existing workspace. The earlier transcripts stay in the session's `claude-home/projects/` directory.
+
 ## Optional `gemini_generate` tool
 
 Set these options on `scripts/rax start`. For Neon, the optional API tool requires an explicit `--gemini-key-file`. The launcher remembers that choice on resume. Legacy Neon sessions without a recorded opt-in require the key path again. Other eligible harnesses can use the default OpenRouter key. API calls share a $10 session reservation ledger. Subscription quota and credits are separate. The tool uses Gemini 4 Neon via OpenRouter (`~/.config/rax/openrouter.key`, model `google/gemini-4-neon`) or Google (`--gemini-provider google --gemini-key-file ...`, model `gemini-4-neon`); omit with `--no-gemini`. Keys stay on the host frontend with a separate session budget. Google's [OpenAI-compatible endpoint](https://ai.google.dev/gemini-api/docs/openai) does not report billed USD here. RAX retains the full estimated reservation for each Google call. The local ledger cannot enforce an account-wide invoice cap.
