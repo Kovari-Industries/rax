@@ -1,6 +1,6 @@
 # RAX for Kovari Evo v4
 
-RAX runs sandboxed coding agents and compiled Python policies against Kovari Evo v4.3 (`evo-v4`) on `jetson-112` (Jetson Thor, 122 GiB unified memory). Sessions default to `rgb-only` (`--observation-profile rgbd` when registered depth is available). See [station hardware and limits](docs/EVO_V4.md#station-hardware) and [mandatory role boundaries](AGENTS.md).
+RAX runs sandboxed coding agents and compiled Python policies against evo-v4. See [station hardware and limits](docs/EVO_V4.md#station-hardware) and [mandatory role boundaries](AGENTS.md).
 
 ```mermaid
 flowchart LR
@@ -14,9 +14,9 @@ flowchart LR
 
 ## Quickstart
 
-For first-time setup on a fresh host, see [Host setup](#host-setup). Clear the work area and stay at the emergency stop.
+For first-time setup on a fresh host, see [Host setup](#host-setup).
 
-1. **Start Evo** (Terminal 1, Evo host). `--supervised` authorizes motion for this Evo run; omit it to start observation-only and arm later with `scripts/rax arm`. On `jetson-112`, make sure the drive-only mapping profile is active (see [jetson-112 SLAM & mapping](docs/JETSON_112_SLAM.md#operator-workflow); this station has no physical grippers):
+1. **Start Evo** (Terminal 1, Evo host). `--supervised` authorizes motion for this Evo run; omit it to start observation-only and arm later with `scripts/rax arm`:
 
    ```bash
    evo up active --supervised
@@ -113,7 +113,6 @@ Run operator commands in a second terminal with the same `RAX_ARTIFACT_ROOT` (or
 | Bring-up, calibration, and physical qualification | [Adapt RAX to Evo v4](docs/REAL_ROBOT_ADAPTATION.md) |
 | CLI sign-in, presets, Bubblewrap, and sandbox setup | [Agent harnesses](docs/AGENT_HARNESSES.md) |
 | Evo v4 hardware, tool contract, SAM, and Gemini | [Evo v4 backend](docs/EVO_V4.md) |
-| Live room mapping and offline `evo_slam` workflow | [jetson-112 SLAM & mapping](docs/JETSON_112_SLAM.md) |
 | Elevator perception and measured base control | [Elevator primitives](docs/evo/ELEVATOR_PRIMITIVES.md) |
 | Agent workspace skills | [Agent skills](prompts/skills/README.md) |
 | Offline unit tests and Evo simulation integration | [Test guide](tests/README.md) |
