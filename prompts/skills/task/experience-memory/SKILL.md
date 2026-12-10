@@ -1,6 +1,7 @@
 ---
 name: experience-memory
 description: Save successful {{ robot.name }} action tips and retrieve them for future similar actions with matching observable conditions within this task.
+uses: [continual-learning]
 ---
 
 # Experience memory

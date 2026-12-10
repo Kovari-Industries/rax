@@ -1,6 +1,7 @@
 ---
 name: elevator-button-pressing
 description: Locate an elevator button and press it cleanly using direct Evo visual control or the optional lidar and button-detector MCP tools.
+uses: [base-navigation, object-localization]
 ---
 # Press an elevator button
 

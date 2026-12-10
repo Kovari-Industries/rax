@@ -1,6 +1,8 @@
 ---
 name: object-localization
 description: Locate 3-D targets in `base_link` using Evo v4 registered RGB-D back-projection (`evo_pixel_to_position`), calibrated RGB rays (`evo_camera_ray`), or visual servoing.
+requires: [cameras]
+uses: [camera-inspection]
 ---
 # Locate an object in `base_link`
 

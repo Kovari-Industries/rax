@@ -11,6 +11,8 @@ uv sync --locked --group test
 .venv/bin/python scripts/ci/sync_evo_contract.py --check
 .venv/bin/python scripts/ci/check_presets.py
 .venv/bin/python scripts/ci/context_budget.py --max-mcp-bytes 3200
+.venv/bin/python scripts/ci/semantic_check.py --fail-on medium
+.venv/bin/python scripts/ci/run_evals.py
 scripts/rax task check
 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 PYTHONPATH= .venv/bin/python -m pytest tests/unit -q -ra
 .venv/bin/python scripts/ci/check_markdown_links.py

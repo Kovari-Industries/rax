@@ -9,7 +9,7 @@ import shutil
 
 from .contract_files import write_contract
 from .recipe import PROJECT, SKILL_SOURCE
-from .templates import render
+from .templates import parse_skill_frontmatter, render, strip_build_frontmatter
 
 IGNORE = shutil.ignore_patterns('__pycache__', '*.pyc')
 # Templates may hold machine-local runtime/ state; never copy it.
@@ -38,12 +38,36 @@ def _no_link(path, what):
 def apply_role(recipe, setup, workspace):
     skills = workspace / '.agents/skills'
     install_skills(skills, [layer.format(**setup.axes()) for layer in recipe.skill_layers])
+    meta_by_skill = {}
+    if skills.is_dir():
+        for skill_dir in sorted(p for p in skills.iterdir() if p.is_dir()):
+            skill_md = skill_dir / 'SKILL.md'
+            if not skill_md.is_file():
+                continue
+            _no_link(skill_md, 'skills')
+            meta, _ = parse_skill_frontmatter(skill_md.read_text(), label=f'{skill_dir.name}/SKILL.md')
+            if any(not setup.satisfies(cap) for cap in meta.get('requires', ())):
+                _no_link(skill_dir, 'skills')
+                shutil.rmtree(skill_dir)
+                continue
+            meta_by_skill[skill_dir.name] = {
+                'requires': list(meta.get('requires', ())),
+                'uses': list(meta.get('uses', ())),
+            }
     for rule in recipe.omit_skills:
         if rule.when(setup):
             path = skills / rule.skill
             if path.exists():
                 _no_link(path, 'skills')
                 shutil.rmtree(path)
+            meta_by_skill.pop(rule.skill, None)
+    mounted = set(meta_by_skill)
+    for slug, info in sorted(meta_by_skill.items()):
+        for dep in info['uses']:
+            if dep == slug:
+                raise ValueError(f'Skill {slug!r} cannot list itself in frontmatter `uses`')
+            if dep not in mounted:
+                raise ValueError(f'Skill {slug!r} declares `uses: [{dep}]`, which is not mounted for this setup')
     if not setup.gemini and (skills / 'gemini').is_dir():
         # Subscription inspection happens in the conversation. Only API sessions get these resources.
         for directory in ('scripts', 'references'):
@@ -55,6 +79,7 @@ def apply_role(recipe, setup, workspace):
         metadata.unlink()
         if not any(metadata.parent.iterdir()):
             metadata.parent.rmdir()
+    return meta_by_skill
 
 
 def render_sources(recipe, setup, workspace):
@@ -67,16 +92,18 @@ def render_sources(recipe, setup, workspace):
     for path in sorted(paths):
         _no_link(path, 'instructions')
         original = path.read_text()
+        rel = path.relative_to(workspace)
+        source = strip_build_frontmatter(original) if rel.parts[:2] == ('.agents', 'skills') and rel.name == 'SKILL.md' else original
         used = set()
-        result = render(original, setup, vocab=recipe.vocab, used=used)
+        result = render(source, setup, vocab=recipe.vocab, used=used)
         if result != original:
             path.write_text(result)
         if used:
-            blocks[path.relative_to(workspace).as_posix()] = sorted(used)
+            blocks[rel.as_posix()] = sorted(used)
     return blocks
 
 
-def manifest(recipe, setup, workspace, blocks):
+def manifest(recipe, setup, workspace, blocks, skills=None):
     """Provenance of a built workspace (operator side, never in the workspace)."""
     import hashlib
     from .contract_files import manifest as contract
@@ -86,7 +113,10 @@ def manifest(recipe, setup, workspace, blocks):
             relative = path.relative_to(workspace).as_posix()
             files[relative] = {'sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
                                **({'blocks': blocks[relative]} if relative in blocks else {})}
-    return {'schema': 'workspace_build_v2', 'recipe': recipe.name, 'contract': contract(setup), 'files': files}
+    payload = {'schema': 'workspace_build_v2', 'recipe': recipe.name, 'contract': contract(setup), 'files': files}
+    if skills:
+        payload['skills'] = skills
+    return payload
 
 
 def build(recipe, setup, workspace, *, copy_template=True):
@@ -110,7 +140,7 @@ def build(recipe, setup, workspace, *, copy_template=True):
             refs = PROJECT / 'tasks' / setup.task / 'references'
             if refs.is_dir() and not refs.is_symlink():
                 shutil.copytree(refs, workspace / 'references', dirs_exist_ok=True, ignore=IGNORE)
-    apply_role(recipe, setup, workspace)
+    skill_meta = apply_role(recipe, setup, workspace)
     blocks = render_sources(recipe, setup, workspace)
     write_contract(workspace, setup)
-    return manifest(recipe, setup, workspace, blocks)
+    return manifest(recipe, setup, workspace, blocks, skills=skill_meta)

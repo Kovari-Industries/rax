@@ -1,6 +1,7 @@
 ---
 name: base-navigation
-description: Drive the Evo v4 holonomic swerve base with open-loop velocity (`evo_drive`) or optional calibrated lidar moves (`rax_move_base`).
+description: Drive the Evo v4 holonomic swerve base with open-loop velocity (`evo_drive`), optional calibrated lidar moves (`rax_move_base`), or continuous receding-horizon navigation (`rax_map_move`).
+uses: [robot-interface, whole-body-control]
 ---
 # Base navigation
 
@@ -20,6 +21,6 @@ Evo v4 has a three-wheel holonomic swerve base (`base_link`: **+X forward, +Y le
 
 ## After motion
 
-Wait for `physical_stop_verified: true`. Because `base_link` moves with the robot, **discard prior `base_link` coordinates and rays** and re-observe.
+Wait for `physical_stop_verified: true` after discrete or terminal moves (continuous `rax_map_move(..., retarget=true)` updates intentionally steer in flight and verify `physical_stop_verified: true` once stopped or blocked). Because `base_link` moves with the robot, **discard prior `base_link` coordinates and rays** and re-observe.
 
 See [whole-body-control](../whole-body-control/SKILL.md), [room-mapping](../room-mapping/SKILL.md), [object-localization](../object-localization/SKILL.md), and [doorway-traversal](../doorway-traversal/SKILL.md).

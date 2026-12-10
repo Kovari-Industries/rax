@@ -18,6 +18,7 @@ is recorded, so a build can report which blocks produced each file.
 """
 from functools import lru_cache
 from pathlib import Path
+import re
 try:
     import tomllib
 except ImportError:  # Python 3.10 (the robot environment)
@@ -25,10 +26,13 @@ except ImportError:  # Python 3.10 (the robot environment)
 
 from jinja2 import FileSystemLoader, StrictUndefined, TemplateSyntaxError, UndefinedError
 from jinja2.sandbox import SandboxedEnvironment
+import yaml
 
 BLOCKS = Path(__file__).resolve().parents[2] / 'prompts' / 'blocks'
 LEFTOVERS = ('{%', '{{', '{#', '<!-- capability:', '<!-- end-capability')
 TIERS = ('core', 'mutable')
+FRONTMATTER_RE = re.compile(r'^---\n(.*?)\n---\n', re.S)
+SKILL_BUILD_META_KEYS = ('requires', 'uses')
 
 
 @lru_cache(maxsize=1)
@@ -68,6 +72,49 @@ def tidy(text):
             blank = False
         lines.append(line)
     return '\n'.join(lines)
+
+
+def _string_list(value, key, label):
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(isinstance(item, str) and item.strip() for item in value):
+        raise ValueError(f'{label}: frontmatter {key!r} must be a list of non-empty strings')
+    items = [item.strip() for item in value]
+    if len(set(items)) != len(items):
+        raise ValueError(f'{label}: frontmatter {key!r} contains duplicate entries')
+    return items
+
+
+def parse_skill_frontmatter(text, *, label='SKILL.md'):
+    """Parse YAML frontmatter and validated build metadata (`requires`, `uses`) from a skill source."""
+    match = FRONTMATTER_RE.match(text)
+    if not match:
+        return {}, text
+    meta = yaml.safe_load(match.group(1))
+    if not isinstance(meta, dict):
+        raise ValueError(f'{label}: YAML frontmatter must be a mapping')
+    meta = dict(meta)
+    meta['requires'] = _string_list(meta.get('requires'), 'requires', label)
+    meta['uses'] = _string_list(meta.get('uses'), 'uses', label)
+    return meta, text[match.end():]
+
+
+def strip_build_frontmatter(text, *, keys=SKILL_BUILD_META_KEYS):
+    """Remove build-only YAML frontmatter keys while preserving runtime fields verbatim."""
+    match = FRONTMATTER_RE.match(text)
+    if not match:
+        return text
+    drop = set(keys)
+    kept = []
+    skipping = False
+    for line in match.group(1).splitlines():
+        if line and not line[0].isspace():
+            key = line.split(':', 1)[0].strip() if ':' in line else ''
+            skipping = key in drop
+        if not skipping:
+            kept.append(line)
+    header = '\n'.join(kept)
+    return f'---\n{header}\n---\n{text[match.end():]}'
 
 
 def render(text, setup, *, vocab=None, used=None):

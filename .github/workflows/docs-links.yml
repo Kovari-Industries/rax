@@ -34,3 +34,8 @@ jobs:
       - run: uv sync --locked --group test
       - name: Discover task packs and validate repository and generated workspace documentation
         run: .venv/bin/python scripts/ci/check_markdown_links.py
+      - name: Run prompt semantic hygiene check (and optional fresh-context LLM review when credentials are set)
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: .venv/bin/python scripts/ci/semantic_check.py --fail-on medium --llm --skip-if-no-key

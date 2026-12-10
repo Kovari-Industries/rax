@@ -39,20 +39,7 @@ Before the first motion, read:
 {% endif %}
 {% if subagent_cap %}
 
-{% if agent_cli == 'codex' %}
-Use your CLI's subagents for parallel perception and analysis. Give each Codex
-subagent a saved frame or log and a specific question. Keep one agent commanding
-the robot at a time.
-{% elif agent_cli == 'agy' %}
-Use your CLI's subagents through Antigravity's `invoke_subagent`. Use `research`
-for read-only analysis of saved frames and logs. Keep one agent commanding the
-robot at a time.
-{% else %}
-Use your CLI's subagents (Claude Code's `Agent` tool) for parallel perception and
-analysis: fast model (`haiku`) for structured perception checks, stronger model
-(`sonnet`/`opus`) for open-ended diagnosis or code review. Keep one agent commanding
-the robot at a time.
-{% endif %}
+{{ block("agents.subagents") }}
 {% endif %}
 
 {% if local_vision %}
@@ -81,11 +68,7 @@ Offline GPU TensorRT engines are kept warm on the host ([local-vision](.agents/s
    [gemini](.agents/skills/gemini/SKILL.md){% endif %}). Run `python -m api.check <path>`
    before hardware execution and {% if robot.cameras %}[the camera overlay check](.agents/skills/camera-inspection/SKILL.md#check-the-overlay){% else %}the applicable model checks{% endif %} before tight contact.
 3. **Test end to end on the real scene.**
-   Request scene resets with `request_operator` (kind `reset`), run unattended across
-   varied layouts, and log each run in `memory/RUNS.md`. Reserve `request_operator`
-   (kind `help`) for genuine external blocks (fault, disarmed/unreachable state, dropped
-   object, unclear task)—never for grasp angles or strategy hints. If a request times out
-   and the robot is healthy, re-observe and continue autonomously with a different approach.
+   {{ block("operator.escalation") }}
 4. **Teach later sessions.** After completing the task end to end, contribute reusable
    verified procedures to `skill-library/` and merge with `skill_library_merge` before
    ending ([continual-learning](.agents/skills/continual-learning/SKILL.md)).

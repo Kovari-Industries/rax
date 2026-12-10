@@ -1,6 +1,7 @@
 ---
 name: cloth-handling
 description: Pick up, fold, release, and autonomously recover or flatten towels and other cloth on Evo v4 using live head and wrist images and bimanual control.
+uses: [grasping, visual-servoing, object-localization, camera-inspection]
 ---
 # Towels and other cloth
 

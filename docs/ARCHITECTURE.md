@@ -28,6 +28,7 @@ rax/
 │   └── runtime, tool, evo, geometry, evo_table, evo_wrist_capture, perception/, mapping, base, vision, policy_contract, check, trial
 ├── prompts/                        # Single source of truth for workspace AGENTS.md, blocks/, skills/
 ├── tasks/                          # Task packs (fold_towel/, map_room/, navigate/) and helpers (elevator/)
+├── evals/                          # Behavioral, composition, metamorphic, and regression evaluations
 ├── scripts/                        # User entrypoints (rax, setup.sh) plus models/, tools/, and ci/ subdirectories
 ├── docs/                           # Hardware and harness guides, qualification procedures
 └── tests/                          # unit/ and integration/
@@ -164,6 +165,6 @@ flowchart TD
     Rax -. "agent.sock + evo_capabilities" .-> Evo["Evo v4 (External)"]
 ```
 
-- `rax/` must not statically import `tasks/` or `experiments/`.
-- `sdk/` must not statically import `rax/`, `tasks/`, or `experiments/`.
+- `rax/` must not statically import `tasks/`, `evals/`, or `experiments/`.
+- `sdk/` must not statically import `rax/`, `tasks/`, `evals/`, or `experiments/`.
 - `prompts/` is the only source tree for workspace prompts, blocks, and skills.

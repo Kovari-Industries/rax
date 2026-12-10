@@ -91,6 +91,13 @@ Run these directly from the host repo checkout instead of spending agent turns o
 # Verify harness presets, OpenCode SHA-512 pins, Gemini pricing caps, and docs parity:
 .venv/bin/python scripts/ci/check_presets.py
 
+# Verify prompt/skill dependency DAG, semantic hygiene, impact scope, and optional LLM review:
+.venv/bin/python scripts/ci/semantic_check.py --fail-on medium
+.venv/bin/python scripts/ci/semantic_check.py --base-ref origin/real/evo-v4 --llm --skip-if-no-key
+
+# Run offline behavioral, composition, metamorphic, and regression evals (or --mode llm):
+.venv/bin/python scripts/ci/run_evals.py
+
 # Scaffold or validate reusable task packs offline:
 scripts/rax task init <task> --with-references
 scripts/rax task check
