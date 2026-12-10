@@ -12,7 +12,10 @@ import math
 import time
 from typing import Any, Callable
 
+import numpy as np
+
 from .evo import Evo, EvoActionFailed, _validate_timeout
+from .geometry import as_vector, is_finite_number
 from .runtime import Context
 
 
@@ -43,14 +46,12 @@ class MoveOutcome:
 
 
 def _finite_vec(value: Any, size: int, name: str) -> list[float]:
-    if not isinstance(value, (list, tuple)) or len(value) != size:
+    if not isinstance(value, (list, tuple, np.ndarray)):
         raise ValueError(f"{name} must have {size} numbers")
-    out: list[float] = []
-    for item in value:
-        if type(item) not in (int, float) or not math.isfinite(item):
-            raise ValueError(f"{name} must contain finite numbers")
-        out.append(float(item))
-    return out
+    try:
+        return as_vector(value, size).tolist()
+    except ValueError as exc:
+        raise ValueError(f"{name} must contain {size} finite numbers") from exc
 
 
 class _Limit(Exception):
@@ -555,34 +556,51 @@ class RoomExplorer:
             if z[2] <= 0:
                 raise ValueError("exclude_zone radius must be positive")
             self.exclude_zones.append((z[0], z[1], z[2]))
+        self._exclude_arr = (
+            np.asarray(self.exclude_zones, dtype=np.float64)
+            if self.exclude_zones
+            else np.empty((0, 3), dtype=np.float64)
+        )
         if self.initial_scan_steps <= 0:
             raise ValueError("initial_scan_steps must be positive")
-        if not all(math.isfinite(v) and v >= 0 for v in (self.max_duration_s, self.max_distance_m)):
+        if not all(is_finite_number(v) and v >= 0 for v in (self.max_duration_s, self.max_distance_m)):
             raise ValueError("motion budgets must be finite and nonnegative")
 
-    def _point_in_scope(self, point: Any) -> bool:
-        if not isinstance(point, (list, tuple)) or len(point) < 2:
-            return False
-        px, py = float(point[0]), float(point[1])
+    def _points_in_scope(self, points: np.ndarray) -> bool:
         if self.bounds_xy is not None:
             min_x, max_x, min_y, max_y = self.bounds_xy
-            if not (min_x <= px <= max_x and min_y <= py <= max_y):
+            if not bool(
+                np.all(
+                    (points[:, 0] >= min_x)
+                    & (points[:, 0] <= max_x)
+                    & (points[:, 1] >= min_y)
+                    & (points[:, 1] <= max_y)
+                )
+            ):
                 return False
-        return all(math.hypot(px - zx, py - zy) > zr for zx, zy, zr in self.exclude_zones)
+        if len(self._exclude_arr):
+            dists = np.linalg.norm(points[:, None, :] - self._exclude_arr[None, :, :2], axis=2)
+            if not bool(np.all(dists > self._exclude_arr[None, :, 2])):
+                return False
+        return True
+
+    def _point_in_scope(self, point: Any) -> bool:
+        if not isinstance(point, (list, tuple, np.ndarray)) or len(point) < 2:
+            return False
+        pt = np.array([[float(point[0]), float(point[1])]], dtype=np.float64)
+        return self._points_in_scope(pt)
 
     def _route_in_scope(self, start_xy: list[float], waypoints: list[Any]) -> bool:
-        if self.bounds_xy is None and not self.exclude_zones:
+        if self.bounds_xy is None and not len(self._exclude_arr):
             return True
-        prev = [float(start_xy[0]), float(start_xy[1])]
+        prev = np.array([float(start_xy[0]), float(start_xy[1])], dtype=np.float64)
         for wp in waypoints:
-            nxt = _finite_vec(wp, 2, "waypoint")
-            length = math.dist(prev, nxt)
+            nxt = np.asarray(_finite_vec(wp, 2, "waypoint"), dtype=np.float64)
+            length = float(np.linalg.norm(nxt - prev))
             steps = max(1, math.ceil(length / 0.15))
-            for k in range(1, steps + 1):
-                f = k / steps
-                sample = [prev[0] + (nxt[0] - prev[0]) * f, prev[1] + (nxt[1] - prev[1]) * f]
-                if not self._point_in_scope(sample):
-                    return False
+            samples = np.linspace(prev, nxt, steps + 1)[1:]
+            if not self._points_in_scope(samples):
+                return False
             prev = nxt
         return True
 
@@ -614,12 +632,14 @@ class RoomExplorer:
             )
         distance = 0.0
         for i, wp in enumerate(waypoints):
-            target = _finite_vec(wp, 2, "waypoint")
-            length = math.dist(pose[:2], target)
+            target = np.asarray(_finite_vec(wp, 2, "waypoint"), dtype=np.float64)
+            start = np.asarray(pose[:2], dtype=np.float64)
+            length = float(np.linalg.norm(target - start))
             pieces = max(1, math.ceil(length / (0.85 * segment_limit)))
-            start = pose[:2]
-            for j in range(1, pieces + 1):
-                point = [s + (g - s) * j / pieces for s, g in zip(start, target)]
+            segment_points = np.linspace(start, target, pieces + 1)[1:]
+            for j in range(pieces):
+                pt = segment_points[j]
+                point = [float(segment_points[j, 0]), float(segment_points[j, 1])]
                 if not self._route_in_scope(pose[:2], [point]):
                     return MoveOutcome(
                         state="out_of_scope",
@@ -628,8 +648,8 @@ class RoomExplorer:
                         distance_m=distance,
                         block={"kind": "out_of_scope", "target": point},
                     )
-                budget.remaining(math.dist(pose[:2], point))
-                yaw = final_yaw if (i == len(waypoints)-1 and j == pieces) else None
+                budget.remaining(float(np.linalg.norm(pt - np.asarray(pose[:2], dtype=np.float64))))
+                yaw = final_yaw if (i == len(waypoints) - 1 and j + 1 == pieces) else None
                 outcome = self.map.move(waypoints=[point], final_yaw_rad=yaw, _budget=budget)
                 budget.record(outcome)
                 distance += outcome.distance_m
@@ -851,13 +871,11 @@ class RoomExplorer:
         }
 
     def _is_blacklisted(self, point: Any, blacklist: list[dict[str, Any]]) -> bool:
-        if not isinstance(point, (list, tuple)) or len(point) < 2:
+        if not blacklist or not isinstance(point, (list, tuple, np.ndarray)) or len(point) < 2:
             return False
-        px, py = float(point[0]), float(point[1])
-        return any(
-            math.hypot(px - entry["point"][0], py - entry["point"][1]) <= self.blacklist_radius_m
-            for entry in blacklist
-        )
+        pt = np.array([float(point[0]), float(point[1])], dtype=np.float64)
+        entries = np.asarray([entry["point"] for entry in blacklist], dtype=np.float64)
+        return bool(np.any(np.linalg.norm(entries - pt, axis=1) <= self.blacklist_radius_m))
 
     def _blacklist(self, point: Any, blacklist: list[dict[str, Any]], *, reason: str) -> None:
         if not isinstance(point, (list, tuple)) or len(point) < 2:

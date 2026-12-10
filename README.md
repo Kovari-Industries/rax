@@ -90,16 +90,16 @@ scripts/rax digest <trial-or-session>                           # generate an of
 scripts/rax status                                              # print active session status and Evo run-binding state
 ```
 
-For advanced options not exposed on `scripts/rax` (such as `--agent-limits`, `--subagents`, or `--gemini-key-file`), write the session configuration first and then launch it using the printed path:
+For advanced options not exposed on `scripts/rax run` or `scripts/rax learn` (such as `--agent-limits`, `--subagents`, or `--gemini-key-file`), write the session configuration first and then launch it using the printed path:
 
 ```bash
-python scripts/configure_session.py --task fold_towel --task-file tasks/fold_towel/TASK.md  # write operator-input.json without launching
-bash scripts/start_session.sh --config /path/to/operator-input.json                         # launch the configured session (substitute the printed path)
+scripts/rax configure --task fold_towel --task-file tasks/fold_towel/TASK.md  # write operator-input.json without launching
+scripts/rax start --config /path/to/operator-input.json                       # launch the configured session (substitute the printed path)
 ```
 
 - **Launcher flags:** `--dry-run` prints launch commands without running; `--prepare-only` builds the workspace without launching; `--non-interactive` runs headless; `--resume <operator-input.json>` continues with remaining budget and refreshes skills/harness; `--allow-network` enables outbound network in harnesses that support it.
 - **Compiled policies (`run --policy`):** Place bundle files in a dedicated subdirectory and validate with `scripts/rax check ./bundle` before execution. Policies default to read-only preview; pass `--policy-execute` for live motion. `learn --mode revise-between` copies the bundle into `agent-workspace/learn-policy` for iterative offline revision between failed trials.
-- **Vision staging:** Run `python3 scripts/stage_vision_models.py --benchmark-only` on the staging host to refresh measured latencies in the workspace menu.
+- **Vision staging:** Run `python3 scripts/models/stage_vision_models.py --benchmark-only` on the staging host to refresh measured latencies in the workspace menu.
 
 ## Host setup
 

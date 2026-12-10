@@ -12,7 +12,7 @@ import pytest
 
 from sdk.trial import TrialContext, ReplayContext
 from sdk.runtime import Context
-from sdk.sam import Sam
+from sdk.vision import Sam
 from test_evo_v4_backend import frontend_socket, service
 
 
@@ -246,7 +246,7 @@ def test_wait_deadline_covers_status_and_frame_retrieval_through_frontend(
     tmp_path, monkeypatch, expire_at
 ):
     from types import SimpleNamespace
-    from sdk import sam as sam_module
+    from sdk import vision as sam_module
 
     clock = [0.0]
     monkeypatch.setattr(sam_module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
@@ -277,7 +277,7 @@ def test_wait_deadline_covers_status_and_frame_retrieval_through_frontend(
 
 def test_wait_reports_timeout_when_cancellation_fails(monkeypatch):
     from types import SimpleNamespace
-    from sdk import sam as sam_module
+    from sdk import vision as sam_module
 
     clock = [0.0]
     monkeypatch.setattr(sam_module, "time", SimpleNamespace(monotonic=lambda: clock[0]))

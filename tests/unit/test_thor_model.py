@@ -5,8 +5,8 @@ import sys
 
 import pytest
 
-from rax.service.config import AGENT_HARNESS_PRESETS, LOCAL_DEFAULTS
-from scripts import thor_model
+from rax.service.harnesses import AGENT_HARNESS_PRESETS, LOCAL_DEFAULTS
+from scripts.models import thor_model
 
 
 def test_serves_verified_cached_export_with_pinned_profile(tmp_path, monkeypatch):

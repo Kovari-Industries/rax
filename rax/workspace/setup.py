@@ -1,7 +1,7 @@
 """The facts a workspace is generated from; roles live in recipes, not here."""
 from dataclasses import dataclass
 from functools import cached_property
-from rax.service.config import CLIS, PROFILES, default_observation_profile
+from rax.service.harnesses import CLIS, PROFILES, default_observation_profile
 from rax.vision.tools import VISION_TOOL_NAMES
 from rax.vision.discovery import staged_models_ready, staged_vision_menu
 from rax.robots.evo_v4.contract import CAMERAS, CLIENT_TOOLS as EVO_TOOLS, CORE_TOOL_NAMES as EVO_CORE_TOOLS

@@ -11,7 +11,7 @@ import threading
 import time
 
 from rax.harness.relay_common import CallCounter, UnixHTTPServer
-from rax.service.config import LOCAL_DEFAULTS, LOCAL_MODEL_OPTIONS, RELAY_DEFAULTS
+from rax.service.harnesses import LOCAL_DEFAULTS, LOCAL_MODEL_OPTIONS, RELAY_DEFAULTS
 
 MAX_BODY = 32 << 20
 

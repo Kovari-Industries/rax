@@ -179,7 +179,7 @@ def test_socket_serves_the_agent_cli_bridge_and_python_scripts(tmp_path, monkeyp
 
 
 def test_request_operator_waits_for_the_reply(tmp_path):
-    from rax.service import operator
+    from rax.service import requests as operator
     f = frontend(tmp_path)
     root = f.s.config.root
 
@@ -312,7 +312,7 @@ def test_thermal_cap_requires_monitor(tmp_path):
 
 
 def test_request_operator_timeout_guides_autonomous_continuation(tmp_path):
-    from rax.service import operator
+    from rax.service import requests as operator
     from rax.service.tools import OPERATOR
     assert 'strategy hints' in OPERATOR['description']
     assert 'continue autonomously' in OPERATOR['description']

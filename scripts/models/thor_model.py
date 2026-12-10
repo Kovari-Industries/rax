@@ -8,7 +8,7 @@ from pathlib import Path
 import time
 import tomllib
 
-with (Path(__file__).resolve().parents[1]/'rax/service/harnesses.toml').open('rb') as source:
+with (Path(__file__).resolve().parents[2]/'rax/service/harnesses.toml').open('rb') as source:
     catalog = tomllib.load(source)
 _qwen_preset = catalog['aliases'].get('qwen', 'qwen')
 MODEL = catalog['presets'][_qwen_preset]['model']
@@ -43,7 +43,7 @@ def run(mode, home, port):
     from experimental.server.runtime.engine_build import BuildOptions, _is_ready, bundle_cache_path
     import tensorrt
     if version('tensorrt-edgellm') != THOR['edge_version']:
-        raise RuntimeError('Run scripts/export_qwen_thor.sh to install the pinned Edge-LLM release')
+        raise RuntimeError('Run scripts/models/export_qwen_thor.sh to install the pinned Edge-LLM release')
     model, cache = str(home/'checkpoint'), str(home/'engines')
     if mode == 'export':
         from huggingface_hub import snapshot_download

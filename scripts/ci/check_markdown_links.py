@@ -13,7 +13,7 @@ import subprocess
 import sys
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
@@ -137,7 +137,7 @@ def discover_repo_docs(root: Path = ROOT) -> list[Path]:
 
 def check_repo_docs(root: Path = ROOT) -> tuple[int, list[str]]:
     """Validate all repository-level Markdown files under `root`."""
-    from scripts.doc_examples import check_table, examples
+    from scripts.ci.doc_examples import check_table, examples
 
     root = root.resolve()
     docs = discover_repo_docs(root)
@@ -158,7 +158,7 @@ def check_repo_docs(root: Path = ROOT) -> tuple[int, list[str]]:
 
 
 def check_rendered_workspaces(root=ROOT, *, report=False):
-    from scripts.workspace_docs import validate
+    from scripts.ci.workspace_docs import validate
     return validate(root.resolve(), check_markdown_file, report=report)
 
 

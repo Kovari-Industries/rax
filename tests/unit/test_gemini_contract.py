@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from rax.service.gemini.openrouter import GeminiRouter, MODEL
+from rax.service.gemini.client import GeminiRouter, MODEL
 from rax.service.gemini.request import MAX_TEXT_BYTES
 from test_gemini_images import picture
 

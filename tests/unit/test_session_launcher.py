@@ -68,7 +68,7 @@ def test_autoresearch_model_selection(tmp_path, monkeypatch, cli, selected_model
 ])
 def test_configure_session_presets(tmp_path, extra_args, expected):
     proc = subprocess.run(
-        [sys.executable, str(launcher.PROJECT/'scripts/configure_session.py'),
+        [sys.executable, '-m', 'rax.operator.configure',
          '--robot', 'mock', '--task', 'inspect', '--task-text', 'Read status.', *extra_args],
         cwd=launcher.PROJECT, env={**os.environ, 'RAX_ARTIFACT_ROOT': str(tmp_path)},
         capture_output=True, text=True, check=True,
@@ -79,7 +79,7 @@ def test_configure_session_presets(tmp_path, extra_args, expected):
 
 def test_configure_session_auto_compact_flag_preserves_other_limits(tmp_path):
     proc = subprocess.run(
-        [sys.executable, str(launcher.PROJECT/'scripts/configure_session.py'), '--task', 'inspect',
+        [sys.executable, '-m', 'rax.operator.configure', '--task', 'inspect',
          '--agent-limits', '{"max_trials": 2, "model_auto_compact_token_limit": 90000}',
          '--codex-auto-compact-tokens', '0'],
         env={**os.environ, 'RAX_ARTIFACT_ROOT': str(tmp_path)}, check=True, capture_output=True, text=True,

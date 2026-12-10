@@ -9,19 +9,21 @@ status tools that use a separate dispatcher. Stop tools bypass both dispatchers
 and frontend audit I/O; the backend records their execution. Socket reads and image
 writes do not occupy a dispatcher. Without --socket it serves one client on stdin/stdout.
 """
+from __future__ import annotations
+
 import argparse
 import os
+from pathlib import Path
 import signal
 import socket
 import sys
-from pathlib import Path
 
 from rax.robots.registry import make_backend
 from rax.vision.client import LocalVisionService
 
 from .config import Configuration
 from .dispatch import MCP_SURFACES, ToolDispatcher
-from .gemini.openrouter import GeminiRouter, load_key
+from .gemini.client import load_key, make_router
 from .plugins import load_task_plugin
 from .session import Session
 from .transport import MCPTransport
@@ -30,15 +32,32 @@ from .transport import MCPTransport
 class Frontend(ToolDispatcher):
     """Own the components of one trusted session and expose them through MCP."""
 
-    def __init__(self, session, backend, gemini=None, *, started_at=None, read_only=False, vision=None,
-                 mcp_surface='core'):
-        super().__init__(session, backend, gemini, started_at=started_at, read_only=read_only,
-                         mcp_surface=mcp_surface)
-        self.plugin = load_task_plugin(session.config, backend)
-        if self.plugin and self.plugin.disables_gemini:
-            self.gemini = None
-        self.check_tool_names()
-        self.vision = vision if vision is not None else LocalVisionService.try_create(self.workspace)
+    def __init__(
+        self,
+        session,
+        backend,
+        gemini=None,
+        *,
+        started_at=None,
+        read_only=False,
+        vision=None,
+        mcp_surface='core',
+    ):
+        plugin = load_task_plugin(session.config, backend)
+        if plugin and plugin.disables_gemini:
+            gemini = None
+        workspace = Path(session.config.root) / 'agent-workspace'
+        resolved_vision = vision if vision is not None else LocalVisionService.try_create(workspace)
+        super().__init__(
+            session,
+            backend,
+            gemini,
+            plugin=plugin,
+            vision=resolved_vision,
+            started_at=started_at,
+            read_only=read_only,
+            mcp_surface=mcp_surface,
+        )
         self.transport = MCPTransport(self)
 
     def handle(self, request):
@@ -70,8 +89,12 @@ def main():
     parser.add_argument('--key-file', type=Path, help='OpenRouter key for gemini_generate (optional)')
     parser.add_argument('--started-at', type=float, help='Launch wall-clock start (epoch seconds)')
     parser.add_argument('--read-only', action='store_true')
-    parser.add_argument('--mcp-surface', choices=MCP_SURFACES, default='core',
-                        help='MCP tools/list surface: core (progressive discovery via api.tool) or full')
+    parser.add_argument(
+        '--mcp-surface',
+        choices=MCP_SURFACES,
+        default='core',
+        help='MCP tools/list surface: core (progressive discovery via api.tool) or full',
+    )
     args = parser.parse_args()
     config = Configuration.load(args.config)
     key = load_key(args.key_file) if args.key_file else None
@@ -83,13 +106,18 @@ def main():
         raise
     if hasattr(backend, 'probe_capabilities'):
         backend.probe_capabilities()
-    from .gemini.google import GoogleGeminiRouter
-    router = GoogleGeminiRouter if args.gemini_provider == 'google' else GeminiRouter
-    frontend = Frontend(session, backend, router(key) if key else None,
-                        started_at=args.started_at, read_only=args.read_only,
-                        mcp_surface=args.mcp_surface)
+    frontend = Frontend(
+        session,
+        backend,
+        make_router(args.gemini_provider, key) if key else None,
+        started_at=args.started_at,
+        read_only=args.read_only,
+        mcp_surface=args.mcp_surface,
+    )
+
     def stop(*_):
         raise SystemExit(0)
+
     signal.signal(signal.SIGTERM, stop)
     try:
         if args.socket:

@@ -399,13 +399,7 @@ def test_arming_live_status_surfaces_motion_blocked_and_degrades_offline(tmp_pat
 
 
 def test_health_table_and_inspector_surface_motion_blocked():
-    import importlib.util
-
-    script_path = Path(__file__).resolve().parents[2] / "scripts" / "evo_health_check.py"
-    spec = importlib.util.spec_from_file_location("_evo_health_check_test", script_path)
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    from rax.operator import health as mod
 
     class _BlockedClient:
         def read(self, method, **_kw):

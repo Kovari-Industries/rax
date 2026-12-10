@@ -8,18 +8,11 @@ from dataclasses import dataclass
 import math
 import time
 
-from sdk.base import Base, PrimitiveError, PrimitiveResult, vector, positive, dot, add, scale, unit
+import numpy as np
+
+from sdk.base import Base, PrimitiveError, PrimitiveResult
 from sdk.evo import Evo
-
-
-def rotate_vector(v, q):
-    v, q = vector(v), vector(q, 4)
-    if abs(dot(q, q)-1) > 1e-3:
-        raise ValueError("orientation must be a unit xyzw quaternion")
-    t = (2*(q[1]*v[2]-q[2]*v[1]), 2*(q[2]*v[0]-q[0]*v[2]), 2*(q[0]*v[1]-q[1]*v[0]))
-    return (v[0]+q[3]*t[0]+q[1]*t[2]-q[2]*t[1],
-            v[1]+q[3]*t[1]+q[2]*t[0]-q[0]*t[2],
-            v[2]+q[3]*t[2]+q[0]*t[1]-q[1]*t[0])
+from sdk.geometry import as_vector, positive_number, rotate_vector, unit_vector
 
 
 @dataclass(frozen=True)
@@ -40,15 +33,15 @@ class ArmProfile:
         required = {f"{self.side}_joint{i}" for i in range(1, 8)}
         if self.elbow_joint not in required:
             raise ValueError("elbow joint must belong to this arm")
-        positive(self.minimum_elbow_bend_rad, "minimum_elbow_bend_rad")
+        positive_number(self.minimum_elbow_bend_rad, "minimum_elbow_bend_rad")
         for pose in (self.view_joints, *self.search_joints):
             if set(pose) != required:
                 raise ValueError("viewing posture must name exactly the arm joints")
-            vector(pose.values(), 7)
+            as_vector(pose.values(), 7)
             if abs(pose[self.elbow_joint]) < self.minimum_elbow_bend_rad:
                 raise ValueError("viewing posture does not bend the elbow enough")
         rotate_vector(self.tip_in_palm_m, self.press_quaternion_xyzw)
-        vector((self.lateral_offset_m,), 1)
+        as_vector((self.lateral_offset_m,), 1)
 
 
 @dataclass(frozen=True)
@@ -81,17 +74,17 @@ class ElevatorSettings:
         for label, offset in self.press_offsets.items():
             if not isinstance(label, str) or not label:
                 raise ValueError("panel offset labels must be exact nonempty strings")
-            vector(offset, 2)
-        vector((self.viewing_carriage_m,), 1)
+            as_vector(offset, 2)
+        as_vector((self.viewing_carriage_m,), 1)
         for name in ("panel_standoff_m", "prepress_gap_m", "approach_step_m", "approach_budget_m",
                      "retract_gap_m", "stroke_m", "dwell_s", "segment_s", "position_tolerance_m",
                      "max_geometry_uncertainty_m", "max_observation_age_s", "max_search_rotation_rad"):
-            positive(getattr(self, name), name)
+            positive_number(getattr(self, name), name)
         if self.stroke_m > 0.03 or self.dwell_s > 2 or self.segment_s > 29.9 or not 0 < self.min_score <= 1:
             raise ValueError("press settings exceed supported bounds")
         if self.prepress_gap_m <= self.max_geometry_uncertainty_m or self.retract_gap_m <= self.prepress_gap_m:
             raise ValueError("press and retract gaps must exceed measurement uncertainty")
-        vector(self.search_turns_rad, len(self.search_turns_rad))
+        as_vector(self.search_turns_rad, len(self.search_turns_rad))
         if sum(abs(x) for x in self.search_turns_rad) > self.max_search_rotation_rad:
             raise ValueError("search turns exceed their total angle budget")
 
@@ -163,26 +156,27 @@ class Elevator:
         if joints is not None:
             args["joints"] = joints
         pose = self.context.value("evo_fk", **args)["poses"][side+"_palm"]
-        vector(pose["position"])
+        as_vector(pose["position"], 3)
         rotate_vector((0, 0, 0), pose["quaternion_xyzw"])
         return pose
 
     def _tip(self, side, joints=None):
         pose = self._palm(side, joints)
-        return add(vector(pose["position"]), rotate_vector(self._profile(side).tip_in_palm_m, pose["quaternion_xyzw"]))
+        return as_vector(pose["position"], 3) + rotate_vector(self._profile(side).tip_in_palm_m, pose["quaternion_xyzw"])
 
     def _pose_for_tip(self, side, tip):
         profile = self._profile(side)
         offset = rotate_vector(profile.tip_in_palm_m, profile.press_quaternion_xyzw)
-        return {"position": list(add(tip, scale(offset, -1))),
+        return {"position": (as_vector(tip, 3) - offset).tolist(),
                 "quaternion_xyzw": list(profile.press_quaternion_xyzw)}
 
     def _path(self, side, tip, *, duration_s=None):
-        pose = self._pose_for_tip(side, vector(tip))
+        tip_vec = as_vector(tip, 3)
+        pose = self._pose_for_tip(side, tip_vec)
         self._run("evo_follow_path", frame="base_link", waypoints=[{
             "duration_s": duration_s or self.settings.segment_s, side: pose}])
         measured = self._tip(side)
-        if math.dist(measured, tip) > self.settings.position_tolerance_m:
+        if float(np.linalg.norm(measured - tip_vec)) > self.settings.position_tolerance_m:
             raise PrimitiveError("pressing tip did not reach the measured target", self.evidence)
         return measured
 
@@ -222,7 +216,7 @@ class Elevator:
         if panel_hint is not None:
             # A caller may supply a known bearing for coarse acquisition. It is
             # only a rotation request; the runtime still checks the swept path.
-            self.base.rotate_base(vector((panel_hint,), 1)[0])
+            self.base.rotate_base(float(as_vector((panel_hint,), 1)[0]))
         turns = iter(self.settings.search_turns_rad)
         while self.base.observe_scene().get("panel") is None:
             try:
@@ -261,8 +255,8 @@ class Elevator:
         if button.capture_us <= self._last_stop_us:
             raise PrimitiveError("button capture predates the last motion", self.evidence)
         scene = self.base.observe_scene()
-        a, b = vector(button.scene_pose), vector(scene["pose"])
-        if math.dist(a[:2], b[:2]) > self.settings.position_tolerance_m or abs(math.atan2(math.sin(a[2]-b[2]), math.cos(a[2]-b[2]))) > self.base.settings["angle_tolerance_rad"]:
+        a, b = as_vector(button.scene_pose, 3), as_vector(scene["pose"], 3)
+        if float(np.linalg.norm(a[:2] - b[:2])) > self.settings.position_tolerance_m or abs(math.atan2(math.sin(a[2]-b[2]), math.cos(a[2]-b[2]))) > self.base.settings["angle_tolerance_rad"]:
             raise PrimitiveError("base moved after button observation", self.evidence)
 
     def observe_button(self, label, side):
@@ -293,7 +287,7 @@ class Elevator:
         if len(candidates) != 1:
             return None  # Missing and ambiguous labels never become press targets.
         detection = candidates[0]
-        x0, y0, x1, y1 = vector(detection["box"], 4)
+        x0, y0, x1, y1 = as_vector(detection["box"], 4).tolist()
         width, height = camera["width"], camera["height"]
         if not (0 <= x0 < x1 <= width and 0 <= y0 < y1 <= height):
             raise PrimitiveError("invalid detected label box", self.evidence)
@@ -302,24 +296,27 @@ class Elevator:
         ray = self.context.value("rax_camera_ray", observation_id=observation["observation_id"], camera=side+"_arm", pixel=list(pixel))
         if ray.get("frame") != "base_link" or ray.get("capture_us") != stamp:
             raise PrimitiveError("ray does not identify the detected capture", self.evidence)
-        origin, direction, normal = vector(ray["origin"]), unit(ray["direction"]), unit(plane["normal"])
-        denominator = dot(direction, normal)
+        origin, direction, normal = as_vector(ray["origin"], 3), unit_vector(ray["direction"], 3), unit_vector(plane["normal"], 3)
+        denominator = float(np.dot(direction, normal))
         if denominator < 0.2:
             raise PrimitiveError("wrist view is too oblique to the panel", self.evidence)
-        distance = dot(add(vector(plane["point"]), scale(origin, -1)), normal)/denominator
+        distance = float(np.dot(as_vector(plane["point"], 3) - origin, normal)) / denominator
         if distance <= 0:
             raise PrimitiveError("button plane is behind the wrist camera", self.evidence)
-        point = add(origin, scale(direction, distance))
+        point = origin + direction * distance
         surface = ray.get("surface", {})
         if surface.get("capture_us") != scene["capture_us"] or surface.get("support_points", 0) < 6:
             raise PrimitiveError("press pixel has no synchronized local depth support", self.evidence)
-        if math.dist(vector(surface["position"]), point) > self.settings.position_tolerance_m:
+        if float(np.linalg.norm(as_vector(surface["position"], 3) - point)) > self.settings.position_tolerance_m:
             raise PrimitiveError("local depth and the panel projection disagree", self.evidence)
+        point_tuple = tuple(point.tolist())
+        normal_tuple = tuple(normal.tolist())
+        scene_pose_tuple = tuple(as_vector(scene["pose"], 3).tolist())
         button = ButtonObservation(label, self.settings.panel_id, side+"_arm", observation["observation_id"], stamp,
-                                   point, normal, uncertainty, math.hypot(pixel[0]/width-.5, pixel[1]/height-.5),
-                                   vector(scene["pose"]), detection["score"])
+                                   point_tuple, normal_tuple, uncertainty, math.hypot(pixel[0]/width-.5, pixel[1]/height-.5),
+                                   scene_pose_tuple, detection["score"])
         self.evidence.append({"observation_id": button.observation_id, "camera": button.camera,
-                              "label": label, "calibration_id": profile.calibration_id, "point": point})
+                              "label": label, "calibration_id": profile.calibration_id, "point": point_tuple})
         return button
 
     def search_button(self, label, arm="auto"):
@@ -385,10 +382,14 @@ class Elevator:
             try:
                 self._fresh_button(button)
                 carriage = self._carriage_target(button, side)
-                pre = add(button.position, scale(button.normal, -self.settings.prepress_gap_m))
-                tip_targets = (pre,
-                               add(button.position, scale(button.normal, self.settings.stroke_m)),
-                               add(button.position, scale(button.normal, -self.settings.retract_gap_m)))
+                pos = as_vector(button.position, 3)
+                normal = as_vector(button.normal, 3)
+                pre = pos - normal * self.settings.prepress_gap_m
+                tip_targets = (
+                    pre,
+                    pos + normal * self.settings.stroke_m,
+                    pos - normal * self.settings.retract_gap_m,
+                )
                 preview = self.context.value(
                     "evo_preview", include_trajectory=True,
                     action={"kind": "follow_path", "frame": "base_link",
@@ -405,7 +406,7 @@ class Elevator:
                            if n.startswith(side+"_joint") and n in limits]
                 if not margins or min(margins) <= 0:
                     raise PrimitiveError("joint-limit margin is unavailable")
-                travel = math.dist(self._tip(side), pre)
+                travel = float(np.linalg.norm(self._tip(side) - pre))
                 candidate = {"side": side, "feasible": True, "joint_margin_rad": min(margins),
                              "tip_travel_m": travel, "image_error": button.image_error,
                              "carriage_target_m": carriage}
@@ -438,7 +439,11 @@ class Elevator:
         self._fresh_button(button)
         # Allow for the full tip sweep when the palm changes orientation.
         tip = self._tip(side)
-        if dot(add(button.position, scale(tip, -1)), button.normal) <= self.settings.prepress_gap_m+button.uncertainty_m+2*math.sqrt(dot(self._profile(side).tip_in_palm_m, self._profile(side).tip_in_palm_m)):
+        tip_in_palm = as_vector(self._profile(side).tip_in_palm_m, 3)
+        if (
+            float(np.dot(as_vector(button.position, 3) - tip, as_vector(button.normal, 3)))
+            <= self.settings.prepress_gap_m + button.uncertainty_m + 2 * float(np.linalg.norm(tip_in_palm))
+        ):
             raise PrimitiveError("insufficient gap for press-posture preparation", self.evidence)
         self._path(side, tip)
         self._selected = side
@@ -460,26 +465,29 @@ class Elevator:
     def align_arm_to_button(self, label, side):
         button = self.align_carriage_height(label, side)
         tip = self._tip(side)
-        gap = dot(add(button.position, scale(tip, -1)), button.normal)
+        pos, normal = as_vector(button.position, 3), as_vector(button.normal, 3)
+        gap = float(np.dot(pos - tip, normal))
         if gap <= self.settings.prepress_gap_m+button.uncertainty_m:
             raise PrimitiveError("insufficient gap for aim correction", self.evidence)
-        target = add(button.position, scale(button.normal, -gap))
+        target = pos - normal * gap
         self._path(side, target)
         return self._look(label, side)
 
     def approach_button(self, label, side, standoff_m=None):
         if self._selected != side:
             raise PrimitiveError("prepare the selected arm before approach")
-        gap_target = self.settings.prepress_gap_m if standoff_m is None else positive(standoff_m, "standoff_m")
+        gap_target = self.settings.prepress_gap_m if standoff_m is None else positive_number(standoff_m, "standoff_m")
         travelled = 0.0
         for _ in range(40):
             button = self._look(label, side)
             tip = self._tip(side)
-            gap = dot(add(button.position, scale(tip, -1)), button.normal)
+            pos, normal = as_vector(button.position, 3), as_vector(button.normal, 3)
+            delta = pos - tip
+            gap = float(np.dot(delta, normal))
             if gap < gap_target-button.uncertainty_m:
                 raise PrimitiveError("arm is closer to the panel than the approach target", self.evidence)
-            lateral = add(add(button.position, scale(tip, -1)), scale(button.normal, -gap))
-            if math.sqrt(dot(lateral, lateral)) > self.settings.position_tolerance_m:
+            lateral = delta - normal * gap
+            if float(np.linalg.norm(lateral)) > self.settings.position_tolerance_m:
                 self.align_arm_to_button(label, side)
                 continue
             # Target gap includes uncertainty. No minimum inward step can overshoot it.
@@ -497,8 +505,8 @@ class Elevator:
             self._contact = {"side": side, "label": label, "point": button.position,
                              "normal": button.normal, "pose": button.scene_pose,
                              "carriage": self._state()["positions"]["carriage_joint"], "stage": "approaching"}
-            self._path(side, add(tip, scale(button.normal, step)))
-            travelled += math.dist(before, self._tip(side))
+            self._path(side, tip + normal * step)
+            travelled += float(np.linalg.norm(before - self._tip(side)))
         raise PrimitiveError("button approach did not converge", self.evidence)
 
     def _contact_state(self, side):
@@ -506,8 +514,9 @@ class Elevator:
         if contact is None or contact["side"] != side:
             raise PrimitiveError("no verified approach exists for this arm")
         state = self._state()
-        pose = vector(self.base.observe_scene()["pose"])
-        if math.dist(pose[:2], contact["pose"][:2]) > self.settings.position_tolerance_m or abs(math.atan2(math.sin(pose[2]-contact["pose"][2]), math.cos(pose[2]-contact["pose"][2]))) > self.base.settings["angle_tolerance_rad"]:
+        pose = as_vector(self.base.observe_scene()["pose"], 3)
+        contact_pose = as_vector(contact["pose"], 3)
+        if float(np.linalg.norm(pose[:2] - contact_pose[:2])) > self.settings.position_tolerance_m or abs(math.atan2(math.sin(pose[2]-contact_pose[2]), math.cos(pose[2]-contact_pose[2]))) > self.base.settings["angle_tolerance_rad"]:
             raise PrimitiveError("base moved during contact stage", self.evidence)
         if abs(state["positions"]["carriage_joint"]-contact["carriage"]) > self.settings.position_tolerance_m:
             raise PrimitiveError("carriage moved during contact stage", self.evidence)
@@ -518,8 +527,8 @@ class Elevator:
         allowed_stages = ("prepress", "press_attempted") if allow_repeat else ("prepress",)
         if contact["label"] != label or contact["stage"] not in allowed_stages:
             raise PrimitiveError("press must follow a fresh approach and cannot be repeated automatically")
-        stroke = self.settings.stroke_m if stroke_m is None else positive(stroke_m, "stroke_m")
-        dwell = self.settings.dwell_s if dwell_s is None else positive(dwell_s, "dwell_s")
+        stroke = self.settings.stroke_m if stroke_m is None else positive_number(stroke_m, "stroke_m")
+        dwell = self.settings.dwell_s if dwell_s is None else positive_number(dwell_s, "dwell_s")
         if stroke > self.settings.stroke_m or dwell > self.settings.dwell_s:
             raise ValueError("press exceeds configured stroke or dwell")
         button = self._look(label, side)
@@ -528,7 +537,7 @@ class Elevator:
             raise PrimitiveError("button geometry changed before pressing")
         # The requested stroke is beyond the measured button surface. The total
         # movement also includes the verified positive approach gap.
-        target = add(button.position, scale(button.normal, stroke))
+        target = as_vector(button.position, 3) + as_vector(button.normal, 3) * stroke
         contact["stage"] = "press_attempted"  # Never retry after an uncertain action.
         self._path(side, target)
         until = time.monotonic()+dwell
@@ -540,12 +549,13 @@ class Elevator:
 
     def retract_arm(self, side, clearance_m=None):
         contact = self._contact_state(side)
-        gap = self.settings.retract_gap_m if clearance_m is None else positive(clearance_m, "clearance_m")
+        gap = self.settings.retract_gap_m if clearance_m is None else positive_number(clearance_m, "clearance_m")
         if gap < self.settings.retract_gap_m:
             raise ValueError("retraction cannot reduce the configured clearance")
         tip = self._tip(side)
-        current_gap = dot(add(contact["point"], scale(tip, -1)), contact["normal"])
-        target = add(tip, scale(contact["normal"], -max(0, gap-current_gap)))
+        contact_normal = as_vector(contact["normal"], 3)
+        current_gap = float(np.dot(as_vector(contact["point"], 3) - tip, contact_normal))
+        target = tip - contact_normal * max(0.0, gap - current_gap)
         self._path(side, target)
         self._contact = None
         return PrimitiveResult("retract_arm", "succeeded", tuple(self.evidence), {"clearance_m": gap})
@@ -571,11 +581,11 @@ class Elevator:
         # Lateral base adjustment requires compact arms, then fresh wrist search.
         offset = self.profiles[side].lateral_offset_m
         scene, _, point, normal = self.base.target()
-        desired = dot(selection.observation.position, (-normal[1], normal[0], 0))-offset
+        tangent = np.array([-normal[1], normal[0], 0.0], dtype=np.float64)
+        desired = float(np.dot(as_vector(selection.observation.position, 3), tangent)) - offset
         if abs(desired) > self.base.settings["position_tolerance_m"]:
             self.stow_arms()
-            tangent = (-normal[1], normal[0], 0)
-            self.base.translate_base(desired*tangent[0], desired*tangent[1])
+            self.base.translate_base(desired * float(tangent[0]), desired * float(tangent[1]))
             observations = self.search_button(label, side)
             selection = self.select_press_arm(observations, side)
         self.prepare_press_arm(selection)
@@ -601,7 +611,7 @@ class Elevator:
     def _traverse(self, direction, doorway_id, goal_depth_m):
         if self._contact is not None:
             raise PrimitiveError("retract before navigation")
-        positive(goal_depth_m, "goal_depth_m")
+        positive_number(goal_depth_m, "goal_depth_m")
         extent = self.base.settings["footprint"][0]+self.base.settings["margin_m"]
         if goal_depth_m <= extent:
             raise ValueError("goal must put the complete robot beyond the doorway")
@@ -609,8 +619,8 @@ class Elevator:
         door = self.base.wait_for_door_open(doorway_id)
         door = self.base.align_to_doorway(door["id"], staging_gap_m=extent+0.15)
         _, door, center, normal = self.base.target("doorway", door["id"])
-        goal = add(center, scale(normal, goal_depth_m))
-        result = self.base.translate_base(goal[0], goal[1], doorway_id=door["id"])
+        goal = center + normal * goal_depth_m
+        result = self.base.translate_base(float(goal[0]), float(goal[1]), doorway_id=door["id"])
         if result.measured.get("crossing_state") != "after":
             raise PrimitiveError("full robot clearance of the threshold is unconfirmed", self.base.evidence)
         return PrimitiveResult("navigate_"+direction+"_elevator", "succeeded",

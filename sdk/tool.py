@@ -308,22 +308,12 @@ def _confined_path(path: Path) -> Path:
     return resolved
 
 
-def _catalog(ctx: Any) -> tuple[list[dict[str, Any]], set[str]]:
+def _catalog(ctx: Any, *, scope: str = "all") -> tuple[list[dict[str, Any]], set[str]]:
     if hasattr(ctx, "list_tools"):
-        all_tools = list(ctx.list_tools(scope="all"))
+        all_tools = list(ctx.list_tools(scope=scope))
         mcp_names = {t["name"] for t in ctx.list_tools()}
     else:
-        all_tools = list(ctx.request("tools/list", {"scope": "all"})["tools"])
-        mcp_names = {t["name"] for t in ctx.request("tools/list", {})["tools"]}
-    return all_tools, mcp_names
-
-
-def _full_catalog(ctx: Any) -> tuple[list[dict[str, Any]], set[str]]:
-    if hasattr(ctx, "list_tools"):
-        all_tools = list(ctx.list_tools(scope="full"))
-        mcp_names = {t["name"] for t in ctx.list_tools()}
-    else:
-        all_tools = list(ctx.request("tools/list", {"scope": "full"})["tools"])
+        all_tools = list(ctx.request("tools/list", {"scope": scope})["tools"])
         mcp_names = {t["name"] for t in ctx.request("tools/list", {})["tools"]}
     return all_tools, mcp_names
 
@@ -364,7 +354,7 @@ def cli_list(
 
 
 def cli_schema(ctx: Any, names: list[str], *, raw: bool = False) -> tuple[dict[str, Any], int]:
-    catalog, mcp_names = _full_catalog(ctx) if raw else _catalog(ctx)
+    catalog, mcp_names = _catalog(ctx, scope="full" if raw else "all")
     by_name = {t["name"]: t for t in catalog}
     missing = [name for name in names if name not in by_name]
     if missing:
@@ -399,7 +389,7 @@ def cli_call(
     raw: bool = False,
     stdin_stream: Any = None,
 ) -> tuple[dict[str, Any], int]:
-    catalog, _ = _full_catalog(ctx)
+    catalog, _ = _catalog(ctx, scope="full")
     by_name = {t["name"]: t for t in catalog}
     if tool_name not in by_name:
         suggestions = difflib.get_close_matches(tool_name, sorted(by_name), n=4, cutoff=0.45)

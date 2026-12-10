@@ -7,7 +7,7 @@ import numpy as np
 from PIL import Image
 import pytest
 
-from scripts import evo_health_check as health
+from rax.operator import health
 from rax.robots.evo_v4.contract import CAMERAS
 from rax.robots.evo_v4.options import DEFAULTS
 from rax.robots.evo_v4.client import EvoReader

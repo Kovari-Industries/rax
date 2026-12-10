@@ -2,19 +2,17 @@
 
 import argparse
 import ast
-import importlib
 from collections import Counter
 from contextlib import redirect_stderr, redirect_stdout
 from functools import lru_cache
+import importlib
 from io import StringIO
 from pathlib import Path
 import re
 import shlex
 import textwrap
 
-from rax.harness import session_launcher
 from rax.operator import cli as operator_cli
-from scripts import configure_session
 import sdk
 
 
@@ -22,13 +20,17 @@ import sdk
 def parsers():
     result = {
         "scripts/rax": operator_cli.build_parser(),
-        "scripts/configure_session.py": configure_session.build_parser(),
-        "scripts/start_session.sh": session_launcher.build_parser(),
     }
-    for path in Path(sdk.__file__).parent.glob("*.py"):
-        if "build_cli_parser" in exports(path.read_text()):
-            module = importlib.import_module(f"sdk.{path.stem}")
-            result[f"api.{path.stem}"] = module.build_cli_parser()
+    sdk_root = Path(sdk.__file__).parent
+    for path in sorted(sdk_root.iterdir()):
+        if path.is_file() and path.suffix == ".py" and path.name != "__init__.py":
+            if "build_cli_parser" in exports(path.read_text()):
+                module = importlib.import_module(f"sdk.{path.stem}")
+                result[f"api.{path.stem}"] = module.build_cli_parser()
+        elif path.is_dir() and (path / "__init__.py").is_file():
+            if "build_cli_parser" in exports((path / "__init__.py").read_text()):
+                module = importlib.import_module(f"sdk.{path.name}")
+                result[f"api.{path.name}"] = module.build_cli_parser()
     return result
 
 
@@ -37,15 +39,11 @@ def subcommands(parser):
 
 
 def ownership():
-    """Public long options, including the two distinct resume argument forms."""
+    """Public long options across scripts/rax subcommands (run, learn, configure, start)."""
     commands = subcommands(parsers()["scripts/rax"])
     result = {}
-    for name, parser in [
-        ("run", commands["run"]),
-        ("learn", commands["learn"]),
-        ("configure", parsers()["scripts/configure_session.py"]),
-        ("start", parsers()["scripts/start_session.sh"]),
-    ]:
+    for name in ("run", "learn", "configure", "start"):
+        parser = commands[name]
         for action in parser._actions:
             if action.help == argparse.SUPPRESS or isinstance(action, argparse._HelpAction):
                 continue
@@ -77,11 +75,11 @@ def check_table(text):
         yield 1, f"missing CLI ownership row for {flag}"
 
 
-def command_error(example, counts, *, reference=False):
+def command_error(example, counts, *, reference=False, inline=False):
     # Parse arguments only. Never invoke a CLI handler, shell or example.
     match = re.match(
         r"(?:(?:python3?|bash)\s+)?(?:-m\s+)?(?:\./)?"
-        r"(scripts/(?:rax|configure_session\.py|start_session\.sh)|api\.\w+)(?=\s|$)",
+        r"(scripts/rax|api\.\w+)(?=\s|$)",
         example,
     )
     if not match:
@@ -99,8 +97,8 @@ def command_error(example, counts, *, reference=False):
         args = shlex.split(example[match.end() :], comments=True)
     except ValueError as exc:
         return str(exc)
-    # A parenthetical alternative can name a subcommand without giving a full invocation.
-    if reference and len(args) == 1 and args[0] in subcommands(parser):
+    # A parenthetical alternative (or bare inline `scripts/rax <subcommand>` mention) checks subcommand existence.
+    if (reference or (inline and name == "scripts/rax")) and len(args) == 1 and args[0] in subcommands(parser):
         return
     # argparse exits immediately on --help, even if earlier options were invalid.
     if "--help" in args or "-h" in args:
@@ -140,9 +138,19 @@ def sdk_error(api, ref):
             if len(parts) > i + 1 and parts[i + 1] not in exports(module.read_text()):
                 return f"unknown SDK symbol {ref}"
             return
-        folder = folder / name
-        if not (folder / "__init__.py").is_file():
+        pkg_dir = folder / name
+        pkg_init = pkg_dir / "__init__.py"
+        if not pkg_init.is_file():
             return f"missing workspace module {ref}"
+        if len(parts) > i + 1:
+            nxt = parts[i + 1]
+            if (pkg_dir / (nxt + ".py")).is_file() or (pkg_dir / nxt / "__init__.py").is_file():
+                folder = pkg_dir
+                continue
+            if nxt not in exports(pkg_init.read_text()):
+                return f"unknown SDK symbol {ref}"
+            return
+        folder = pkg_dir
 
 
 def python_errors(code, api, tools):
@@ -201,12 +209,13 @@ def examples(text, root: Path, *, tools=None, counts=None, skills=()):
         if inline or language in ("sh", "bash", "shell"):
             for i, command in enumerate(code.replace("\\\n", " ").splitlines()):
                 reference = bool(inline and text[: m.start()].endswith("(or "))
-                if error := command_error(command.strip(), counts, reference=reference):
+                if error := command_error(command.strip(), counts, reference=reference, inline=bool(inline)):
                     yield line + i, f"{command.strip()} — {error}"
         if not inline:
             continue
         if tools is not None and re.match(
-            r"(?:bash |python3? )?(?:\./)?scripts/(?:rax\b|start_session\.sh|configure_session\.py)", code
+            r"(?:bash |python3? )?(?:\./)?scripts/(?:rax\b|models/|tools/|ci/|start_session\.sh|configure_session\.py)",
+            code,
         ):
             yield line, "host command unavailable in the agent workspace"
         if tools is not None and code in skills and not (root / ".agents/skills" / code / "SKILL.md").is_file():

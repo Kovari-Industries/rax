@@ -7,9 +7,9 @@ from uuid import uuid4
 import pytest
 
 from rax.workspace import Setup, build, recipe_for
-from scripts.check_markdown_links import check_rendered_workspaces
-from scripts.doc_examples import check_table, examples
-from scripts.workspace_docs import contract_errors, discover
+from scripts.ci.check_markdown_links import check_rendered_workspaces
+from scripts.ci.doc_examples import check_table, examples
+from scripts.ci.workspace_docs import contract_errors, discover
 
 ROOT = Path(__file__).resolve().parents[2]
 

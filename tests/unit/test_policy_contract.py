@@ -361,7 +361,7 @@ def run(ctx, params, workspace):
     def runner(cmd, *, capture_output=False):
         if "--revision" in cmd:
             with pytest.raises(SystemExit) as exit_info:
-                session_launcher.main(cmd[2:])
+                session_launcher.main(cmd[3:])
             return SimpleNamespace(returncode=exit_info.value.code)
         return subprocess.run(cmd, text=True, capture_output=capture_output)
 
