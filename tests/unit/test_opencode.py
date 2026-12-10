@@ -11,12 +11,13 @@ import socket
 import socketserver
 import subprocess
 import time
+from unittest.mock import Mock
 
 from PIL import Image
 import pytest
 
 from conftest import configuration, running_http_server
-from rax.harness import launcher, local_model, opencode
+from rax.harness import launcher, local_model, opencode, opencode_agent
 from rax.harness import session_launcher as session
 
 MODEL = 'lab/fixture'
@@ -130,6 +131,20 @@ def test_relay_cap_survives_restart(tmp_path):
         assert len(calls) == 1
         row = json.loads((cfg.root/'model-usage.jsonl').read_text())
         assert (row['input_tokens'], row['output_tokens'], row['cost_usd']) == (123, 8, 0)
+
+
+def test_browser_pairing_retries_startup_but_surfaces_auth_errors(monkeypatch):
+    web = Mock()
+    web.poll.return_value = None
+    connection = Mock()
+    ready = Mock(status=200)
+    ready.read.return_value = b'{"code":"fixture"}'
+    connection.getresponse.side_effect = [Mock(status=503), ready, Mock(status=401)]
+    monkeypatch.setattr(opencode_agent.http.client, 'HTTPConnection', lambda *a, **kw: connection)
+    assert opencode_agent._pair_browser(web, 12345, 'fixture-password') == 'fixture'
+    with pytest.raises(RuntimeError, match='HTTP 401'):
+        opencode_agent._pair_browser(web, 12345, 'fixture-password')
+    assert connection.close.call_count == 3
 
 
 @pytest.mark.skipif(not os.environ.get('RAX_TEST_OPENCODE_BIN'), reason='Set RAX_TEST_OPENCODE_BIN to a native v2 executable')

@@ -67,6 +67,26 @@ def stop(proc):
             proc.wait()
 
 
+def _pair_browser(web, port, password):
+    auth = base64.b64encode(f'opencode:{password}'.encode()).decode()
+    deadline = time.monotonic() + 30
+    while web.poll() is None and time.monotonic() < deadline:
+        conn = http.client.HTTPConnection('127.0.0.1', port, timeout=3)
+        try:
+            conn.request('POST', '/api/pair', headers={'Authorization': 'Basic ' + auth})
+            response = conn.getresponse()
+            if response.status == 200:
+                return json.loads(response.read())['code']
+            if response.status != 503:
+                raise RuntimeError(f'OpenCode pairing failed (HTTP {response.status})')
+        except (ConnectionError, TimeoutError):
+            pass
+        finally:
+            conn.close()
+        time.sleep(.1)
+    raise RuntimeError('OpenCode chat failed to start')
+
+
 def run(port, model_port, model_ref, session_id, prompt):
     socat = _socat_binary()
     with ExitStack() as stack:
@@ -85,23 +105,7 @@ def run(port, model_port, model_ref, session_id, prompt):
         env = {**os.environ, 'OPENCODE_PASSWORD': password}
         url = f'http://127.0.0.1:{port}'
         web = start([cli, 'serve', '--hostname', '127.0.0.1', '--port', str(port)], env=env)
-        auth = base64.b64encode(f'opencode:{password}'.encode()).decode()
-        deadline = time.monotonic() + 30
-        while True:
-            conn = http.client.HTTPConnection('127.0.0.1', port, timeout=3)
-            try:
-                conn.request('POST', '/api/pair', headers={'Authorization': 'Basic ' + auth})
-                response = conn.getresponse()
-                if response.status != 200:
-                    raise RuntimeError(f'OpenCode pairing failed (HTTP {response.status})')
-                code = json.loads(response.read())['code']
-                break
-            except (ConnectionError, TimeoutError):
-                if web.poll() is not None or time.monotonic() > deadline:
-                    raise RuntimeError('OpenCode chat failed to start')
-                time.sleep(.1)
-            finally:
-                conn.close()
+        code = _pair_browser(web, port, password)
         channel = stack.enter_context(socket.socket(fileno=os.dup(0)))
         channel.sendall(f'{code}\n{password}'.encode())
         threading.Thread(target=browser_clients, args=(channel, port, socat), daemon=True).start()
