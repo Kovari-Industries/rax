@@ -1,4 +1,5 @@
-"""Prepare and run a managed Codex, Antigravity or Claude Code robot session."""
+"""Prepare and run a managed local or cloud agent session."""
+from contextlib import nullcontext
 from importlib import import_module
 import argparse
 from dataclasses import replace
@@ -12,7 +13,7 @@ import tempfile
 import time
 
 from rax.harness import environment as agent_env
-from rax.harness import launcher, policy_sandbox
+from rax.harness import launcher, policy_sandbox, qwen
 from rax.service.config import (
     AGENT_HARNESS_PRESETS, CLIS, CODEX_SERVICE_TIERS, DEFAULT_AGENT_EFFORTS, DEFAULT_AGENT_MODELS,
     DEFAULT_CODEX_AUTO_COMPACT_TOKENS, Configuration,
@@ -231,7 +232,7 @@ def prepare(config, args, *, reattach=False):
         raise FileExistsError('Use a fresh session root')
 
     gemini = launcher.gemini_options(args, runtime)
-    if config.towel_station:
+    if config.towel_station or config.agent_cli == 'qwen':
         gemini['gemini_key_file'] = None
     key = gemini['gemini_key_file']
     if key and Path(key).resolve().is_relative_to(workspace):
@@ -243,6 +244,8 @@ def prepare(config, args, *, reattach=False):
         if model not in allowed:
             raise ValueError(f'Towel campaign requires an allowed model ({sorted(allowed)}), got {model!r}')
     effort = args.effort or runtime.get('effort') or config.agent_effort or DEFAULT_AGENT_EFFORTS[config.agent_cli]
+    if config.agent_cli == 'qwen' and (model != DEFAULT_AGENT_MODELS['qwen'] or effort != 'none'):
+        raise ValueError('Qwen requires the exported Qwen3.5-4B model with thinking disabled')
     runtime.update(cli=config.agent_cli, **gemini, model=model, effort=effort)
     runtime.pop('service_tier', None)
     if config.agent_cli == 'codex' and model in CODEX_SERVICE_TIERS:
@@ -263,6 +266,8 @@ def prepare(config, args, *, reattach=False):
 def cli_command(config, runtime, prompt, *, interactive, resume):
     cli = config.agent_cli
     model, effort = runtime['model'], runtime['effort']
+    if cli == 'qwen':
+        return qwen.command(config.root, prompt)
     if cli == 'agy':
         return [cli, '--sandbox', '--mode', 'accept-edits', '--log-file', str(config.root/'agy.log'),
                 '--settings', '{"allowNonWorkspaceAccess":false,"toolPermission":"proceed-in-sandbox"}',
@@ -320,7 +325,8 @@ def launch(config, runtime, command, seconds):
     deployed = {'socket': sock, 'configuration': config.root/'configuration.json',
                 'read_only': runtime.get('revision', False)}
     deadline = time.monotonic() + seconds
-    if runtime.get('policy_bundle'):
+    local = config.agent_cli == 'qwen' and not runtime.get('policy_bundle')
+    if runtime.get('policy_bundle') or local:
         env = {'PATH': '/usr/bin:/bin'}
     elif runtime.get('frozen_revision'):
         env = dict(RAX_MCP_SOCKET=str(sock), PYTHONDONTWRITEBYTECODE='1',
@@ -328,7 +334,7 @@ def launch(config, runtime, command, seconds):
         env['RAX_TOWEL_CAMPAIGN'] = '1'
     else:
         env = agent_environment(config, binary, workspace, sock)
-    with (config.root/'frontend.log').open('ab') as log:
+    with (config.root/'frontend.log').open('ab') as log, (qwen.worker(config, deadline, log) if local else nullcontext()):
         server = agent = None
         try:
             server = launcher.start_robot_service(config, deployed, log, started_at=time.time(),
@@ -383,10 +389,9 @@ def main(argv=None):
     # used for preparation also selects the correct implementation on reattachment.
     record = config.root/'agent-lifecycle.json'
     cli = args.cli or (json.loads(record.read_text()).get('cli', 'claude') if record.exists() else config.agent_cli)
-    if args.cli and args.cli != config.agent_cli and not args.effort and not record.exists():
-        config = replace(config, agent_cli=cli, agent_effort=DEFAULT_AGENT_EFFORTS[cli])
-    else:
-        config = replace(config, agent_cli=cli)
+    if cli != config.agent_cli:
+        config = replace(config, agent_cli=cli, agent_effort=args.effort or DEFAULT_AGENT_EFFORTS[cli],
+                         agent_model=None)
     if (args.policy_execute or args.policy_episodes != 1) and not args.run_policy:
         parser.error('--policy-execute and --policy-episodes require --run-policy')
     if args.policy_episodes < 1:

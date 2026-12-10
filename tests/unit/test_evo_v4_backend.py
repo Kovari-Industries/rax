@@ -1353,6 +1353,113 @@ def test_fixed_sim_joints_refuses_simulated_carriage_and_neck_commands(tmp_path)
         EvoV4Backend(SimpleNamespace(root=tmp_path, backend_options={"fixed_sim_joints": "carriage_joint"}))
 
 
+def test_initialize_hold_refuses_while_grips_are_retained():
+    from sdk.evo import Evo
+
+    calls = []
+
+    class FakeCtx:
+        def value(self, tool, **kwargs):
+            calls.append((tool, kwargs))
+            if tool == "evo_status":
+                return {"retained_grips": {"left": {"position_rad": -0.3}}}
+            if tool == "evo_hold":
+                return {"action_id": "hold-1", "state": "stopping"}
+            if tool == "evo_action_status":
+                return {"action_id": "hold-1", "state": "succeeded", "physical_stop_verified": True}
+            raise AssertionError((tool, kwargs))
+
+    evo = Evo(FakeCtx())
+    with pytest.raises(RuntimeError, match="retained_grips"):
+        evo.initialize_hold()
+    assert [t for t, _ in calls] == ["evo_status"]
+    assert evo.initialize_hold(allow_clear_retained_grips=True)["physical_stop_verified"] is True
+
+
+def test_fixed_sim_joints_blocks_drivetrain_and_joint_bounds_enforced_and_advertised(tmp_path):
+    backend = EvoV4Backend(
+        SimpleNamespace(
+            root=tmp_path,
+            backend_options={
+                "control_socket": str(tmp_path / "evo.sock"),
+                "fixed_sim_joints": ["drivetrain"],
+                "joint_bounds": {
+                    "hip_pitch_joint": [0.0, 0.3],
+                    "left_joint2": [-0.2, 0.3],
+                    "left_finger_joint1": [-0.5, 0.5],
+                },
+            },
+        )
+    )
+    backend._rpc = Mock(side_effect=AssertionError("should be refused before RPC"))
+
+    with pytest.raises(EvoRefused, match="drivetrain"):
+        backend.call("evo_drive", {"velocity": [0.1, 0.0, 0.0], "duration_s": 0.2})
+    with pytest.raises(EvoRefused, match="drivetrain"):
+        backend.call("rax_map_move", {"delta": [0.2, 0.0, 0.0]})
+    with pytest.raises(EvoRefused, match="drivetrain"):
+        backend.call("rax_move_base", {"delta": [0.2, 0.0, 0.0]})
+    with pytest.raises(EvoRefused, match="drivetrain"):
+        backend.call("evo_preview", {"action": {"kind": "drive", "velocity": [0.1, 0.0, 0.0], "duration_s": 0.2}})
+
+    with pytest.raises(EvoRefused, match="joint_bounds.*hip_pitch_joint"):
+        backend.call("evo_move_hip", {"pitch_rad": 0.5})
+    with pytest.raises(EvoRefused, match="joint_bounds.*left_joint2"):
+        backend.call("evo_move_body", {"targets": {"left_joint2": 0.5}})
+    with pytest.raises(EvoRefused, match="joint_bounds.*left_joint2"):
+        backend.call("evo_move_joints", {"targets": {"left_joint2": -0.5}})
+    with pytest.raises(EvoRefused, match="joint_bounds.*left_finger_joint1"):
+        backend.call("evo_set_grip", {"side": "left", "position_rad": 0.7, "retain": False})
+    with pytest.raises(EvoRefused, match="joint_bounds.*left_joint2"):
+        backend.call("evo_preview", {"action": {"kind": "move_body", "targets": {"left_joint2": 0.4}}})
+
+    backend._rpc = Mock(return_value={"robot": "evo-v4", "allowed_actions": ["move_body", "drive"]})
+    caps, _ = backend.call("evo_capabilities", {})
+    assert caps["fixed_sim_joints"] == ["drivetrain"]
+    assert caps["joint_bounds"]["hip_pitch_joint"] == [0.0, 0.3]
+
+    for bad_bounds in (
+        "bad",
+        {"hip_pitch_joint": [0.5, 0.2]},
+        {"hip_pitch_joint": [0.0]},
+        {"hip_pitch_joint": [0.0, float("nan")]},
+    ):
+        with pytest.raises(ValueError, match="joint_bounds"):
+            EvoV4Backend(SimpleNamespace(root=tmp_path, backend_options={"joint_bounds": bad_bounds}))
+
+
+def test_allowed_actions_and_unconfigured_extensions_filter_tools_and_refuse_calls(tmp_path):
+    backend = EvoV4Backend(SimpleNamespace(root=tmp_path, backend_options={"control_socket": str(tmp_path / "evo.sock")}))
+    backend._rpc = Mock(
+        return_value={
+            "robot": "evo-v4",
+            "allowed_actions": ["drive"],
+            "mapping": {"configured": True},
+            "scene": {"configured": False},
+            "sam": {"configured": False},
+        }
+    )
+    caps, _ = backend.call("evo_capabilities", {})
+    tool_names = {t["name"] for t in caps["tools"]}
+    assert "evo_drive" in tool_names
+    assert "rax_map_move" in tool_names
+    assert "rax_map_state" in tool_names
+    assert "evo_hold" in tool_names
+    assert "evo_cancel" in tool_names
+    for hidden in ("evo_move_joints", "evo_move_body", "evo_move_hip", "evo_move_neck", "evo_set_grip", "rax_scene", "rax_move_base", "evo_sam_segment"):
+        assert hidden not in tool_names
+
+    backend._rpc = Mock(side_effect=AssertionError("disallowed call must not reach RPC"))
+    with pytest.raises(EvoRefused, match="not permitted.*allowed_actions"):
+        backend.call("evo_move_joints", {"targets": {"left_joint1": 0.0}})
+    with pytest.raises(EvoRefused, match="not permitted.*allowed_actions"):
+        backend.call("evo_preview", {"action": {"kind": "move_joints", "targets": {"left_joint1": 0.0}}})
+    with pytest.raises(EvoRefused, match="not configured"):
+        backend.call("rax_scene", {})
+    with pytest.raises(EvoRefused, match="not configured"):
+        backend.call("evo_sam_segment", {"observation_id": "o1", "camera": "base", "prompt": "towel"})
+
+
 @pytest.mark.parametrize("failure", ["run_changed", "bind_failed"])
 def test_recovery_stays_pending_if_new_session_cannot_bind(tmp_path, monkeypatch, failure):
     backend = EvoV4Backend(SimpleNamespace(root=tmp_path, backend_options={}))

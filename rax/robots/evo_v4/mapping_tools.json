@@ -1,0 +1,243 @@
+[
+  {
+    "name": "rax_map_state",
+    "description": "Read the live 2D/3D room map state: robot pose in map frame, sensor freshness, semantic human/pet detections, Safe-SAGE safety field diagnostics, coverage area, 36-sector polar obstacle clearance, and ranked exploration frontiers. Set include_png=true to render and save a top-down occupancy map PNG (free=white, obstacle=black, human/pet=magenta, unknown=gray, frontiers=orange, trajectory=blue, robot=green).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "include_png": {
+          "type": "boolean"
+        },
+        "planned_path": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "minItems": 1,
+          "maxItems": 64
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "rax_map_plan",
+    "description": "Plan an obstacle-avoiding collision-checked path across known-free map cells to either a map-frame [x, y] goal or a frontier_id from rax_map_state. Returns simplified waypoints and minimum obstacle clearance without moving the robot.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "goal": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "frontier_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "goal"
+          ]
+        },
+        {
+          "required": [
+            "frontier_id"
+          ]
+        }
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "rax_map_preview",
+    "description": "Dry-run a continuous obstacle-avoiding base move (base-frame delta [dx, dy, yaw_rad], map-frame waypoints [[x, y], ...], or timed velocity [vx, vy, wz] + duration_s) against live obstacle scans without commanding motion.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "delta": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "waypoints": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "minItems": 1,
+          "maxItems": 32
+        },
+        "velocity": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "duration_s": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 10
+        },
+        "speed_mps": {
+          "type": "number",
+          "minimum": 0.05,
+          "maximum": 0.35
+        },
+        "final_yaw_rad": {
+          "type": "number"
+        },
+        "max_distance_m": {
+          "type": "number",
+          "minimum": 0
+        },
+        "max_duration_s": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "delta"
+          ]
+        },
+        {
+          "required": [
+            "waypoints"
+          ]
+        },
+        {
+          "required": [
+            "velocity",
+            "duration_s"
+          ]
+        }
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "rax_map_move",
+    "description": "Drive the swerve base continuously along an Evo-scheduled SE(2) twist spline (~7 Hz nominal replan, ~18 Hz when humans/pets detected) tracked at 50 Hz with velocity/TTC-coupled Safe-SAGE Poisson CBF-QP and physical braking checks. Accepts a base-frame delta [dx, dy, yaw_rad], map-frame waypoints [[x, y], ...], or a timed velocity [vx, vy, wz] + duration_s (up to 10 s, e.g. 5 s exploratory sweeps without an online map). Optional speed_mps sets cruise speed (0.25-0.30 m/s). For smooth receding-horizon navigation, poll evo_observe + rax_map_state every ~1.5-2.5 s while moving and call rax_map_move with retarget=true, the active action_id, and an updated goal before the segment ends. Retarget refuses a stopped, finished, or different action; start a new move explicitly after a verified stop and fresh observation. Poll terminal stop via evo_action_status or rax_wait_action.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "delta": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "waypoints": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "minItems": 1,
+          "maxItems": 32
+        },
+        "velocity": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "duration_s": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 10
+        },
+        "speed_mps": {
+          "type": "number",
+          "minimum": 0.05,
+          "maximum": 0.35
+        },
+        "final_yaw_rad": {
+          "type": "number"
+        },
+        "max_distance_m": {
+          "type": "number",
+          "minimum": 0
+        },
+        "max_duration_s": {
+          "type": "number",
+          "minimum": 0
+        },
+        "retarget": {
+          "type": "boolean"
+        },
+        "action_id": {
+          "type": "string",
+          "description": "RAX action ID required when retarget is true. Do not supply it for a new move."
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "delta"
+          ]
+        },
+        {
+          "required": [
+            "waypoints"
+          ]
+        },
+        {
+          "required": [
+            "velocity",
+            "duration_s"
+          ]
+        }
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "rax_map_export",
+    "description": "Export the accumulated room map into agent-workspace/maps/<name>/ as ROS map_server PGM + YAML, binary little-endian 3D PLY point cloud, top-down preview PNG, and JSON metadata (including trajectory and coverage).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  }
+]

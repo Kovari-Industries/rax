@@ -19,7 +19,7 @@ def deployed(tmp_path):
     binary = tmp_path/'bin/claude'
     binary.parent.mkdir()
     binary.write_text('')
-    config = configuration(tmp_path, provider='anthropic', subagents=0)
+    config = configuration(tmp_path, provider='anthropic', agent_cli='claude', subagents=0)
     return config, launcher.deploy(config, key_file=key, claude=binary)
 
 

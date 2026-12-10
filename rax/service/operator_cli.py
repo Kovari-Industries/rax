@@ -29,7 +29,9 @@ from rax.harness.policy_sandbox import bundle_directory
 from rax.json_io import write_private_json
 from rax.robots.evo_v4.backend import CAMERAS, DEFAULTS, EvoReader
 from rax.robots.evo_v4.wrist_captures import read_paired_wrists, validate_wrist_captures
-from rax.service.config import AGENT_HARNESS_PRESETS, DEFAULT_AGENT_PRESET, PROFILES, default_observation_profile
+from rax.service.config import (
+    AGENT_HARNESS_PRESETS, DEFAULT_AGENT_PRESET, PROFILES, default_observation_profile, format_harness_presets,
+)
 from sdk.evo_wrist_capture import decode_evr1
 from sdk.perception import measure_background_compensated_change
 
@@ -48,6 +50,7 @@ def _build_configure_cmd(
     preset: str = DEFAULT_AGENT_PRESET,
     task_file: Path | None = None,
     task_text: str | None = None,
+    goal: str | None = None,
     robot: str = "evo-v4",
     allow_network: bool = False,
     agent_limits: dict[str, Any] | None = None,
@@ -79,6 +82,8 @@ def _build_configure_cmd(
         default_tf = _default_task_file(task, project_root=project_root)
         if default_tf is not None:
             cmd.extend(["--task-file", str(default_tf)])
+    if goal:
+        cmd.extend(["--goal", goal])
     if allow_network:
         cmd.append("--allow-network")
     if agent_limits:
@@ -144,6 +149,7 @@ def cmd_run(args: argparse.Namespace, *, runner=_default_exec, project_root: Pat
             preset=args.preset,
             task_file=args.task_file,
             task_text=args.task_text,
+            goal=args.goal,
             robot=args.robot,
             allow_network=args.allow_network,
             agent_limits=({"model_auto_compact_token_limit": args.codex_auto_compact_tokens}
@@ -238,6 +244,7 @@ def cmd_learn(
         preset=args.preset,
         task_file=args.task_file,
         task_text=args.task_text,
+        goal=args.goal,
         robot=args.robot,
         allow_network=args.allow_network,
         agent_limits=agent_limits,
@@ -711,6 +718,14 @@ def format_health_table(report: dict[str, Any]) -> str:
             f"{cam_name:<12} {str(cam.get('geometry_validated')):<11} "
             f"{str(cam.get('depth_available')):<7} {valid_pct:<8} {med_m:<10} {cam.get('capture_us')}"
         )
+    if caps.get("allowed_actions") is not None:
+        lines.append("Allowed actions: " + ", ".join(str(a) for a in caps["allowed_actions"]))
+    mapping = report.get("mapping")
+    if isinstance(mapping, dict) and mapping.get("configured"):
+        sources = ", ".join(str(s) for s in (mapping.get("sources") or ())) or "-"
+        lines.append(
+            f"Mapping: fresh={mapping.get('sensors_fresh')} scans={mapping.get('scan_count')} sources={sources}"
+        )
     if report.get("errors"):
         lines.append("Errors: " + "; ".join(report["errors"]))
     return "\n".join(lines)
@@ -720,6 +735,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="scripts/rax",
         description="Unified host-only RAX operator CLI.",
+        epilog="Harness presets (for run/learn):\n" + format_harness_presets(),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -734,6 +751,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--resume", type=Path, help="Existing operator-input.json to resume")
     p_run.add_argument("--task-file", type=Path)
     p_run.add_argument("--task-text")
+    p_run.add_argument("--goal", help="Mission goal prepended to the task's base TASK.md (e.g. for 'navigate')")
     p_run.add_argument("--robot", default="evo-v4")
     p_run.add_argument("--control-socket", type=Path)
     p_run.add_argument("--backend-options", type=Path)
@@ -763,6 +781,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_learn.add_argument("--stop-on-success", action="store_true")
     p_learn.add_argument("--task-file", type=Path)
     p_learn.add_argument("--task-text")
+    p_learn.add_argument("--goal", help="Mission goal prepended to the task's base TASK.md")
     p_learn.add_argument("--robot", default="evo-v4")
     p_learn.add_argument("--control-socket", type=Path)
     p_learn.add_argument("--backend-options", type=Path)

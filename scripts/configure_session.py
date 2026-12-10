@@ -1,11 +1,5 @@
 """Write a new session configuration under the artifact root; starts nothing.
 
-Supported coding-agent harness presets (default: sol):
-  --preset sol    Codex + gpt-6.2-sol, xhigh, ultrafast  (default)
-  --preset astra  Codex + gpt-6.2-astra, xhigh, fast
-  --preset neon   Antigravity (agy) + gemini-4-neon-high, high
-  --preset opus   Claude Code + claude-opus-5-5, xhigh
-
     python scripts/configure_session.py --task fold_towel --task-file tasks/fold_towel/TASK.md
     bash scripts/start_session.sh --config <printed path>
 """
@@ -20,19 +14,24 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from rax.robots.registry import BACKENDS  # noqa: E402
 from rax.service.config import (  # noqa: E402
     AGENT_EFFORTS, AGENT_HARNESS_PRESETS, CLIS, DEFAULT_AGENT_CLI, DEFAULT_AGENT_EFFORTS,
-    PROFILES, PROVIDERS, Configuration,
+    DEFAULT_AGENT_PRESET, PROFILES, PROVIDERS, Configuration, format_harness_presets,
 )
 from rax.storage_root import artifact_root  # noqa: E402
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        epilog=f'Supported coding-agent harness presets (default: {DEFAULT_AGENT_PRESET}):\n' + format_harness_presets(),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     parser.add_argument('--task', required=True, help='Short task id, e.g. stack_cups')
     parser.add_argument('--task-file', type=Path, help='Markdown task description (TASK.md body)')
     parser.add_argument('--task-text', help='Task description text, instead of --task-file')
+    parser.add_argument('--goal', help='Specific mission goal prepended to --task-file / default TASK.md')
     parser.add_argument('--robot', choices=BACKENDS, default='evo-v4')
     parser.add_argument('--preset', choices=tuple(AGENT_HARNESS_PRESETS),
-                        help='Named harness preset (default: sol = codex/gpt-6.2-sol/xhigh/ultrafast)')
+                        help=f'Named harness preset (default: {DEFAULT_AGENT_PRESET})')
     parser.add_argument('--cli', choices=CLIS, default=None,
                         help=f'Agent CLI (default: {DEFAULT_AGENT_CLI}, or selected by --preset)')
     parser.add_argument('--control-socket', type=Path, help='Absolute Evo agent socket path')
@@ -41,7 +40,7 @@ def main():
     parser.add_argument('--observation-profile', choices=PROFILES, help="Evo v4 defaults to rgb-only")
     parser.add_argument('--agent-provider', choices=PROVIDERS, default='claude-login')
     parser.add_argument('--agent-effort', choices=AGENT_EFFORTS, default=None,
-                        help='Reasoning effort (defaults to xhigh for codex/claude, high for agy)')
+                        help='Reasoning effort override (defaults per CLI)')
     parser.add_argument('--agent-model', help='Override the default model for the selected CLI')
     parser.add_argument('--allow-network', action='store_true',
                         help='Allow outbound network inside the agent sandbox (private sockets/paths remain hidden)')
@@ -93,12 +92,33 @@ def main():
         station_settings(args.towel_station)
         if not args.towel_profile:
             parser.error('Supply the native robot-active.yaml with --towel-profile')
-        from tasks.fold_towel.guard import physical_profile
-        physical_profile(args.towel_profile)
         if not args.task_text and not args.task_file:
             args.task_file = Path(__file__).resolve().parents[1]/'tasks/fold_towel/TASK.md'
         args.subagents = 0
+    if args.towel_profile:
+        from tasks.fold_towel.guard import physical_profile
+        profile = physical_profile(args.towel_profile)
+        inferred_sim = []
+        if profile.get('hip', {}).get('mode') != 'real':
+            inferred_sim.append('hip_pitch_joint')
+        if profile['carriage']['mode'] != 'real':
+            inferred_sim.append('carriage_joint')
+        if profile['neck']['mode'] != 'real':
+            inferred_sim.extend(['neck_yaw_joint', 'neck_pitch_joint'])
+        if profile['drivetrain']['mode'] != 'real':
+            inferred_sim.append('drivetrain')
+        if inferred_sim:
+            existing = list(options.get('fixed_sim_joints') or [])
+            options['fixed_sim_joints'] = sorted(set(existing) | set(inferred_sim))
     description = args.task_file.read_text() if args.task_file else (args.task_text or '')
+    if args.goal:
+        goal_text = args.goal.strip()
+        if goal_text:
+            description = (
+                f"## Mission goal\n\n{goal_text}\n\n---\n\n{description}"
+                if description.strip()
+                else f"## Mission goal\n\n{goal_text}\n"
+            )
     stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
     root = artifact_root()/'sessions'/f'{stamp}_{args.task}_{secrets.token_hex(3)}'
     config = Configuration(

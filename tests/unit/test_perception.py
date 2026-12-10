@@ -62,10 +62,46 @@ def test_backproject_and_dominant_plane_fit():
     assert abs(float(np.dot(n, expected_n))) > 0.999
     assert plane["mad_m"] < 0.0015
     assert plane["inlier_fraction"] > 0.85
+    assert plane["broad_support"] is True
+    assert plane["warnings"] == []
+    assert plane["span_minor_m"] >= 0.08
+    assert plane["grazing_angle_deg"] > 20.0
 
     # A point 20 mm closer to the camera along normal has +0.020 m signed height.
     raised = p0 + 0.020 * n
     assert float(height_above_plane(raised, p0, n)) == pytest.approx(0.020, abs=1e-6)
+
+
+def test_dominant_plane_flags_narrow_strip_and_grazing_angle():
+    rng = np.random.default_rng(7)
+    # Narrow 30 cm x 3 cm strip nearly edge-on to the camera (~8 deg grazing angle).
+    u = rng.uniform(-0.15, 0.15, 400)
+    v = rng.uniform(-0.015, 0.015, 400)
+    tilt = np.deg2rad(8.0)
+    pts = np.column_stack([
+        u,
+        np.cos(tilt) * v,
+        0.5 + np.sin(tilt) * v + rng.normal(0.0, 0.0002, 400),
+    ])
+    plane = fit_dominant_plane(pts)
+    assert plane["broad_support"] is False
+    assert plane["span_minor_m"] < 0.08
+    assert any(w.startswith("narrow_support") for w in plane["warnings"])
+
+    # Broad patch tilted at ~10 deg grazing angle from camera rays.
+    u2 = rng.uniform(-0.15, 0.15, 600)
+    v2 = rng.uniform(-0.15, 0.15, 600)
+    # Plane normal almost perpendicular to camera viewing ray (0, 0, 1).
+    ang = np.deg2rad(10.0)
+    pts_grazing = np.column_stack([
+        u2,
+        np.sin(ang) * v2,
+        0.8 + np.cos(ang) * v2 + rng.normal(0.0, 0.0002, 600),
+    ])
+    plane_g = fit_dominant_plane(pts_grazing)
+    assert plane_g["grazing_angle_deg"] < 20.0
+    assert any(w.startswith("grazing_angle") for w in plane_g["warnings"])
+    assert plane_g["broad_support"] is False
 
 
 def test_register_static_background_recovers_shift():

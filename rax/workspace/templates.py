@@ -11,7 +11,7 @@ Sources are markdown with Jinja statements on their own lines, e.g.
 trim_blocks/lstrip_blocks drop the statement lines entirely, so rendered text keeps
 the source's line layout. Unknown names fail the build (StrictUndefined).
 
-Reusable passages are registered blocks (agent_blocks/blocks.toml) inserted with
+Reusable passages are registered blocks (prompts/blocks/blocks.toml) inserted with
 {{ block("<id>") }} on a line of its own; the setup's facts, the recipe's `vocab`
 and any keyword parameters are available inside a block. Every block a file uses
 is recorded, so a build can report which blocks produced each file.

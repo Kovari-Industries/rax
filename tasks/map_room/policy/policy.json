@@ -1,0 +1,53 @@
+{
+  "entrypoint": "policy.py:run",
+  "parameters": {
+    "blacklist_radius_m": 0.45,
+    "blacklist_ttl_steps": 6,
+    "export_every": 5,
+    "initial_scan_steps": 6,
+    "local_scan_on_block": true,
+    "map_name": "room_map",
+    "max_distance_m": 60.0,
+    "max_duration_s": 600.0,
+    "max_iterations": 40,
+    "min_area_gain_m2": 0.15,
+    "min_frontier_cells": 4,
+    "observe_cameras": false,
+    "plateau_patience": 4,
+    "return_to_start": true,
+    "settle_s": 0.25
+  },
+  "provenance": {
+    "fitted_at_unix_s": 1796762936.426,
+    "method": "default_jetson_112_room_mapping_profile",
+    "notes": "Bounded 60 deg initial scan steps, conservative footprint avoidance, loop-closure return."
+  },
+  "schema": "rax.policy-bundle/1",
+  "source_hashes": {
+    "policy.py": "5021169fb82f9d0c3b0bfdc8f2d9600e6113804aac906255cab44db8024ddb43"
+  },
+  "status": "draft",
+  "structure": {
+    "kind": "frontier_room_mapping",
+    "stages": [
+      "verify_fresh_sensors",
+      "initial_360_in_place_scan",
+      "frontier_selection_and_astar_plan",
+      "obstacle_checked_waypoint_drive",
+      "reactive_block_scan_and_replan",
+      "loop_closure_return_to_start",
+      "export_pgm_yaml_ply_preview"
+    ],
+    "tools_used": [
+      "evo_capabilities",
+      "evo_action_status",
+      "evo_cancel",
+      "rax_map_state",
+      "rax_map_plan",
+      "rax_map_preview",
+      "rax_map_move",
+      "rax_map_export"
+    ]
+  },
+  "task": "map_room"
+}

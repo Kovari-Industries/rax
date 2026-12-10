@@ -108,9 +108,17 @@ def test_post_requires_json_content_type(dashboard):
 
 def test_configure_and_list(dashboard, artifact_root):
     base, token, _ = dashboard
+    from rax.service.config import dashboard_options
+
+    status, options = call(base, '/api/options')
+    assert status == 200 and options == dashboard_options()
+    index_html = (PROJECT / 'rax/dashboard/static/index.html').read_text()
+    for hardcoded in ('gpt-6.2-sol', 'gpt-6.2-astra', 'gemini-4-neon-high', 'claude-opus-5-5', 'Qwen/Qwen3.5-4B'):
+        assert hardcoded not in index_html
+
     value = configure(base)
     config = json.loads(Path(value['config_path']).read_text())
-    assert config['agent_effort'] == 'xhigh' and config['agent_provider'] == 'claude-login'
+    assert config['agent_cli'] == 'codex' and config['agent_effort'] == 'xhigh' and config['agent_provider'] == 'claude-login'
     assert config['task'] == 'fold_towel' and config['observation_profile'] == 'rgb-only'
     assert config['robot'] == 'evo-v4'
     assert value['commands']['interactive'].endswith(f"--config {value['config_path']}")

@@ -22,7 +22,7 @@ ROBOT_FACTS = {
              'stream': 'evo_history', 'look_around': 'Use the torso camera and a wrist camera on an empty arm. Inspect fresh observations.',
              'safety': ('Evo owns motion. A supervised Evo start authorizes the run. Check live permission and the client lease. A stop request is not proof of physical stop.',),
              'first_reads': (('robot-interface', 'tools, frames, action results and model limits'), ('whole-body-control', 'hip pitch, carriage, arms, neck, base and reach planning')),
-             'read_tools': ('evo_capabilities', 'evo_status', 'evo_observe', 'evo_history', 'evo_fk', 'evo_ik', 'evo_preview', 'evo_action_status', 'rax_wait_action', 'evo_camera_ray', 'evo_pixel_to_position', 'evo_camera_geometry', 'rax_scene', 'rax_base_preview', 'rax_camera_ray', 'rax_detect_buttons', 'evo_sam_segment', 'evo_sam_track', 'evo_sam_result', 'evo_sam_cancel')},
+             'read_tools': ('evo_capabilities', 'evo_status', 'evo_observe', 'evo_history', 'evo_fk', 'evo_ik', 'evo_preview', 'evo_action_status', 'rax_wait_action', 'evo_camera_ray', 'evo_pixel_to_position', 'evo_camera_geometry', 'rax_scene', 'rax_base_preview', 'rax_camera_ray', 'rax_detect_buttons', 'rax_map_state', 'rax_map_plan', 'rax_map_preview', 'rax_map_export', 'evo_sam_segment', 'evo_sam_track', 'evo_sam_result', 'evo_sam_cancel')},
     'mock': {'name': 'mock robot', 'status': 'status', 'observe': 'mock_observe', 'move': 'mock_move',
              'gripper': 'mock_move', 'pixel': 'mock_observe', 'ray': None, 'calibrated_rays': False, 'tools': ('mock_observe', 'mock_move'),
              'overview_camera': 'none', 'overview': 'no camera', 'cameras': (),
@@ -42,6 +42,8 @@ class Setup:
     gemini: bool = True
     towel_campaign: bool = False
     local_vision: bool = False
+    fixed_sim_joints: tuple[str, ...] = ()
+    joint_bounds: tuple[tuple[str, float, float], ...] = ()
 
     def __post_init__(self):
         if self.robot not in ROBOT_FACTS:
@@ -57,8 +59,22 @@ class Setup:
     def from_config(cls, config, *, gemini=True, local_vision=None):
         campaign = bool(getattr(config, 'towel_station', None))
         has_vision = staged_models_ready() if local_vision is None else bool(local_vision)
+        options = getattr(config, 'backend_options', None) or {}
+        raw_fixed = options.get('fixed_sim_joints') or ()
+        fixed = tuple(sorted(str(j) for j in raw_fixed)) if isinstance(raw_fixed, (list, tuple)) else ()
+        raw_bounds = options.get('joint_bounds') or {}
+        bounds = (
+            tuple(
+                (str(j), float(lim[0]), float(lim[1]))
+                for j, lim in sorted(raw_bounds.items())
+                if isinstance(lim, (list, tuple)) and len(lim) == 2
+            )
+            if isinstance(raw_bounds, dict)
+            else ()
+        )
         return cls(config.robot, config.task, config.agent_cli, config.observation_profile,
-                   config.subagents, gemini and not campaign, campaign, has_vision)
+                   0 if config.agent_cli == 'qwen' else config.subagents, gemini and not campaign and config.agent_cli != 'qwen', campaign, has_vision,
+                   fixed, bounds)
 
     @property
     def camera_geometry(self):

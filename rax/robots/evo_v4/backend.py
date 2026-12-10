@@ -20,7 +20,8 @@ from .camera_images import decode_camera_jpeg, inline_jpeg
 
 TOOLS = json.loads(Path(__file__).with_name("tools.json").read_text())
 ELEVATOR_TOOLS = json.loads(Path(__file__).with_name("elevator_tools.json").read_text())
-CLIENT_TOOLS = TOOLS + ELEVATOR_TOOLS
+MAPPING_TOOLS = json.loads(Path(__file__).with_name("mapping_tools.json").read_text())
+CLIENT_TOOLS = TOOLS + ELEVATOR_TOOLS + MAPPING_TOOLS
 CAMERAS = ("base", "left_arm", "right_arm")
 BY_NAME = {tool["name"]: tool for tool in CLIENT_TOOLS}
 MOTION = frozenset(
@@ -46,6 +47,7 @@ DEFAULTS = {
     "inline_image_max_dim": 768,
     "wrist_captures": None,
     "fixed_sim_joints": None,
+    "joint_bounds": None,
 }
 MAX_RESPONSE = 40 * 1024 * 1024
 
@@ -178,10 +180,32 @@ class EvoReader:
             self._fixed_sim_joints = frozenset(fixed_sim)
         else:
             self._fixed_sim_joints = frozenset()
+        joint_bounds = self.options.get("joint_bounds")
+        if joint_bounds is not None:
+            if not isinstance(joint_bounds, dict):
+                raise ValueError("joint_bounds must be an object mapping joint names to [lower, upper]")
+            parsed_bounds = {}
+            for joint, limits in joint_bounds.items():
+                if (
+                    not isinstance(joint, str)
+                    or not joint.strip()
+                    or not isinstance(limits, (list, tuple))
+                    or len(limits) != 2
+                    or any(type(v) not in (int, float) or not math.isfinite(v) for v in limits)
+                    or not float(limits[0]) < float(limits[1])
+                ):
+                    raise ValueError(f"joint_bounds[{joint!r}] must be [lower, upper] with finite lower < upper")
+                parsed_bounds[joint] = (float(limits[0]), float(limits[1]))
+            self._joint_bounds = parsed_bounds
+        else:
+            self._joint_bounds = {}
         self.session_id = None
         self._stop_owner = None
 
     def read(self, method, **params):
+        if method == "mapping_state":
+            validate_value(params, BY_NAME["rax_map_state"]["inputSchema"])
+            return self._rpc("mapping", {"operation": "state", "params": params})
         if (method not in ('status', 'capabilities', 'observe', 'pixel_to_position', 'camera_ray')
                 or 'evo_' + method not in BY_NAME):
             raise ValueError('Unsupported read-only operation')
@@ -249,7 +273,7 @@ class EvoReader:
 class EvoV4Backend(EvoReader):
     stop_tools = frozenset({"evo_cancel", "evo_hold"})
     cancel_tools = frozenset({"evo_sam_cancel"})
-    mutating = MOTION | {"rax_move_base"}
+    mutating = MOTION | {"rax_move_base", "rax_map_move"}
     priority_tools = frozenset(
         {"evo_cancel", "evo_hold", "evo_action_status", "evo_status", "evo_sam_cancel"}
     )
@@ -265,11 +289,33 @@ class EvoV4Backend(EvoReader):
         self._lease_lost = None
         self._motion_run = None
         self._last_action_id = None
+        self._allowed_actions = None
+        self._mapping_configured = None
+        self._scene_configured = None
+        self._sam_configured = None
         from .elevator import ElevatorRuntime
+        from .mapping import MappingRuntime
         self.elevator = ElevatorRuntime(self)
+        self.mapping = MappingRuntime(self)
+
+    def _tool_allowed(self, name):
+        if self._allowed_actions is not None:
+            if name in MOTION and name.removeprefix("evo_") not in self._allowed_actions:
+                return False
+            if name in ("rax_move_base", "rax_map_move") and "drive" not in self._allowed_actions:
+                return False
+        if self._mapping_configured is False and name.startswith("rax_map_"):
+            return False
+        if self._scene_configured is False and name in (
+            "rax_scene", "rax_base_preview", "rax_move_base", "rax_detect_buttons", "rax_camera_ray"
+        ):
+            return False
+        if self._sam_configured is False and name.startswith("evo_sam_"):
+            return False
+        return True
 
     def tools(self):
-        return copy.deepcopy(CLIENT_TOOLS)
+        return [copy.deepcopy(tool) for tool in CLIENT_TOOLS if self._tool_allowed(tool["name"])]
 
     def validate(self, name, arguments):
         if name not in BY_NAME or not isinstance(arguments, dict):
@@ -623,6 +669,8 @@ class EvoV4Backend(EvoReader):
             blocked |= {f"{arguments.get('side')}_finger_joint1"} & self._fixed_sim_joints
         elif name == "evo_move_neck":
             blocked |= {"neck_yaw_joint", "neck_pitch_joint"} & self._fixed_sim_joints
+        elif name in ("evo_drive", "rax_move_base", "rax_map_move"):
+            blocked |= {"drivetrain", "base"} & self._fixed_sim_joints
         elif name in ("evo_move_body", "evo_move_joints"):
             targets = arguments.get("targets")
             if isinstance(targets, dict):
@@ -642,31 +690,147 @@ class EvoV4Backend(EvoReader):
                 "(backend_options.fixed_sim_joints); do not command simulated joints"
             )
 
+    def _check_joint_bounds(self, name, arguments):
+        if not self._joint_bounds:
+            return
+        if name == "evo_preview":
+            action = arguments.get("action")
+            if isinstance(action, dict) and isinstance(action.get("kind"), str):
+                self._check_joint_bounds("evo_" + action["kind"], action)
+            return
+        commanded = {}
+        if name in ("evo_move_body", "evo_move_joints"):
+            targets = arguments.get("targets")
+            if isinstance(targets, dict):
+                commanded.update(targets)
+        elif name == "evo_move_hip" and "pitch_rad" in arguments:
+            commanded["hip_pitch_joint"] = arguments["pitch_rad"]
+        elif name == "evo_move_carriage" and "position_m" in arguments:
+            commanded["carriage_joint"] = arguments["position_m"]
+        elif name == "evo_move_neck":
+            if "yaw_rad" in arguments:
+                commanded["neck_yaw_joint"] = arguments["yaw_rad"]
+            if "pitch_rad" in arguments:
+                commanded["neck_pitch_joint"] = arguments["pitch_rad"]
+        elif name in ("evo_gripper", "evo_set_grip") and arguments.get("side") in ("left", "right"):
+            commanded[f"{arguments['side']}_finger_joint1"] = arguments["position_rad"]
+        elif name in ("evo_follow_path", "evo_move_pair"):
+            for wp in arguments.get("waypoints") or ():
+                if not isinstance(wp, dict):
+                    continue
+                if "carriage_position_m" in wp:
+                    commanded["carriage_joint"] = wp["carriage_position_m"]
+                if "neck_yaw_pitch_rad" in wp and len(wp["neck_yaw_pitch_rad"]) == 2:
+                    commanded["neck_yaw_joint"] = wp["neck_yaw_pitch_rad"][0]
+                    commanded["neck_pitch_joint"] = wp["neck_yaw_pitch_rad"][1]
+                for joint, val in list(commanded.items()):
+                    if joint in self._joint_bounds:
+                        lo, hi = self._joint_bounds[joint]
+                        if not lo <= float(val) <= hi:
+                            raise EvoRefused(
+                                f"{joint}={float(val):+.4f} exceeds configured backend_options.joint_bounds [{lo:+.4f}, {hi:+.4f}]"
+                            )
+                commanded.clear()
+            return
+        violations = []
+        for joint, val in sorted(commanded.items()):
+            if joint in self._joint_bounds:
+                lo, hi = self._joint_bounds[joint]
+                if not lo <= float(val) <= hi:
+                    violations.append(f"{joint}={float(val):+.4f} outside [{lo:+.4f}, {hi:+.4f}]")
+        if violations:
+            raise EvoRefused(
+                "target exceeds configured backend_options.joint_bounds: " + "; ".join(violations)
+            )
+
+    def _check_allowed_actions(self, name, arguments):
+        if name == "evo_preview" and self._allowed_actions is not None:
+            action = arguments.get("action")
+            kind = action.get("kind") if isinstance(action, dict) else None
+            if isinstance(kind, str) and kind not in self._allowed_actions:
+                raise EvoRefused(
+                    f"action {kind!r} is not permitted by this station profile "
+                    f"(allowed_actions={sorted(self._allowed_actions)})"
+                )
+            return
+        if not self._tool_allowed(name):
+            if self._allowed_actions is not None and (
+                name in MOTION or name in ("rax_move_base", "rax_map_move")
+            ):
+                raise EvoRefused(
+                    f"{name} is not permitted by this station profile "
+                    f"(allowed_actions={sorted(self._allowed_actions)})"
+                )
+            raise EvoRefused(f"{name} is not configured on this station profile")
+
     def call(self, name, arguments):
         self.validate(name, arguments)
+        self._check_allowed_actions(name, arguments)
         self._check_fixed_sim_joints(name, arguments)
+        self._check_joint_bounds(name, arguments)
+        if name.startswith("rax_map_"):
+            if self.mapping is None:
+                raise EvoRefused("room mapping adapter is unavailable")
+            if name == "rax_map_move":
+                if self.elevator is not None and self.elevator.active:
+                    raise EvoRefused("RAX base goal is active; cancel and verify stop first")
+                self._ensure_session()
+                return self.mapping.start(arguments), []
+            if name == "rax_map_state":
+                return self.mapping.state(arguments)
+            if name == "rax_map_plan":
+                return self.mapping.plan(arguments)
+            if name == "rax_map_preview":
+                return self.mapping.preview(arguments)
+            if name == "rax_map_export":
+                return self.mapping.export(arguments)
+            raise EvoRefused(f"unknown mapping tool: {name}")
         if name.startswith("rax_"):
             if self.elevator is None:
                 raise EvoRefused("elevator adapter is unavailable")
             if name == "rax_move_base":
+                if self.mapping is not None and self.mapping.active:
+                    raise EvoRefused("RAX mapping goal is active; cancel and verify stop first")
                 self._ensure_session()
                 return self.elevator.start(arguments), []
             method = {"rax_scene":"scene", "rax_base_preview":"preview",
                       "rax_detect_buttons":"detect", "rax_camera_ray":"ray"}[name]
             value = self.elevator.rpc(method, arguments, timeout=5 if method == "detect" else 0.5)
             return self._save_observation(value) if method == "detect" else (value, [])
-        local_id = arguments.get("action_id", "").startswith("rax-base-")
-        if local_id and name in {"evo_action_status", "evo_cancel"}:
-            if self.elevator is None:
-                raise EvoRefused("unknown RAX base action")
+        action_id = arguments.get("action_id", "")
+        if action_id.startswith("rax-map-") and name in {"evo_action_status", "evo_cancel"}:
+            if self.mapping is None:
+                raise EvoRefused("unknown RAX mapping action")
             if name == "evo_action_status":
-                return self.elevator.result(arguments["action_id"]), []
+                return self.mapping.result(action_id), []
             try:
-                return self.elevator.cancel(arguments["action_id"]), []
+                return self.mapping.cancel(action_id), []
             except Exception as error:
                 self._failure = str(error)
                 self._stop.set()
                 raise
+        local_id = action_id.startswith("rax-base-")
+        if local_id and name in {"evo_action_status", "evo_cancel"}:
+            if self.elevator is None:
+                raise EvoRefused("unknown RAX base action")
+            if name == "evo_action_status":
+                return self.elevator.result(action_id), []
+            try:
+                return self.elevator.cancel(action_id), []
+            except Exception as error:
+                self._failure = str(error)
+                self._stop.set()
+                raise
+        if self.mapping is not None and self.mapping.active:
+            if name in self.mutating:
+                raise EvoRefused("RAX mapping goal is active; cancel and verify stop first")
+            if name == "evo_hold":
+                try:
+                    return self.mapping.cancel(), []
+                except Exception as error:
+                    self._failure = str(error)
+                    self._stop.set()
+                    raise
         if self.elevator is not None and self.elevator.active:
             if name in self.mutating:
                 raise EvoRefused("RAX base goal is active; cancel and verify stop first")
@@ -736,7 +900,24 @@ class EvoV4Backend(EvoReader):
             if needs_binding:
                 bind_evo_run(self.config.root, self.options["control_socket"], value["motion_run"])
         if name == "evo_capabilities":
+            allowed = value.get("allowed_actions")
+            if isinstance(allowed, list) and all(isinstance(a, str) for a in allowed):
+                self._allowed_actions = frozenset(allowed)
+            elif "allowed_actions" in value and allowed is None:
+                self._allowed_actions = None
+            for attr, key in (
+                ("_mapping_configured", "mapping"),
+                ("_scene_configured", "scene"),
+                ("_sam_configured", "sam"),
+            ):
+                section = value.get(key)
+                if isinstance(section, dict) and isinstance(section.get("configured"), bool):
+                    setattr(self, attr, section["configured"])
             value["tools"] = self.tools()
+            if self._fixed_sim_joints:
+                value["fixed_sim_joints"] = sorted(self._fixed_sim_joints)
+            if self._joint_bounds:
+                value["joint_bounds"] = {k: [lo, hi] for k, (lo, hi) in sorted(self._joint_bounds.items())}
         if name == "evo_sam_result":
             if value.get("job_id") != arguments["job_id"]:
                 raise ValueError("SAM job identity mismatch")
@@ -757,6 +938,8 @@ class EvoV4Backend(EvoReader):
         self.closed = True
         if self.elevator is not None:
             self.elevator.close()
+        if self.mapping is not None:
+            self.mapping.close()
         try:
             if self.session_id or self._stop_owner:
                 self._rpc("close_session", {}, timeout=0.2)

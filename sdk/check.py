@@ -14,8 +14,9 @@ Checks performed in one deterministic pass:
    ``structure.json``, and checked JSON files: finite values, unit quaternions,
    unit surface normals, proper SO(3) rotations (orthogonal, ``det == +1``),
    SE(3) 4x4 homogeneous transforms, and valid camera intrinsics ``K``.
-6. Joint-limit & soft-margin validation against documented Evo v3 bounds (or
-   explicit ``--limits <json>`` / read-only ``--live-limits`` via ``evo_capabilities``).
+6. Joint-limit & soft-margin validation against documented Evo v4 bounds (or
+   explicit ``--limits <json>`` / read-only ``--live-limits`` via ``evo_capabilities``),
+   plus workspace ``MCP_CONTRACT.json`` ``fixed_sim_joints`` and ``joint_bounds``.
 """
 from __future__ import annotations
 
@@ -398,6 +399,18 @@ def _check_policy_bundles(bundle_paths: Sequence[Path]) -> list[dict[str, Any]]:
     checks: list[dict[str, Any]] = []
     for manifest in bundle_paths:
         label = str(manifest.parent.name or manifest.name)
+        if (manifest.parent / "MCP_CONTRACT.json").is_file() or (manifest.parent / "AGENTS.md").is_file():
+            checks.append(
+                {
+                    "name": f"policy_layout:{label}",
+                    "ok": False,
+                    "status": "failed",
+                    "severity": "error",
+                    "message": "policy.json must live in a dedicated bundle subdirectory (e.g. code/<project>_policy/), not at workspace root",
+                    "details": [str(manifest)],
+                }
+            )
+            continue
         try:
             bundle = PolicyBundle.load(manifest)
         except (OSError, ValueError, TypeError) as exc:
@@ -497,16 +510,52 @@ def _check_policy_bundles(bundle_paths: Sequence[Path]) -> list[dict[str, Any]]:
     return checks
 
 
+def _discover_workspace_contract(targets: Sequence[Path]) -> Mapping[str, Any]:
+    """Read nearest workspace MCP_CONTRACT.json (if any) to inherit fixed_sim_joints and joint_bounds."""
+    for raw in targets:
+        start = raw.resolve()
+        cur = start if start.is_dir() else start.parent
+        for folder in (cur, *cur.parents):
+            candidate = folder / "MCP_CONTRACT.json"
+            if candidate.is_file():
+                try:
+                    data = json.loads(candidate.read_text(encoding="utf-8"))
+                    if isinstance(data, Mapping):
+                        return data
+                except (OSError, ValueError):
+                    return {}
+    return {}
+
+
 def _load_joint_limits(
     *,
     limits_path: Path | None,
     live_limits: bool,
     arm_margin_rad: float,
+    fixed_sim_joints: Sequence[str] = (),
+    contract: Mapping[str, Any] | None = None,
     context_factory: Any | None = None,
-) -> tuple[dict[str, tuple[float, float]], float, str]:
+) -> tuple[dict[str, tuple[float, float]], float, str, set[str], dict[str, tuple[float, float]]]:
     limits = dict(DEFAULT_EVO_V4_JOINT_LIMITS)
     margin = float(arm_margin_rad)
     source = "builtin_evo_v4_defaults"
+    fixed: set[str] = {str(j) for j in fixed_sim_joints if str(j).strip()}
+    configured_bounds: dict[str, tuple[float, float]] = {}
+
+    def _ingest_bounds(raw_bounds: Any) -> None:
+        if not isinstance(raw_bounds, Mapping):
+            return
+        for jname, entry in raw_bounds.items():
+            if isinstance(entry, list) and len(entry) == 2 and all(_is_finite_num(v) for v in entry):
+                lo, hi = float(entry[0]), float(entry[1])
+                if lo < hi:
+                    configured_bounds[str(jname)] = (lo, hi)
+
+    if contract:
+        raw_fixed = contract.get("fixed_sim_joints")
+        if isinstance(raw_fixed, list):
+            fixed.update(str(j) for j in raw_fixed if isinstance(j, str) and j.strip())
+        _ingest_bounds(contract.get("joint_bounds"))
 
     def _ingest_payload(raw: Any) -> None:
         nonlocal margin
@@ -515,6 +564,10 @@ def _load_joint_limits(
         motion = raw.get("motion")
         if isinstance(motion, Mapping) and _is_finite_num(motion.get("arm_soft_limit_margin_rad")):
             margin = float(motion["arm_soft_limit_margin_rad"])
+        raw_fixed = raw.get("fixed_sim_joints")
+        if isinstance(raw_fixed, list):
+            fixed.update(str(j) for j in raw_fixed if isinstance(j, str) and j.strip())
+        _ingest_bounds(raw.get("joint_bounds"))
         table: Any = raw
         if isinstance(raw.get("model"), Mapping) and isinstance(raw["model"].get("limits"), Mapping):
             table = raw["model"]["limits"]
@@ -542,7 +595,7 @@ def _load_joint_limits(
             caps = ctx.value("evo_capabilities")
         _ingest_payload(caps)
         source = "live:evo_capabilities"
-    return limits, margin, source
+    return limits, margin, source, fixed, configured_bounds
 
 
 def _is_non_target_dict(parent_key: str) -> bool:
@@ -559,6 +612,8 @@ def _walk_json_invariants(
     joint_errors: list[str],
     joint_limits: Mapping[str, tuple[float, float]],
     arm_margin_rad: float,
+    fixed_sim_joints: set[str],
+    joint_bounds: Mapping[str, tuple[float, float]],
     stats: dict[str, int],
 ) -> None:
     if isinstance(obj, bool) or obj is None or isinstance(obj, str):
@@ -577,6 +632,8 @@ def _walk_json_invariants(
                 joint_errors=joint_errors,
                 joint_limits=joint_limits,
                 arm_margin_rad=arm_margin_rad,
+                fixed_sim_joints=fixed_sim_joints,
+                joint_bounds=joint_bounds,
                 stats=stats,
             )
         return
@@ -642,22 +699,37 @@ def _walk_json_invariants(
                     geom_errors.append(f"{child_path}: invalid camera intrinsics: {reason}")
                 continue
 
-        # 6. Joint-limit and soft-margin checks for named joint targets
-        if not skip_joint_bounds and key_str in joint_limits and _is_finite_num(val):
-            lo, hi = joint_limits[key_str]
+        # 6. Fixed/simulated joints, configured joint_bounds, and URDF/soft-margin checks
+        if not skip_joint_bounds and _is_finite_num(val) and (
+            key_str in fixed_sim_joints or key_str in joint_bounds or key_str in joint_limits
+        ):
             q_val = float(val)
             stats["joints"] += 1
-            margin = arm_margin_rad if key_str in _ARM_JOINT_NAMES else 0.0
-            if q_val < lo or q_val > hi:
+            if key_str in fixed_sim_joints:
                 joint_errors.append(
-                    f"{child_path}: {q_val:+.4f} exceeds hard limit [{lo:+.4f}, {hi:+.4f}]"
+                    f"{child_path}: {key_str} is configured as fixed/simulated (fixed_sim_joints); do not command it"
                 )
-            elif margin > 0.0 and (q_val < lo + margin or q_val > hi - margin):
-                clearance = min(q_val - lo, hi - q_val)
-                joint_errors.append(
-                    f"{child_path}: {q_val:+.4f} violates arm soft-limit margin {margin:.3f} rad "
-                    f"(clearance {clearance:.4f} rad from [{lo:+.4f}, {hi:+.4f}])"
-                )
+                continue
+            if key_str in joint_bounds:
+                blo, bhi = joint_bounds[key_str]
+                if q_val < blo or q_val > bhi:
+                    joint_errors.append(
+                        f"{child_path}: {q_val:+.4f} exceeds configured joint_bounds [{blo:+.4f}, {bhi:+.4f}]"
+                    )
+                    continue
+            if key_str in joint_limits:
+                lo, hi = joint_limits[key_str]
+                margin = arm_margin_rad if key_str in _ARM_JOINT_NAMES else 0.0
+                if q_val < lo or q_val > hi:
+                    joint_errors.append(
+                        f"{child_path}: {q_val:+.4f} exceeds hard limit [{lo:+.4f}, {hi:+.4f}]"
+                    )
+                elif margin > 0.0 and (q_val < lo + margin or q_val > hi - margin):
+                    clearance = min(q_val - lo, hi - q_val)
+                    joint_errors.append(
+                        f"{child_path}: {q_val:+.4f} violates arm soft-limit margin {margin:.3f} rad "
+                        f"(clearance {clearance:.4f} rad from [{lo:+.4f}, {hi:+.4f}])"
+                    )
             continue
 
         _walk_json_invariants(
@@ -668,6 +740,8 @@ def _walk_json_invariants(
             joint_errors=joint_errors,
             joint_limits=joint_limits,
             arm_margin_rad=arm_margin_rad,
+            fixed_sim_joints=fixed_sim_joints,
+            joint_bounds=joint_bounds,
             stats=stats,
         )
 
@@ -679,6 +753,7 @@ def run_preflight_checks(
     limits_path: str | Path | None = None,
     live_limits: bool = False,
     arm_margin_rad: float = DEFAULT_ARM_SOFT_LIMIT_MARGIN_RAD,
+    fixed_sim_joints: Sequence[str] = (),
     skip_lint: bool = False,
     skip_types: bool = False,
     context_factory: Any | None = None,
@@ -706,10 +781,13 @@ def run_preflight_checks(
     checks.extend(_check_policy_bundles(bundle_paths))
 
     # 6 & 7. Geometric invariants & joint-limit margins across JSON payloads
-    joint_limits, effective_margin, limits_source = _load_joint_limits(
+    contract = _discover_workspace_contract(target_paths)
+    joint_limits, effective_margin, limits_source, fixed_joints, configured_bounds = _load_joint_limits(
         limits_path=Path(limits_path) if limits_path is not None else None,
         live_limits=live_limits,
         arm_margin_rad=arm_margin_rad,
+        fixed_sim_joints=fixed_sim_joints,
+        contract=contract,
         context_factory=context_factory,
     )
     geom_errors: list[str] = []
@@ -729,6 +807,8 @@ def run_preflight_checks(
             joint_errors=joint_errors,
             joint_limits=joint_limits,
             arm_margin_rad=effective_margin,
+            fixed_sim_joints=fixed_joints,
+            joint_bounds=configured_bounds,
             stats=stats,
         )
 
@@ -819,6 +899,12 @@ def build_cli_parser(prog: str = "python -m api.check") -> argparse.ArgumentPars
         default=DEFAULT_ARM_SOFT_LIMIT_MARGIN_RAD,
         help=f"Arm soft-limit inward margin in radians (default {DEFAULT_ARM_SOFT_LIMIT_MARGIN_RAD})",
     )
+    parser.add_argument(
+        "--fixed-sim-joints",
+        nargs="+",
+        default=(),
+        help="Additional fixed/simulated joints that must never appear in target maps",
+    )
     parser.add_argument("--skip-lint", action="store_true", help="Skip ruff check")
     parser.add_argument("--skip-types", action="store_true", help="Skip ty check")
     parser.add_argument("--json", action="store_true", help="Emit structured JSON output")
@@ -840,6 +926,7 @@ def main(
             limits_path=args.limits,
             live_limits=args.live_limits,
             arm_margin_rad=args.arm_margin,
+            fixed_sim_joints=args.fixed_sim_joints,
             skip_lint=args.skip_lint,
             skip_types=args.skip_types,
             context_factory=context_factory,

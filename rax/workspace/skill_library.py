@@ -1,6 +1,6 @@
 """The agent's persistent skill library: task skills learned across sessions, one git repository per robot.
 
-Separate from the harness's read-only skills (`agent_skills/`, rendered into `.agents/skills/`):
+Separate from the harness's read-only skills (`prompts/skills/`, rendered into `.agents/skills/`):
 those are written by people; this library is written by agents, one session at a time.
 
     <artifact root>/skill-library/<robot>/      the library (git, branch main); only the harness writes it
