@@ -1,6 +1,6 @@
 # jetson-112 room mapping and offline SLAM
 
-Opt-in room-mapping profile for `jetson-112` (Evo v4.3, no physical grippers, front Orbbec Gemini 335Lg RGB-D + optional commissioned ME450 LiDARs, `allowed_actions: [drive]` enforced in both `evo_agent_backend` and `EvoV4Backend`). Do **not** arm the manipulation profile without grippers installed.
+Opt-in room-mapping profile for `jetson-112` (Evo v4.3, no physical grippers, front Orbbec Gemini 335Lg RGB-D + optional commissioned ME450 LiDARs, `allowed_actions: [drive]` enforced in both `evo_agent_backend` and `EvoV4Backend`).
 
 ## Physical setup before startup
 
