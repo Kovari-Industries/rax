@@ -22,8 +22,9 @@ WAIT_ACTION = tool(
 OPERATOR = tool(
     'request_operator',
     'Ask the human operator for a scene reset ("reset") or genuine external block ("help": fault, '
-    'disarmed, stuck/dropped object, unclear task — never strategy hints). Re-observe after reply. '
-    'On timeout while healthy, re-observe and continue autonomously.',
+    'disarmed, stuck/dropped object, unclear task — never strategy hints). In interactive chat, '
+    'ask directly in chat instead of blocking. Re-observe after reply. On timeout while healthy, '
+    're-observe and continue autonomously.',
     {
         'kind': {'type': 'string', 'enum': ['help', 'reset']},
         'message': {'type': 'string', 'maxLength': 4000},

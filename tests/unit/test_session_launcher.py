@@ -482,3 +482,52 @@ def test_neon_included_quota_only_with_host_key_and_legacy_resume(tmp_path, monk
         instructions = (skill/'SKILL.md').read_text()
         assert 'included quota' in instructions.lower() and 'gemini_generate' not in instructions
         assert not (skill/'scripts/vlm.py').exists() and not (skill/'references/api.md').exists()
+
+
+@pytest.mark.parametrize(('deployed_interactive', 'policy_bundle', 'expect_flag'), [
+    (True, None, True),
+    (False, None, False),
+    (True, '/tmp/policy.json', False),
+])
+def test_start_robot_service_passes_interactive_flag_only_for_interactive_chat(
+    tmp_path, monkeypatch, deployed_interactive, policy_bundle, expect_flag,
+):
+    config, path = input_file(tmp_path, 'codex')
+    sock = tmp_path / 'sock-dir' / 'robot.sock'
+    seen = []
+
+    class FakeProc:
+        def poll(self):
+            return None
+
+    def fake_popen(args, **kwargs):
+        seen.append(list(args))
+        sock.write_text('')
+        return FakeProc()
+
+    monkeypatch.setattr(launcher.subprocess, 'Popen', fake_popen)
+    deployed = {'socket': sock, 'configuration': path, 'interactive': deployed_interactive}
+    runtime = {'policy_bundle': policy_bundle} if policy_bundle else {}
+    with (tmp_path / 'frontend.log').open('ab') as log:
+        launcher.start_robot_service(config, deployed, log, started_at=0.0, timeout=1.0, runtime=runtime)
+    assert len(seen) == 1
+    assert ('--interactive' in seen[0]) is expect_flag
+
+
+def test_session_launcher_marks_interactive_mode_in_runtime(tmp_path, monkeypatch):
+    config, path = input_file(tmp_path, 'codex')
+    monkeypatch.setenv('RAX_SHIP', '0')
+    seen_interactive = []
+
+    def fake_launch(cfg, runtime, command, seconds):
+        seen_interactive.append(runtime.get('interactive'))
+        return 0
+
+    monkeypatch.setattr(session, 'launch', fake_launch)
+    args = ['--config', str(path), '--no-gemini']
+    session.main([*args, '--prepare-only'])
+    for extra, expected in (([], True), (['--resume', '--non-interactive'], False)):
+        with pytest.raises(SystemExit) as exc:
+            session.main([*args, *extra])
+        assert exc.value.code == 0
+        assert seen_interactive[-1] is expected

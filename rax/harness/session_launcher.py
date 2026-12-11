@@ -298,8 +298,12 @@ def agent_environment(config, binary, workspace, sock):
 def launch(config, runtime, command, seconds):
     workspace = config.root/launcher.WORKSPACE_NAME
     sock = launcher.socket_path(config.root)
-    deployed = {'socket': sock, 'configuration': config.root/'configuration.json',
-                'read_only': runtime.get('revision', False)}
+    deployed = {
+        'socket': sock,
+        'configuration': config.root/'configuration.json',
+        'read_only': runtime.get('revision', False),
+        'interactive': bool(runtime.get('interactive')) and not runtime.get('policy_bundle'),
+    }
     deadline = time.monotonic() + seconds
     local = config.agent_cli == 'opencode' and not runtime.get('policy_bundle')
     context = opencode.worker(config, runtime, command[-1]) if local else nullcontext((command, None))
@@ -374,7 +378,8 @@ def main(argv=None):
             prompt = launcher.RESUME_PROMPT + ('\n' + prompt if prompt else '')
         elif prompt is None:
             prompt = (workspace/'START_PROMPT.md').read_text().strip()
-        interactive = not args.non_interactive and args.exec_prompt is None
+        interactive = not args.non_interactive and args.exec_prompt is None and not args.run_policy
+        runtime['interactive'] = interactive
         if args.run_policy:
             bundle_path = args.run_policy.resolve(strict=True)
             runtime.update(policy_bundle=str(bundle_path), policy_execute=args.policy_execute)

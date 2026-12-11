@@ -36,7 +36,7 @@ def _read(path):
         return None
 
 
-def open_request(session_root, kind, message):
+def open_request(session_root, kind, message, *, status='pending'):
     if kind not in KINDS:
         raise ValueError(f'kind must be one of {KINDS}')
     if not isinstance(message, str) or not message.strip() or len(message) > 4000:
@@ -46,7 +46,7 @@ def open_request(session_root, kind, message):
         'kind': kind,
         'message': message.strip(),
         'created': time.time(),
-        'status': 'pending',
+        'status': status,
     }
     _write(directory(session_root) / f"{request['id']}.json", request)
     return request
