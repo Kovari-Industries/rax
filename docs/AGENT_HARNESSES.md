@@ -16,7 +16,7 @@ Canonical presets, local model limits and relay timeouts live in [harnesses.toml
 | Preset (`--preset`) | CLI (`--cli`) | Model ID | Effort | Speed tier |
 |---|---|---|---|---|
 | **`sol` (default)** | **`codex`** | **`gpt-6.2-sol`** | **`xhigh`** | **`ultrafast`** |
-| `astra` | `codex` | `gpt-6.2-astra` | `xhigh` | `fast` |
+| `astra` | `codex` | `gpt-6.3-astra` | `medium` | `fast` |
 | `neon` | `agy` | `gemini-4-neon-high` | `high` | — |
 | `opus` | `claude` | `claude-opus-5-5` | `xhigh` | — |
 | `opencode` (alias `qwen`) | `opencode` | `Qwen/Qwen3.5-4B` | `none` | Local server |

@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 import tomllib
 
-AGENT_EFFORTS = ('none', 'high', 'xhigh', 'max')
+AGENT_EFFORTS = ('none', 'low', 'medium', 'high', 'xhigh', 'max')
 with Path(__file__).with_name('harnesses.toml').open('rb') as _catalog_stream:
     _catalog = tomllib.load(_catalog_stream)
 
