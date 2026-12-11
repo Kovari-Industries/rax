@@ -33,6 +33,11 @@ DEFAULT_CONTRACT_DIR = ROOT / "rax" / "robots" / "evo_v3"
 TOOL_FILES = ("tools.json", "elevator_tools.json")
 FIXTURE_TARGET = "protocol_fixtures.json"
 DEFAULT_MAX_MCP_BYTES = 3200
+# Documented RAX client-only display parameters stripped before RPC to Evo.
+CLIENT_ONLY_TOOL_PROPERTIES: dict[str, tuple[str, ...]] = {
+    "evo_observe": ("include_images",),
+    "evo_preview": ("include_trajectory",),
+}
 
 
 def require_host_checkout() -> None:
@@ -235,6 +240,27 @@ def _resolve_source_mapping(source_dir: Path) -> dict[str, Path]:
     return mapping
 
 
+def _strip_client_extensions(entries: Any) -> Any:
+    if not isinstance(entries, list):
+        return entries
+    cleaned = []
+    for item in entries:
+        if not isinstance(item, dict):
+            cleaned.append(item)
+            continue
+        extra_keys = CLIENT_ONLY_TOOL_PROPERTIES.get(str(item.get("name", "")), ())
+        if not extra_keys:
+            cleaned.append(item)
+            continue
+        copy_item = json.loads(json.dumps(item))
+        props = copy_item.get("inputSchema", {}).get("properties")
+        if isinstance(props, dict):
+            for key in extra_keys:
+                props.pop(key, None)
+        cleaned.append(copy_item)
+    return cleaned
+
+
 def _diff_tool_lists(current: Any, incoming: Any) -> dict[str, list[str]]:
     if not isinstance(current, list) or not isinstance(incoming, list):
         return {"added": [], "removed": [], "changed": []}
@@ -251,6 +277,7 @@ def sync_from_dir(
     target_dir: Path = DEFAULT_CONTRACT_DIR,
     *,
     apply: bool = False,
+    allow_client_extensions: bool = False,
     max_mcp_bytes: int | None = DEFAULT_MAX_MCP_BYTES,
 ) -> dict[str, Any]:
     """Compare or apply exported Evo contract files into ``target_dir``."""
@@ -262,10 +289,15 @@ def sync_from_dir(
         incoming = _load_json(src_path)
         dest_path = target_dir / dest_name
         current = _load_json(dest_path) if dest_path.is_file() else None
-        same = current == incoming
+        cmp_current = (
+            _strip_client_extensions(current)
+            if allow_client_extensions and dest_name in TOOL_FILES
+            else current
+        )
+        same = cmp_current == incoming
         entry: dict[str, Any] = {"source": str(src_path), "changed": not same}
         if dest_name in TOOL_FILES:
-            entry.update(_diff_tool_lists(current or [], incoming))
+            entry.update(_diff_tool_lists(cmp_current or [], incoming))
         elif isinstance(current, dict) and isinstance(incoming, dict):
             entry["added_keys"] = sorted(incoming.keys() - current.keys())
             entry["removed_keys"] = sorted(current.keys() - incoming.keys())
@@ -338,6 +370,11 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--check", action="store_true", help="Verify parity and invariants without writing (default)")
     mode.add_argument("--apply", action="store_true", help="Copy updated JSON contracts from --from into --target")
     parser.add_argument(
+        "--allow-client-extensions",
+        action="store_true",
+        help="Ignore documented RAX client-only display options (include_images, include_trajectory) when diffing against Evo",
+    )
+    parser.add_argument(
         "--max-mcp-bytes",
         type=int,
         default=DEFAULT_MAX_MCP_BYTES,
@@ -358,6 +395,7 @@ def main(argv: list[str] | None = None) -> int:
             args.source_dir,
             args.target,
             apply=args.apply,
+            allow_client_extensions=args.allow_client_extensions,
             max_mcp_bytes=args.max_mcp_bytes,
         )
     else:

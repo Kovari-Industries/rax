@@ -605,3 +605,73 @@ def test_preflight_lint_reports_output_and_missing_binary(tmp_path, monkeypatch)
     assert check_policy_bundle(tmp_path, run_lint=True)["ok"]
     (tmp_path / "policy.py").write_text("def run(ctx, params): pass")
     assert check_policy_bundle(tmp_path, verify_hashes=False)["ok"]
+
+
+def test_preflight_hygiene_blocks_magic_numbers_open_loop_and_missing_rehearsed_metadata(tmp_path):
+    # Hardcoded pose via module constant + hardcoded pixel + open-loop + ignored parameters + rehearsed missing metadata.
+    bad = tmp_path / "bad_bundle"
+    _preflight_manifest(
+        bad,
+        status="rehearsed",
+        parameters={},
+        provenance={},
+        source=(
+            "GRASP_POSE = {'position': [0.42, 0.11, 0.76], 'quaternion_xyzw': [0, 0, 0, 1]}\n"
+            "JOINT_TARGET = {'left_joint1': 0.25, 'left_joint2': 0.15}\n"
+            "def run(ctx, parameters, *, execute=False):\n"
+            "    ctx.value('evo_move_eef', frame='base_link', left=GRASP_POSE)\n"
+            "    ctx.value('evo_move_body', targets=JOINT_TARGET)\n"
+            "    return {'ok': True}\n"
+        ),
+    )
+    rep_bad = check_policy_bundle(bad)
+    assert not rep_bad["ok"]
+    assert {"name": "hygiene", "status": "failed"} in rep_bad["checks"]
+    joined = "\n".join(rep_bad["errors"])
+    for expected in (
+        "hardcoded literal 'position'",
+        "hardcoded literal joint targets",
+        "open-loop motion",
+        "explicit parameters",
+        "provenance",
+        "ignoring 'parameters'",
+    ):
+        assert expected in joined, joined
+
+    # Hardcoded pixel crop/coordinate in localization call is rejected even with observation.
+    pix = tmp_path / "pixel_bundle"
+    _preflight_manifest(
+        pix,
+        status="rehearsed",
+        parameters={"radius": 3},
+        provenance={"method": "test"},
+        source=(
+            "def run(ctx, parameters, *, execute=False):\n"
+            "    obs = ctx.value('evo_observe', include_images=False)\n"
+            "    ctx.value('evo_pixel_to_position', observation_id=obs['id'], camera='left_arm', pixels=[[320, 240]], radius=parameters['radius'])\n"
+            "    return {'ok': True}\n"
+        ),
+    )
+    rep_pix = check_policy_bundle(pix)
+    assert not rep_pix["ok"]
+    assert any("hardcoded literal 'pixels'" in err for err in rep_pix["errors"])
+
+    # Clean observation-driven parameterized policy passes.
+    good = tmp_path / "good_bundle"
+    _preflight_manifest(
+        good,
+        status="rehearsed",
+        parameters={"hover_z_m": 0.05, "rest_pose": {"left_joint2": 0.2, "left_joint5": 0.0}},
+        provenance={"method": "trial_fit"},
+        source=(
+            "def run(ctx, parameters, *, execute=False):\n"
+            "    obs = ctx.value('evo_observe', include_images=False)\n"
+            "    target = [obs['x'], obs['y'], obs['z'] + parameters['hover_z_m']]\n"
+            "    if execute:\n"
+            "        ctx.value('evo_follow_path', frame='base_link', waypoints=[{'left': {'position': target, 'quaternion_xyzw': [0, 0, 0, 1]}}])\n"
+            "    return {'ok': True}\n"
+        ),
+    )
+    rep_good = check_policy_bundle(good)
+    assert rep_good["ok"], rep_good
+    assert {"name": "hygiene", "status": "passed"} in rep_good["checks"]
