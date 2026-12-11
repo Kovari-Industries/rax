@@ -14,7 +14,7 @@ service_tier = "ultrafast"
 [presets.astra]
 cli = "codex"
 model = "gpt-6.3-astra"
-effort = "xhigh"
+effort = "medium"
 service_tier = "fast"
 
 [presets.neon]

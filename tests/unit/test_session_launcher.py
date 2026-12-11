@@ -85,7 +85,7 @@ def test_agy_effort_override_rewrites_suffixed_model_and_rejects_conflict(tmp_pa
     (['--preset', 'opencode'], ('opencode', 'Qwen/Qwen3.5-4B', 'none')),
     (['--preset', 'qwen'], ('opencode', 'Qwen/Qwen3.5-4B', 'none')),
     (['--preset', 'sol'], ('codex', 'gpt-6.2-sol', 'xhigh')),
-    (['--preset', 'astra'], ('codex', 'gpt-6.3-astra', 'xhigh')),
+    (['--preset', 'astra'], ('codex', 'gpt-6.3-astra', 'medium')),
     (['--preset', 'neon'], ('agy', 'gemini-4-neon-high', 'high')),
     (['--preset', 'opus'], ('claude', 'claude-opus-5-5', 'xhigh')),
 ])
