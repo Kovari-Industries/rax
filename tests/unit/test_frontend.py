@@ -203,6 +203,30 @@ def test_request_operator_waits_for_the_reply(tmp_path):
         f.close()
 
 
+def test_request_operator_interactive_hands_off_to_chat_without_blocking(tmp_path):
+    from rax.robots.mock import MockBackend
+    from rax.service import requests as operator
+    from rax.service.frontend import Frontend
+    from rax.service.session import Session
+
+    config = configuration(tmp_path / 'interactive')
+    f = Frontend(Session(config), MockBackend(config), interactive=True)
+    root = f.s.config.root
+    try:
+        value = text(f.call('request_operator', {'kind': 'help', 'message': 'reposition left wrist', 'timeout_s': 90}))
+        assert value['status'] == 'ask_in_chat'
+        assert value['reply'] is None and value['waited_s'] == 0.0
+        assert 'chat' in value['note'].lower() and value['robot_status']['robot'] == 'mock'
+        # Recorded for audit without leaving a phantom pending request for scripts/rax reply or dashboard.
+        saved = json.loads((operator.directory(root) / f"{value['id']}.json").read_text())
+        assert saved['status'] == 'interactive_chat' and saved['message'] == 'reposition left wrist'
+        assert operator.pending(root) == []
+        error = text(f.call('request_operator', {'kind': 'coffee', 'message': 'x'}))['error']
+        assert error['stage'] == 'validation'
+    finally:
+        f.close()
+
+
 def test_a_handled_stop_reports_its_reason_and_the_measured_state(tmp_path):
     f = frontend(tmp_path)
 
