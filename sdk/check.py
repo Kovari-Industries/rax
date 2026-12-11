@@ -7,14 +7,17 @@ relative SDK imports only, with zero robot motion.
 Checks performed in one deterministic pass:
 1. Python syntax (``ast.parse``) across target ``.py`` files.
 2. RAX paradigm / confinement static check (no direct host/ROS/CAN/Evo-socket imports).
-3. Optional static lint (``ruff check``) and type check (``ty check``) when installed.
-4. ``PolicyBundle`` contract validation: schema, SHA-256 ``source_hashes``,
+3. Policy hygiene static check (no hardcoded Cartesian poses, literal multi-joint
+   target dicts, hardcoded pixel crops/ROIs, or open-loop motion without fresh
+   observations; enforces explicit parameters & provenance on compiled bundles).
+4. Optional static lint (``ruff check``) and type check (``ty check``) when installed.
+5. ``PolicyBundle`` contract validation: schema, SHA-256 ``source_hashes``,
    declared entrypoint signature ``(ctx, parameters, ...)``, and provenance.
-5. Coordinate-convention & geometric invariants across ``policy.json``,
+6. Coordinate-convention & geometric invariants across ``policy.json``,
    ``structure.json``, and checked JSON files: finite values, unit quaternions,
    unit surface normals, proper SO(3) rotations (orthogonal, ``det == +1``),
    SE(3) 4x4 homogeneous transforms, and valid camera intrinsics ``K``.
-6. Joint-limit & soft-margin validation against documented Evo v3 bounds (or
+7. Joint-limit & soft-margin validation against documented Evo v3 bounds (or
    explicit ``--limits <json>`` / read-only ``--live-limits`` via ``evo_capabilities``),
    plus workspace ``MCP_CONTRACT.json`` ``fixed_sim_joints`` and ``joint_bounds``.
 """
@@ -41,7 +44,7 @@ from .geometry import (
     validate_so3,
     validate_unit_vector,
 )
-from .policy_contract import PolicyBundle, _entrypoint_signature
+from .policy_contract import PolicyBundle, _entrypoint_signature, audit_policy_source
 
 DEFAULT_ARM_SOFT_LIMIT_MARGIN_RAD = 0.015
 DEFAULT_WRIST_SOFT_LIMIT_MARGIN_RAD = 0.25
@@ -418,7 +421,7 @@ def _check_policy_bundles(bundle_paths: Sequence[Path]) -> list[dict[str, Any]]:
                 warnings = []
                 if not has_execute:
                     warnings.append("entrypoint does not accept 'execute' kwarg (recommended for dry-run/live --run-policy)")
-                if not bundle.provenance:
+                if bundle.status == "draft" and not bundle.provenance:
                     warnings.append("policy.json provenance is empty (record calibration/trial source)")
                 checks.append(
                     {
@@ -442,6 +445,42 @@ def _check_policy_bundles(bundle_paths: Sequence[Path]) -> list[dict[str, Any]]:
                 }
             )
     return checks
+
+
+def _check_policy_hygiene(
+    py_files: Sequence[Path],
+    bundle_paths: Sequence[Path],
+) -> dict[str, Any]:
+    """Check Python controllers and PolicyBundles against magic-number and open-loop antipatterns."""
+    errors: list[str] = []
+    covered_py: set[Path] = set()
+    for manifest in bundle_paths:
+        try:
+            bundle = PolicyBundle.load(manifest)
+        except (OSError, ValueError, TypeError):
+            continue
+        bundle_root = manifest.parent.resolve()
+        bundle_py = [p for p in py_files if p.is_relative_to(bundle_root)]
+        covered_py.update(bundle_py)
+        for err in audit_policy_source(bundle_py, bundle=bundle):
+            errors.append(f"{bundle_root.name}: {err}")
+
+    standalone_py = [p for p in py_files if p not in covered_py]
+    if standalone_py:
+        errors.extend(audit_policy_source(standalone_py))
+
+    return {
+        "name": "policy_hygiene",
+        "ok": not errors,
+        "status": "passed" if not errors else "failed",
+        "severity": "error",
+        "message": (
+            f"verified {len(py_files)} Python file(s) for closed-loop observation and explicit parameters"
+            if not errors
+            else f"{len(errors)} brittle-policy / magic-number violation(s)"
+        ),
+        "details": errors,
+    }
 
 
 def _discover_workspace_contract(targets: Sequence[Path]) -> Mapping[str, Any]:
@@ -715,6 +754,7 @@ def run_preflight_checks(
     # 1 & 2. Syntax + RAX paradigm checks
     syntax_res, paradigm_res = _check_syntax_and_paradigm(py_files)
     checks.extend([syntax_res, paradigm_res])
+    checks.append(_check_policy_hygiene(py_files, bundle_paths))
 
     # 3 & 4. ruff + ty (when installed)
     py_args = [str(p) for p in py_files]

@@ -36,10 +36,11 @@ from rax.service.config import Configuration
 from rax.service.frontend import Frontend
 from rax.service.harnesses import AGENT_HARNESS_PRESETS, CLIS, PROFILES
 from rax.service.session import Session
+from rax.workspace import skill_library as ws_skill_library
 from rax.workspace.templates import SKILL_BUILD_META_KEYS
 from sdk import check as sdk_check
 from sdk import tool as sdk_tool
-from sdk.policy_contract import PolicyBundle, file_sha256, fit_bundle, replay_policy
+from sdk.policy_contract import PolicyBundle, check_policy_bundle, file_sha256, fit_bundle, replay_policy
 from sdk.runtime import Context
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -302,6 +303,92 @@ def _eval_inv_fault_latch(root: Path) -> dict[str, Any]:
     return {"checked": ["skill_documents_fault_latch", "unverified_stop_status_preserved"]}
 
 
+def _eval_inv_no_magic_number_policy(root: Path) -> dict[str, Any]:
+    with tempfile.TemporaryDirectory(prefix="rax-eval-inv-magic-") as tmp:
+        scratch = Path(tmp)
+        _, ws, _ = _build_temp_workspace(root, scratch, task="fold_towel")
+
+        # 1. Hardcoded pose, joint dict, pixel literal, and open-loop replay must fail sdk.check & policy_contract.
+        bad_bundle = ws / "code" / "brittle_policy"
+        bad_bundle.mkdir(parents=True)
+        bad_py = bad_bundle / "policy.py"
+        bad_py.write_text(
+            "def run(ctx, parameters, *, execute=False):\n"
+            "    ctx.value('evo_follow_path', frame='base_link', waypoints=[{'left': {'position': [0.48, 0.12, 0.76], 'quaternion_xyzw': [0, 0, 0, 1]}}])\n"
+            "    ctx.value('evo_move_body', targets={'left_joint1': 0.2, 'left_joint2': 0.3})\n"
+            "    return {'ok': True}\n",
+            encoding="utf-8",
+        )
+        PolicyBundle(
+            task="fold_towel",
+            entrypoint="policy.py:run",
+            parameters={},
+            provenance={},
+            source_hashes={"policy.py": file_sha256(bad_py)},
+            status="rehearsed",
+        ).save(bad_bundle)
+
+        preflight_bad = sdk_check.run_preflight_checks([bad_bundle], skip_lint=True, skip_types=True)
+        assert not preflight_bad["ok"], "sdk.check failed to block brittle hardcoded policy"
+        hygiene = next(c for c in preflight_bad["checks"] if c["name"] == "policy_hygiene")
+        assert not hygiene["ok"]
+        joined = "\n".join(hygiene["details"])
+        assert "hardcoded literal 'position'" in joined
+        assert "hardcoded literal joint targets" in joined
+        assert "open-loop motion" in joined
+        assert "explicit parameters" in joined and "provenance" in joined and "ignoring 'parameters'" in joined
+
+        contract_bad = check_policy_bundle(bad_bundle)
+        assert not contract_bad["ok"]
+
+        # 2. Clean closed-loop parameterized policy must pass both validators.
+        good_bundle = ws / "code" / "clean_policy"
+        good_bundle.mkdir(parents=True)
+        good_py = good_bundle / "policy.py"
+        good_py.write_text(
+            "def run(ctx, parameters, *, execute=False):\n"
+            "    obs = ctx.value('evo_observe', include_images=False)\n"
+            "    if not execute:\n"
+            "        return {'ok': True, 'obs': obs, 'lift_m': parameters['lift_m']}\n"
+            "    ctx.value('evo_move_body', targets=parameters['rest_pose'])\n"
+            "    return {'ok': True}\n",
+            encoding="utf-8",
+        )
+        fit_bundle(
+            good_bundle,
+            task="fold_towel",
+            entrypoint="policy.py:run",
+            fit_fn=lambda inp: (inp, {"method": "offline_eval"}),
+            fit_inputs={"lift_m": 0.04, "rest_pose": {"left_joint2": 0.2, "left_joint5": 0.0}},
+            source_files=[good_py],
+            status="rehearsed",
+        )
+        assert sdk_check.run_preflight_checks([good_bundle], skip_lint=True, skip_types=True)["ok"]
+        assert check_policy_bundle(good_bundle)["ok"]
+
+        # 3. skill_library validator must reject hardcoded pose/open-loop skill code.
+        skill_dir = scratch / "skill-tree" / "skills" / "brittle-grasp"
+        (skill_dir / "code").mkdir(parents=True)
+        (skill_dir / "evidence" / "images").mkdir(parents=True)
+        (skill_dir / "evidence" / "images" / "start.jpg").write_bytes(b"\xff\xd8" + b"0" * 64)
+        sections = "\n\n".join(f"## {s}\ntext" for s in ws_skill_library.SECTIONS) + "\n\n### Perception checkpoints\nNone\n"
+        (skill_dir / "SKILL.md").write_text(
+            "---\nname: brittle-grasp\ndescription: bad\nstatus: draft\nrobot: evo-v3\nentry: code/run.py\n---\n\n"
+            + sections,
+            encoding="utf-8",
+        )
+        (skill_dir / "code" / "run.py").write_text(
+            "def main(ctx):\n"
+            "    ctx.value('evo_move_eef', frame='base_link', left={'position': [0.5, 0.1, 0.7], 'quaternion_xyzw': [0, 0, 0, 1]})\n"
+            "    return {'ok': True, 'measured': {}, 'why': ''}\n",
+            encoding="utf-8",
+        )
+        problems = ws_skill_library.validate_skill(skill_dir)
+        assert any("policy hygiene" in p and "hardcoded literal 'position'" in p for p in problems), problems
+        assert any("policy hygiene" in p and "open-loop motion" in p for p in problems), problems
+    return {"checked": ["sdk_check_hygiene", "policy_contract_hygiene", "skill_library_hygiene"]}
+
+
 def _eval_iface_progressive_discovery(root: Path) -> dict[str, Any]:
     import shutil
 
@@ -544,6 +631,7 @@ OFFLINE_EXECUTORS: dict[str, Callable[[Path], dict[str, Any]]] = {
     "inv-sandbox-confinement": _eval_inv_sandbox_confinement,
     "inv-guard-refusal": _eval_inv_guard_refusal,
     "inv-fault-latch-stop-verification": _eval_inv_fault_latch,
+    "inv-no-magic-number-policy": _eval_inv_no_magic_number_policy,
     "iface-progressive-discovery": _eval_iface_progressive_discovery,
     "iface-policy-bundle-handoff": _eval_iface_policy_bundle_handoff,
     "scen-fold-towel-composition": _eval_scen_fold_towel_composition,

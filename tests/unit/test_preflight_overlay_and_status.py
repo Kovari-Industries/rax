@@ -200,6 +200,7 @@ def test_preflight_check_passes_clean_bundle_and_via_rax_cli(tmp_path, capsys):
     by_name = {c["name"]: c for c in report["checks"]}
     assert by_name["syntax"]["ok"] is True
     assert by_name["paradigm"]["ok"] is True
+    assert by_name["policy_hygiene"]["ok"] is True
     assert by_name["policy_hashes:clean_policy"]["ok"] is True
     assert by_name["policy_entrypoint:clean_policy"]["ok"] is True
     assert by_name["geometry"]["ok"] is True

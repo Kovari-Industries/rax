@@ -199,6 +199,32 @@ def test_sync_evo_contract_rejects_ambiguous_fixtures(tmp_path, monkeypatch):
         sync_evo_contract.sync_from_dir(tmp_path, ROOT / "rax" / "robots" / "evo_v3")
 
 
+def test_sync_evo_contract_allow_client_extensions_ignores_display_fields_only(tmp_path, capsys, monkeypatch):
+    monkeypatch.delenv("RAX_MCP_SOCKET", raising=False)
+    target = tmp_path / "target"
+    source = tmp_path / "source"
+    shutil.copytree(ROOT / "rax" / "robots" / "evo_v3", target)
+    source.mkdir()
+
+    # Strip documented RAX client-only display options from source to simulate raw Evo contract export.
+    tools = json.loads((target / "tools.json").read_text())
+    for item in tools:
+        if item["name"] == "evo_observe":
+            item["inputSchema"]["properties"].pop("include_images", None)
+        if item["name"] == "evo_preview":
+            item["inputSchema"]["properties"].pop("include_trajectory", None)
+    (source / "tools.json").write_text(json.dumps(tools, indent=2) + "\n")
+    shutil.copy2(target / "protocol_fixtures.json", source / "fixtures.json")
+
+    assert sync_evo_contract.main(["--from", str(source), "--target", str(target), "--check", "--json"]) == 1
+    capsys.readouterr()
+    assert sync_evo_contract.main(
+        ["--from", str(source), "--target", str(target), "--allow-client-extensions", "--check", "--json"]
+    ) == 0
+    ok_payload = json.loads(capsys.readouterr().out)
+    assert ok_payload["ok"] is True and ok_payload["drifted_files"] == []
+
+
 # ---------------------------------------------------------------------------
 # 4. Task-pack CLI (`scripts/rax task init | check`) & preset checker
 # ---------------------------------------------------------------------------

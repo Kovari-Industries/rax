@@ -14,10 +14,13 @@ Robot-facing agents MUST act on the robot **only through the RAX tool interface*
 - Harness presets live in [rax/service/harnesses.toml](rax/service/harnesses.toml) (`sol` default; run `scripts/rax configure --help` or see [Agent harnesses](docs/AGENT_HARNESSES.md#coding-agent-harness-models)).
 - Contract updates copy static JSON schemas and fixtures into `rax/robots/evo_v3/` and test offline.
 
-## Code-over-docs & CI gates
+## Code-over-docs, policy hygiene & CI gates
 
-Prefer enforcing guards, limits, and diagnostics in code (`rax/`, `sdk/`, `tests/unit/`) over adding prose. The [documentation check](tests/README.md#documentation-checks) discovers every task pack automatically. `tests/unit/test_workspace.py`, `tests/unit/test_repo_layout.py`, `scripts/ci/check_markdown_links.py`, `scripts/ci/semantic_check.py`, and `scripts/ci/run_evals.py` deterministically verify layout/DAG rules, skill mounting/frontmatter/dependencies/links, contract tool & CLI subcommand sync, preset sync, semantic hygiene, behavioral/metamorphic evals, and sandbox confinement. For PRs touching `prompts/`, `sdk/`, `rax/robots/`, or `tasks/`, also review the checklist in `.github/PULL_REQUEST_TEMPLATE.md`.
+- Prefer enforcing guards, limits, and diagnostics in code (`rax/`, `sdk/`, `tests/unit/`) over adding prose; see [Repo maintenance](docs/REPO_MAINTENANCE.md) for cross-repo promotion, refactoring, and pruning workflows.
+- Ask explicitly before adding backwards-compatibility shims. Keep `evo` agent-agnostic (promote only composable, controller-rate primitives — never task-specific heuristics), and sync Evo contracts strictly as static JSON schemas/fixtures (`scripts/ci/sync_evo_contract.py --check`).
+- Keep the eager MCP tool surface compact (`scripts/ci/context_budget.py --max-mcp-bytes 3200`) and avoid hardcoded magic numbers, one-run `base_link` poses, hardcoded pixel crops, or open-loop replay in policies and skills (enforced statically by `sdk/policy_contract.py`, `sdk/check.py`, and `skill_library_merge`).
+- The [documentation check](tests/README.md#documentation-checks) discovers every task pack automatically. `tests/unit/test_workspace.py`, `tests/unit/test_repo_layout.py`, `scripts/ci/check_markdown_links.py`, `scripts/ci/semantic_check.py`, and `scripts/ci/run_evals.py` deterministically verify layout/DAG rules, skill mounting/frontmatter/dependencies/links, contract tool & CLI subcommand sync, preset sync, semantic hygiene, behavioral/metamorphic evals, and sandbox confinement. For PRs touching `prompts/`, `sdk/`, `rax/robots/`, or `tasks/`, also review the checklist in `.github/PULL_REQUEST_TEMPLATE.md`.
 
 ## References
 
-[Architecture](docs/ARCHITECTURE.md) · [Overview](README.md) · [Agent harnesses](docs/AGENT_HARNESSES.md) · [Evo v3 backend](docs/EVO_V3.md) · [Real-robot adaptation](docs/REAL_ROBOT_ADAPTATION.md) · [Workspace agent template](prompts/AGENTS.md)
+[Architecture](docs/ARCHITECTURE.md) · [Overview](README.md) · [Repo maintenance](docs/REPO_MAINTENANCE.md) · [Agent harnesses](docs/AGENT_HARNESSES.md) · [Evo v3 backend](docs/EVO_V3.md) · [Real-robot adaptation](docs/REAL_ROBOT_ADAPTATION.md) · [Workspace agent template](prompts/AGENTS.md)
