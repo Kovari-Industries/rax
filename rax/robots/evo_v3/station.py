@@ -55,7 +55,9 @@ class StationProfile:
         if name == "evo_move_carriage" and "carriage_joint" in self._fixed_sim_joints:
             blocked.add("carriage_joint")
         elif name in ("evo_gripper", "evo_set_grip"):
-            blocked |= {f"{arguments.get('side')}_finger_joint1"} & self._fixed_sim_joints
+            side = arguments.get("side")
+            sides = ("left", "right") if side == "both" else (side,)
+            blocked |= {f"{s}_finger_joint1" for s in sides} & self._fixed_sim_joints
         elif name == "evo_move_neck":
             blocked |= {"neck_yaw_joint", "neck_pitch_joint"} & self._fixed_sim_joints
         elif name in ("evo_drive", "rax_move_base"):
@@ -99,8 +101,11 @@ class StationProfile:
                 commanded["neck_yaw_joint"] = arguments["yaw_rad"]
             if "pitch_rad" in arguments:
                 commanded["neck_pitch_joint"] = arguments["pitch_rad"]
-        elif name in ("evo_gripper", "evo_set_grip") and arguments.get("side") in ("left", "right"):
-            commanded[f"{arguments['side']}_finger_joint1"] = arguments["position_rad"]
+        elif name in ("evo_gripper", "evo_set_grip"):
+            side = arguments.get("side")
+            sides = ("left", "right") if side == "both" else (side,) if side in ("left", "right") else ()
+            for s in sides:
+                commanded[f"{s}_finger_joint1"] = arguments["position_rad"]
         elif name in ("evo_follow_path", "evo_move_pair"):
             for wp in arguments.get("waypoints") or ():
                 if not isinstance(wp, dict):

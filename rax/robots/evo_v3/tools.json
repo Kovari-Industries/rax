@@ -826,6 +826,48 @@
                   "exclusiveMinimum": 0,
                   "maximum": 1,
                   "default": 1
+                },
+                "contact_stop": {
+                  "type": "object",
+                  "properties": {
+                    "side": {
+                      "enum": [
+                        "left",
+                        "right"
+                      ]
+                    },
+                    "normal_base": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 3,
+                      "maxItems": 3
+                    },
+                    "max_normal_n": {
+                      "type": "number",
+                      "minimum": 0.5,
+                      "maximum": 25
+                    },
+                    "min_z_score": {
+                      "type": "number",
+                      "minimum": 1,
+                      "maximum": 20
+                    },
+                    "debounce_ticks": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 10
+                    }
+                  },
+                  "required": [
+                    "side",
+                    "normal_base",
+                    "max_normal_n",
+                    "min_z_score",
+                    "debounce_ticks"
+                  ],
+                  "additionalProperties": false
                 }
               },
               "required": [
@@ -841,7 +883,8 @@
                 "side": {
                   "enum": [
                     "left",
-                    "right"
+                    "right",
+                    "both"
                   ]
                 },
                 "position_rad": {
@@ -1481,6 +1524,48 @@
           "exclusiveMinimum": 0,
           "maximum": 1,
           "default": 1
+        },
+        "contact_stop": {
+          "type": "object",
+          "properties": {
+            "side": {
+              "enum": [
+                "left",
+                "right"
+              ]
+            },
+            "normal_base": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 3,
+              "maxItems": 3
+            },
+            "max_normal_n": {
+              "type": "number",
+              "minimum": 0.5,
+              "maximum": 25
+            },
+            "min_z_score": {
+              "type": "number",
+              "minimum": 1,
+              "maximum": 20
+            },
+            "debounce_ticks": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10
+            }
+          },
+          "required": [
+            "side",
+            "normal_base",
+            "max_normal_n",
+            "min_z_score",
+            "debounce_ticks"
+          ],
+          "additionalProperties": false
         }
       },
       "required": [
@@ -1492,14 +1577,15 @@
   },
   {
     "name": "evo_set_grip",
-    "description": "Set finger angle in radians. retain=true preserves the target across normal actions while armed and leased, and permits a stationary finger to finish short of target. This does not verify a grasp or regulate force. Stop, disarm and faults withdraw retention.",
+    "description": "Set one or both finger angles in radians. side='both' moves both fingers synchronously. retain=true preserves the target across normal actions while armed and leased, and permits a stationary finger to finish short of target. This does not verify a grasp or regulate force. Stop, disarm and faults withdraw retention.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "side": {
           "enum": [
             "left",
-            "right"
+            "right",
+            "both"
           ]
         },
         "position_rad": {

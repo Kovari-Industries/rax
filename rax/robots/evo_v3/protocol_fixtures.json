@@ -89,7 +89,13 @@
     {
       "kind": "set_grip",
       "side": "left",
-      "position_rad": 0.1,
+      "position_rad": -0.02,
+      "retain": true
+    },
+    {
+      "kind": "set_grip",
+      "side": "both",
+      "position_rad": -0.02,
       "retain": true
     },
     {
@@ -142,7 +148,18 @@
           ]
         }
       ],
-      "speed_scale": 0.5
+      "speed_scale": 0.5,
+      "contact_stop": {
+        "side": "left",
+        "normal_base": [
+          0,
+          0,
+          -1
+        ],
+        "max_normal_n": 3.0,
+        "min_z_score": 3.0,
+        "debounce_ticks": 3
+      }
     }
   ],
   "sam_requests": [
