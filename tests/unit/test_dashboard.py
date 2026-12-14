@@ -114,7 +114,7 @@ def test_configure_and_list(dashboard, artifact_root):
     status, options = call(base, '/api/options')
     assert status == 200 and options == dashboard_options()
     index_html = (PROJECT / 'rax/dashboard/static/index.html').read_text()
-    for hardcoded in ('gpt-6.2-sol', 'gpt-6.2-astra', 'gemini-4-neon-high', 'claude-opus-5-5', 'Qwen/Qwen3.5-4B'):
+    for hardcoded in ('gpt-6.2-sol', 'gpt-6.3-astra', 'gemini-4-neon-high', 'claude-opus-5-5', 'Qwen/Qwen3.5-4B'):
         assert hardcoded not in index_html
 
     value = configure(base)

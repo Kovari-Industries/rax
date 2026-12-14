@@ -30,8 +30,11 @@ def input_file(tmp_path, cli):
 
 @pytest.mark.parametrize(('cli', 'selected_model', 'model', 'effort', 'tier'), [
     ('codex', None, 'gpt-6.2-sol', 'xhigh', 'ultrafast'),
-    ('codex', 'gpt-6.2-astra', 'gpt-6.2-astra', 'xhigh', 'fast'),
+    ('codex', 'gpt-6.3-astra', 'gpt-6.3-astra', 'xhigh', 'fast'),
     ('agy', None, 'gemini-4-neon-high', 'high', None),
+    ('agy', 'gemini-4-neon-medium', 'gemini-4-neon-medium', 'medium', None),
+    ('agy', 'gemini-4-neon', 'gemini-4-neon', 'high', None),
+    ('agy', 'gemini-pro-orchestrator-neon', 'gemini-pro-orchestrator-neon', 'high', None),
 ])
 def test_autoresearch_model_selection(tmp_path, monkeypatch, cli, selected_model, model, effort, tier):
     config, path = input_file(tmp_path, cli)
@@ -53,8 +56,28 @@ def test_autoresearch_model_selection(tmp_path, monkeypatch, cli, selected_model
         assert command[command.index(model_flag)+1] == model
         if cli == 'codex':
             assert f'model_reasoning_effort="{effort}"' in command and f'service_tier="{tier}"' in command
+        elif session._agy_effort_suffix(model) or 'orchestrator' in model:
+            assert '--effort' not in command
         else:
             assert command[command.index('--effort')+1] == effort
+
+
+def test_agy_effort_override_rewrites_suffixed_model_and_rejects_conflict(tmp_path, monkeypatch):
+    config, path = input_file(tmp_path, 'agy')
+    monkeypatch.setenv('RAX_SHIP', '0')
+    commands = []
+    monkeypatch.setattr(session, 'launch', lambda config, runtime, command, seconds: commands.append(command) or 0)
+    args = ['--config', str(path), '--no-gemini']
+    with pytest.raises(SystemExit) as exit:
+        session.main([*args, '--effort', 'medium', '--non-interactive'])
+    assert exit.value.code == 0
+    runtime = json.loads((config.root/'session-runtime.json').read_text())
+    assert (runtime['model'], runtime['effort']) == ('gemini-4-neon-medium', 'medium')
+    assert commands[-1][commands[-1].index('--model') + 1] == 'gemini-4-neon-medium'
+    assert '--effort' not in commands[-1]
+
+    with pytest.raises(ValueError, match='already specifies effort'):
+        session.main([*args, '--resume', '--non-interactive', '--model', 'gemini-4-neon-medium', '--effort', 'xhigh'])
 
 
 @pytest.mark.parametrize(('extra_args', 'expected'), [
@@ -62,7 +85,7 @@ def test_autoresearch_model_selection(tmp_path, monkeypatch, cli, selected_model
     (['--preset', 'opencode'], ('opencode', 'Qwen/Qwen3.5-4B', 'none')),
     (['--preset', 'qwen'], ('opencode', 'Qwen/Qwen3.5-4B', 'none')),
     (['--preset', 'sol'], ('codex', 'gpt-6.2-sol', 'xhigh')),
-    (['--preset', 'astra'], ('codex', 'gpt-6.2-astra', 'xhigh')),
+    (['--preset', 'astra'], ('codex', 'gpt-6.3-astra', 'medium')),
     (['--preset', 'neon'], ('agy', 'gemini-4-neon-high', 'high')),
     (['--preset', 'opus'], ('claude', 'claude-opus-5-5', 'xhigh')),
 ])
@@ -196,7 +219,7 @@ def test_prepared_launch_and_resume(tmp_path, monkeypatch, cli):
             settings = json.loads(command[command.index('--settings') + 1])
             assert settings['useG1Credits'] is False and settings['modelProvider'] == ''
         assert json.loads((config.root/'session-runtime.json').read_text())['gemini_key_file'] == str(key)
-        assert first[:4] == ['agy', '--sandbox', '--mode', 'accept-edits']
+        assert first[:4] == ['agy', '--sandbox', '--mode', 'auto']
         assert first[-2] == '-p' and second[-2] == '-i' and third[-2] == '-p'
     assert 'my-model' in first
     record = json.loads((config.root/'agent-lifecycle.json').read_text())
@@ -391,12 +414,12 @@ def test_legacy_configuration_defaults_to_codex_outside_the_checkout(tmp_path, m
 
 def test_codex_astra_and_neon_allow_network_settings(tmp_path, monkeypatch):
     config, path = input_file(tmp_path, 'codex')
-    config = replace(config, agent_model='gpt-6.2-astra')
+    config = replace(config, agent_model='gpt-6.3-astra')
     path.write_text(json.dumps(config.to_dict()))
     monkeypatch.setenv('RAX_SHIP', '0')
     session.main(['--config', str(path), '--no-gemini', '--prepare-only'])
     runtime = json.loads((config.root/'session-runtime.json').read_text())
-    assert (runtime['model'], runtime['service_tier']) == ('gpt-6.2-astra', 'fast')
+    assert (runtime['model'], runtime['service_tier']) == ('gpt-6.3-astra', 'fast')
     toml = tomllib.loads((config.root/'agent-workspace/.codex/config.toml').read_text())
     sock = launcher.socket_path(config.root)
     assert toml['permissions']['rax']['network'] == {
@@ -482,3 +505,52 @@ def test_neon_included_quota_only_with_host_key_and_legacy_resume(tmp_path, monk
         instructions = (skill/'SKILL.md').read_text()
         assert 'included quota' in instructions.lower() and 'gemini_generate' not in instructions
         assert not (skill/'scripts/vlm.py').exists() and not (skill/'references/api.md').exists()
+
+
+@pytest.mark.parametrize(('deployed_interactive', 'policy_bundle', 'expect_flag'), [
+    (True, None, True),
+    (False, None, False),
+    (True, '/tmp/policy.json', False),
+])
+def test_start_robot_service_passes_interactive_flag_only_for_interactive_chat(
+    tmp_path, monkeypatch, deployed_interactive, policy_bundle, expect_flag,
+):
+    config, path = input_file(tmp_path, 'codex')
+    sock = tmp_path / 'sock-dir' / 'robot.sock'
+    seen = []
+
+    class FakeProc:
+        def poll(self):
+            return None
+
+    def fake_popen(args, **kwargs):
+        seen.append(list(args))
+        sock.write_text('')
+        return FakeProc()
+
+    monkeypatch.setattr(launcher.subprocess, 'Popen', fake_popen)
+    deployed = {'socket': sock, 'configuration': path, 'interactive': deployed_interactive}
+    runtime = {'policy_bundle': policy_bundle} if policy_bundle else {}
+    with (tmp_path / 'frontend.log').open('ab') as log:
+        launcher.start_robot_service(config, deployed, log, started_at=0.0, timeout=1.0, runtime=runtime)
+    assert len(seen) == 1
+    assert ('--interactive' in seen[0]) is expect_flag
+
+
+def test_session_launcher_marks_interactive_mode_in_runtime(tmp_path, monkeypatch):
+    config, path = input_file(tmp_path, 'codex')
+    monkeypatch.setenv('RAX_SHIP', '0')
+    seen_interactive = []
+
+    def fake_launch(cfg, runtime, command, seconds):
+        seen_interactive.append(runtime.get('interactive'))
+        return 0
+
+    monkeypatch.setattr(session, 'launch', fake_launch)
+    args = ['--config', str(path), '--no-gemini']
+    session.main([*args, '--prepare-only'])
+    for extra, expected in (([], True), (['--resume', '--non-interactive'], False)):
+        with pytest.raises(SystemExit) as exc:
+            session.main([*args, *extra])
+        assert exc.value.code == 0
+        assert seen_interactive[-1] is expected

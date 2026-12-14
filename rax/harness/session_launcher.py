@@ -24,6 +24,18 @@ from rax.json_io import write_private_json
 from rax.storage_root import vision_models_dir
 
 
+AGY_EFFORT_SUFFIXES = ('low', 'medium', 'high', 'xhigh', 'max')
+
+
+def _agy_effort_suffix(model):
+    if not model:
+        return None
+    for level in AGY_EFFORT_SUFFIXES:
+        if model.endswith(f'-{level}'):
+            return level
+    return None
+
+
 def bridge_arguments(sock):
     return ['-I', str(launcher.PROJECT/'rax/harness/mcp_bridge.py'), str(sock)]
 
@@ -220,6 +232,18 @@ def prepare(config, args, *, reattach=False):
         raise ValueError('Store the Gemini credential outside the agent workspace')
     model = args.model or runtime.get('model') or config.agent_model or DEFAULT_AGENT_MODELS[config.agent_cli]
     effort = args.effort or runtime.get('effort') or config.agent_effort or DEFAULT_AGENT_EFFORTS[config.agent_cli]
+    if config.agent_cli == 'agy':
+        suffix = _agy_effort_suffix(model)
+        if suffix:
+            if args.model and args.effort and args.effort != suffix:
+                raise ValueError(
+                    f'agy model {model!r} already specifies effort {suffix!r}; omit --effort {args.effort!r}'
+                )
+            if args.effort and not args.model and args.effort in AGY_EFFORT_SUFFIXES:
+                model = f'{model[:-len(suffix)]}{args.effort}'
+                effort = args.effort
+            else:
+                effort = suffix
     if config.agent_cli == 'opencode':
         if effort != 'none':
             raise ValueError('OpenCode local models use effort none')
@@ -250,10 +274,15 @@ def cli_command(config, runtime, prompt, *, interactive, resume):
         runtime['opencode_web'] = interactive
         return [cli, prompt]
     if cli == 'agy':
-        return [cli, '--sandbox', '--mode', 'accept-edits', '--log-file', str(config.root/'agy.log'),
+        effort_args = (
+            ['--effort', effort]
+            if effort and not _agy_effort_suffix(model) and 'orchestrator' not in (model or '').lower()
+            else []
+        )
+        return [cli, '--sandbox', '--mode', 'auto', '--log-file', str(config.root/'agy.log'),
                 '--settings', json.dumps({'allowNonWorkspaceAccess': False, 'toolPermission': 'proceed-in-sandbox',
                                           'modelProvider': '', 'useG1Credits': False}),
-                *(['--model', model] if model else []), *(['--effort', effort] if effort else []),
+                *(['--model', model] if model else []), *effort_args,
                 '-i' if interactive else '-p', prompt]
     command = [cli]
     if not interactive:
@@ -298,8 +327,12 @@ def agent_environment(config, binary, workspace, sock):
 def launch(config, runtime, command, seconds):
     workspace = config.root/launcher.WORKSPACE_NAME
     sock = launcher.socket_path(config.root)
-    deployed = {'socket': sock, 'configuration': config.root/'configuration.json',
-                'read_only': runtime.get('revision', False)}
+    deployed = {
+        'socket': sock,
+        'configuration': config.root/'configuration.json',
+        'read_only': runtime.get('revision', False),
+        'interactive': bool(runtime.get('interactive')) and not runtime.get('policy_bundle'),
+    }
     deadline = time.monotonic() + seconds
     local = config.agent_cli == 'opencode' and not runtime.get('policy_bundle')
     context = opencode.worker(config, runtime, command[-1]) if local else nullcontext((command, None))
@@ -374,7 +407,8 @@ def main(argv=None):
             prompt = launcher.RESUME_PROMPT + ('\n' + prompt if prompt else '')
         elif prompt is None:
             prompt = (workspace/'START_PROMPT.md').read_text().strip()
-        interactive = not args.non_interactive and args.exec_prompt is None
+        interactive = not args.non_interactive and args.exec_prompt is None and not args.run_policy
+        runtime['interactive'] = interactive
         if args.run_policy:
             bundle_path = args.run_policy.resolve(strict=True)
             runtime.update(policy_bundle=str(bundle_path), policy_execute=args.policy_execute)

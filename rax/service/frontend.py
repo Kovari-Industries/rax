@@ -40,6 +40,7 @@ class Frontend(ToolDispatcher):
         *,
         started_at=None,
         read_only=False,
+        interactive=False,
         vision=None,
         mcp_surface='core',
     ):
@@ -56,6 +57,7 @@ class Frontend(ToolDispatcher):
             vision=resolved_vision,
             started_at=started_at,
             read_only=read_only,
+            interactive=interactive,
             mcp_surface=mcp_surface,
         )
         self.transport = MCPTransport(self)
@@ -90,6 +92,11 @@ def main():
     parser.add_argument('--started-at', type=float, help='Launch wall-clock start (epoch seconds)')
     parser.add_argument('--read-only', action='store_true')
     parser.add_argument(
+        '--interactive',
+        action='store_true',
+        help='Route request_operator back to the interactive CLI chat instead of blocking',
+    )
+    parser.add_argument(
         '--mcp-surface',
         choices=MCP_SURFACES,
         default='core',
@@ -112,6 +119,7 @@ def main():
         make_router(args.gemini_provider, key) if key else None,
         started_at=args.started_at,
         read_only=args.read_only,
+        interactive=args.interactive,
         mcp_surface=args.mcp_surface,
     )
 
