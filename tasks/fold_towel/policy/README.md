@@ -15,23 +15,33 @@ Jetson Orin.
   tensioned chord laydown, synchronized dual partial release, slide-out, lift,
   and 2-frame settled quarter-fold verification (~25% area).
 - **`fold2_only`**: Stage-1 `neon-v4-apex` parity starting directly from an
-  already-grasped Fold-2 hem (online wrist cloth appearance lock -> S0 carry ->
+  already-grasped Fold-2 hem (RGB-D handoff check -> S0 carry ->
   rigid-wrist PBVS far-hem alignment -> S1 laydown -> synchronized dual partial
   release -> slide-out -> lift -> 2-frame settled verification).
 
 ## OpenArm Gripper Profiles (`parameters.gripper_profile`)
 
-Select the physically mounted OpenArm jaw geometry in [`policy.json`](policy.json):
+This station uses `openarm_fine_tip`, the Anchorpoint fine-tip flange with
+2 mm rubber pads. The nominal palm-frame contact center is
+`[-0.01819465, 0, 0.04564]` m and the full aperture is 94.8 mm.
+`openarm_stock` remains available for matching stock models. Select the
+mounted profile explicitly in [policy.json](policy.json).
 
-- **`openarm_stock`** (default): stock OpenArm parallel-jaw finger CAD
-  (`slide_travel_m = 0.044`, `full_aperture_m = 0.088`, `nip_in_palm_m = [0, 0, 0.039]`).
-- **`openarm_fine_tip`**: fine-tip OpenArm flange with 2 mm rubber pad
-  (`slide_travel_m = 0.0474`, `full_aperture_m = 0.0948`, `nip_in_palm_m = [0, 0, 0.04564]`).
+Before motion, the policy checks both contact frames at closed and open
+angles with read-only `evo_fk`. Missing frames and mismatches stop the run.
+The CAD clearance calculation includes the full jaw sweep. The model check
+cannot establish hardware calibration.
 
-Both profiles map `opening_fraction in [0, 1]` onto Evo v3 `finger_joint1`
-`[-0.90163709, 0.0]` rad with the `0.02` rad open margin used by
-`OpenarmGripperInterface`, and enforce a table-referenced CAD pad clearance
-floor on every waypoint.
+Sag compensation requires a live `evo_dynamics` estimate for each arm.
+Contact stopping also requires a force estimate for the guarded arm. A
+contact stop interrupts the fold for operator recovery. Only a completed
+descent with both grips retained and both contact centers within the
+configured tolerance permits the planned release.
+
+Proof lifts require visible RGB-D cloth outside the projected gripper masks
+at both grasp points. A `fold2_only` handoff additionally requires two
+retained grips, elevated cloth near both pads, and a localized towel with
+a receiving hem and baseline area.
 
 ## Verification & Operator Commands
 
@@ -41,8 +51,8 @@ Offline pre-flight validation (no robot required):
 scripts/rax check tasks/fold_towel/policy
 ```
 
-Dry-run preview on Evo v3 (observes live cameras, fits tabletop plane, plans
-all motions, and previews every action via `evo_preview` without moving):
+Dry-run preview on Evo v3 (observes live cameras, fits tabletop plane, previews
+the first fold or the selected handoff via `evo_preview` without moving):
 
 ```bash
 scripts/rax run fold_towel --policy tasks/fold_towel/policy

@@ -126,12 +126,15 @@ def _render_synthetic_table_scene(
 
     # Optional proof-lift raised cloth patch around grasped corners.
     if lift_patch_base is not None:
+        raised, in_view = cam_model.intersect_pixels_with_plane(
+            uv, plane.origin + lift_patch_h_m * plane.normal, plane.normal
+        )
         for corner in lift_patch_base:
-            d2 = np.linalg.norm(pts_base - corner[None, :], axis=1)
-            near = valid & (d2 <= 0.065)
+            d2 = np.linalg.norm(plane.project_onto_plane(raised) - corner[None, :], axis=1)
+            near = in_view & (d2 <= 0.065)
             if np.any(near):
                 rgb_flat[near] = np.clip(np.asarray(towel_rgb, dtype=np.int16) + 28, 0, 255).astype(np.uint8)
-                lifted_pts = pts_base[near] + lift_patch_h_m * plane.normal[None, :]
+                lifted_pts = raised[near]
                 pts_cam = lifted_pts @ t_opt_base[:3, :3].T + t_opt_base[:3, 3]
                 depth_m[near] = np.maximum(pts_cam[:, 2], 0.0)
 
@@ -154,6 +157,7 @@ def test_bundle_preflight_and_hashes_pass():
     verified = bundle.verify_sources()
     assert set(verified) == {"geometry.py", "perception.py", "policy.py", "trajectories.py"}
     assert bundle.task == "fold_towel"
+    assert bundle.parameters["gripper_profile"] == "openarm_fine_tip"
     assert bundle.status == "rehearsed"
 
     caps = {
@@ -202,6 +206,12 @@ def test_openarm_profiles_kinematics_pad_floor_and_self_mask(profile_name):
         lifted = profile.enforce_pad_clearance_floor(too_low, q, table_origin, normal, 0.0115)
         clearance = profile.pad_min_table_clearance(lifted, q, table_origin, normal)
         assert clearance == pytest.approx(0.0115, abs=1e-9)
+
+    # A rolled wrist can lower one pad during release, even if the palm stays still.
+    rolled = [math.sin(math.pi / 12), 0.0, 0.0, math.cos(math.pi / 12)]
+    up = np.array([0.0, 0.0, 1.0])
+    closed = np.min(profile.pad_face_vertices_in_palm_m @ geom.quat_xyzw_to_rot(rolled).T @ up)
+    assert profile.pad_min_height_offset(rolled, up) == pytest.approx(closed - profile.slide_travel_m / 2)
 
     # Aperture-aware self-mask expands when jaw opens across pinhole, plumb_bob, and equidistant models.
     palm_se3 = np.eye(4, dtype=np.float64)
@@ -519,6 +529,15 @@ class FakeEvoTowelEnv:
         self.left_palm = {"position": [0.40, 0.18, 0.72], "quaternion_xyzw": q0.tolist()}
         self.right_palm = {"position": [0.40, -0.18, 0.72], "quaternion_xyzw": q0.tolist()}
         self._move_pair_count = 0
+        self._laydown = False
+        self._reason = "completed"
+        params = PolicyBundle.load(BUNDLE_DIR).parameters
+        name = params["gripper_profile"]
+        self.profile = self.geom.OpenArmProfile.from_dict(name, params["gripper_profiles"][name])
+        if start_half_folded:
+            self.lifted_corners = np.array([[0.51, 0.15, 0.60], [0.51, -0.15, 0.60]])
+            for palm, corner in zip((self.left_palm, self.right_palm), self.lifted_corners):
+                palm["position"] = self.profile.palm_position_from_nip(corner + 0.055 * self.table_normal, q0).tolist()
 
         self.base_cam = self.perc.CameraModel(
             name="base", width=640, height=360,
@@ -596,13 +615,15 @@ class FakeEvoTowelEnv:
         if tool == "evo_capabilities":
             return {
                 "robot": "evo-v3",
-                "tools": [{"name": "evo_set_impedance"}, {"name": "evo_move_pair"}, {"name": "evo_set_grip"}],
-                "micro_dynamics": {"configured": True},
+                "tools": [{"name": name} for name in ("evo_dynamics", "evo_set_impedance", "evo_move_pair", "evo_set_grip")],
                 "fixed_sim_joints": self.fixed_sim_joints,
                 "workspace": {"frame": "base_link", "min": [0.15, -0.65, 0.2], "max": [1.05, 0.65, 1.4]},
             }
+        if tool == "evo_dynamics":
+            return {"micro_dynamics": {"sag_q50_rad": [0.0] * 7, "normal_force_n": 0.0, "normal_force_z": 0.0}}
         if tool == "evo_status":
             return {
+                "retained_grips": {"left_finger_joint1": -0.02, "right_finger_joint1": -0.02} if self.grippers_closed else {},
                 "armed": True,
                 "feedback_fresh": True,
                 "motion_blocked": False,
@@ -616,7 +637,17 @@ class FakeEvoTowelEnv:
                 },
             }
         if tool == "evo_fk":
-            return {"frame": "base_link", "poses": {"left_palm": self.left_palm, "right_palm": self.right_palm}}
+            poses = {"left_palm": self.left_palm, "right_palm": self.right_palm}
+            if "joints" in kwargs:
+                for arm in ("left", "right"):
+                    palm = self.geom.pose_to_se3(poses[f"{arm}_palm"])
+                    angle = kwargs["joints"][f"{arm}_finger_joint1"]
+                    travel = self.profile.joint_rad_to_opening_fraction(angle) * self.profile.slide_travel_m
+                    for jaw, shift in (("left", travel), ("right", -travel)):
+                        pad = palm.copy()
+                        pad[:3, 3] += palm[:3, :3] @ (self.profile.nip_in_palm_m + [0.0, shift, 0.0])
+                        poses[f"{arm}_{jaw}_finger_pad"] = _se3_to_pose(pad, self.geom)
+            return {"frame": "base_link", "poses": poses}
         if tool == "evo_observe":
             return self._write_obs()
         if tool == "evo_preview":
@@ -634,7 +665,7 @@ class FakeEvoTowelEnv:
             self.grippers_closed = bool(kwargs["retain"])
             if was_closed and not self.grippers_closed:
                 # Releasing after a fold carry advances the simulated cloth state.
-                if self._move_pair_count >= 4 and self.fold_stage < 2:
+                if self._laydown and self.fold_stage < 2:
                     self.fold_stage += 1
                 self.lifted_corners = None
             return {"state": "accepted", "action_id": f"act-{self._action_seq}"}
@@ -652,21 +683,24 @@ class FakeEvoTowelEnv:
                 "position": (mid - 0.5 * sep).tolist(),
                 "quaternion_xyzw": list(last_wp["right_quaternion_xyzw"]),
             }
-            # Detect proof-lift leg (1 waypoint while grippers retained).
-            if self.grippers_closed and len(kwargs["waypoints"]) == 1:
+            self._laydown = "contact_stop" in kwargs
+            if self.grippers_closed and not self._laydown and len(kwargs["waypoints"]) == 1:
                 self._proof_lift_attempts += 1
                 if self.fail_first_proof_lift and self._proof_lift_attempts == 1:
                     self.lifted_corners = None
                 else:
-                    # Mark lifted cloth at the table projection of current palms.
-                    p_l = np.asarray(self.left_palm["position"]).copy()
-                    p_r = np.asarray(self.right_palm["position"]).copy()
+                    # Render the elevated cloth at the physical nip, not the palm origin.
+                    p_l = self.profile.nip_position_from_palm(mid + sep / 2, last_wp["left_quaternion_xyzw"])
+                    p_r = self.profile.nip_position_from_palm(mid - sep / 2, last_wp["right_quaternion_xyzw"])
                     p_l[2] = self.table_origin[2]
                     p_r[2] = self.table_origin[2]
                     self.lifted_corners = np.vstack([p_l, p_r])
             return {"state": "accepted", "action_id": f"act-{self._action_seq}"}
         if tool == "evo_action_status":
-            return {"action_id": kwargs["action_id"], "state": "succeeded", "physical_stop_verified": True}
+            return {
+                "action_id": kwargs["action_id"], "state": "succeeded",
+                "physical_stop_verified": True, "reason": self._reason,
+            }
         raise AssertionError(f"Unexpected tool call: {tool}({kwargs})")
 
     def __enter__(self) -> FakeEvoTowelEnv:
@@ -708,6 +742,7 @@ def test_replay_policy_preview_and_live_execution_both_modes(tmp_path):
     assert summary_full["ok"] is True, summary_full
     res_full = summary_full["outcomes"][0]["result"]
     assert res_full["step"] == "quarter_fold_complete"
+    assert env_full._proof_lift_attempts == 3
     assert res_full["measured"]["terminal_verification"]["area_ratio"] == pytest.approx(0.25, abs=0.06)
     assert (tmp_path / "run_full" / "episode-001" / "trace.json").is_file()
     # Verified synchronized dual-grip and move_pair contact_stop were dispatched.
@@ -721,17 +756,7 @@ def test_replay_policy_preview_and_live_execution_both_modes(tmp_path):
     _, fn = load_policy(BUNDLE_DIR)
     params_f2 = copy.deepcopy(PolicyBundle.load(BUNDLE_DIR).parameters)
     params_f2["mode"] = "fold2_only"
-    params_f2["gripper_profile"] = "openarm_fine_tip"
     env_f2 = FakeEvoTowelEnv(ws, start_half_folded=True)
-    # Adjust stage increment for fold2_only (only 2 move_pairs before release: S0 + S1).
-    orig_val = env_f2.value
-
-    def _f2_value(tool: str, **kwargs: Any) -> dict[str, Any]:
-        if tool == "evo_set_grip" and not kwargs.get("retain") and env_f2._move_pair_count >= 2:
-            env_f2.fold_stage = 2
-        return orig_val(tool, **kwargs)
-
-    env_f2.value = _f2_value  # type: ignore[method-assign]
     out_f2 = fn(env_f2, params_f2, execute=True, workspace=ws, output_dir=tmp_path / "run_f2")
     assert out_f2.ok is True, out_f2
     assert out_f2.step == "fold2_complete"
@@ -744,6 +769,127 @@ def test_replay_policy_preview_and_live_execution_both_modes(tmp_path):
     out_blocked = fn(env_blocked, PolicyBundle.load(BUNDLE_DIR).parameters, execute=True, workspace=ws)
     assert out_blocked.ok is False
     assert "blocked_fixed_sim_gripper" in out_blocked.why
+
+
+@pytest.mark.parametrize(
+    "fault,reason",
+    [
+        ("open", "open_measured_grip"),
+        ("no_retention", "missing_or_invalid_retained_grip"),
+        ("flat", "missing_lifted_cloth"),
+        ("no_scene", "missing_handoff_towel"),
+        ("no_model", "micro_dynamics_unavailable"),
+        ("bad_right_sag", "sag_prediction_unavailable:right"),
+        ("no_contact", "contact_estimate_unavailable:left"),
+        ("old_urdf", "gripper_geometry_unavailable"),
+        ("wrong_travel", "gripper_geometry_mismatch:right"),
+    ],
+)
+def test_handoff_and_station_failures_do_not_change_robot(tmp_path, monkeypatch, fault, reason):
+    bundle, run = load_policy(BUNDLE_DIR)
+    env = FakeEvoTowelEnv(tmp_path, start_half_folded=True)
+    if fault == "open":
+        env.right_finger = -0.65
+    elif fault == "no_retention":
+        env.grippers_closed = False
+    elif fault == "flat":
+        env.lifted_corners = None
+    elif fault == "no_scene":
+        env.lifted_corners = None
+        monkeypatch.setattr(env, "_current_towel_geom", lambda: ((0., 0.), (0., 0.)))
+
+    value = env.value
+
+    def inject(tool, **kwargs):
+        reply = value(tool, **kwargs)
+        if tool == "evo_dynamics":
+            if fault == "no_model":
+                return {}
+            if fault == "bad_right_sag" and kwargs["side"] == "right":
+                reply["micro_dynamics"]["sag_q50_rad"] = [float("nan")] * 7
+            if fault == "no_contact":
+                reply["micro_dynamics"]["normal_force_z"] = None
+        if tool == "evo_fk" and "joints" in kwargs:
+            if fault == "old_urdf":
+                raise RuntimeError("unknown pad frame")
+            if fault == "wrong_travel" and kwargs["joints"]["right_finger_joint1"] < 0:
+                reply["poses"]["right_left_finger_pad"]["position"][1] += 0.004
+        return reply
+
+    monkeypatch.setattr(env, "value", inject)
+    out = run(env, {**bundle.parameters, "mode": "fold2_only"}, execute=True, workspace=tmp_path)
+    assert not out.ok and reason in out.why, out
+    assert not any(tool in ("evo_move_pair", "evo_set_grip", "evo_set_impedance") for tool, _ in env.calls)
+
+
+@pytest.mark.parametrize("mode", ["full_quarter_fold", "fold2_only"])
+@pytest.mark.parametrize("fault", ["contact_detected", "missed_right_endpoint"])
+def test_interrupted_laydown_never_releases_or_withdraws(tmp_path, monkeypatch, mode, fault):
+    bundle, run = load_policy(BUNDLE_DIR)
+    env = FakeEvoTowelEnv(tmp_path, start_half_folded=mode == "fold2_only")
+    value = env.value
+
+    def interrupt(tool, **kwargs):
+        if tool == "evo_move_pair" and "contact_stop" in kwargs:
+            if fault == "contact_detected":
+                env.calls.append((tool, kwargs))
+                env._reason = "contact_detected"
+                return {"state": "accepted", "action_id": "early-stop"}
+            reply = value(tool, **kwargs)
+            env.right_palm["position"][2] += 0.05
+            return reply
+        return value(tool, **kwargs)
+
+    monkeypatch.setattr(env, "value", interrupt)
+    out = run(env, {**bundle.parameters, "mode": mode}, execute=True, workspace=tmp_path)
+    assert not out.ok
+    assert out.why == ("laydown_interrupted:contact_detected" if fault == "contact_detected"
+                       else "laydown_endpoint_missed:right")
+    moves = [(tool, args) for tool, args in env.calls if tool in ("evo_set_grip", "evo_move_pair")]
+    assert moves[-1][0] == "evo_move_pair" and "contact_stop" in moves[-1][1]
+
+
+def test_proof_requires_visible_cloth_motion_on_both_sides(tmp_path):
+    perc = _load_bundle_mod("perception")
+    params = PolicyBundle.load(BUNDLE_DIR).parameters
+    env = FakeEvoTowelEnv(tmp_path)
+    cam = env.base_cam
+    scene = dict(cam_model=cam, table_origin=env.table_origin, table_normal=env.table_normal,
+                 towel_center_2d=(0., 0.), towel_size_m=(0.45, 0.45), towel_yaw_rad=0., towel_rgb=env.towel_rgb)
+    rgb, depth = _render_synthetic_table_scene(**scene)
+    plane = perc.fit_tabletop_plane(depth, cam, params)
+    fp = perc.segment_towel_on_table(rgb, depth, cam, plane, params)
+    detector = perc.WristHemDetector(env.profile, fp.appearance, plane, params)
+    points = np.array([[0.55, 0.1, 0.6], [0.55, -0.1, 0.6]])
+    raised = points + 0.045 * env.table_normal
+    palms = tuple(env.geom.pose_to_se3(p) for p in (env.left_palm, env.right_palm))
+
+    def capture(color, z, stamp):
+        base = {"camera": cam, "rgb": color, "depth": z, "meta": {"capture_us": stamp}}
+        return {"cams": {"base": base}, "palms": palms, "openings": (0.02, 0.02)}
+
+    def verify(before, after):
+        return perc.verify_proof_lift(detector=detector, before=before, after=after, grasp_points_base=points,
+                                      nips_base=raised, params=params)["ok"]
+
+    first = capture(rgb, depth, 1)
+    # The former P90-minus-median test counted static elevated red objects as a lift.
+    red, z = rgb.copy(), depth.copy()
+    for y in (-0.1, 0.1):
+        occluded, z_occ = _render_synthetic_table_scene(
+            **scene, elevated_box_2d=(-0.02, 0.02, y - 0.02, y + 0.02), elevated_box_h_m=0.06
+        )
+        mask = z_occ != depth
+        red[mask], z[mask] = occluded[mask], z_occ[mask]
+    assert not verify(capture(red, z, 1), capture(red, z, 2))
+    assert not verify(first, capture(red, z, 2))
+    assert not verify(first, capture(red, None, 2))
+    one_rgb, one_z = _render_synthetic_table_scene(**scene, lift_patch_base=points[:1])
+    assert not verify(first, capture(one_rgb, one_z, 2))
+    both_rgb, both_z = _render_synthetic_table_scene(**scene, lift_patch_base=points)
+    assert not verify(first, capture(both_rgb, both_z, 1))
+    assert verify(first, capture(both_rgb, both_z, 2))
+    assert not perc.verify_settled_fold(fp, fp, None, 0.5, params)["ok"]
 
 
 def test_sdk_evo_set_grip_and_move_pair_contact_stop_validation():

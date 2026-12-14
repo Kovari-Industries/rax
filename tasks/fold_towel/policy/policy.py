@@ -10,7 +10,7 @@ controlled via ``parameters["mode"]``:
   tensioned chord descent + synchronized dual partial release + slide-out + lift
   + 2-frame settled quarter-fold verification).
 - ``"fold2_only"``: Stage-1 ``neon-v4-apex`` parity starting directly from an
-  already-grasped Fold-2 hem (online wrist cloth appearance lock -> S0 tensioned
+  already-grasped Fold-2 hem (RGB-D handoff check -> S0 tensioned
   carry -> rigid-wrist PBVS alignment -> S1 laydown -> synchronized dual release
   -> slide-out -> lift -> 2-frame settled verification).
 
@@ -98,14 +98,53 @@ def _station_supports_tool(caps: Mapping[str, Any], tool_name: str) -> bool:
     return False
 
 
-def _station_supports_micro_dynamics(caps: Mapping[str, Any]) -> bool:
-    micro = caps.get("micro_dynamics")
-    if isinstance(micro, Mapping):
-        if isinstance(micro.get("configured"), bool):
-            return bool(micro["configured"])
-        if isinstance(micro.get("enabled"), bool):
-            return bool(micro["enabled"])
-    return _station_supports_tool(caps, "evo_set_impedance")
+def _check_gripper_model(ctx: Any, profile: Any, geom: Any) -> str | None:
+    """Confirm both pad offsets and jaw travel against Evo's assembled URDF via read-only FK."""
+    sides = ("left", "right")
+    links = [f"{arm}_palm" for arm in sides]
+    links.extend(f"{arm}_{jaw}_finger_pad" for arm in sides for jaw in sides)
+    for angle, travel in ((profile.joint_closed_rad, 0.0), (profile.joint_open_rad, profile.slide_travel_m)):
+        joints = {f"{arm}_finger_joint1": angle for arm in sides}
+        try:
+            poses = ctx.value("evo_fk", links=links, joints=joints)["poses"]
+            for arm in sides:
+                palm = geom.pose_to_se3(poses[f"{arm}_palm"])
+                for jaw, shift in (("left", travel), ("right", -travel)):
+                    pad = geom.pose_to_se3(poses[f"{arm}_{jaw}_finger_pad"])
+                    actual = palm[:3, :3].T @ (pad[:3, 3] - palm[:3, 3])
+                    expected = profile.nip_in_palm_m + np.array([0.0, shift, 0.0])
+                    if not np.allclose(actual, expected, rtol=0, atol=1e-5):
+                        return f"gripper_geometry_mismatch:{arm}:{jaw}"
+        except (RuntimeError, KeyError, TypeError, ValueError) as exc:
+            return f"gripper_geometry_unavailable:{exc}"
+    return None
+
+
+def _check_dynamics(ctx: Any, caps: Mapping[str, Any], *, sag: bool, contact: bool) -> str | None:
+    """Probe the actual estimator before changing gains or gripper positions."""
+    if not (sag or contact):
+        return None
+    if not _station_supports_tool(caps, "evo_dynamics"):
+        return "micro_dynamics_unavailable"
+    for side in ("left", "right") if sag else ("left",):
+        try:
+            estimate = ctx.value("evo_dynamics", side=side).get("micro_dynamics")
+        except RuntimeError as exc:
+            return f"micro_dynamics_query_failed:{side}:{exc}"
+        if not isinstance(estimate, Mapping) or "error" in estimate:
+            return f"micro_dynamics_unavailable:{side}"
+        if sag:
+            prediction = estimate.get("sag_q50_rad")
+            if not isinstance(prediction, list) or len(prediction) != 7 or not all(
+                isinstance(v, (float, int)) and math.isfinite(v) for v in prediction
+            ):
+                return f"sag_prediction_unavailable:{side}"
+        if contact and side == "left":
+            for key in ("normal_force_n", "normal_force_z"):
+                value = estimate.get(key)
+                if not isinstance(value, (float, int)) or not math.isfinite(value):
+                    return f"contact_estimate_unavailable:{side}"
+    return None
 
 
 def _build_contact_stop(
@@ -194,6 +233,53 @@ def _read_gripper_openings(status: Mapping[str, Any], profile: Any) -> tuple[flo
         profile.joint_rad_to_opening_fraction(jl),
         profile.joint_rad_to_opening_fraction(jr),
     )
+
+
+def _grasp_error(status: Mapping[str, Any], profile: Any, params: Mapping[str, Any]) -> str | None:
+    """Retained targets alone do not distinguish a grasp from an open hand."""
+    if status.get("feedback_fresh") is not True:
+        return "robot_feedback_not_fresh"
+    measured = (status.get("state") or {}).get("positions") or {}
+    retained = status.get("retained_grips") or {}
+    max_gap = float(params["verification"]["max_grasp_aperture_m"])
+    for side in ("left", "right"):
+        joint = f"{side}_finger_joint1"
+        for source, values in (("retained", retained), ("measured", measured)):
+            angle = values.get(joint)
+            if not isinstance(angle, (float, int)) or not profile.joint_open_rad <= angle <= profile.joint_closed_rad:
+                return f"missing_or_invalid_{source}_grip:{side}"
+            fraction = profile.joint_rad_to_opening_fraction(angle)
+            if profile.opening_fraction_to_aperture_m(fraction) > max_gap:
+                return f"open_{source}_grip:{side}"
+    return None
+
+
+def _check_laydown(
+    ctx: Any, result: Mapping[str, Any], endpoint: Mapping[str, Any],
+    profile: Any, geom: Any, params: Mapping[str, Any], trace: list[dict[str, Any]],
+) -> str | None:
+    """A verified stop can occur anywhere on the descent and on only one hand."""
+    reason = result.get("reason")
+    event = {"event": "laydown_check", "action_id": result.get("action_id"), "reason": reason}
+    trace.append(event)
+    # Evo clears retained grips on a contact stop. Leave recovery to the operator.
+    if reason != "completed" or result.get("physical_stop_verified") is not True:
+        return f"laydown_interrupted:{reason}"
+    grip_error = _grasp_error(ctx.value("evo_status"), profile, params)
+    if grip_error:
+        return grip_error
+    left, right, q_l, q_r = _read_palm_poses(ctx, geom)
+    mid = np.asarray(endpoint["midpoint"])
+    sep = np.asarray(endpoint["separation"])
+    limit = float(params["verification"]["max_release_error_m"])
+    for side, pose, quat, target in (("left", left, q_l, mid + 0.5 * sep), ("right", right, q_r, mid - 0.5 * sep)):
+        actual = profile.nip_position_from_palm(pose[:3, 3], quat)
+        expected = profile.nip_position_from_palm(target, endpoint[f"{side}_quaternion_xyzw"])
+        error = float(np.linalg.norm(actual - expected))
+        if not math.isfinite(error) or error > limit:
+            return f"laydown_endpoint_missed:{side}"
+        event[f"{side}_error_m"] = round(error, 5)
+    return None
 
 
 def _observe_scene(
@@ -387,6 +473,8 @@ def _execute_pickup_with_retry(
     ctx: Any,
     evo: Any,
     plan: Any,
+    appearance: Any,
+    previous_travel_dir_base: np.ndarray | None,
     profile: Any,
     table_plane: Any,
     perc: Any,
@@ -453,34 +541,38 @@ def _execute_pickup_with_retry(
     for attempt in range(1, max_retries + 1):
         legs = traj.pickup_pinch_waypoints(cur_plan, profile, table_plane, params)
         evo.set_grip("both", open_rad, retain=False, preview=True)
+        before_poses = _read_palm_poses(ctx, geom)
+        before_openings = _read_gripper_openings(ctx.value("evo_status"), profile)
         _, before_cams = _observe_scene(ctx, perc, workspace, frames_log, obs_ids)
+        if not any(c["camera"] is not None and c["depth"] is not None for c in before_cams.values()):
+            return False, f"{stage_label}_proof_lift_no_rgbd", cur_plan
         _maybe_set_impedance(
             ctx, preset="compliant_surface", enabled=has_impedance, execute=True, params=params, trace=trace
         )
         evo.move_pair("base_link", legs["approach_and_gather"], sag_compensation=use_sag, preview=True)
         evo.set_grip("both", close_rad, retain=True, preview=True)
+        error = _grasp_error(ctx.value("evo_status"), profile, params)
+        if error:
+            return False, error, cur_plan
         _maybe_set_impedance(
             ctx, preset="stiff_carry", enabled=has_impedance, execute=True, params=params, trace=trace
         )
         evo.move_pair("base_link", legs["proof_lift"], sag_compensation=use_sag, preview=True)
+        after_status = ctx.value("evo_status")
+        error = _grasp_error(after_status, profile, params)
+        if error:
+            return False, error, cur_plan
+        left, right, q_l, q_r = _read_palm_poses(ctx, geom)
         _, after_cams = _observe_scene(ctx, perc, workspace, frames_log, obs_ids)
-
-        ver_cam_name = next(
-            (c for c in ("base", "left_arm", "right_arm") if c in before_cams and c in after_cams and after_cams[c].get("camera") is not None),
-            None,
-        )
-        if ver_cam_name is None:
-            trace.append({"event": "proof_lift_unverifiable", "stage": stage_label, "attempt": attempt})
-            return False, f"{stage_label}_proof_lift_no_calibrated_camera", cur_plan
-
         proof = perc.verify_proof_lift(
-            before_rgb=before_cams[ver_cam_name]["rgb"],
-            after_rgb=after_cams[ver_cam_name]["rgb"],
-            before_depth=before_cams[ver_cam_name].get("depth"),
-            after_depth=after_cams[ver_cam_name].get("depth"),
-            camera=after_cams[ver_cam_name]["camera"],
-            table_plane=table_plane,
-            grasp_points_base=(cur_plan.left_grasp_base, cur_plan.right_grasp_base),
+            detector=perc.WristHemDetector(profile, appearance, table_plane, params),
+            before={"cams": before_cams, "palms": before_poses[:2], "openings": before_openings},
+            after={"cams": after_cams, "palms": (left, right), "openings": _read_gripper_openings(after_status, profile)},
+            grasp_points_base=np.vstack([cur_plan.left_grasp_base, cur_plan.right_grasp_base]),
+            nips_base=np.vstack([
+                profile.nip_position_from_palm(left[:3, 3], q_l),
+                profile.nip_position_from_palm(right[:3, 3], q_r),
+            ]),
             params=params,
         )
         trace.append({"event": "proof_lift", "stage": stage_label, "attempt": attempt, **proof})
@@ -497,8 +589,12 @@ def _execute_pickup_with_retry(
             fp_retry = _segment_from_best_camera(
                 retry_cams, table_plane, perc, geom, profile, (t_l, t_r), openings, params, workspace_xy
             )
-            if fp_retry is not None:
-                cur_plan = traj.choose_fold_plan(fp_retry, cur_plan.fold_index, table_plane, params)
+            if fp_retry is None:
+                return False, f"{stage_label}_retry_localization_failed", cur_plan
+            appearance = fp_retry.appearance
+            cur_plan = traj.choose_fold_plan(
+                fp_retry, cur_plan.fold_index, table_plane, params, previous_travel_dir_base=previous_travel_dir_base
+            )
 
     return False, f"{stage_label}_proof_lift_failed_after_{max_retries}_attempts", cur_plan
 
@@ -528,7 +624,7 @@ def _execute_fold2_carry_align_release(
     has_impedance: bool,
     use_contact_stop: bool,
     execute: bool,
-    initial_area_m2: float | None,
+    initial_area_m2: float,
     expected_final_area_ratio: float,
     fixed_sim_joints: set[str],
     frames_log: list[str],
@@ -662,13 +758,9 @@ def _execute_fold2_carry_align_release(
         contact_stop=contact_stop,
         preview=True,
     )
-    trace.append(
-        {
-            "event": "fold2_s1_complete",
-            "action_id": s1_res.get("action_id"),
-            "physical_stop_verified": s1_res.get("physical_stop_verified"),
-        }
-    )
+    error = _check_laydown(ctx, s1_res, s1_wps[-1], profile, geom, params, trace)
+    if error:
+        return False, error, {"laydown": trace[-1]}
 
     # Live S2: synchronized dual partial open (release_open_fraction ~ 0.316) to avoid corner drag.
     evo.set_grip("both", release_open_rad, retain=False, preview=True)
@@ -770,7 +862,7 @@ def run_fold_towel(
             measured={"mode": mode},
         )
 
-    active_profile_name = str(parameters.get("gripper_profile", "openarm_stock"))
+    active_profile_name = str(parameters.get("gripper_profile", ""))
     profiles = parameters.get("gripper_profiles", {})
     if active_profile_name not in profiles:
         return _make_step_result(
@@ -802,12 +894,22 @@ def run_fold_towel(
                 measured={"execute": True, "mode": mode},
             )
 
+    model_error = _check_gripper_model(ctx, profile, geom)
+    if model_error:
+        return _make_step_result(
+            step="station_check", ok=False, why=model_error, measured={"gripper_profile": active_profile_name},
+        )
     workspace_xy = _extract_workspace_xy(caps)
     has_impedance = _station_supports_tool(caps, "evo_set_impedance")
-    has_micro = _station_supports_micro_dynamics(caps)
     dyn_cfg = parameters.get("dynamics", {})
     use_sag = bool(dyn_cfg.get("sag_compensation", True))
-    use_contact_stop = bool(dyn_cfg.get("use_contact_stop", True)) and has_micro
+    use_contact_stop = bool(dyn_cfg.get("use_contact_stop", True))
+    dynamics_error = _check_dynamics(ctx, caps, sag=use_sag, contact=use_contact_stop)
+    if dynamics_error:
+        return _make_step_result(
+            step="station_check", ok=False, why=dynamics_error,
+            measured={"sag_compensation": use_sag, "use_contact_stop": use_contact_stop},
+        )
 
     t_l0, t_r0, q_l0, q_r0 = _read_palm_poses(ctx, geom)
     openings0 = _read_gripper_openings(status, profile)
@@ -842,53 +944,56 @@ def run_fold_towel(
         fp_scene = _segment_from_best_camera(
             cams0, table_plane, perc, geom, profile, (t_l0, t_r0), openings0, parameters, workspace_xy
         )
-        left_cam_entry = cams0.get("left_arm") or {}
-        right_cam_entry = cams0.get("right_arm") or {}
-        appearance = perc.lock_cloth_appearance_from_wrists(
-            left_cam_entry.get("rgb"),
-            right_cam_entry.get("rgb"),
-            left_cam_entry.get("camera"),
-            right_cam_entry.get("camera"),
-            t_l0,
-            t_r0,
-            openings0[0],
-            openings0[1],
-            profile,
-            table_plane,
-            parameters,
-            left_depth=left_cam_entry.get("depth"),
-            right_depth=right_cam_entry.get("depth"),
-        )
-        if appearance is None and fp_scene is not None:
-            appearance = fp_scene.appearance
+
+        def refuse_handoff(reason: str) -> Any:
+            return _make_step_result(
+                step="fold2_handoff_check", ok=False, why=reason, measured={"mode": mode},
+                frames=frames_log, observation_ids=obs_ids,
+            )
+
+        error = _grasp_error(status, profile, parameters)
+        if error:
+            return refuse_handoff(error)
+        if fp_scene is None:
+            return refuse_handoff("missing_handoff_towel")
+        # Match the segmented towel, not an arbitrary object between the pads.
+        appearance = fp_scene.appearance
+        detector = perc.WristHemDetector(profile, appearance, table_plane, parameters)
+        nips = np.vstack([start_nip_l, start_nip_r])
+        nip_heights = table_plane.height_above(nips)
+        verify = parameters["verification"]
+        min_lift = float(verify["min_proof_lift_m"])
+        radius = float(verify["cloth_patch_radius_m"])
+        for camera in cams0.values():
+            heights = detector.grasp_heights(camera, (t_l0, t_r0), openings0, nips, parameters)
+            if all(
+                h is not None and h >= min_lift and z >= min_lift and abs(h - z) <= radius
+                for h, z in zip(heights, nip_heights)
+            ):
+                break
+        else:
+            return refuse_handoff("missing_lifted_cloth_at_handoff")
 
         # Determine Fold-2 receiving far hem & crease from live cloth geometry.
         start_2d = table_plane.base_to_table_2d(np.vstack([start_nip_l, start_nip_r]))
         hem_vec_2d = start_2d[0] - start_2d[1]
         hem_span = float(np.linalg.norm(hem_vec_2d))
         if hem_span < 0.05:
-            return _make_step_result(
-                step="fold2_handoff_check",
-                ok=False,
-                why="bimanual_handoff_span_too_narrow",
-                measured={"hem_span_m": round(hem_span, 4)},
-                frames=frames_log,
-                observation_ids=obs_ids,
-            )
+            return refuse_handoff("bimanual_handoff_span_too_narrow")
         hem_dir_2d = hem_vec_2d / hem_span
         fwd_2d = np.array([hem_dir_2d[1], -hem_dir_2d[0]], dtype=np.float64)
-        if fwd_2d[0] < 0.0:
+        corners_2d = table_plane.base_to_table_2d(np.vstack(list(fp_scene.corners_base.values())))
+        relative = corners_2d - start_2d.mean(axis=0)
+        if relative.mean(axis=0) @ fwd_2d < 0:
             fwd_2d = -fwd_2d
-
-        if fp_scene is not None:
-            # Project far edge of segmented half-folded cloth along fwd_2d.
-            corners_2d = table_plane.base_to_table_2d(
-                np.vstack([fp_scene.corners_base["far_left"], fp_scene.corners_base["far_right"]])
-            )
-            far_proj = float(np.mean((corners_2d - start_2d.mean(axis=0)) @ fwd_2d))
-            carry_dist_m = max(far_proj, float(parameters.get("fold2", {}).get("min_carry_distance_m", 0.16)))
-        else:
-            carry_dist_m = float(parameters.get("fold2", {}).get("nominal_carry_distance_m", 0.36))
+        projections = np.sort(relative @ fwd_2d)
+        # Both hands must be at the same observed edge. Never extend a short
+        # or missing receiving edge with a nominal travel distance.
+        if np.max(np.abs(projections[:2])) > radius or np.ptp(projections[2:]) > radius:
+            return refuse_handoff("handoff_edge_misaligned")
+        carry_dist_m = float(np.mean(projections[2:]))
+        if carry_dist_m < float(parameters["fold2"]["min_carry_distance_m"]):
+            return refuse_handoff("handoff_receiving_hem_too_close")
 
         recv_2d = start_2d + carry_dist_m * fwd_2d[None, :]
         crease_mid = 0.5 * (start_2d.mean(axis=0) + recv_2d.mean(axis=0))
@@ -922,7 +1027,7 @@ def run_fold_towel(
             has_impedance=has_impedance,
             use_contact_stop=use_contact_stop,
             execute=execute,
-            initial_area_m2=None if fp_scene is None else fp_scene.area_m2,
+            initial_area_m2=fp_scene.area_m2,
             expected_final_area_ratio=0.50,
             fixed_sim_joints=fixed_sim_joints,
             frames_log=frames_log,
@@ -941,7 +1046,7 @@ def run_fold_towel(
         }
         _write_trace(output_dir, {"measured": measured, "trace": trace})
         return _make_step_result(
-            step="fold2_complete" if execute else "preview_complete",
+            step=("fold2_complete" if execute else "preview_complete") if ok_f2 else "fold2_failed",
             ok=ok_f2,
             why=why_f2,
             measured=measured,
@@ -978,6 +1083,8 @@ def run_fold_towel(
         ctx=ctx,
         evo=evo,
         plan=plan1,
+        appearance=fp_init.appearance,
+        previous_travel_dir_base=None,
         profile=profile,
         table_plane=table_plane,
         perc=perc,
@@ -1098,7 +1205,16 @@ def run_fold_towel(
     _maybe_set_impedance(ctx, preset="stiff_carry", enabled=has_impedance, execute=True, params=parameters, trace=trace)
     evo.move_pair("base_link", f1_carry_wps, sag_compensation=use_sag, preview=True)
     _maybe_set_impedance(ctx, preset="compliant_surface", enabled=has_impedance, execute=True, params=parameters, trace=trace)
-    evo.move_pair("base_link", f1_lower_wps, sag_compensation=use_sag, contact_stop=f1_contact_stop, preview=True)
+    lower = evo.move_pair(
+        "base_link", f1_lower_wps, sag_compensation=use_sag, contact_stop=f1_contact_stop, preview=True
+    )
+    error = _check_laydown(ctx, lower, f1_lower_wps[-1], profile, geom, parameters, trace)
+    if error:
+        _write_trace(output_dir, {"trace": trace})
+        return _make_step_result(
+            step="fold1_laydown", ok=False, why=error, measured={"laydown": trace[-1]},
+            frames=frames_log, observation_ids=obs_ids,
+        )
     evo.set_grip("both", f1_release_rad, retain=False, preview=True)
 
     t_l1r, t_r1r, q_l1r, q_r1r = _read_palm_poses(ctx, geom)
@@ -1157,6 +1273,8 @@ def run_fold_towel(
         ctx=ctx,
         evo=evo,
         plan=plan2,
+        appearance=fp_mid_2.appearance,
+        previous_travel_dir_base=plan1.travel_dir_base,
         profile=profile,
         table_plane=table_plane,
         perc=perc,
@@ -1242,7 +1360,7 @@ def run_fold_towel(
     }
     _write_trace(output_dir, {"measured": measured, "trace": trace})
     return _make_step_result(
-        step="quarter_fold_complete",
+        step="quarter_fold_complete" if ok_f2 else "fold2_failed",
         ok=ok_f2,
         why=why_f2,
         measured=measured,

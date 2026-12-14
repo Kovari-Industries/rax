@@ -999,6 +999,37 @@ class WristHemDetector:
                 cv2.fillConvexPoly(sm_pad, pts, 255)
         return sm_all, sm_pad
 
+    def grasp_heights(
+        self,
+        frame: Mapping[str, Any],
+        palms: tuple[np.ndarray, np.ndarray],
+        openings: tuple[float, float],
+        points_base: np.ndarray,
+        params: Mapping[str, Any],
+    ) -> list[float | None]:
+        """Measure visible cloth near each grasp in the table frame, excluding both hands."""
+        camera, depth = frame.get("camera"), frame.get("depth")
+        if camera is None or depth is None or depth.shape != frame["rgb"].shape[:2]:
+            return [None, None]
+        mask = np.zeros_like(depth, dtype=np.uint8)
+        for palm, opening in zip(palms, openings):
+            hand, _ = self._build_self_masks(camera, palm, opening)
+            mask |= hand
+        cloth = self._segment_cloth(frame["rgb"], mask)
+        xyz, _ = camera.backproject_depth_to_base(depth, mask=cloth, stride=1)
+        xy = self.table_plane.base_to_table_2d(xyz)
+        heights = self.table_plane.height_above(xyz)
+        cfg = params["verification"]
+        radius = float(cfg["cloth_patch_radius_m"])
+        minimum = int(cfg["min_cloth_samples"])
+        result: list[float | None] = []
+        for center in self.table_plane.base_to_table_2d(points_base):
+            local = heights[np.linalg.norm(xy - center, axis=1) <= radius]
+            # Use the same robust statistic on both captures. A handful of
+            # stray depth pixels must never count as a grasp.
+            result.append(float(np.median(local)) if len(local) >= minimum else None)
+        return result
+
     def _extract_edges_2d(
         self,
         rgb: np.ndarray,
@@ -1501,73 +1532,40 @@ class CausalFeatureState:
 
 def verify_proof_lift(
     *,
-    before_rgb: np.ndarray,
-    after_rgb: np.ndarray,
-    before_depth: np.ndarray | None,
-    after_depth: np.ndarray | None,
-    camera: CameraModel,
-    table_plane: TablePlane,
-    grasp_points_base: Sequence[np.ndarray],
+    detector: WristHemDetector,
+    before: Mapping[str, Any],
+    after: Mapping[str, Any],
+    grasp_points_base: np.ndarray,
+    nips_base: np.ndarray,
     params: Mapping[str, Any],
 ) -> dict[str, Any]:
-    """Verify both grasped towel corners rose off the table after proof lift."""
-    v_cfg = params.get("verification", {})
-    min_lift_m = float(v_cfg.get("min_proof_lift_m", 0.018))
-    min_rgb_diff = float(v_cfg.get("min_proof_lift_rgb_diff", 14.0))
-    patch_r = int(v_cfg.get("proof_lift_patch_radius_px", 18))
-    h_img, w_img = after_rgb.shape[:2]
-
-    per_point: list[dict[str, Any]] = []
-    all_ok = True
-    for idx, pt in enumerate(grasp_points_base):
-        uv, valid = camera.project_base_points(np.asarray(pt, dtype=np.float64).reshape(1, 3))
-        if not bool(valid[0]):
-            per_point.append({"index": idx, "ok": False, "reason": "grasp_point_out_of_fov"})
-            all_ok = False
+    """Require matching RGB-D cloth evidence at both hands in distinct captures."""
+    min_lift = float(params["verification"]["min_proof_lift_m"])
+    radius = float(params["verification"]["cloth_patch_radius_m"])
+    nip_heights = detector.table_plane.height_above(nips_base)
+    evidence = []
+    for name in ("base", "left_arm", "right_arm"):
+        first = before["cams"].get(name)
+        last = after["cams"].get(name)
+        if not first or not last:
             continue
-        u0, v0 = int(round(float(uv[0, 0]))), int(round(float(uv[0, 1])))
-        u_lo, u_hi = max(0, u0 - patch_r), min(w_img, u0 + patch_r + 1)
-        v_lo, v_hi = max(0, v0 - patch_r), min(h_img, v0 + patch_r + 1)
-
-        # RGB change check (catches empty-jaw air lifts on RGB-only stations too).
-        diff_patch = np.abs(
-            after_rgb[v_lo:v_hi, u_lo:u_hi].astype(np.float32)
-            - before_rgb[v_lo:v_hi, u_lo:u_hi].astype(np.float32)
-        ).mean(axis=2)
-        rgb_p90 = float(np.percentile(diff_patch, 90)) if diff_patch.size else 0.0
-
-        lift_m: float | None = None
-        if before_depth is not None and after_depth is not None:
-            patch_a = after_depth[v_lo:v_hi, u_lo:u_hi].astype(np.float64) * camera.depth_scale_m
-            patch_b = before_depth[v_lo:v_hi, u_lo:u_hi].astype(np.float64) * camera.depth_scale_m
-            valid_a = (patch_a >= 0.10) & (patch_a <= 2.20)
-            valid_b = (patch_b >= 0.10) & (patch_b <= 2.20)
-            if int(np.count_nonzero(valid_a)) >= 12 and int(np.count_nonzero(valid_b)) >= 12:
-                va, ua = np.nonzero(valid_a)
-                vb, ub = np.nonzero(valid_b)
-                ra = camera.undistort_pixels(np.column_stack([ua + u_lo, va + v_lo]).astype(np.float64))
-                rb = camera.undistort_pixels(np.column_stack([ub + u_lo, vb + v_lo]).astype(np.float64))
-                pa_base = (ra * patch_a[va, ua][:, None]) @ camera.camera_to_base[:3, :3].T + camera.camera_to_base[:3, 3]
-                pb_base = (rb * patch_b[vb, ub][:, None]) @ camera.camera_to_base[:3, :3].T + camera.camera_to_base[:3, 3]
-                ha = float(np.percentile(table_plane.height_above(pa_base), 90))
-                hb = float(np.percentile(table_plane.height_above(pb_base), 50))
-                lift_m = ha - hb
-
-        if lift_m is not None:
-            ok_pt = lift_m >= min_lift_m
-        else:
-            ok_pt = rgb_p90 >= min_rgb_diff
-        per_point.append(
-            {
-                "index": idx,
-                "ok": bool(ok_pt),
-                "lift_m": None if lift_m is None else round(lift_m, 4),
-                "rgb_diff_p90": round(rgb_p90, 2),
-            }
-        )
-        all_ok &= ok_pt
-
-    return {"ok": bool(all_ok), "points": per_point}
+        t0 = first["meta"].get("capture_us")
+        t1 = last["meta"].get("capture_us")
+        if t0 is None or t1 is None or t1 <= t0:
+            continue
+        baseline = detector.grasp_heights(first, before["palms"], before["openings"], grasp_points_base, params)
+        lifted = detector.grasp_heights(last, after["palms"], after["openings"], grasp_points_base, params)
+        points = []
+        for i, (low, high) in enumerate(zip(baseline, lifted)):
+            if low is None or high is None:
+                break
+            delta = high - low
+            ok = delta >= min_lift and high >= min_lift and abs(high - nip_heights[i]) <= radius
+            points.append({"index": i, "ok": bool(ok), "lift_m": round(delta, 4)})
+        if len(points) == 2:
+            return {"ok": all(pt["ok"] for pt in points), "camera": name, "points": points}
+        evidence.append(name)
+    return {"ok": False, "reason": "insufficient_rgbd_cloth_evidence", "cameras": evidence}
 
 
 def verify_settled_fold(
@@ -1595,11 +1593,10 @@ def verify_settled_fold(
     max_corner_drift_m = max(corner_drifts)
     settled = center_drift_m <= max_drift_m and max_corner_drift_m <= max_drift_m * 1.5
 
-    area_ratio: float | None = None
-    area_ok = True
-    if initial_area_m2 is not None and initial_area_m2 > 1e-4:
-        area_ratio = float(fp2.area_m2 / initial_area_m2)
-        area_ok = abs(area_ratio - float(expected_area_ratio)) <= area_tol
+    if initial_area_m2 is None or not math.isfinite(initial_area_m2) or initial_area_m2 <= 0.0:
+        return {"ok": False, "reason": "missing_initial_towel_area"}
+    area_ratio = float(fp2.area_m2 / initial_area_m2)
+    area_ok = abs(area_ratio - float(expected_area_ratio)) <= area_tol
 
     rect_ok = fp2.rectangularity >= min_rect
     aspect_ok = fp2.aspect_ratio <= max_aspect
@@ -1607,7 +1604,7 @@ def verify_settled_fold(
     reasons = []
     if not settled:
         reasons.append(f"unsettled_drift_{max_corner_drift_m * 1000:.1f}mm")
-    if not area_ok and area_ratio is not None:
+    if not area_ok:
         reasons.append(f"area_ratio_{area_ratio:.2f}_vs_{expected_area_ratio:.2f}")
     if not rect_ok:
         reasons.append(f"low_rectangularity_{fp2.rectangularity:.2f}")
@@ -1620,7 +1617,7 @@ def verify_settled_fold(
         "center_drift_m": round(center_drift_m, 5),
         "max_corner_drift_m": round(max_corner_drift_m, 5),
         "area_m2": round(fp2.area_m2, 5),
-        "area_ratio": None if area_ratio is None else round(area_ratio, 4),
+        "area_ratio": round(area_ratio, 4),
         "expected_area_ratio": round(float(expected_area_ratio), 4),
         "rectangularity": round(fp2.rectangularity, 4),
         "aspect_ratio": round(fp2.aspect_ratio, 4),

@@ -41,7 +41,6 @@
       "lift_speed_scale": 0.45,
       "lower_z_offset_m": 0.00225,
       "min_carry_distance_m": 0.16,
-      "nominal_carry_distance_m": 0.36,
       "pad_clearance_floor_m": 0.011503,
       "pbvs_max_correction_m": 0.03,
       "pbvs_min_confidence": 0.35,
@@ -55,62 +54,62 @@
       "withdraw_local_dy_m": -0.000688,
       "withdraw_speed_scale": 0.32
     },
-    "gripper_profile": "openarm_stock",
+    "gripper_profile": "openarm_fine_tip",
     "gripper_profiles": {
       "openarm_fine_tip": {
-        "cad_source": "evo_v4_anchorpoint/tools/solidworks/exports/damiao_arm/stl/fine_tip_flange_{left,right}.STL and evo-sim v3-step-tip-20260825-rubber-2mm",
+        "cad_source": "Anchorpoint d93f4bc fine_tip_flange_{left-2,right-1}.STL, v3 palm registration and 2 mm rubber in Evo anchorpoint_hand.xacro",
         "full_aperture_m": 0.0948,
         "joint_closed_rad": 0.0,
         "joint_open_margin_rad": 0.02,
         "joint_open_rad": -0.90163709,
         "nip_in_palm_m": [
-          0.0,
+          -0.01819465,
           0.0,
           0.04564
         ],
         "pad_face_vertices_in_palm_m": [
           [
-            -0.005705,
+            -0.02389965,
             0.0,
             0.04064
           ],
           [
-            0.0,
-            0.0,
-            0.04064
-          ],
-          [
-            0.005705,
+            -0.01819465,
             0.0,
             0.04064
           ],
           [
-            -0.005705,
+            -0.01248965,
+            0.0,
+            0.04064
+          ],
+          [
+            -0.02389965,
             0.0,
             0.04564
           ],
           [
-            0.0,
-            0.0,
-            0.04564
-          ],
-          [
-            0.005705,
+            -0.01819465,
             0.0,
             0.04564
           ],
           [
-            -0.005705,
+            -0.01248965,
+            0.0,
+            0.04564
+          ],
+          [
+            -0.02389965,
             0.0,
             0.05064
           ],
           [
-            0.0,
+            -0.01819465,
             0.0,
             0.05064
           ],
           [
-            0.005705,
+            -0.01248965,
             0.0,
             0.05064
           ]
@@ -118,12 +117,12 @@
         "self_mask_boxes_in_palm": [
           {
             "closed_max_m": [
-              0.005705,
+              -0.01248965,
               0.002,
               0.05064
             ],
             "closed_min_m": [
-              -0.005705,
+              -0.02389965,
               0.0,
               0.04064
             ],
@@ -137,12 +136,12 @@
           },
           {
             "closed_max_m": [
-              0.005705,
+              -0.01248965,
               0.0,
               0.05064
             ],
             "closed_min_m": [
-              -0.005705,
+              -0.02389965,
               -0.002,
               0.04064
             ],
@@ -157,13 +156,13 @@
           {
             "closed_max_m": [
               0.0245,
-              0.0356,
+              0.0495,
               0.05164
             ],
             "closed_min_m": [
               -0.0245,
               0.002,
-              -0.03456
+              -0.04061
             ],
             "name": "left_finger_metal",
             "opening_translation_per_unit_m": [
@@ -181,8 +180,8 @@
             ],
             "closed_min_m": [
               -0.0245,
-              -0.0356,
-              -0.03456
+              -0.0495,
+              -0.04061
             ],
             "name": "right_finger_metal",
             "opening_translation_per_unit_m": [
@@ -461,13 +460,15 @@
     },
     "verification": {
       "area_ratio_tolerance": 0.14,
+      "cloth_patch_radius_m": 0.05,
       "max_fold_aspect_ratio": 3.2,
+      "max_grasp_aperture_m": 0.012,
+      "max_release_error_m": 0.008,
       "max_settled_drift_m": 0.012,
+      "min_cloth_samples": 12,
       "min_fold_rectangularity": 0.65,
       "min_proof_lift_m": 0.018,
-      "min_proof_lift_rgb_diff": 14.0,
-      "post_release_settle_s": 0.15,
-      "proof_lift_patch_radius_px": 18
+      "post_release_settle_s": 0.15
     },
     "wrist_hem": {
       "cloth_lab_gate_z": 3.2,
@@ -493,13 +494,15 @@
     "method": "sim_to_real_policy_transfer",
     "source_bundle": "evo-sim@b4a6cc9 outputs/pixel-code-policy/candidates-r8-neon/neon-v4-apex (25/30 strict, 25/26 post-handoff on virgin 501-510)",
     "source_skills": "evo-sim@b4a6cc9 src/evo_sim/skills/cloth/assisted.py (first_fold_hinge_path, second_fold_tensioned_laydown_path)",
-    "target_platform": "Evo v3 on Jetson Orin via RAX MCP (evo_move_pair + contact_stop, evo_set_grip side=both)"
+    "station_gripper": "Operator-confirmed Anchorpoint fine tip. Palm offset and aperture use the openarm_fine_tip CAD profile.",
+    "target_platform": "Evo v3 on Jetson Orin via RAX MCP (evo_move_pair + contact_stop, evo_set_grip side=both)",
+    "verification": "Conservative offline thresholds for the RGB-D replay fixtures. Validate on the mounted gripper before hardware qualification."
   },
   "schema": "rax.policy-bundle/1",
   "source_hashes": {
-    "geometry.py": "b4b6f0f6593a91422aa01a1232e5d27659765c50db98f238d8e6ec69490d6b61",
-    "perception.py": "94abb616b1021c1ded417149abe06c1f2dc2f885106c22ad13b50fbb70f141b4",
-    "policy.py": "f067269d285d97581d032c3d86535518f362130a6fb74ef9dd9aab8a2fb04e9a",
+    "geometry.py": "568d0570f02782c9ad289dc378681534ed467ae56635e82725e275741849be37",
+    "perception.py": "9c718d93065ff845074abc978fc6a9ab53d3d35b524210138c9938fbdc4177dc",
+    "policy.py": "05d4f1a840b4762a687cdb60d0bf3f1e90067dee5c318b417158b2a08ab80425",
     "trajectories.py": "dcac5768a76adacb3a7ba0daec542778a56c20a59c7047adf449f9f959609f98"
   },
   "status": "rehearsed",

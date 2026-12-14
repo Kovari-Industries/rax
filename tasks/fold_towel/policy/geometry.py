@@ -262,10 +262,13 @@ class OpenArmProfile:
         return palm + rot @ self.nip_in_palm_m
 
     def pad_min_height_offset(self, palm_quat_xyzw: Any, table_normal: Any) -> float:
-        """Signed offset along ``table_normal`` from ``palm`` origin to lowest CAD pad vertex."""
+        """Lowest pad face offset along the table normal over the entire jaw travel."""
         rot = quat_xyzw_to_rot(palm_quat_xyzw)
         n_palm = rot.T @ unit_vec3(table_normal)
-        return float(np.min(self.pad_face_vertices_in_palm_m @ n_palm))
+        # The two pad faces translate in opposite directions along palm Y.
+        # Bound the entire opening sweep, including release at a rolled wrist.
+        closed = float(np.min(self.pad_face_vertices_in_palm_m @ n_palm))
+        return closed - self.slide_travel_m * abs(float(n_palm[1]))
 
     def pad_min_table_clearance(
         self,
@@ -274,7 +277,7 @@ class OpenArmProfile:
         table_origin: Any,
         table_normal: Any,
     ) -> float:
-        """Exact height (m) of the lowest CAD pad vertex above the fitted tabletop plane."""
+        """Lower bound on pad face clearance over the full range of jaw openings."""
         palm = np.asarray(palm_pos_base, dtype=np.float64).reshape(3)
         origin = np.asarray(table_origin, dtype=np.float64).reshape(3)
         normal = unit_vec3(table_normal)

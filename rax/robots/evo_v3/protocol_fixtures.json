@@ -89,13 +89,13 @@
     {
       "kind": "set_grip",
       "side": "left",
-      "position_rad": 0.1,
+      "position_rad": -0.02,
       "retain": true
     },
     {
       "kind": "set_grip",
       "side": "both",
-      "position_rad": 0.1,
+      "position_rad": -0.02,
       "retain": true
     },
     {
