@@ -286,9 +286,31 @@ class Evo:
             kw["right"] = right
         return self.execute("evo_move_eef", frame=frame, **kw)
 
-    def move_pair(self, frame, waypoints, *, sag_compensation=False, **kw):
+    def move_pair(self, frame, waypoints, *, sag_compensation=False, contact_stop=None, **kw):
         _add_sag(kw, sag_compensation)
+        if contact_stop is not None:
+            _validate_contact_stop(contact_stop)
+            kw["contact_stop"] = contact_stop
         return self.execute("evo_move_pair", frame=frame, waypoints=waypoints, **kw)
+
+    def set_grip(self, side, position_rad, *, retain=False, preview=False,
+                 wait_timeout_s=20, cancelled=None):
+        """Set one or both finger angles (side in {'left', 'right', 'both'})."""
+        if side not in ("left", "right", "both"):
+            raise ValueError("set_grip side must be 'left', 'right', or 'both'")
+        if not is_finite_number(position_rad):
+            raise ValueError("set_grip position_rad must be finite")
+        if type(retain) is not bool:
+            raise ValueError("set_grip retain must be a boolean")
+        return self.execute(
+            "evo_set_grip",
+            side=side,
+            position_rad=float(position_rad),
+            retain=retain,
+            preview=preview,
+            wait_timeout_s=wait_timeout_s,
+            cancelled=cancelled,
+        )
 
     def normal_slide(self, side, setup, inward_base, travel_m, duration_s, target_n, *,
                      force_source=None, **kw):

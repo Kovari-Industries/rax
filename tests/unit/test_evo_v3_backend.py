@@ -980,7 +980,7 @@ def test_session_refuses_wrong_robot_before_motion(tmp_path):
 
 def test_cloth_action_fixtures_cross_the_adapter_with_session_ownership(tmp_path):
     fixtures = json.loads(Path("rax/robots/evo_v3/protocol_fixtures.json").read_text())
-    assert len(fixtures["cloth_actions"]) == 7
+    assert len(fixtures["cloth_actions"]) == 8
     with service(tmp_path, lambda r: {"action_id": r["id"], "state": "accepted"}) as (
         client,
         received,
@@ -1009,10 +1009,7 @@ def test_sdk_sends_contract_actions_with_identical_preview_and_dispatch():
         args = {key: value for key, value in action.items() if key != "kind"}
         ctx.value.side_effect = [{"valid": True}, {"action_id": "a"},
                                  {"state": "succeeded", "physical_stop_verified": True}]
-        if kind == "set_grip":
-            evo.execute("evo_set_grip", **args, preview=True)
-        else:
-            getattr(evo, kind)(**args, preview=True)
+        getattr(evo, kind)(**args, preview=True)
         assert ctx.value.call_args_list == [
             call("evo_preview", action=action), call("evo_" + kind, **args),
             call("evo_action_status", action_id="a"),
@@ -1326,6 +1323,8 @@ def test_fixed_sim_joints_refuses_simulated_carriage_and_neck_commands(tmp_path)
         backend.call("evo_move_body", {"targets": {"left_joint1": 0.15}})
     with pytest.raises(EvoRefused, match="left_finger_joint1"):
         backend.call("evo_set_grip", {"side": "left", "position_rad": -0.1, "retain": False})
+    with pytest.raises(EvoRefused, match="left_finger_joint1"):
+        backend.call("evo_set_grip", {"side": "both", "position_rad": -0.1, "retain": False})
     with pytest.raises(EvoRefused, match="carriage_joint"):
         backend.call("evo_move_carriage", {"position_m": 0.2})
     with pytest.raises(EvoRefused, match="neck_pitch_joint"):
@@ -1413,6 +1412,8 @@ def test_fixed_sim_joints_blocks_drivetrain_and_joint_bounds_enforced_and_advert
         backend.call("evo_move_joints", {"targets": {"left_joint2": -0.5}})
     with pytest.raises(EvoRefused, match="joint_bounds.*left_finger_joint1"):
         backend.call("evo_set_grip", {"side": "left", "position_rad": 0.7, "retain": False})
+    with pytest.raises(EvoRefused, match="joint_bounds.*left_finger_joint1"):
+        backend.call("evo_set_grip", {"side": "both", "position_rad": 0.7, "retain": False})
     with pytest.raises(EvoRefused, match="joint_bounds.*left_joint2"):
         backend.call("evo_preview", {"action": {"kind": "move_body", "targets": {"left_joint2": 0.4}}})
 

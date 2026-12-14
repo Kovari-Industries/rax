@@ -93,6 +93,12 @@
       "retain": true
     },
     {
+      "kind": "set_grip",
+      "side": "both",
+      "position_rad": 0.1,
+      "retain": true
+    },
+    {
       "kind": "move_body",
       "targets": {
         "left_joint1": 0.1
@@ -142,7 +148,18 @@
           ]
         }
       ],
-      "speed_scale": 0.5
+      "speed_scale": 0.5,
+      "contact_stop": {
+        "side": "left",
+        "normal_base": [
+          0,
+          0,
+          -1
+        ],
+        "max_normal_n": 3.0,
+        "min_z_score": 3.0,
+        "debounce_ticks": 3
+      }
     }
   ],
   "sam_requests": [

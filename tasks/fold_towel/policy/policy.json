@@ -1,0 +1,532 @@
+{
+  "entrypoint": "policy.py:run_fold_towel",
+  "parameters": {
+    "dynamics": {
+      "contact_stop_debounce_ticks": 3,
+      "contact_stop_max_normal_n": 4.0,
+      "contact_stop_min_z_score": 3.5,
+      "impedance_valid_for_s": 12.0,
+      "sag_compensation": true,
+      "use_contact_stop": true
+    },
+    "fold1": {
+      "apex_inward_relief_m": 0.0045,
+      "carry_speed_scale": 0.45,
+      "carry_waypoints": 14,
+      "final_draw_m": 0.009,
+      "full_open_fraction": 1.0,
+      "lift_dz_m": 0.045,
+      "lift_speed_scale": 0.45,
+      "lower_outward_y_m": 0.0012,
+      "lower_speed_scale": 0.25,
+      "lower_z_offset_m": 0.0015,
+      "pad_clearance_floor_m": 0.01,
+      "release_nip_height_m": 0.016,
+      "release_open_fraction": 0.45,
+      "withdraw_outward_y_m": 0.022,
+      "withdraw_retreat_m": 0.014,
+      "withdraw_speed_scale": 0.35
+    },
+    "fold2": {
+      "apex_scale": 1.0,
+      "descent_power": 0.96,
+      "dx_rel_from_hem_l_m": -0.004037,
+      "dx_rel_from_hem_r_m": -0.005126,
+      "end_height_m": 0.016,
+      "final_draw_m": 0.001,
+      "forward_bow_m": 0.02,
+      "full_open_fraction": 1.0,
+      "lateral_span_bow_m": 0.0045,
+      "lift_dz_m": 0.04,
+      "lift_speed_scale": 0.45,
+      "lower_z_offset_m": 0.00225,
+      "min_carry_distance_m": 0.16,
+      "nominal_carry_distance_m": 0.36,
+      "pad_clearance_floor_m": 0.011503,
+      "pbvs_max_correction_m": 0.03,
+      "pbvs_min_confidence": 0.35,
+      "release_open_fraction": 0.316456,
+      "s0_speed_scale": 0.42,
+      "s0_waypoints": 10,
+      "s1_speed_scale": 0.28,
+      "s1_waypoints": 10,
+      "vertical_bow_m": 0.014,
+      "withdraw_local_dx_m": 0.027928,
+      "withdraw_local_dy_m": -0.000688,
+      "withdraw_speed_scale": 0.32
+    },
+    "gripper_profile": "openarm_stock",
+    "gripper_profiles": {
+      "openarm_fine_tip": {
+        "cad_source": "evo_v4_anchorpoint/tools/solidworks/exports/damiao_arm/stl/fine_tip_flange_{left,right}.STL and evo-sim v3-step-tip-20260825-rubber-2mm",
+        "full_aperture_m": 0.0948,
+        "joint_closed_rad": 0.0,
+        "joint_open_margin_rad": 0.02,
+        "joint_open_rad": -0.90163709,
+        "nip_in_palm_m": [
+          0.0,
+          0.0,
+          0.04564
+        ],
+        "pad_face_vertices_in_palm_m": [
+          [
+            -0.005705,
+            0.0,
+            0.04064
+          ],
+          [
+            0.0,
+            0.0,
+            0.04064
+          ],
+          [
+            0.005705,
+            0.0,
+            0.04064
+          ],
+          [
+            -0.005705,
+            0.0,
+            0.04564
+          ],
+          [
+            0.0,
+            0.0,
+            0.04564
+          ],
+          [
+            0.005705,
+            0.0,
+            0.04564
+          ],
+          [
+            -0.005705,
+            0.0,
+            0.05064
+          ],
+          [
+            0.0,
+            0.0,
+            0.05064
+          ],
+          [
+            0.005705,
+            0.0,
+            0.05064
+          ]
+        ],
+        "self_mask_boxes_in_palm": [
+          {
+            "closed_max_m": [
+              0.005705,
+              0.002,
+              0.05064
+            ],
+            "closed_min_m": [
+              -0.005705,
+              0.0,
+              0.04064
+            ],
+            "name": "left_finger_pad",
+            "opening_translation_per_unit_m": [
+              0.0,
+              0.0474,
+              0.0
+            ],
+            "part_type": "pad"
+          },
+          {
+            "closed_max_m": [
+              0.005705,
+              0.0,
+              0.05064
+            ],
+            "closed_min_m": [
+              -0.005705,
+              -0.002,
+              0.04064
+            ],
+            "name": "right_finger_pad",
+            "opening_translation_per_unit_m": [
+              0.0,
+              -0.0474,
+              0.0
+            ],
+            "part_type": "pad"
+          },
+          {
+            "closed_max_m": [
+              0.0245,
+              0.0356,
+              0.05164
+            ],
+            "closed_min_m": [
+              -0.0245,
+              0.002,
+              -0.03456
+            ],
+            "name": "left_finger_metal",
+            "opening_translation_per_unit_m": [
+              0.0,
+              0.0474,
+              0.0
+            ],
+            "part_type": "metal"
+          },
+          {
+            "closed_max_m": [
+              0.0245,
+              -0.002,
+              0.05164
+            ],
+            "closed_min_m": [
+              -0.0245,
+              -0.0356,
+              -0.03456
+            ],
+            "name": "right_finger_metal",
+            "opening_translation_per_unit_m": [
+              0.0,
+              -0.0474,
+              0.0
+            ],
+            "part_type": "metal"
+          },
+          {
+            "closed_max_m": [
+              0.0285,
+              0.0841,
+              -0.03456
+            ],
+            "closed_min_m": [
+              -0.0285,
+              -0.0841,
+              -0.059
+            ],
+            "name": "hand_housing",
+            "opening_translation_per_unit_m": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "part_type": "carriage"
+          }
+        ],
+        "slide_travel_m": 0.0474
+      },
+      "openarm_stock": {
+        "cad_source": "evo@ee87a7e23~1:packages/evo_description/urdf/ee/openarm_hand.xacro and meshes/ee/openarm_hand/collision/{hand,finger}.stl",
+        "full_aperture_m": 0.088,
+        "joint_closed_rad": 0.0,
+        "joint_open_margin_rad": 0.02,
+        "joint_open_rad": -0.90163709,
+        "nip_in_palm_m": [
+          0.0,
+          0.0,
+          0.039
+        ],
+        "pad_face_vertices_in_palm_m": [
+          [
+            -0.01347,
+            0.0,
+            0.03
+          ],
+          [
+            0.0,
+            0.0,
+            0.03
+          ],
+          [
+            0.01343,
+            0.0,
+            0.03
+          ],
+          [
+            -0.01347,
+            0.0,
+            0.03846
+          ],
+          [
+            0.0,
+            0.0,
+            0.03846
+          ],
+          [
+            0.01343,
+            0.0,
+            0.03846
+          ],
+          [
+            -0.01347,
+            0.0,
+            0.04692
+          ],
+          [
+            0.0,
+            0.0,
+            0.04692
+          ],
+          [
+            0.01343,
+            0.0,
+            0.04692
+          ]
+        ],
+        "self_mask_boxes_in_palm": [
+          {
+            "closed_max_m": [
+              0.01343,
+              0.004,
+              0.04692
+            ],
+            "closed_min_m": [
+              -0.01347,
+              0.0,
+              0.03
+            ],
+            "name": "left_finger_pad",
+            "opening_translation_per_unit_m": [
+              0.0,
+              0.044,
+              0.0
+            ],
+            "part_type": "pad"
+          },
+          {
+            "closed_max_m": [
+              0.01343,
+              0.0,
+              0.04692
+            ],
+            "closed_min_m": [
+              -0.01347,
+              -0.004,
+              0.03
+            ],
+            "name": "right_finger_pad",
+            "opening_translation_per_unit_m": [
+              0.0,
+              -0.044,
+              0.0
+            ],
+            "part_type": "pad"
+          },
+          {
+            "closed_max_m": [
+              0.0305,
+              0.03306,
+              0.04692
+            ],
+            "closed_min_m": [
+              -0.03047,
+              0.004,
+              -0.048
+            ],
+            "name": "left_finger_metal",
+            "opening_translation_per_unit_m": [
+              0.0,
+              0.044,
+              0.0
+            ],
+            "part_type": "metal"
+          },
+          {
+            "closed_max_m": [
+              0.0305,
+              -0.004,
+              0.04692
+            ],
+            "closed_min_m": [
+              -0.03047,
+              -0.03306,
+              -0.048
+            ],
+            "name": "right_finger_metal",
+            "opening_translation_per_unit_m": [
+              0.0,
+              -0.044,
+              0.0
+            ],
+            "part_type": "metal"
+          },
+          {
+            "closed_max_m": [
+              0.0285,
+              0.0841,
+              -0.043
+            ],
+            "closed_min_m": [
+              -0.0285,
+              -0.0841,
+              -0.059
+            ],
+            "name": "hand_housing",
+            "opening_translation_per_unit_m": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "part_type": "carriage"
+          }
+        ],
+        "slide_travel_m": 0.044
+      }
+    },
+    "mode": "full_quarter_fold",
+    "park": {
+      "enabled": false,
+      "rest_targets": {},
+      "speed_scale": 0.5
+    },
+    "perception": {
+      "allow_narrow_plane_support": false,
+      "allow_rgb_only_fallback_plane": false,
+      "bg_border_fraction": 0.08,
+      "bg_min_sigma_ab": 2.5,
+      "bg_min_sigma_l": 3.5,
+      "cloth_max_height_m": 0.055,
+      "cloth_min_height_m": 0.0025,
+      "cloth_min_intensity_sum": 30.0,
+      "depth_z_range_m": [
+        0.15,
+        2.2
+      ],
+      "fallback_table_plane": {
+        "normal": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "origin": [
+          0.55,
+          0.0,
+          0.6
+        ]
+      },
+      "localize_cameras": [
+        "base",
+        "left_arm",
+        "right_arm"
+      ],
+      "max_chroma_radius": 0.24,
+      "max_table_tilt_deg": 12.0,
+      "max_towel_area_m2": 0.65,
+      "min_chroma_radius": 0.09,
+      "min_cloth_lab_sigma": 4.5,
+      "min_segmentation_rectangularity": 0.45,
+      "min_towel_area_m2": 0.025,
+      "plane_depth_stride": 4,
+      "plane_inlier_threshold_m": 0.006,
+      "plane_min_points": 200,
+      "plane_refine_threshold_m": 0.008,
+      "self_mask_margin_px": 3.0,
+      "table_bg_height_band_m": 0.004,
+      "table_plane_cameras": [
+        "base",
+        "left_arm",
+        "right_arm"
+      ],
+      "table_search_bounds": {
+        "x": [
+          0.22,
+          0.95
+        ],
+        "y": [
+          -0.6,
+          0.6
+        ],
+        "z": [
+          0.3,
+          1.15
+        ]
+      },
+      "towel_lab_z_threshold": 4.2,
+      "towel_lab_z_with_depth_threshold": 2.0
+    },
+    "pickup": {
+      "approach_speed_scale": 0.45,
+      "closed_fraction": 0.021097,
+      "corner_inset_fraction": 0.15,
+      "full_open_fraction": 1.0,
+      "gather_sweep_m": 0.016,
+      "grasp_pitch_down_deg": 35.0,
+      "hover_height_m": 0.085,
+      "lift_speed_scale": 0.35,
+      "max_retries": 2,
+      "open_fraction": 0.72,
+      "pickup_pad_clearance_floor_m": 0.004,
+      "proof_lift_height_m": 0.055,
+      "touch_nip_height_m": 0.012,
+      "touch_speed_scale": 0.25
+    },
+    "verification": {
+      "area_ratio_tolerance": 0.14,
+      "max_fold_aspect_ratio": 3.2,
+      "max_settled_drift_m": 0.012,
+      "min_fold_rectangularity": 0.65,
+      "min_proof_lift_m": 0.018,
+      "min_proof_lift_rgb_diff": 14.0,
+      "post_release_settle_s": 0.15,
+      "proof_lift_patch_radius_px": 18
+    },
+    "wrist_hem": {
+      "cloth_lab_gate_z": 3.2,
+      "dual_min_y_span_m": 0.12,
+      "fg_min_area_px": 400,
+      "hem_width_tol_m": 0.015,
+      "huber_delta_m": 0.002,
+      "innov_gate_x_m": 0.015,
+      "innov_gate_yaw_deg": 3.0,
+      "mad_sigma_m": 0.002,
+      "max_side_mad_m": 0.0015,
+      "min_far_pts": 6,
+      "min_side_pts": 10,
+      "min_side_x_span_m": 0.045,
+      "self_mask_margin_px": 2.0,
+      "side_inlier_frac_min": 0.85,
+      "y_mid_min_conf": 0.5
+    }
+  },
+  "provenance": {
+    "embodiment_adapter": "evo@v3 OpenArm parallel-jaw (openarm_stock from evo@ee87a7e23~1 and openarm_fine_tip from evo_v4_anchorpoint/tools/solidworks/exports/damiao_arm/stl/fine_tip_flange_{left,right}.STL)",
+    "jetson_orin_segmentation": "Zero-SAM CPU RGB-D tabletop plane fit + CIE Lab tabletop contrast + online wrist cloth appearance lock",
+    "method": "sim_to_real_policy_transfer",
+    "source_bundle": "evo-sim@b4a6cc9 outputs/pixel-code-policy/candidates-r8-neon/neon-v4-apex (25/30 strict, 25/26 post-handoff on virgin 501-510)",
+    "source_skills": "evo-sim@b4a6cc9 src/evo_sim/skills/cloth/assisted.py (first_fold_hinge_path, second_fold_tensioned_laydown_path)",
+    "target_platform": "Evo v3 on Jetson Orin via RAX MCP (evo_move_pair + contact_stop, evo_set_grip side=both)"
+  },
+  "schema": "rax.policy-bundle/1",
+  "source_hashes": {
+    "geometry.py": "b4b6f0f6593a91422aa01a1232e5d27659765c50db98f238d8e6ec69490d6b61",
+    "perception.py": "94abb616b1021c1ded417149abe06c1f2dc2f885106c22ad13b50fbb70f141b4",
+    "policy.py": "f067269d285d97581d032c3d86535518f362130a6fb74ef9dd9aab8a2fb04e9a",
+    "trajectories.py": "dcac5768a76adacb3a7ba0daec542778a56c20a59c7047adf449f9f959609f98"
+  },
+  "status": "rehearsed",
+  "structure": {
+    "modes": [
+      "full_quarter_fold",
+      "fold2_only"
+    ],
+    "perception_pipeline": [
+      "fit_tabletop_plane_rgbd",
+      "zero_sam_height_and_lab_towel_segmentation",
+      "online_wrist_cloth_appearance_lock",
+      "rigid_wrist_huber_far_hem_and_strict_dual_side_edge_tracker"
+    ],
+    "skills": [
+      "CALIBRATE_TABLE_AND_LOCALIZE",
+      "FOLD1_PICKUP_AND_PROOF_LIFT",
+      "FOLD1_HINGE_CARRY_LAYDOWN_AND_RELEASE",
+      "FOLD2_PICKUP_AND_PROOF_LIFT",
+      "FOLD2_S0_TENSIONED_CARRY",
+      "FOLD2_PRE_LOWER_WRIST_PBVS_ALIGN",
+      "FOLD2_S1_TENSIONED_CHORD_LAYDOWN",
+      "FOLD2_S2_SYNC_DUAL_PARTIAL_RELEASE",
+      "FOLD2_S3_WITHDRAW_SLIDE_OUT",
+      "FOLD2_S4_LIFT_CLEAR",
+      "FOLD2_S5_FULL_OPEN_AND_SETTLED_VERIFY"
+    ]
+  },
+  "task": "fold_towel"
+}
