@@ -17,6 +17,7 @@ class ObservationStore:
         self.workspace = workspace
         self._wrist_captures = wrist_captures
         self.client = client
+        self.arm_joint_calibration = {}
 
     def _resolve_wrist_camera_to_base(self, observation, devices, wrists):
         """Use measured feedback within Evo's 20 ms capture-state matching window."""
@@ -55,7 +56,15 @@ class ObservationStore:
                 if state is None:
                     continue
             link = dev["palm_link"]
-            rules = dev.get("fk_joint_map", {})
+            # Evo's calibrated model already consumes encoder angles. Applying
+            # the same rule twice would silently flip the physical wrist back.
+            rules = {}
+            for joint, rule in dev.get("fk_joint_map", {}).items():
+                active = self.arm_joint_calibration.get(joint)
+                if active is None:
+                    rules[joint] = rule
+                elif active != rule:
+                    raise ValueError(f"Conflicting wrist and arm calibration for {joint}")
             # Batch only the same measured state and disjoint arm corrections.
             local = link == f"{side}_palm" and all(j.startswith(f"{side}_joint") for j in rules)
             group = groups.setdefault((id(state), None if local else side),
@@ -67,8 +76,9 @@ class ObservationStore:
         for positions, rules, mounted in groups.values():
             links = sorted({link for link, _ in mounted.values()})
             try:
-                fk = self.client.rpc("fk", {"joints": apply_fk_joint_map(positions, rules), "links": links},
-                               timeout=1.0)
+                fk = self.client.rpc(
+                    "fk", {"joints": apply_fk_joint_map(positions, rules), "links": links}, timeout=1.0
+                )
             except (OSError, ValueError):
                 continue
             if fk.get("frame", "base_link") != "base_link":

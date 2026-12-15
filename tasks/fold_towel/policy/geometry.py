@@ -272,6 +272,23 @@ class OpenArmProfile:
         closed = float(np.min(self.pad_face_vertices_in_palm_m @ n_palm))
         return closed - self.slide_travel_m * abs(float(n_palm[1]))
 
+    def hand_min_height_offset(self, palm_quat_xyzw: Any, table_normal: Any) -> float:
+        """Lowest point swept by the pads, finger metal and housing as the jaws move."""
+        n = quat_xyzw_to_rot(palm_quat_xyzw).T @ unit_vec3(table_normal)
+        low = self.pad_min_height_offset(palm_quat_xyzw, table_normal)
+        for box in self.self_mask_boxes_in_palm:
+            closed = float(np.minimum(box.closed_min_m * n, box.closed_max_m * n).sum())
+            travel = float(box.opening_translation_per_unit_m @ n)
+            low = min(low, closed + min(0.0, travel))
+        return low
+
+    def hand_min_table_clearance(
+        self, palm_pos_base: Any, palm_quat_xyzw: Any, table_origin: Any, table_normal: Any,
+    ) -> float:
+        n = unit_vec3(table_normal)
+        height = float((np.asarray(palm_pos_base) - np.asarray(table_origin)) @ n)
+        return height + self.hand_min_height_offset(palm_quat_xyzw, n)
+
     def pad_min_table_clearance(
         self,
         palm_pos_base: Any,
@@ -293,10 +310,10 @@ class OpenArmProfile:
         table_normal: Any,
         min_clearance_m: float,
     ) -> np.ndarray:
-        """Lift ``palm_pos_base`` along ``table_normal`` if any CAD pad vertex dips below floor."""
+        """Lift ``palm_pos_base`` along ``table_normal`` if any part of the hand dips below the floor."""
         palm = np.asarray(palm_pos_base, dtype=np.float64).reshape(3).copy()
         normal = unit_vec3(table_normal)
-        clearance = self.pad_min_table_clearance(palm, palm_quat_xyzw, table_origin, normal)
+        clearance = self.hand_min_table_clearance(palm, palm_quat_xyzw, table_origin, normal)
         if clearance < float(min_clearance_m):
             palm = palm + (float(min_clearance_m) - clearance) * normal
         return palm
@@ -445,7 +462,11 @@ def _clip_box_front(corners_cam: np.ndarray, min_z_m: float) -> np.ndarray:
             denom = b[2] - a[2]
             if abs(denom) > 1e-9:
                 t = (min_z_m - a[2]) / denom
-                pts.append(a + t * (b - a))
+                hit = a + t * (b - a)
+                # Roundoff just below the clipping plane drops a whole edge
+                # in the subsequent >= min_z_m projection test.
+                hit[2] = min_z_m
+                pts.append(hit)
     if not pts:
         return np.empty((0, 3), dtype=np.float64)
     return np.asarray(pts, dtype=np.float64)
@@ -527,5 +548,6 @@ def project_self_mask_polygons(
         hull[:, 1] = np.clip(hull[:, 1], 0.0, float(h - 1))
         if (hull[:, 0].max() - hull[:, 0].min()) < 1.0 or (hull[:, 1].max() - hull[:, 1].min()) < 1.0:
             continue
-        polygons.append({"name": box.name, "part_type": box.part_type, "polygon_px": hull})
+        polygons.append({"name": box.name, "part_type": box.part_type,
+                         "polygon_px": hull, "max_depth_m": float(corners_cam[:, 2].max())})
     return polygons

@@ -29,6 +29,40 @@ Evo v3 has a vertical carriage, mirrored seven-joint arms, two Yubi hands, a swe
   `physical_stop_verified` for its last action. A lost or malformed motion reply drops the
   lease without retrying that action.
 
+## Matching wrist and arm geometry
+
+A wrist profile can declare an encoder correction in `fk_joint_map`. For arm motion,
+each correction must also be present in the active Evo model's
+`arm_joint_calibration`. Each rule maps a measured joint angle to a URDF angle
+using `scale * angle + offset`, with offset in radians. RAX passes the original
+encoder angles to a calibrated model. A conflicting rule invalidates wrist geometry.
+Keep the station's numerical calibration outside policy bundles.
+
+For an offline comparison, collect corresponding stationary landmarks from the
+registered depth images of a settled pair. Use points on the support surface and
+at different heights away from it. Exclude the task object and robot. In
+`landmarks.json`, supply a `left_arm` and a `right_arm` object. Each has
+`points_base_m` (matching rows of XYZ coordinates), an upward unit `normal`,
+and `origin_m` on the same plane, each estimated separately using that wrist's
+recorded transform. To constrain pose-dependent drift, add an `additional_planes`
+array of captures at other wrist angles with the robot base and table stationary.
+Each entry contains the recorded `observation_id` and `cameras` metadata plus
+`planes` keyed by wrist with the same `normal` and `origin_m` fields. Use only
+bare table points. Reserve distinct captures for replay at both high and low poses.
+
+```bash
+.venv/bin/python -m rax.harness.wrist_registration /path/to/meta.json landmarks.json > registration.json
+.venv/bin/python scripts/tools/replay_learn_series.py /path/to/session tasks/fold_towel/policy --wrist-registration registration.json
+```
+
+Configure the [native shadow model](ARCHITECTURE.md#offline-revision-checks) first.
+The replay applies the proposed transforms to temporary copies and checks the
+native model's encoder map. It leaves recorded frames and live settings unchanged.
+Raw landmark errors include depth noise. A relative fit cannot identify a common
+base-frame error. Before activating a profile, validate both mounts against a fixed,
+independently measured reference across different wrist orientations and check
+palm tracking in supervised free space.
+
 ## Concurrency lanes
 
 The RAX frontend isolates five call lanes (`rax/service/dispatch.py`) so slow observations,

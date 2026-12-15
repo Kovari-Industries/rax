@@ -50,7 +50,7 @@ class ApproachChecks:
         v = r.params["verification"]
         opening = r.profile.read_openings(status)
         clearance = [
-            r.profile.pad_min_table_clearance(t[:3, 3], q, r.table_plane.origin, r.table_plane.normal)
+            r.profile.hand_min_table_clearance(t[:3, 3], q, r.table_plane.origin, r.table_plane.normal)
             for t, q in zip(poses[:2], poses[2:])
         ]
         reason = ""
@@ -126,6 +126,28 @@ class ApproachChecks:
         verified["receiving_center_error_m"] = error
         if not error <= self.runner.params["verification"]["max_receiving_center_error_m"]:
             verified.update(ok=False, reason="wrong_receiving_half")
+
+    def hover_geometry(self, cams: Mapping[str, Any], plan: Any) -> str | None:
+        """Check for pose-dependent disagreement before a wrist-guided descent."""
+        r = self.runner
+        cfg = r.params["perception"]
+        limit = float(cfg["multi_cam_max_registration_disagreement_m"])
+        for name, point in (("left_arm", plan.left_grasp_base), ("right_arm", plan.right_grasp_base)):
+            view = cams.get(name) or {}
+            camera, depth = view.get("camera"), view.get("depth")
+            if camera is None or depth is None:
+                return f"hover_depth_unavailable:{name}"
+            try:
+                local = r.perc.fit_tabletop_plane(depth, camera, r.params)
+            except ValueError:
+                return f"hover_plane_unavailable:{name}"
+            grasp = r.table_plane.project_onto_plane(point)
+            gap = abs(float(local.height_above(grasp)))
+            r.trace.append({"event": "hover_plane_check", "camera": name,
+                            "height_gap_m": gap, "limit_m": limit})
+            if not gap < limit:
+                return f"hover_plane_disagreement:{name}"
+        return None
 
     def preview_post_hover(self, waypoints: list[dict[str, Any]], label: str, first_leg: str = "descend") -> tuple[bool, str]:
         """Check the first action and the path through gather from the stopped hover."""

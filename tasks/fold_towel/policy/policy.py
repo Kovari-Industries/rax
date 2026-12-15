@@ -130,6 +130,9 @@ class FoldRunner:
         data.setdefault("mode", self.mode)
         data.setdefault("execute", self.execute)
         data.setdefault("gripper_profile", self.profile_name)
+        agreement = next((e for e in self.trace if e.get("event") == "view_agreement"), None)
+        if agreement is not None:
+            data.setdefault("view_agreement", agreement)
         data["trace_events"] = len(self.trace)
         data["goal_achieved"] = bool(ok and self.execute and not any(ev.get("event") == "gate_bypassed" for ev in self.trace))
         self.write_trace(data)
@@ -449,6 +452,9 @@ class FoldRunner:
             t_lh, t_rh, _, _ = self.read_palms()
             op_h = self.profile.read_openings(self.read_status(f"{label}_hover_status"))
             _, hover_cams = self.observe(f"{label}_hover", stage=label, planned_grasps={"left": plan.left_grasp_base.tolist(), "right": plan.right_grasp_base.tolist()})
+            if c_params["reach"].get("require_full_preview") and not self.has_calibrated_base:
+                if (why := self.checks.hover_geometry(hover_cams, plan)):
+                    return False, why, plan, legs, footprint
             dl, dr, ref_info = self.perc.refine_grasp_at_hover(
                 detector=self.perc.WristHemDetector(self.profile, self.appearance, self.table_plane, c_params),
                 cams=hover_cams, palms=(t_lh, t_rh), openings=op_h,
@@ -712,6 +718,14 @@ class FoldRunner:
         openings0 = self.profile.read_openings(self.status)
         _, cams0 = self.observe()
         self.has_calibrated_base = bool(cams0.get("base") and cams0["base"].get("camera") is not None)
+        # Historical wrist-only encoder corrections are useful for analysis,
+        # but Cartesian motion must use that same physical model throughout.
+        if self.execute:
+            rules = (self.caps.get("model") or {}).get("arm_joint_calibration") or {}
+            for name, camera in cams0.items():
+                expected = (camera.get("meta") or {}).get("fk_joint_map") or {}
+                if any(rules.get(joint) != rule for joint, rule in expected.items()):
+                    return self.result("station_check", False, f"wrist_arm_calibration_mismatch:{name}")
         moved_obs = False
         if self.mode != "fold2_only" and self.execute and not self.has_calibrated_base and not self.evo_sdk.at_observe_pose(self.status, self.params.get("observe"), self.fixed_sim_joints):
             att, ok_o, _ = self.move_observe("initial_observe")

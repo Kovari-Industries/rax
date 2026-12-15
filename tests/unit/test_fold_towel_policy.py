@@ -203,7 +203,8 @@ def test_openarm_profiles_kinematics_pad_floor_and_self_mask(profile_name):
         too_low = table_origin + 0.002 * normal
         lifted = profile.enforce_pad_clearance_floor(too_low, q, table_origin, normal, 0.0115)
         clearance = profile.pad_min_table_clearance(lifted, q, table_origin, normal)
-        assert clearance == pytest.approx(0.0115, abs=1e-9)
+        assert clearance >= 0.0115 - 1e-9
+        assert profile.hand_min_table_clearance(lifted, q, table_origin, normal) == pytest.approx(0.0115, abs=1e-9)
 
     # A rolled wrist can lower one pad during release, even if the palm stays still.
     rolled = [math.sin(math.pi / 12), 0.0, 0.0, math.cos(math.pi / 12)]
@@ -1059,6 +1060,17 @@ def test_multi_wrist_plane_fit_and_shared_segmentation(towel_rgb, table_rgb):
     )
     assert fp is not None
     assert fp.camera == "left_arm+right_arm"
+    # Identical RGB masks cannot compensate for a bad depth extrinsic.
+    from dataclasses import replace
+    tilted = cam_l.camera_to_base.copy()
+    tilted[2, 3] += 0.018
+    evidence = {}
+    assert perc.segment_towel_multi_camera(
+        [{"camera": replace(cam_l, camera_to_base=tilted), "rgb": rgb_l, "depth": depth_l},
+         {"camera": cam_r, "rgb": rgb_r, "depth": depth_r}],
+        plane, params, workspace_xy=((0.11, 0.88), (-0.55, 0.55)), diagnostics=evidence,
+    ) is None
+    assert evidence["shared_height_gap_p90_m"] > evidence["max_registration_gap_m"]
     assert fp.length_m == pytest.approx(0.68, rel=0.14)
     assert fp.width_m == pytest.approx(0.40, rel=0.14)
     assert fp.rectangularity >= 0.80
@@ -2615,3 +2627,46 @@ def test_release_requires_open_clear_grippers_and_a_flat_surface(tmp_path):
     pts[:10, 2] += 0.06
     assert r.checks._surface_evidence(fp, view)["reason"] == "uneven_fold_surface"
     assert not r.checks._surface_evidence(fp, {})["ok"]
+
+
+def test_hover_plane_disagreement_prevents_descent():
+    from types import SimpleNamespace
+
+    checks = _load_bundle_mod("qualification")
+    perc = _load_bundle_mod("perception")
+    table = perc.TablePlane(np.zeros(3), np.array([0., 0., 1.]), 0., 1., 1., 1., True, "base")
+    runner = SimpleNamespace(table_plane=table, trace=[], params=PolicyBundle.load(BUNDLE_DIR).parameters,
+                             perc=SimpleNamespace(fit_tabletop_plane=lambda depth, cam, params: cam))
+    plan = SimpleNamespace(left_grasp_base=np.array([0.6, 0.1, 0.]), right_grasp_base=np.array([0.6, -0.1, 0.]))
+    guard = checks.ApproachChecks(runner)
+    cams = {name: {"camera": table, "depth": True} for name in ("left_arm", "right_arm")}
+    assert guard.hover_geometry(cams, plan) is None
+    from dataclasses import replace
+    cams["left_arm"]["camera"] = replace(table, origin=np.array([0., 0., 0.023]))
+    assert guard.hover_geometry(cams, plan) == "hover_plane_disagreement:left_arm"
+    assert runner.trace[-1]["height_gap_m"] == pytest.approx(0.023)
+    cams["left_arm"]["depth"] = None
+    assert guard.hover_geometry(cams, plan) == "hover_depth_unavailable:left_arm"
+
+
+def test_projected_mask_keeps_near_and_unknown_depth_across_overlapping_parts():
+    from types import SimpleNamespace
+
+    perc = _load_bundle_mod("perception")
+    camera = SimpleNamespace(depth_scale_m=0.001)
+    cfg = {"self_mask_depth_margin_m": 0.02}
+    box = {"polygon_px": [[0, 0], [5, 0], [5, 2], [0, 2]], "max_depth_m": 0.18}
+    polys = [box, dict(box, max_depth_m=0.16)]
+    depth = np.tile([0, 165, 195, 210, 800, 65535], (3, 1)).astype(np.uint16)
+    mask = perc._projected_hand_mask(depth.shape, polys, depth, camera, cfg)
+    assert mask[1].tolist() == [True, True, True, False, False, True]
+    assert perc._projected_hand_mask(depth.shape, polys, None, camera, cfg).all()
+    assert perc._projected_hand_mask(depth.shape, [dict(polygon_px=box["polygon_px"])], depth, camera, cfg).all()
+
+
+def test_clipped_hand_box_retains_all_intersections():
+    geom = _load_bundle_mod("geometry")
+    points = geom._box_corners(np.array([-0.04, -0.02, -0.023]), np.array([0.04, 0.02, 0.07]))
+    clipped = geom._clip_box_front(points, 0.01)
+    assert (clipped[:, 2] == 0.01).sum() == 4
+    assert len(clipped) == 8

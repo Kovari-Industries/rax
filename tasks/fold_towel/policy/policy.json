@@ -103,6 +103,7 @@
       "multi_cam_max_registration_disagreement_m": 0.01,
       "multi_cam_max_union_bloat_ratio": 1.05,
       "require_view_agreement": true,
+      "self_mask_depth_margin_m": 0.02,
       "table_search_bounds": {
         "x": [
           0.22,
@@ -206,16 +207,17 @@
     "jetson_orin_segmentation": "Zero-SAM CPU RGB-D tabletop plane fit + CIE Lab tabletop contrast + hover wrist refinement",
     "method": "sim_to_real_policy_transfer",
     "qualification": "Offline fixed-scene RGB-D replay and simulated perpendicular folds. Physical tracking and camera alignment still require station qualification.",
+    "self_mask_depth_margin_m": "Allow for registered depth noise and mount uncertainty beyond each projected CAD box. Missing depth retains the projected mask.",
     "source_bundle": "evo-sim@b4a6cc9 outputs/pixel-code-policy/candidates-r8-neon/neon-v4-apex",
     "station_gripper": "Operator-confirmed Anchorpoint fine tip (openarm_fine_tip)."
   },
   "schema": "rax.policy-bundle/1",
   "source_hashes": {
-    "geometry.py": "ffa24a3d8b2c40c1fc5d01ec41acf135646bf7113a867d2dadd5f4abc0792c93",
+    "geometry.py": "1cd634ac05f8373468a423c33723bc6b80efbfae4da57e8a8b906f031c8b7972",
     "gripper_profiles.json": "0c2bf2154552a91294acde6f14772c1b15346f967aa44e8544c8365dabdddc23",
-    "perception.py": "1e12a5677d5a6881eb6c08b8ad0b42f6961bfb7a8782ed902d59853467b32411",
-    "policy.py": "5be2740b70ed5ff9e8713cd4b6e8023ed6634ca99267f4984cc27592f506482b",
-    "qualification.py": "7dab7c3410c471b6fbdada19cae4c84f01d09c7f086475189e4f9a1cc7cced11",
+    "perception.py": "2af302f2e1cfe1a87cfc8dbc06a77fad6f16b5bf41c1c0aa416c9610173d363b",
+    "policy.py": "db699bc59d3d4eaeb060a87fe9a3ae1ac117509c48756d56a518774a54bd017c",
+    "qualification.py": "6d1161a26b58e4f580b68ce049b1ba7f42191f1899ef853be70922ad260ce835",
     "trajectories.py": "ac2299c21770fa4a5b0aac24ec0284d3fc3a81b74ad5aa9ca3cab9511c839b32"
   },
   "status": "rehearsed",

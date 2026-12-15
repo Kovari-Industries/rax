@@ -46,6 +46,9 @@ class EvoV3Backend:
         options = EvoOptions(config.backend_options)
         self.options = options.values
         self.station = StationProfile(options)
+        devices = (options.wrist_captures or {}).get("devices", {})
+        self._wrist_maps = [dev["fk_joint_map"] for dev in devices.values() if dev.get("fk_joint_map")]
+        self._model_seen = False
         self.lease = EvoLease(config.root, self.options)
         workspace = config.root / "agent-workspace"
         self.artifacts = ObservationStore(workspace, options.wrist_captures, self.lease)
@@ -57,6 +60,11 @@ class EvoV3Backend:
     def full_tools(self):
         return self.station.full_tools()
 
+    def _apply_capabilities(self, value):
+        self.station.apply_capabilities(value)
+        self._model_seen = True
+        self.artifacts.arm_joint_calibration = (value.get("model") or {}).get("arm_joint_calibration") or {}
+
     def probe_capabilities(self, *, timeout=1.0):
         """Best-effort read-only capabilities probe before advertising tools/list."""
         try:
@@ -64,7 +72,7 @@ class EvoV3Backend:
         except Exception:
             return False
         if isinstance(value, dict):
-            self.station.apply_capabilities(value)
+            self._apply_capabilities(value)
             return True
         return False
 
@@ -83,6 +91,16 @@ class EvoV3Backend:
 
     def call(self, name, arguments):
         self.validate(name, arguments)
+        arm_motion = name in {"evo_move_joints", "evo_move_body", "evo_move_eef",
+                              "evo_follow_path", "evo_move_pair", "evo_normal_slide"}
+        if self._wrist_maps and (name == "evo_observe" or arm_motion):
+            if not self._model_seen and not self.probe_capabilities():
+                raise EvoRefused("Cannot verify wrist calibration without Evo capabilities")
+            if arm_motion and any(
+                self.artifacts.arm_joint_calibration.get(joint) != rule
+                for mapping in self._wrist_maps for joint, rule in mapping.items()
+            ):
+                raise EvoRefused("Wrist calibration does not match the active Evo arm model")
         self.station.check(name, arguments)
         if name.startswith("rax_"):
             return self._call_extension(name, arguments)
@@ -170,7 +188,7 @@ class EvoV3Backend:
         if name == "evo_status" and value.get("motion_run"):
             ensure_run_binding(self.config.root, self.options["control_socket"], value["motion_run"])
         if name == "evo_capabilities":
-            self.station.apply_capabilities(value)
+            self._apply_capabilities(value)
         if name == "evo_sam_result":
             if value.get("job_id") != arguments["job_id"]:
                 raise ValueError("SAM job identity mismatch")

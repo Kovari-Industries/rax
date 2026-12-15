@@ -788,6 +788,29 @@ def _local_plane_heights(
     return global_heights - correction
 
 
+def _projected_hand_mask(
+    shape: tuple[int, int],
+    polygons: Sequence[Mapping[str, Any]],
+    depth: np.ndarray | None,
+    camera: CameraModel,
+    cfg: Mapping[str, Any],
+) -> np.ndarray:
+    """Keep silhouettes unless registered depth places a sample beyond the hand."""
+    far = np.zeros(shape, dtype=np.float32)
+    # Overlapping boxes must retain the farthest possible hand surface.
+    for item in sorted(polygons, key=lambda poly: poly.get("max_depth_m", np.inf)):
+        poly = np.rint(item["polygon_px"]).astype(np.int32)
+        if len(poly) >= 3:
+            cv2.fillConvexPoly(far, poly, float(item.get("max_depth_m", np.inf)))
+    if depth is None or depth.shape != shape or "self_mask_depth_margin_m" not in cfg:
+        return far > 0
+    z = depth.astype(np.float32) * camera.depth_scale_m
+    lo, hi = cfg.get("depth_z_range_m", (0.15, 2.20))
+    margin = float(cfg["self_mask_depth_margin_m"])
+    behind = (z >= lo) & (z <= hi) & (z > far + margin)
+    return (far > 0) & ~behind
+
+
 def _extract_camera_cloth_mask(
     rgb: np.ndarray,
     depth: np.ndarray | None,
@@ -1127,6 +1150,7 @@ def segment_towel_multi_camera(
     below_tol_m = float(p_cfg.get("table_below_reject_m", 0.025))
     z_lo, z_hi = tuple(float(v) for v in p_cfg.get("depth_z_range_m", (0.15, 2.20)))
 
+    heights_list: list[np.ndarray] = []
     pts_2d_list: list[np.ndarray] = []
     lab_list: list[np.ndarray] = []
     rgb_list: list[np.ndarray] = []
@@ -1144,12 +1168,7 @@ def segment_towel_multi_camera(
         roi = _table_roi_mask(cam, table_plane, (x_bounds, y_bounds)) > 0
         self_mask_polys = view.get("self_mask_polys")
         if self_mask_polys:
-            sm = np.zeros((h_img, w_img), dtype=np.uint8)
-            for item in self_mask_polys:
-                poly = np.round(np.asarray(item["polygon_px"], dtype=np.float64)).astype(np.int32)
-                if len(poly) >= 3:
-                    cv2.fillConvexPoly(sm, poly, (255,))
-            roi &= sm == 0
+            roi &= ~_projected_hand_mask((h_img, w_img), self_mask_polys, view.get("depth"), cam, p_cfg)
         if int(np.count_nonzero(roi)) < 200:
             continue
 
@@ -1203,6 +1222,9 @@ def segment_towel_multi_camera(
                     us_keep = us[keep]
 
         if pts_base is None or vs_keep is None or us_keep is None:
+            if p_cfg.get("require_view_agreement"):
+                # Ray intersections with the plane cannot verify measured depth.
+                continue
             vs, us = np.nonzero(roi_s)
             if len(vs) < 150:
                 continue
@@ -1225,6 +1247,7 @@ def segment_towel_multi_camera(
 
         pts_2d_view = table_plane.base_to_table_2d(pts_base)
         pts_2d_list.append(pts_2d_view)
+        heights_list.append(table_plane.height_above(pts_base))
         lab_list.append(lab_s[vs_keep, us_keep])
         rgb_list.append(rgb_s[vs_keep, us_keep])
         cam_names.append(cam.name)
@@ -1387,6 +1410,11 @@ def segment_towel_multi_camera(
         max_reg_sep = float(p_cfg.get("multi_cam_max_registration_disagreement_m", 0.045))
         min_ov = float(p_cfg.get("multi_cam_disagreement_overlap_min", 0.45))
         max_bloat = float(p_cfg.get("multi_cam_max_union_bloat_ratio", 1.15))
+        # Keep directly observed cells separate from the stitched contour.
+        # Closing seams is useful for the outline but fabricates common support
+        # at occlusions and image boundaries if applied to registration.
+        heights = np.concatenate(heights_list)
+        height_grids: list[np.ndarray] = []
         singles: list[tuple[TowelFootprint, np.ndarray, np.ndarray, bool]] = []
         for s_idx, e_idx, v_name, has_fk_map in view_meta:
             sel_v = np.zeros_like(fg_mask)
@@ -1395,7 +1423,16 @@ def segment_towel_multi_camera(
             if fp_v is not None and grid_v is not None:
                 tgrid_v = np.zeros((nv, nu), dtype=np.uint8)
                 tgrid_v[iv[s_idx:e_idx], iu[s_idx:e_idx]] = 255
-                tgrid_v = np.asarray(cv2.morphologyEx(tgrid_v, cv2.MORPH_CLOSE, close_kernel), dtype=np.uint8)
+                if p_cfg.get("require_view_agreement"):
+                    measured = np.zeros_like(tgrid_v)
+                    measured[iv[sel_v], iu[sel_v]] = 1
+                    grid_v = grid_v & (measured > 0)
+                    indices = iv[s_idx:e_idx] * nu + iu[s_idx:e_idx]
+                    count = np.bincount(indices, minlength=nv * nu)
+                    total = np.bincount(indices, weights=heights[s_idx:e_idx], minlength=nv * nu)
+                    height_grids.append((total / np.maximum(1, count)).reshape(nv, nu))
+                else:
+                    tgrid_v = cv2.morphologyEx(tgrid_v, cv2.MORPH_CLOSE, close_kernel)
                 singles.append((fp_v, grid_v, tgrid_v > 0, has_fk_map))
         if len(singles) < 2 and p_cfg.get("require_view_agreement"):
             if diagnostics is not None:
@@ -1434,7 +1471,16 @@ def segment_towel_multi_camera(
                         if diagnostics is not None:
                             diagnostics.update(shared_centroid_gap_m=sep_shared, max_registration_gap_m=max_reg_sep,
                                                cameras=[singles[i][0].camera, singles[j][0].camera])
-                        if sep_shared >= max_reg_sep:
+                        if p_cfg.get("require_view_agreement"):
+                            # A tilted view can agree at the center and still place a
+                            # hem below the table. Check the outer depth residuals too.
+                            dz = float(np.percentile(np.abs(height_grids[i][shared_fov] - height_grids[j][shared_fov]), 90))
+                            if diagnostics is not None:
+                                diagnostics.update(shared_height_gap_p90_m=dz, shared_cells=int(shared_fov.sum()))
+                            if not dz < max_reg_sep:
+                                misregistered = True
+                                break
+                        if not sep_shared < max_reg_sep:
                             misregistered = True
                             break
                     if misregistered:

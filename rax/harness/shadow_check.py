@@ -76,6 +76,7 @@ class NativeAgentModel:
         *,
         packages: Sequence[str | Path] = (),
         allowed_collision_pairs: Sequence[Sequence[str]] = (),
+        arm_joint_calibration: Mapping[str, Any] | None = None,
     ) -> None:
         lib_path = Path(library_path).expanduser().resolve()
         urdf_file = Path(urdf_path).expanduser().resolve()
@@ -103,6 +104,7 @@ class NativeAgentModel:
 
         config = {
             "urdf": urdf_file.read_text(encoding="utf-8"),
+            "arm_joint_calibration": dict(arm_joint_calibration or {}),
             "packages": [str(Path(p).expanduser().resolve()) for p in packages],
             "allowed_collision_pairs": [list(pair) for pair in allowed_collision_pairs],
         }
@@ -111,6 +113,9 @@ class NativeAgentModel:
             raise RuntimeError("Native evo_agent_model_create returned null handle")
         self._handle: int | None = int(handle)
         self.description = self.call("description", {})
+        if arm_joint_calibration and self.description.get("arm_joint_calibration") != arm_joint_calibration:
+            self.close()
+            raise ValueError("Native model did not apply requested arm joint calibration")
 
     def call(self, method: str, params: Mapping[str, Any]) -> dict[str, Any]:
         if self._handle is None:
@@ -776,6 +781,7 @@ def run_station_shadow_check(
             resolved_urdf,
             packages=packages,
             allowed_collision_pairs=allowed_collision_pairs,
+            arm_joint_calibration=(snapshot["capabilities"].get("model") or {}).get("arm_joint_calibration"),
         )
 
     params = copy.deepcopy(bundle.parameters)
