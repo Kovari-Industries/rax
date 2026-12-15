@@ -531,10 +531,10 @@
       "ik_fallback_max_candidates": 12,
       "ik_fallback_pitch_deg": [
         15.0,
+        25.0,
         10.0,
         20.0,
         5.0,
-        25.0,
         35.0
       ],
       "ik_fallback_reobserve": true,
@@ -599,7 +599,7 @@
   "source_hashes": {
     "geometry.py": "65c7761ac6dcc958963cf7812e0c7ba36e3d1343dc42438a6739f446a5508f8f",
     "perception.py": "441f5d264bf17a8aeecc88b64ffbbc1e31d7223ccecb5b361e5bc8f0b3d5a9f8",
-    "policy.py": "ad03484d66b3623867102508475022393617bec9f834d2c3737eb33f815d492f",
+    "policy.py": "4b4858986838c57f28c083fad01382a2f8b77a82fc2ff2f430ad61c43d6cfa84",
     "trajectories.py": "1f1ff95dad6631c7916c714a48619b8377d2103287cc94ef9ba396eed20adc27"
   },
   "status": "rehearsed",

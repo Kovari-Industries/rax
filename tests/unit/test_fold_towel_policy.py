@@ -2060,7 +2060,7 @@ def test_three_tier_ik_fallback_sweep_preview_and_exhaustion(tmp_path, monkeypat
     assert refused_nominal["count"] >= 1
     trace_ik = json.loads((out_ik / "trace.json").read_text())["trace"]
     selected = [ev for ev in trace_ik if ev.get("event") == "ik_fallback_selected"]
-    assert selected and selected[0]["pitch_deg"] >= 25.0 and selected[0]["validated_via"] == "evo_ik"
+    assert selected and selected[0]["pitch_deg"] >= 25.0 and selected[0]["validated_via"] == "evo_ik+evo_preview"
 
     # 2. Without evo_ik: refuse wide grasp span (inset 0.15) on move_pair & preview, accept inset 0.22 via preview sweep.
     ws_prev = tmp_path / "ws_prev_fb"
@@ -2095,7 +2095,7 @@ def test_three_tier_ik_fallback_sweep_preview_and_exhaustion(tmp_path, monkeypat
     assert refused_span["count"] >= 1
     trace_prev = json.loads((out_prev / "trace.json").read_text())["trace"]
     sel_prev = [ev for ev in trace_prev if ev.get("event") == "ik_fallback_selected"]
-    assert sel_prev and sel_prev[0]["inset"] == pytest.approx(0.22) and sel_prev[0]["validated_via"] == "preview"
+    assert sel_prev and sel_prev[0]["inset"] == pytest.approx(0.22) and sel_prev[0]["validated_via"] == "evo_preview"
 
     # 3. Tier-3 exhaustion: all candidates fail IK -> re-observes once, logs ik_fallback_exhausted, aborts cleanly.
     ws_exh = tmp_path / "ws_ik_exh"
@@ -2124,3 +2124,145 @@ def test_three_tier_ik_fallback_sweep_preview_and_exhaustion(tmp_path, monkeypat
     trace_exh = json.loads((out_exh / "trace.json").read_text())["trace"]
     events_exh = {ev.get("event") for ev in trace_exh}
     assert {"ik_fallback_reobserve", "ik_fallback_exhausted"} <= events_exh
+
+
+def test_hover_self_collision_preview_selects_25deg_and_rechecks_after_grip_open(tmp_path, monkeypatch):
+    import json
+
+    bundle, run = load_policy(BUNDLE_DIR)
+    geom = _load_bundle_mod("geometry")
+
+    def _pitch_encoded_joints(q_xyzw: list[float]) -> dict[str, float]:
+        rot = geom.quat_xyzw_to_rot(q_xyzw)
+        pitch_deg = round(math.degrees(math.asin(float(np.clip(-rot[2, 2], -1.0, 1.0)))), 2)
+        return {
+            **{f"left_joint{i}": 0.1 * i for i in range(1, 7)},
+            "left_joint7": round(pitch_deg * 0.01, 5),
+            **{f"right_joint{i}": -0.1 * i for i in range(1, 7)},
+            "right_joint7": round(-pitch_deg * 0.01, 5),
+        }
+
+    # 1. Nominal 15 deg passes evo_ik but fails evo_preview(move_body) with torso self-collision;
+    #    25 deg passes both evo_ik and hover evo_preview, re-checks after opening grippers, and completes.
+    ws_ok = tmp_path / "ws_sc_ok"
+    ws_ok.mkdir()
+    out_ok = tmp_path / "out_sc_ok"
+    env_ok = FakeEvoTowelEnv(ws_ok)
+    orig_ok = env_ok.value
+    preview_25_hits = {"n": 0}
+    dispatched_hover_j7: list[float] = []
+
+    def sc_val(tool: str, **kwargs: Any) -> dict[str, Any]:
+        if tool == "evo_capabilities":
+            res = orig_ok(tool, **kwargs)
+            res["tools"] = list(res.get("tools", [])) + [{"name": "evo_ik"}, {"name": "evo_move_body"}]
+            return res
+        if tool == "evo_ik":
+            env_ok.calls.append((tool, copy.deepcopy(kwargs)))
+            return {
+                "joints": _pitch_encoded_joints(kwargs["left"]["quaternion_xyzw"]),
+                "min_limit_margin_rad": 0.12,
+                "tightest_joint": "right_joint4",
+            }
+        if tool == "evo_preview":
+            env_ok.calls.append((tool, copy.deepcopy(kwargs)))
+            act = kwargs.get("action", {})
+            if act.get("kind") == "move_body":
+                j7 = float(act["targets"]["left_joint7"])
+                if j7 < 0.22:
+                    raise RuntimeError(
+                        'EvoRefused: {"code": "refused", "message": "model: \\"self collision: base_link_0 / left_link6_0; left_link6_0 / middle_link_0;\\""}'
+                    )
+                preview_25_hits["n"] += 1
+                return {"valid": True, "duration_s": 3.5}
+            return {"valid": True}
+        if tool == "evo_move_body":
+            env_ok.calls.append((tool, copy.deepcopy(kwargs)))
+            dispatched_hover_j7.append(float(kwargs["targets"]["left_joint7"]))
+            env_ok._action_seq += 1
+            return {"state": "accepted", "action_id": f"act-{env_ok._action_seq}"}
+        return orig_ok(tool, **kwargs)
+
+    monkeypatch.setattr(env_ok, "value", sc_val)
+    params = copy.deepcopy(bundle.parameters)
+    params["mode"] = "fold1_only"
+    params["verification"]["post_release_settle_s"] = 0.0
+    res_ok = run(env_ok, params, execute=True, workspace=ws_ok, output_dir=out_ok)
+    assert res_ok.ok is True, res_ok
+    assert res_ok.step == "fold1_complete"
+    # Previewed once in preflight selection and re-checked once right before dispatch after opening grippers.
+    assert preview_25_hits["n"] >= 2
+    assert dispatched_hover_j7 and all(j7 >= 0.24 for j7 in dispatched_hover_j7)
+    trace_ok = json.loads((out_ok / "trace.json").read_text())["trace"]
+    sel = [ev for ev in trace_ok if ev.get("event") == "ik_fallback_selected"]
+    assert sel and sel[0]["pitch_deg"] == pytest.approx(25.0) and sel[0]["validated_via"] == "evo_ik+evo_preview"
+    assert any(ev.get("event") == "preview" and ev.get("duration_s") == pytest.approx(3.5) for ev in trace_ok)
+
+    # 2. All hover candidates self-collide -> Tier-3 abort with zero motion dispatched.
+    ws_all = tmp_path / "ws_sc_all"
+    ws_all.mkdir()
+    out_all = tmp_path / "out_sc_all"
+    env_all = FakeEvoTowelEnv(ws_all)
+    orig_all = env_all.value
+
+    def sc_all_val(tool: str, **kwargs: Any) -> dict[str, Any]:
+        if tool == "evo_capabilities":
+            res = orig_all(tool, **kwargs)
+            res["tools"] = list(res.get("tools", [])) + [{"name": "evo_ik"}, {"name": "evo_move_body"}]
+            return res
+        if tool == "evo_ik":
+            env_all.calls.append((tool, copy.deepcopy(kwargs)))
+            return {
+                "joints": _pitch_encoded_joints(kwargs["left"]["quaternion_xyzw"]),
+                "min_limit_margin_rad": 0.12,
+                "tightest_joint": "right_joint4",
+            }
+        if tool == "evo_preview" and kwargs.get("action", {}).get("kind") == "move_body":
+            env_all.calls.append((tool, copy.deepcopy(kwargs)))
+            raise RuntimeError(
+                'EvoRefused: {"code": "refused", "message": "model: \\"self collision: base_link_0 / left_link6_0;\\""}'
+            )
+        return orig_all(tool, **kwargs)
+
+    monkeypatch.setattr(env_all, "value", sc_all_val)
+    res_all = run(env_all, params, execute=True, workspace=ws_all, output_dir=out_all)
+    assert res_all.ok is False and "no_valid_approach" in res_all.why
+    assert not any(t in ("evo_move_body", "evo_move_pair", "evo_set_grip") for t, _ in env_all.calls)
+
+    # 3. Selected hover invalidated after opening grippers -> never dispatches colliding move_body.
+    ws_inv = tmp_path / "ws_sc_inv"
+    ws_inv.mkdir()
+    out_inv = tmp_path / "out_sc_inv"
+    env_inv = FakeEvoTowelEnv(ws_inv)
+    orig_inv = env_inv.value
+    opened_grippers = {"done": False}
+
+    def sc_inv_val(tool: str, **kwargs: Any) -> dict[str, Any]:
+        if tool == "evo_capabilities":
+            res = orig_inv(tool, **kwargs)
+            res["tools"] = list(res.get("tools", [])) + [{"name": "evo_ik"}, {"name": "evo_move_body"}]
+            return res
+        if tool == "evo_set_grip":
+            opened_grippers["done"] = True
+            return orig_inv(tool, **kwargs)
+        if tool == "evo_ik":
+            env_inv.calls.append((tool, copy.deepcopy(kwargs)))
+            return {
+                "joints": _pitch_encoded_joints(kwargs["left"]["quaternion_xyzw"]),
+                "min_limit_margin_rad": 0.12,
+                "tightest_joint": "right_joint4",
+            }
+        if tool == "evo_preview" and kwargs.get("action", {}).get("kind") == "move_body":
+            env_inv.calls.append((tool, copy.deepcopy(kwargs)))
+            j7 = float(kwargs["action"]["targets"]["left_joint7"])
+            if opened_grippers["done"] or j7 < 0.22:
+                raise RuntimeError(
+                    'EvoRefused: {"code": "refused", "message": "model: \\"self collision: base_link_0 / left_link6_0;\\""}'
+                )
+            return {"valid": True, "duration_s": 3.5}
+        return orig_inv(tool, **kwargs)
+
+    monkeypatch.setattr(env_inv, "value", sc_inv_val)
+    res_inv = run(env_inv, params, execute=True, workspace=ws_inv, output_dir=out_inv)
+    assert res_inv.ok is False and "no_valid_approach" in res_inv.why
+    assert not any(t in ("evo_move_body", "evo_move_pair") for t, _ in env_inv.calls)

@@ -363,6 +363,14 @@ def _is_ik_refusal(reason: str) -> bool:
     return "ik target unreachable" in reason.lower()
 
 
+def _is_self_collision_refusal(reason: str) -> bool:
+    return "self collision" in reason.lower().replace("-", " ")
+
+
+def _is_approach_geometry_refusal(reason: str) -> bool:
+    return _is_ik_refusal(reason) or _is_self_collision_refusal(reason)
+
+
 def _is_tier3_laydown_error(error: str) -> bool:
     """Tier-3 hardware/safety stop conditions that MUST never be bypassed in bring-up."""
     return error.startswith("laydown_interrupted:") or error == "robot_feedback_not_fresh"
@@ -464,6 +472,7 @@ def _preview_action_detailed(
     trace: list[dict[str, Any]],
     params: Mapping[str, Any] | None = None,
 ) -> tuple[bool, str]:
+    duration_s = None
     try:
         resp = _call_with_busy_retry(
             lambda: ctx.value("evo_preview", action=action),
@@ -473,6 +482,7 @@ def _preview_action_detailed(
         )
         ok = bool(resp.get("valid") is True)
         reason = str(resp.get("reason", ""))
+        duration_s = resp.get("duration_s")
     except RuntimeError as exc:
         ok = False
         reason = str(exc)
@@ -483,6 +493,7 @@ def _preview_action_detailed(
             "kind": action.get("kind"),
             "valid": ok,
             "reason": reason,
+            **({"duration_s": duration_s} if duration_s is not None else {}),
         }
     )
     return ok, reason
@@ -887,6 +898,34 @@ def _solve_hover_arm_joints(
     return arm_targets
 
 
+def _preview_approach_hover(
+    ctx: Any,
+    waypoint: dict[str, Any],
+    hover_joints: dict[str, float] | None,
+    joint_vel_limits: Mapping[str, float],
+    params: Mapping[str, Any],
+    sag_compensation: bool,
+    label: str,
+    trace: list[dict[str, Any]],
+) -> tuple[bool, str]:
+    """Preview the approach's first trajectory from the current measured robot state."""
+    if hover_joints is not None:
+        speed = float(waypoint.get("speed_scale", params.get("pickup", {}).get("approach_speed_scale", 1.0)))
+        action: dict[str, Any] = {
+            "kind": "move_body",
+            "targets": hover_joints,
+            "speed_scale": _effective_speed_scale(speed, joint_vel_limits, params),
+        }
+    else:
+        action = {
+            "kind": "move_pair",
+            "frame": "base_link",
+            "waypoints": _scale_pair_waypoints([waypoint], joint_vel_limits, params),
+            **({"sag_compensation": True} if sag_compensation else {}),
+        }
+    return _preview_action_detailed(ctx, action, f"{label}_hover", trace, params=params)
+
+
 def _execute_approach_and_gather(
     ctx: Any,
     evo: Any,
@@ -906,7 +945,8 @@ def _execute_approach_and_gather(
     """Move free-space to hover in joint space (via ``evo_ik`` + ``evo_move_body``), then run split Cartesian descend & gather.
 
     Avoids Cartesian SLERP wrist/elbow acceleration spikes when leaving an overhead
-    wrist-viewing posture and avoids sharp 90-deg descend->gather corner blends.
+    wrist-viewing posture, verifies path self-collision via ``evo_preview`` before
+    joint-space hover dispatch, and avoids sharp 90-deg descend->gather corner blends.
     """
     if not waypoints:
         return True, ""
@@ -919,16 +959,7 @@ def _execute_approach_and_gather(
     else:
         hover_joints = None
 
-    if not execute:
-        if hover_joints is not None:
-            eff_scale = _effective_speed_scale(hover_speed, joint_vel_limits, params)
-            return _preview_action_detailed(
-                ctx,
-                {"kind": "move_body", "targets": hover_joints, "speed_scale": eff_scale},
-                f"{label}_hover",
-                trace,
-                params=params,
-            )
+    if not execute and hover_joints is None:
         return _preview_action_detailed(
             ctx,
             {
@@ -941,6 +972,15 @@ def _execute_approach_and_gather(
             trace,
             params=params,
         )
+
+    if hover_joints is not None:
+        ok_h, reason_h = _preview_approach_hover(
+            ctx, wp_hover, hover_joints, joint_vel_limits, params, sag_compensation, label, trace
+        )
+        if not execute:
+            return ok_h, reason_h or ("" if ok_h else f"{label}_hover_preview_refused")
+        if not ok_h and not _is_horizon_refusal(reason_h):
+            return False, reason_h or f"{label}_hover_preview_refused"
 
     if hover_joints is not None:
         _execute_move_body_horizon_safe(
@@ -1155,7 +1195,6 @@ def _validate_approach_candidate(
     params: Mapping[str, Any],
     sag_compensation: bool,
     has_ik: bool,
-    use_preview: bool,
     execute: bool,
     label: str,
     trace: list[dict[str, Any]],
@@ -1170,33 +1209,22 @@ def _validate_approach_candidate(
         )
         if hover_joints is None:
             return False, reason, None, {}
-        if not use_preview:
-            for idx, wp in enumerate(check_wps[1:], start=1):
-                joints_i, reason_i, _ = _solve_waypoint_arm_joints(
-                    ctx, wp, fixed_sim_joints, params, f"{label}_ik{idx}", trace
-                )
-                if joints_i is None:
-                    return False, reason_i, None, {}
-            return True, "", hover_joints, hover_meta
-
-    if hover_joints is not None:
-        hover_speed = float(check_wps[0].get("speed_scale", params.get("pickup", {}).get("approach_speed_scale", 1.0)))
-        eff_scale = _effective_speed_scale(hover_speed, joint_vel_limits, params)
-        ok_h, reason_h = _preview_action_detailed(
-            ctx,
-            {"kind": "move_body", "targets": hover_joints, "speed_scale": eff_scale},
-            f"{label}_hover",
-            trace,
-            params=params,
+        ok_h, reason_h = _preview_approach_hover(
+            ctx, check_wps[0], hover_joints, joint_vel_limits, params, sag_compensation, label, trace
         )
-        if not ok_h:
-            return False, reason_h, None, {}
-        rem_wps = check_wps[1:]
-    else:
-        rem_wps = check_wps
+        if not ok_h and not (execute and _is_horizon_refusal(reason_h)):
+            return False, reason_h or f"{label}_hover_preview_refused", None, {}
+        # Evo preview starts at measured feedback; check endpoint IK for post-hover waypoints.
+        for idx, wp in enumerate(check_wps[1:], start=1):
+            joints_i, reason_i, _ = _solve_waypoint_arm_joints(
+                ctx, wp, fixed_sim_joints, params, f"{label}_ik{idx}", trace
+            )
+            if joints_i is None:
+                return False, reason_i, None, {}
+        return True, "", hover_joints, hover_meta
 
     if execute:
-        for idx, wp in enumerate(rem_wps):
+        for idx, wp in enumerate(check_wps):
             ok_w, reason_w = _preview_action_detailed(
                 ctx,
                 {
@@ -1211,24 +1239,23 @@ def _validate_approach_candidate(
             )
             if not ok_w:
                 return False, reason_w, None, {}
-        return True, "", hover_joints, hover_meta
+        return True, "", None, {}
 
-    if rem_wps:
-        ok_p, reason_p = _preview_action_detailed(
-            ctx,
-            {
-                "kind": "move_pair",
-                "frame": "base_link",
-                "waypoints": _scale_pair_waypoints(rem_wps, joint_vel_limits, params),
-                **({"sag_compensation": True} if sag_compensation else {}),
-            },
-            label,
-            trace,
-            params=params,
-        )
-        if not ok_p:
-            return False, reason_p, None, {}
-    return True, "", hover_joints, hover_meta
+    ok_p, reason_p = _preview_action_detailed(
+        ctx,
+        {
+            "kind": "move_pair",
+            "frame": "base_link",
+            "waypoints": _scale_pair_waypoints(check_wps, joint_vel_limits, params),
+            **({"sag_compensation": True} if sag_compensation else {}),
+        },
+        label,
+        trace,
+        params=params,
+    )
+    if not ok_p:
+        return False, reason_p, None, {}
+    return True, "", None, {}
 
 
 def _sweep_ik_fallback(
@@ -1247,14 +1274,13 @@ def _sweep_ik_fallback(
     joint_vel_limits: Mapping[str, float],
     sag_compensation: bool,
     has_ik: bool,
-    use_preview: bool,
     execute: bool,
     label: str,
     trace: list[dict[str, Any]],
     reobserved: bool = False,
     include_nominal: bool = False,
 ) -> tuple[bool, str, Any, dict[str, Any] | None, dict[str, Any] | None, dict[str, float] | None, dict[str, Any]]:
-    """Run a bounded read-only ``evo_ik`` / ``evo_preview`` sweep over parameterized pickup alternatives."""
+    """Run a bounded read-only ``evo_ik`` + ``evo_preview`` sweep over parameterized pickup alternatives."""
     pk = params.get("pickup", {})
     candidates: list[dict[str, Any]] = []
     if include_nominal:
@@ -1296,7 +1322,6 @@ def _sweep_ik_fallback(
             params=cand_params,
             sag_compensation=sag_compensation,
             has_ik=has_ik,
-            use_preview=use_preview,
             execute=execute,
             label=f"{label}_fb{idx}",
             trace=trace,
@@ -1311,12 +1336,17 @@ def _sweep_ik_fallback(
                     "inset": cand["inset"],
                     "clamp_inward": cand["clamp_inward"],
                     "reobserved": reobserved,
-                    "validated_via": "preview" if (use_preview or not has_ik) else "evo_ik",
+                    "validated_via": "evo_ik+evo_preview" if has_ik else "evo_preview",
                 }
             )
             return True, "", cand_plan, cand_params, cand_legs, hover_joints, hover_meta
         last_reason = reason or last_reason
     return False, last_reason, None, None, None, None, {}
+
+
+def _format_approach_exhausted_why(label: str, reason: str) -> str:
+    tag = "ik_unreachable" if _is_ik_refusal(reason) else "no_valid_approach"
+    return f"{label}_{tag}:{reason}"
 
 
 def _preflight_approach_ik(
@@ -1343,7 +1373,7 @@ def _preflight_approach_ik(
     label: str,
     trace: list[dict[str, Any]],
 ) -> tuple[bool, str, Any, dict[str, Any], dict[str, Any], dict[str, float] | None, Any, bool]:
-    """Proactively validate approach waypoints via read-only ``evo_ik`` and sweep fallbacks on IK refusal."""
+    """Validate endpoint IK and hover trajectory clearance, then sweep geometric alternatives on refusal."""
     if not has_ik:
         return True, "", plan, dict(params), legs, None, footprint, False
 
@@ -1355,7 +1385,6 @@ def _preflight_approach_ik(
         params=params,
         sag_compensation=sag_compensation,
         has_ik=True,
-        use_preview=False,
         execute=execute,
         label=label,
         trace=trace,
@@ -1365,9 +1394,8 @@ def _preflight_approach_ik(
             trace.append({"event": "hover_ik_solved", "label": label, **hover_meta})
         return True, "", plan, dict(params), legs, hover_joints, footprint, False
 
-    if not _is_ik_refusal(reason) or footprint is None:
-        trace.append({"event": "hover_ik_fallback", "label": label, "reason": reason})
-        return True, "", plan, dict(params), legs, None, footprint, False
+    if not _is_approach_geometry_refusal(reason) or footprint is None:
+        return False, reason, plan, dict(params), legs, None, footprint, False
 
     ok_fb, reason_fb, cand_plan, cand_params, cand_legs, cand_hover, cand_meta = _sweep_ik_fallback(
         ctx=ctx,
@@ -1384,7 +1412,6 @@ def _preflight_approach_ik(
         joint_vel_limits=joint_vel_limits,
         sag_compensation=sag_compensation,
         has_ik=True,
-        use_preview=False,
         execute=execute,
         label=label,
         trace=trace,
@@ -1416,7 +1443,6 @@ def _preflight_approach_ik(
                 joint_vel_limits=joint_vel_limits,
                 sag_compensation=sag_compensation,
                 has_ik=True,
-                use_preview=False,
                 execute=execute,
                 label=label,
                 trace=trace,
@@ -1430,7 +1456,7 @@ def _preflight_approach_ik(
             reason_fb = reason_r or reason_fb
 
     trace.append({"event": "ik_fallback_exhausted", "stage": label, "last_reason": reason_fb})
-    return False, f"{label}_ik_unreachable:{reason_fb}", plan, dict(params), legs, None, footprint, False
+    return False, _format_approach_exhausted_why(label, reason_fb), plan, dict(params), legs, None, footprint, False
 
 
 def _execute_approach_with_ik_fallback(
@@ -1460,10 +1486,9 @@ def _execute_approach_with_ik_fallback(
     hover_joints_override: dict[str, float] | None = None,
     already_reobserved: bool = False,
 ) -> tuple[bool, str, Any, dict[str, Any], dict[str, Any], Any]:
-    """Execute (or preview) approach & gather; on pre-dispatch IK refusal, sweep fallbacks via read-only preview."""
-    ik_reason: str | None = None
-    if not execute:
-        ok_p, reason_p = _execute_approach_and_gather(
+    """Execute (or preview) approach & gather; on pre-dispatch IK/self-collision refusal, sweep alternatives."""
+    try:
+        ok, reason = _execute_approach_and_gather(
             ctx,
             evo,
             legs["approach_and_gather"],
@@ -1473,40 +1498,27 @@ def _execute_approach_with_ik_fallback(
             params=params,
             sag_compensation=sag_compensation,
             has_ik=has_ik,
-            execute=False,
+            execute=execute,
             label=label,
             trace=trace,
             hover_joints_override=hover_joints_override,
         )
-        if ok_p:
-            return True, "", plan, dict(params), legs, footprint
-        if not _is_ik_refusal(reason_p) or footprint is None:
-            return False, reason_p or f"{label}_preview_refused", plan, dict(params), legs, footprint
-        ik_reason = reason_p
-    else:
-        try:
-            _execute_approach_and_gather(
-                ctx,
-                evo,
-                legs["approach_and_gather"],
-                geom=geom,
-                fixed_sim_joints=fixed_sim_joints,
-                joint_vel_limits=joint_vel_limits,
-                params=params,
-                sag_compensation=sag_compensation,
-                has_ik=has_ik,
-                execute=True,
-                label=label,
-                trace=trace,
-                hover_joints_override=hover_joints_override,
-            )
-            return True, "", plan, dict(params), legs, footprint
-        except RuntimeError as exc:
-            if hasattr(exc, "result") or not _is_ik_refusal(str(exc)) or footprint is None:
-                raise
-            ik_reason = str(exc)
+    except RuntimeError as exc:
+        if hasattr(exc, "result"):
+            raise
+        reason = str(exc)
+        if hover_joints_override is not None and _is_self_collision_refusal(reason):
+            trace.append({"event": "approach_execution_refused", "stage": label, "reason": reason})
+            return False, reason, plan, dict(params), legs, footprint
+        if not _is_approach_geometry_refusal(reason) or footprint is None:
+            raise
+        ok = False
+    if ok:
+        return True, "", plan, dict(params), legs, footprint
+    if not _is_approach_geometry_refusal(reason) or footprint is None:
+        return False, reason or f"{label}_preview_refused", plan, dict(params), legs, footprint
 
-    # Pre-dispatch IK refusal during Cartesian approach: sweep parameterized fallbacks via read-only preview.
+    # Pre-dispatch IK or self-collision refusal: sweep parameterized fallbacks via read-only model checks.
     ok_fb, reason_fb, cand_plan, cand_params, cand_legs, cand_hover, _ = _sweep_ik_fallback(
         ctx=ctx,
         footprint=footprint,
@@ -1522,7 +1534,6 @@ def _execute_approach_with_ik_fallback(
         joint_vel_limits=joint_vel_limits,
         sag_compensation=sag_compensation,
         has_ik=has_ik,
-        use_preview=True,
         execute=execute,
         label=label,
         trace=trace,
@@ -1552,7 +1563,6 @@ def _execute_approach_with_ik_fallback(
                     joint_vel_limits=joint_vel_limits,
                     sag_compensation=sag_compensation,
                     has_ik=has_ik,
-                    use_preview=True,
                     execute=execute,
                     label=label,
                     trace=trace,
@@ -1562,26 +1572,34 @@ def _execute_approach_with_ik_fallback(
                 reason_fb = reason_r or reason_fb
 
     if not ok_fb or cand_plan is None or cand_params is None or cand_legs is None:
-        final_reason = reason_fb or ik_reason or "ik_unreachable"
+        final_reason = reason_fb or reason or "ik_unreachable"
         trace.append({"event": "ik_fallback_exhausted", "stage": label, "last_reason": final_reason})
-        return False, f"{label}_ik_unreachable:{final_reason}", plan, dict(params), legs, new_fp
+        return False, _format_approach_exhausted_why(label, final_reason), plan, dict(params), legs, new_fp
 
     if execute:
-        _execute_approach_and_gather(
-            ctx,
-            evo,
-            cand_legs["approach_and_gather"],
-            geom=geom,
-            fixed_sim_joints=fixed_sim_joints,
-            joint_vel_limits=joint_vel_limits,
-            params=cand_params,
-            sag_compensation=sag_compensation,
-            has_ik=has_ik,
-            execute=True,
-            label=f"{label}_fallback",
-            trace=trace,
-            hover_joints_override=cand_hover,
-        )
+        try:
+            ok_run, reason_run = _execute_approach_and_gather(
+                ctx,
+                evo,
+                cand_legs["approach_and_gather"],
+                geom=geom,
+                fixed_sim_joints=fixed_sim_joints,
+                joint_vel_limits=joint_vel_limits,
+                params=cand_params,
+                sag_compensation=sag_compensation,
+                has_ik=has_ik,
+                execute=True,
+                label=f"{label}_fallback",
+                trace=trace,
+                hover_joints_override=cand_hover,
+            )
+        except RuntimeError as exc:
+            if hasattr(exc, "result") or not _is_approach_geometry_refusal(str(exc)):
+                raise
+            ok_run, reason_run = False, str(exc)
+            trace.append({"event": "approach_execution_refused", "stage": f"{label}_fallback", "reason": reason_run})
+        if not ok_run:
+            return False, reason_run, cand_plan, cand_params, cand_legs, new_fp
     return True, "", cand_plan, cand_params, cand_legs, new_fp
 
 
