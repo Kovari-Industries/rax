@@ -94,16 +94,25 @@ def choose_fold_plan(
     lr_dir = geom.unit_vec3(lr_vec)
 
     if previous_travel_dir_base is not None:
-        prev = geom.unit_vec3(previous_travel_dir_base)
-        # Fold 2 folds perpendicularly to Fold 1.
-        use_front_back = abs(float(nf_dir @ prev)) < abs(float(lr_dir @ prev))
+        if bool(params.get("fold2", {}).get("avoid_cross_body_side_fold", False)):
+            # Fixed-carriage stations cannot reach across midline with 90-deg sideways
+            # wrists; keep Fold 2 symmetric near-to-far (left on +Y, right on -Y).
+            use_front_back = True
+        else:
+            prev = geom.unit_vec3(previous_travel_dir_base)
+            # Fold 2 folds perpendicularly to Fold 1.
+            use_front_back = abs(float(nf_dir @ prev)) < abs(float(lr_dir @ prev))
+    elif bool(params.get("fold1", {}).get("prefer_near_to_far_first", False)):
+        # Prefer symmetric dual-arm near-to-far Fold 1 (left on +Y, right on -Y,
+        # zero cross-body reach) even when the towel is laid out landscape.
+        use_front_back = True
     else:
         # Fold 1 folds along the longer axis of the unfolded towel.
         use_front_back = nf_len >= lr_len
 
     inset = float(params.get("pickup", {}).get("corner_inset_fraction", 0.15))
     inset = float(np.clip(inset, 0.05, 0.35))
-    pitch_rad = math.radians(float(params.get("pickup", {}).get("grasp_pitch_down_deg", 35.0)))
+    pitch_rad = math.radians(float(params.get("pickup", {}).get("grasp_pitch_down_deg", 15.0)))
 
     if use_front_back:
         direction_name = "near_to_far"
@@ -326,6 +335,162 @@ def pickup_pinch_waypoints(
     }
 
 
+def compute_pre_pull_distance_m(
+    plan: FoldGeometryPlan,
+    params: Mapping[str, Any],
+) -> float:
+    """Compute how far to slide a ``near_to_far`` towel closer before folding, or ``0.0``."""
+    rc = params.get("reach", {})
+    if not bool(rc.get("enable_pre_pull", False)):
+        return 0.0
+    if plan.direction_name != "near_to_far":
+        return 0.0
+    max_nip_x = float(rc.get("max_reachable_nip_x_m", 0.785))
+    min_nip_x = float(rc.get("min_reachable_nip_x_m", 0.42))
+    clearance_m = float(rc.get("pre_pull_clearance_m", 0.015))
+    min_pull_m = float(rc.get("min_pre_pull_m", 0.02))
+    max_pull_m = float(rc.get("max_pre_pull_m", 0.12))
+
+    far_x = max(float(plan.left_receive_base[0]), float(plan.right_receive_base[0]))
+    near_x = min(float(plan.left_grasp_base[0]), float(plan.right_grasp_base[0]))
+    if far_x <= max_nip_x:
+        return 0.0
+    needed = (far_x - max_nip_x) + clearance_m
+    available = max(0.0, near_x - min_nip_x)
+    pull_m = min(needed, available, max_pull_m)
+    return float(pull_m) if pull_m >= min_pull_m else 0.0
+
+
+def pre_pull_waypoints(
+    plan: FoldGeometryPlan,
+    pull_distance_m: float,
+    profile: Any,
+    table_plane: Any,
+    params: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Build pinch -> low-clearance pull-closer -> release-lift ``evo_move_pair`` legs."""
+    geom = _load_geometry()
+    pk = params.get("pickup", {})
+    rc = params.get("reach", {})
+    hover_h = float(pk.get("hover_height_m", 0.050))
+    touch_h = float(pk.get("touch_nip_height_m", 0.012))
+    pad_floor = float(pk.get("pickup_pad_clearance_floor_m", 0.004))
+    lift_speed = float(pk.get("lift_speed_scale", 1.0))
+    slide_lift_h = float(rc.get("pre_pull_lift_m", 0.015))
+    slide_speed = float(rc.get("pre_pull_speed_scale", 0.75))
+
+    n_hat = table_plane.normal
+    # Pull strictly toward -X along the tabletop tangent plane so both hands stay symmetric.
+    neg_x_tan = np.array([-1.0, 0.0, 0.0], dtype=np.float64)
+    neg_x_tan = neg_x_tan - float(neg_x_tan @ n_hat) * n_hat
+    pull_dir = geom.unit_vec3(neg_x_tan)
+    dist = max(0.0, float(pull_distance_m))
+
+    pickup_legs = pickup_pinch_waypoints(plan, profile, table_plane, params)
+    l_end = plan.left_grasp_base + dist * pull_dir
+    r_end = plan.right_grasp_base + dist * pull_dir
+
+    wp_lift_slide = _nip_pair_to_move_pair_waypoint(
+        plan.left_grasp_base + slide_lift_h * n_hat,
+        plan.right_grasp_base + slide_lift_h * n_hat,
+        plan.left_quat_xyzw,
+        plan.right_quat_xyzw,
+        profile,
+        table_plane,
+        pad_floor,
+        speed_scale=slide_speed,
+    )
+    wp_pulled = _nip_pair_to_move_pair_waypoint(
+        l_end + slide_lift_h * n_hat,
+        r_end + slide_lift_h * n_hat,
+        plan.left_quat_xyzw,
+        plan.right_quat_xyzw,
+        profile,
+        table_plane,
+        pad_floor,
+        speed_scale=slide_speed,
+    )
+    wp_settle = _nip_pair_to_move_pair_waypoint(
+        l_end + touch_h * n_hat,
+        r_end + touch_h * n_hat,
+        plan.left_quat_xyzw,
+        plan.right_quat_xyzw,
+        profile,
+        table_plane,
+        pad_floor,
+        speed_scale=float(pk.get("touch_speed_scale", 0.55)),
+    )
+    wp_clear = _nip_pair_to_move_pair_waypoint(
+        l_end + hover_h * n_hat,
+        r_end + hover_h * n_hat,
+        plan.left_quat_xyzw,
+        plan.right_quat_xyzw,
+        profile,
+        table_plane,
+        pad_floor,
+        speed_scale=lift_speed,
+    )
+    return {
+        "approach_and_gather": pickup_legs["approach_and_gather"],
+        "slide": [wp_lift_slide, wp_pulled, wp_settle],
+        "lift_clear": [wp_clear],
+        "pull_vector_base": (dist * pull_dir).tolist(),
+    }
+
+
+def clamp_fold_plan_reach(
+    plan: FoldGeometryPlan,
+    table_plane: Any,
+    params: Mapping[str, Any],
+) -> tuple[FoldGeometryPlan, dict[str, float] | None]:
+    """Optionally clamp a ``near_to_far`` receiving edge inside the arm reach ceiling."""
+    rc = params.get("reach", {})
+    if not bool(rc.get("allow_laydown_clamp", False)) or plan.direction_name != "near_to_far":
+        return plan, None
+    max_nip_x = float(rc.get("max_reachable_nip_x_m", 0.785))
+    max_clamp_m = max(0.0, float(rc.get("max_laydown_clamp_m", 0.035)))
+    far_x = max(float(plan.left_receive_base[0]), float(plan.right_receive_base[0]))
+    if far_x <= max_nip_x or max_clamp_m <= 0.0:
+        return plan, None
+    dir_x = float(plan.travel_dir_base[0])
+    if dir_x <= 0.2:
+        return plan, None
+    excess_x = far_x - max_nip_x
+    shift_along = min(excess_x / dir_x, max_clamp_m)
+    min_travel = 0.08
+    if plan.travel_distance_m - shift_along < min_travel:
+        shift_along = max(0.0, plan.travel_distance_m - min_travel)
+    if shift_along <= 1e-4:
+        return plan, None
+    new_l_recv = plan.left_receive_base - shift_along * plan.travel_dir_base
+    new_r_recv = plan.right_receive_base - shift_along * plan.travel_dir_base
+    g_2d = table_plane.base_to_table_2d(np.vstack([plan.left_grasp_base, plan.right_grasp_base]))
+    r_2d = table_plane.base_to_table_2d(np.vstack([new_l_recv, new_r_recv]))
+    mid_2d = 0.25 * (g_2d[0] + g_2d[1] + r_2d[0] + r_2d[1])
+    edge_2d = g_2d[0] - g_2d[1]
+    new_crease_2d = np.vstack([mid_2d - 0.5 * edge_2d, mid_2d + 0.5 * edge_2d])
+    clamped = FoldGeometryPlan(
+        fold_index=plan.fold_index,
+        direction_name=plan.direction_name,
+        left_grasp_base=plan.left_grasp_base,
+        right_grasp_base=plan.right_grasp_base,
+        left_receive_base=new_l_recv,
+        right_receive_base=new_r_recv,
+        crease_line_2d=new_crease_2d,
+        travel_dir_base=plan.travel_dir_base,
+        grasp_edge_span_m=plan.grasp_edge_span_m,
+        travel_distance_m=max(min_travel, plan.travel_distance_m - shift_along),
+        left_quat_xyzw=plan.left_quat_xyzw,
+        right_quat_xyzw=plan.right_quat_xyzw,
+    )
+    info = {
+        "far_x_before_m": round(far_x, 4),
+        "max_reachable_nip_x_m": round(max_nip_x, 4),
+        "clamped_shift_m": round(float(shift_along), 4),
+    }
+    return clamped, info
+
+
 def first_fold_hinge_waypoints(
     start_nip_left_base: np.ndarray,
     start_nip_right_base: np.ndarray,
@@ -339,6 +504,7 @@ def first_fold_hinge_waypoints(
     """Port of ``evo-sim`` ``first_fold_hinge_path`` split into carry + compliant lower legs."""
     f1 = params.get("fold1", {})
     n_samples = int(np.clip(f1.get("carry_waypoints", 14), 4, 28))
+    apex_scale = float(np.clip(f1.get("apex_scale", 1.0), 0.25, 1.25))
     apex_inward_relief_m = float(f1.get("apex_inward_relief_m", 0.0045))
     final_draw_m = float(f1.get("final_draw_m", 0.0090))
     lower_outward_y_m = float(f1.get("lower_outward_y_m", 0.0012))
@@ -363,7 +529,9 @@ def first_fold_hinge_waypoints(
     d_draw = np.clip(2.0 * u - 1.0, 0.0, 1.0)
     d_draw_s = d_draw * d_draw * (3.0 - 2.0 * d_draw)
 
+    base_h = start_th[:, 2]
     path = path.copy()
+    path[..., 2] = base_h[None, :] + apex_scale * (path[..., 2] - base_h[None, :])
     path[..., :2] -= relief[:, None, None] * lateral[None, :, :]
     path[..., :2] -= (final_draw_m * d_draw_s)[:, None, None] * travel_dir[None, :, :]
 

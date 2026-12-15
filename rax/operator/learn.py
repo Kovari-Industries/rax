@@ -20,10 +20,12 @@ def _revision_prompt(task: str, trial_idx: int, total_trials: int, digest_path: 
     target = str(policy_path) if policy_path else "your policy bundle"
     return (
         f"Between-trial revision after trial {trial_idx}/{total_trials} for task '{task}' "
-        "(offline revision). "
+        "(read-only revision — motion tools are disabled, while read-only model/kinematics tools "
+        "such as evo_ik, evo_fk, evo_preview, evo_status, and evo_capabilities remain available). "
         f"Inspect the multimodal digest at {digest_path} (and any referenced failure bundle/frames). "
         f"Diagnose the first divergence, update {target} (policy.py / fit.py / parameters), "
-        f"run offline api.policy_contract.replay_policy to verify the fix without commanding the robot, "
+        f"verify candidate poses/timings with read-only evo_ik/evo_preview when relevant and run "
+        f"offline api.policy_contract.replay_policy to confirm the fix without commanding robot motion, "
         f"and summarize your change for trial {trial_idx + 1}."
     )
 

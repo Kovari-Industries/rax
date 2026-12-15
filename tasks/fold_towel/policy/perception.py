@@ -328,33 +328,39 @@ def _fallback_ransac_plane(
     }
 
 
-def fit_tabletop_plane(
-    depth: np.ndarray,
-    camera: CameraModel,
+def _filter_table_search_points(
+    pts_base: np.ndarray,
+    bounds: Mapping[str, Sequence[float]] | None,
+) -> np.ndarray:
+    """Filter 3D ``base_link`` points to the configured tabletop search box."""
+    if not bounds or len(pts_base) == 0:
+        return pts_base
+    keep = np.ones(len(pts_base), dtype=bool)
+    for idx, axis in enumerate(("x", "y", "z")):
+        if axis in bounds:
+            lo, hi = float(bounds[axis][0]), float(bounds[axis][1])
+            keep &= (pts_base[:, idx] >= lo) & (pts_base[:, idx] <= hi)
+    return pts_base[keep]
+
+
+def _fit_plane_from_points(
+    pts_base: np.ndarray,
     params: Mapping[str, Any],
     *,
-    search_bounds_xyz: Mapping[str, Sequence[float]] | None = None,
+    camera_name: str,
+    source: str = "rgbd_plane_fit",
 ) -> TablePlane:
-    """Fit the dominant tabletop plane in ``base_link`` from registered RGB-D."""
+    """Fit and validate a tabletop plane from pre-filtered 3D ``base_link`` points."""
     geom = _load_geometry()
     p_cfg = params.get("perception", {})
-    stride = int(p_cfg.get("plane_depth_stride", 4))
-    z_range = tuple(float(v) for v in p_cfg.get("depth_z_range_m", (0.15, 2.20)))
-    pts_base, _ = camera.backproject_depth_to_base(depth, stride=stride, z_range_m=(z_range[0], z_range[1]))
-
-    bounds = search_bounds_xyz or p_cfg.get("table_search_bounds", {})
-    if bounds and len(pts_base) > 0:
-        keep = np.ones(len(pts_base), dtype=bool)
-        for idx, axis in enumerate(("x", "y", "z")):
-            if axis in bounds:
-                lo, hi = float(bounds[axis][0]), float(bounds[axis][1])
-                keep &= (pts_base[:, idx] >= lo) & (pts_base[:, idx] <= hi)
-        if int(np.count_nonzero(keep)) >= int(p_cfg.get("plane_min_points", 200)):
-            pts_base = pts_base[keep]
-
     inlier_th = float(p_cfg.get("plane_inlier_threshold_m", 0.006))
     refine_th = float(p_cfg.get("plane_refine_threshold_m", 0.008))
     min_pts = int(p_cfg.get("plane_min_points", 200))
+    if len(pts_base) < min_pts:
+        raise ValueError(f"Insufficient 3D points inside tabletop search bounds ({len(pts_base)} < {min_pts})")
+    if len(pts_base) > 30000:
+        step = max(1, len(pts_base) // 30000)
+        pts_base = pts_base[::step]
     fitter = _import_plane_fitter()
     if fitter is not None:
         raw = fitter(
@@ -387,9 +393,91 @@ def fit_tabletop_plane(
         span_major_m=float(raw["span_major_m"]),
         span_minor_m=float(raw["span_minor_m"]),
         broad_support=bool(raw.get("broad_support", True)),
-        camera=camera.name,
-        source="rgbd_plane_fit",
+        camera=camera_name,
+        source=source,
     )
+
+
+def fit_tabletop_plane(
+    depth: np.ndarray,
+    camera: CameraModel,
+    params: Mapping[str, Any],
+    *,
+    search_bounds_xyz: Mapping[str, Sequence[float]] | None = None,
+) -> TablePlane:
+    """Fit the dominant tabletop plane in ``base_link`` from registered RGB-D."""
+    p_cfg = params.get("perception", {})
+    stride = int(p_cfg.get("plane_depth_stride", 4))
+    z_range = tuple(float(v) for v in p_cfg.get("depth_z_range_m", (0.15, 2.20)))
+    pts_base, _ = camera.backproject_depth_to_base(depth, stride=stride, z_range_m=(z_range[0], z_range[1]))
+    bounds = search_bounds_xyz or p_cfg.get("table_search_bounds", {})
+    pts_base = _filter_table_search_points(pts_base, bounds)
+    return _fit_plane_from_points(pts_base, params, camera_name=camera.name, source="rgbd_plane_fit")
+
+
+def fit_tabletop_plane_multi(
+    cameras_and_depths: Sequence[tuple[CameraModel, np.ndarray]],
+    params: Mapping[str, Any],
+    *,
+    search_bounds_xyz: Mapping[str, Sequence[float]] | None = None,
+) -> TablePlane:
+    """Fit one shared tabletop plane in ``base_link`` by pooling multiple calibrated RGB-D cameras."""
+    p_cfg = params.get("perception", {})
+    stride = int(p_cfg.get("plane_depth_stride", 4))
+    z_range = tuple(float(v) for v in p_cfg.get("depth_z_range_m", (0.15, 2.20)))
+    bounds = search_bounds_xyz or p_cfg.get("table_search_bounds", {})
+    clouds: list[np.ndarray] = []
+    used_names: list[str] = []
+    for camera, depth in cameras_and_depths:
+        pts_base, _ = camera.backproject_depth_to_base(depth, stride=stride, z_range_m=(z_range[0], z_range[1]))
+        pts_base = _filter_table_search_points(pts_base, bounds)
+        if len(pts_base) > 0:
+            clouds.append(pts_base)
+            used_names.append(camera.name)
+    if not clouds:
+        raise ValueError("No 3D points inside tabletop search bounds across calibrated RGB-D cameras")
+    merged = np.vstack(clouds)
+    cam_label = "+".join(used_names)
+    src = "rgbd_plane_fit_multi" if len(used_names) > 1 else "rgbd_plane_fit"
+    pooled = _fit_plane_from_points(merged, params, camera_name=cam_label, source=src)
+    if len(clouds) >= 2:
+        geom = _load_geometry()
+        per_cam: list[TablePlane] = []
+        for cname, cloud in zip(used_names, clouds):
+            try:
+                per_cam.append(_fit_plane_from_points(cloud, params, camera_name=cname, source="rgbd_plane_fit"))
+            except ValueError:
+                continue
+        if len(per_cam) >= 2:
+            max_div_deg = max(
+                math.degrees(math.acos(min(1.0, max(-1.0, float(a.normal @ b.normal)))))
+                for i, a in enumerate(per_cam)
+                for b in per_cam[i + 1 :]
+            )
+            if max_div_deg > 2.5:
+                avg_normal = geom.unit_vec3(np.sum([p.normal for p in per_cam], axis=0))
+                if avg_normal[2] < 0.0:
+                    avg_normal = -avg_normal
+                avg_origin = np.mean([p.origin for p in per_cam], axis=0)
+                signed = (merged - avg_origin) @ avg_normal
+                refine_th = float(p_cfg.get("plane_refine_threshold_m", 0.008))
+                inliers = np.abs(signed) <= max(refine_th * 2.5, 0.02)
+                if np.any(inliers):
+                    avg_origin = avg_origin + float(np.median(signed[inliers])) * avg_normal
+                    signed = (merged - avg_origin) @ avg_normal
+                mad_m = float(np.median(np.abs(signed[inliers]))) if np.any(inliers) else pooled.mad_m
+                return TablePlane(
+                    origin=avg_origin,
+                    normal=avg_normal,
+                    mad_m=mad_m,
+                    inlier_fraction=float(np.mean(inliers)),
+                    span_major_m=pooled.span_major_m,
+                    span_minor_m=pooled.span_minor_m,
+                    broad_support=pooled.broad_support,
+                    camera=cam_label,
+                    source="rgbd_plane_fit_multi_balanced",
+                )
+    return pooled
 
 
 @dataclass(frozen=True)
@@ -540,7 +628,7 @@ def _table_roi_mask(
         max_span = float(max(camera.width, camera.height) * 4)
         pts_px = np.clip(pts_px, -max_span, max_span)
         hull = cv2.convexHull(pts_px.astype(np.float32)).reshape(-1, 2)
-        cv2.fillConvexPoly(mask, np.round(hull).astype(np.int32), 255)
+        cv2.fillConvexPoly(mask, np.round(hull).astype(np.int32), (255,))
     else:
         mask[:, :] = 255
     return mask
@@ -565,37 +653,140 @@ def _order_rect_corners(corners_2d: np.ndarray, corners_base: np.ndarray) -> dic
     }
 
 
-def segment_towel_on_table(
+def _resolve_table_xy_bounds(
+    params: Mapping[str, Any],
+    workspace_xy: tuple[tuple[float, float], tuple[float, float]] | None,
+) -> tuple[tuple[float, float], tuple[float, float]]:
+    """Compute XY tabletop perception bounds, allowing nip-reach margin beyond palm workspace."""
+    p_cfg = params.get("perception", {})
+    search = p_cfg.get("table_search_bounds", {"x": [0.25, 0.90], "y": [-0.55, 0.55]})
+    x_bounds = (float(search["x"][0]), float(search["x"][1]))
+    y_bounds = (float(search["y"][0]), float(search["y"][1]))
+    if workspace_xy is not None:
+        margin = max(0.0, float(p_cfg.get("workspace_margin_m", 0.14)))
+        x_lo = max(x_bounds[0], workspace_xy[0][0] - margin)
+        x_hi = min(x_bounds[1], workspace_xy[0][1] + margin)
+        y_lo = max(y_bounds[0], workspace_xy[1][0] - margin)
+        y_hi = min(y_bounds[1], workspace_xy[1][1] + margin)
+        if x_lo < x_hi and y_lo < y_hi:
+            x_bounds = (x_lo, x_hi)
+            y_bounds = (y_lo, y_hi)
+    return x_bounds, y_bounds
+
+
+def _estimate_table_bg_lab(
+    lab_s: np.ndarray,
+    height_map: np.ndarray,
+    bg_mask: np.ndarray,
+    border_ring: np.ndarray,
+    depth_used: bool,
+    p_cfg: Mapping[str, Any],
+) -> tuple[np.ndarray, np.ndarray]:
+    """Estimate robust tabletop Lab median and scale, splitting bimodal table+cloth regions."""
+    bg_lab = lab_s[bg_mask]
+    bg_med = np.median(bg_lab, axis=0)
+    bg_mad = np.median(np.abs(bg_lab - bg_med[None, :]), axis=0) * 1.4826
+
+    if len(bg_lab) >= 80 and (float(bg_mad[0]) > 7.5 or float(np.linalg.norm(bg_mad[1:])) > 5.5):
+        ch = int(np.argmax(bg_mad))
+        vals = bg_lab[:, ch]
+        lo_v = float(np.percentile(vals, 1))
+        hi_v = float(np.percentile(vals, 99))
+        if hi_v - lo_v >= 10.0:
+            scaled = np.clip((vals - lo_v) / (hi_v - lo_v) * 255.0, 0.0, 255.0).astype(np.uint8)
+            otsu_u8, _ = cv2.threshold(scaled, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+            thresh = lo_v + (float(otsu_u8) / 255.0) * (hi_v - lo_v)
+            lo_sel = vals <= thresh
+            hi_sel = ~lo_sel
+            if int(np.count_nonzero(lo_sel)) >= 30 and int(np.count_nonzero(hi_sel)) >= 30:
+                med_lo = np.median(bg_lab[lo_sel], axis=0)
+                med_hi = np.median(bg_lab[hi_sel], axis=0)
+                if float(np.linalg.norm(med_hi - med_lo)) >= 8.0:
+                    chosen = lo_sel
+                    decided_by_height = False
+                    if depth_used:
+                        bg_h = height_map[bg_mask]
+                        h_lo = bg_h[lo_sel]
+                        h_hi = bg_h[hi_sel]
+                        h_lo = h_lo[np.isfinite(h_lo)]
+                        h_hi = h_hi[np.isfinite(h_hi)]
+                        if len(h_lo) >= 25 and len(h_hi) >= 25:
+                            mh_lo = float(np.median(h_lo))
+                            mh_hi = float(np.median(h_hi))
+                            if abs(mh_lo - mh_hi) >= 0.0005:
+                                chosen = lo_sel if mh_lo < mh_hi else hi_sel
+                                decided_by_height = True
+                    if not decided_by_height:
+                        in_border = border_ring[bg_mask]
+                        b_lo = int(np.count_nonzero(lo_sel & in_border))
+                        b_hi = int(np.count_nonzero(hi_sel & in_border))
+                        if b_lo != b_hi:
+                            chosen = lo_sel if b_lo > b_hi else hi_sel
+                        else:
+                            chosen = lo_sel if int(np.count_nonzero(lo_sel)) >= int(np.count_nonzero(hi_sel)) else hi_sel
+                    clean = bg_lab[chosen]
+                    bg_med = np.median(clean, axis=0)
+                    bg_mad = np.median(np.abs(clean - bg_med[None, :]), axis=0) * 1.4826
+
+    min_sig_l = float(p_cfg.get("bg_min_sigma_l", 3.5))
+    min_sig_ab = float(p_cfg.get("bg_min_sigma_ab", 2.5))
+    bg_sig = np.maximum(bg_mad, np.array([min_sig_l, min_sig_ab, min_sig_ab], dtype=np.float32))
+    return bg_med, bg_sig
+
+
+def _local_plane_heights(
+    pts_base: np.ndarray,
+    global_heights: np.ndarray,
+    in_bounds: np.ndarray,
+) -> np.ndarray:
+    """Remove small per-camera plane tilt/offset so millimeter cloth thickness stays consistent."""
+    on_tab = in_bounds & np.isfinite(global_heights) & (np.abs(global_heights) <= 0.020)
+    if int(np.count_nonzero(on_tab)) < 120:
+        return global_heights
+    sub_pts = pts_base[on_tab]
+    sub_h = global_heights[on_tab]
+    # Subsample for fast Huber-style IRLS fit of residual plane: h ≈ a*x + b*y + c.
+    step = max(1, len(sub_pts) // 2500)
+    x = np.column_stack([sub_pts[::step, 0], sub_pts[::step, 1], np.ones(len(sub_pts[::step]), dtype=np.float64)])
+    y = sub_h[::step]
+    w = np.ones_like(y)
+    coef = np.zeros(3, dtype=np.float64)
+    for _ in range(4):
+        xw = x * w[:, None]
+        try:
+            coef = np.linalg.lstsq(xw, y * w, rcond=None)[0]
+        except np.linalg.LinAlgError:
+            return global_heights
+        resid = np.abs(y - x @ coef)
+        w = 1.0 / np.maximum(resid, 0.002)
+    # Guard against wild slopes (> 3 deg correction indicates non-planar scene).
+    if math.hypot(float(coef[0]), float(coef[1])) > 0.06:
+        return global_heights
+    correction = pts_base[:, 0] * coef[0] + pts_base[:, 1] * coef[1] + coef[2]
+    return global_heights - correction
+
+
+def _extract_camera_cloth_mask(
     rgb: np.ndarray,
     depth: np.ndarray | None,
     camera: CameraModel,
     table_plane: TablePlane,
     params: Mapping[str, Any],
     *,
+    x_bounds: tuple[float, float],
+    y_bounds: tuple[float, float],
     self_mask_polys: list[dict[str, Any]] | None = None,
-    workspace_xy: tuple[tuple[float, float], tuple[float, float]] | None = None,
-) -> TowelFootprint | None:
-    """Segment the towel without SAM 3.1 using fused RGB-D height + CIE Lab tabletop contrast."""
-    geom = _load_geometry()
+) -> dict[str, Any] | None:
+    """Compute scaled foreground cloth mask + height map for one calibrated camera."""
     p_cfg = params.get("perception", {})
     h_img, w_img = rgb.shape[:2]
-    search = p_cfg.get("table_search_bounds", {"x": [0.25, 0.90], "y": [-0.55, 0.55]})
-    x_bounds = (float(search["x"][0]), float(search["x"][1]))
-    y_bounds = (float(search["y"][0]), float(search["y"][1]))
-    if workspace_xy is not None:
-        x_bounds = (max(x_bounds[0], workspace_xy[0][0]), min(x_bounds[1], workspace_xy[0][1]))
-        y_bounds = (max(y_bounds[0], workspace_xy[1][0]), min(y_bounds[1], workspace_xy[1][1]))
-        if x_bounds[0] >= x_bounds[1] or y_bounds[0] >= y_bounds[1]:
-            x_bounds = (float(search["x"][0]), float(search["x"][1]))
-            y_bounds = (float(search["y"][0]), float(search["y"][1]))
-
     roi = _table_roi_mask(camera, table_plane, (x_bounds, y_bounds)) > 0
     if self_mask_polys:
         sm = np.zeros((h_img, w_img), dtype=np.uint8)
         for item in self_mask_polys:
             poly = np.round(np.asarray(item["polygon_px"], dtype=np.float64)).astype(np.int32)
             if len(poly) >= 3:
-                cv2.fillConvexPoly(sm, poly, 255)
+                cv2.fillConvexPoly(sm, poly, (255,))
         roi &= sm == 0
     if int(np.count_nonzero(roi)) < 200:
         return None
@@ -606,7 +797,7 @@ def segment_towel_on_table(
         sw = max(64, int(round(w_img * scale)))
         sh = max(48, int(round(h_img * scale)))
         rgb_s = cv2.resize(rgb, (sw, sh), interpolation=cv2.INTER_AREA)
-        roi_s = cv2.resize(roi.astype(np.uint8) * 255, (sw, sh), interpolation=cv2.INTER_NEAREST) > 0
+        roi_s = np.asarray(cv2.resize(roi.astype(np.uint8) * 255, (sw, sh), interpolation=cv2.INTER_NEAREST), dtype=np.uint8) > 0
         depth_s = (
             cv2.resize(depth, (sw, sh), interpolation=cv2.INTER_NEAREST)
             if depth is not None
@@ -621,7 +812,11 @@ def segment_towel_on_table(
     lab_s = _rgb_to_lab_float(rgb_s)
     depth_used = False
     height_map = np.full((sh, sw), np.nan, dtype=np.float32)
-    elevated_mask = np.zeros((sh, sw), dtype=bool)
+    local_height_map = np.full((sh, sw), np.nan, dtype=np.float32)
+    off_plane_mask = np.zeros((sh, sw), dtype=bool)
+    cloth_max_h = float(p_cfg.get("cloth_max_height_m", 0.055))
+    below_tol_m = float(p_cfg.get("table_below_reject_m", 0.025))
+    pts_base_map: np.ndarray | None = None
 
     if depth_s is not None and depth_s.shape == (sh, sw):
         z_m = depth_s.astype(np.float64) * camera.depth_scale_m
@@ -635,33 +830,37 @@ def segment_towel_on_table(
             pts_opt = rays_opt * z_m[vs, us][:, None]
             pts_base = pts_opt @ camera.camera_to_base[:3, :3].T + camera.camera_to_base[:3, 3]
             heights = table_plane.height_above(pts_base)
+            out_xy = (
+                (pts_base[:, 0] < x_bounds[0])
+                | (pts_base[:, 0] > x_bounds[1])
+                | (pts_base[:, 1] < y_bounds[0])
+                | (pts_base[:, 1] > y_bounds[1])
+            )
+            local_heights = _local_plane_heights(pts_base, heights, ~out_xy)
             height_map[vs, us] = heights.astype(np.float32)
-            cloth_max_h = float(p_cfg.get("cloth_max_height_m", 0.055))
-            elevated_mask[vs, us] = heights > cloth_max_h
+            local_height_map[vs, us] = local_heights.astype(np.float32)
+            off_plane_mask[vs, us] = (heights > cloth_max_h) | (heights < -below_tol_m) | out_xy
+            pts_base_map = np.full((sh, sw, 3), np.nan, dtype=np.float32)
+            pts_base_map[vs, us] = pts_base.astype(np.float32)
 
-    # Estimate tabletop background Lab distribution from ROI border ring (and low-height pixels when depth exists).
+    # Estimate tabletop background Lab distribution from on-table pixels / ROI border ring.
     roi_u8 = roi_s.astype(np.uint8) * 255
     erode_k = max(5, int(round(min(sh, sw) * float(p_cfg.get("bg_border_fraction", 0.08)))))
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * erode_k + 1, 2 * erode_k + 1))
-    inner = cv2.erode(roi_u8, kernel) > 0
-    border_ring = roi_s & (~inner) & (~elevated_mask)
-    bg_band = float(p_cfg.get("table_bg_height_band_m", 0.004))
+    inner = np.asarray(cv2.erode(roi_u8, kernel), dtype=np.uint8) > 0
+    border_ring = roi_s & (~inner) & (~off_plane_mask)
     if depth_used:
-        low_table = roi_s & np.isfinite(height_map) & (np.abs(height_map) <= bg_band)
-        bg_mask = (border_ring & low_table) if int(np.count_nonzero(border_ring & low_table)) >= 80 else low_table
-        if int(np.count_nonzero(bg_mask)) < 80:
-            bg_mask = border_ring
+        on_table_band = max(0.015, float(p_cfg.get("table_bg_height_band_m", 0.004)))
+        on_table = roi_s & (~off_plane_mask) & np.isfinite(local_height_map) & (np.abs(local_height_map) <= on_table_band)
+        bg_mask = on_table if int(np.count_nonzero(on_table)) >= 80 else border_ring
     else:
         bg_mask = border_ring
     if int(np.count_nonzero(bg_mask)) < 40:
-        bg_mask = roi_s & (~elevated_mask)
+        bg_mask = roi_s & (~off_plane_mask)
+    if int(np.count_nonzero(bg_mask)) < 20:
+        return None
 
-    bg_lab = lab_s[bg_mask]
-    bg_med = np.median(bg_lab, axis=0)
-    bg_mad = np.median(np.abs(bg_lab - bg_med[None, :]), axis=0) * 1.4826
-    min_sig_l = float(p_cfg.get("bg_min_sigma_l", 3.5))
-    min_sig_ab = float(p_cfg.get("bg_min_sigma_ab", 2.5))
-    bg_sig = np.maximum(bg_mad, np.array([min_sig_l, min_sig_ab, min_sig_ab], dtype=np.float32))
+    bg_med, bg_sig = _estimate_table_bg_lab(lab_s, local_height_map, bg_mask, border_ring, depth_used, p_cfg)
     # Weighted robust Mahalanobis distance in CIE Lab.
     z_lab = (lab_s - bg_med[None, None, :]) / bg_sig[None, None, :]
     d_lab = np.sqrt(0.65 * z_lab[..., 0] ** 2 + 1.25 * z_lab[..., 1] ** 2 + 1.25 * z_lab[..., 2] ** 2)
@@ -669,36 +868,144 @@ def segment_towel_on_table(
     lab_thresh = float(p_cfg.get("towel_lab_z_threshold", 4.2))
     lab_thresh_depth = float(p_cfg.get("towel_lab_z_with_depth_threshold", 2.0))
     cloth_min_h = float(p_cfg.get("cloth_min_height_m", 0.0025))
-    cloth_max_h = float(p_cfg.get("cloth_max_height_m", 0.055))
 
-    fg = roi_s & (~elevated_mask) & (d_lab >= lab_thresh)
+    fg = roi_s & (~off_plane_mask) & (d_lab >= lab_thresh)
     if depth_used:
-        raised = np.isfinite(height_map) & (height_map >= cloth_min_h) & (height_map <= cloth_max_h)
-        fg |= roi_s & raised & (d_lab >= lab_thresh_depth)
+        raised = np.isfinite(local_height_map) & (local_height_map >= cloth_min_h) & (local_height_map <= cloth_max_h)
+        fg |= roi_s & (~off_plane_mask) & raised & (d_lab >= lab_thresh_depth)
     else:
         # Adaptive fallback in RGB-only mode: combine fixed z-threshold with Otsu over scaled Lab distance.
-        roi_vals = d_lab[roi_s & (~elevated_mask)]
+        roi_vals = d_lab[roi_s & (~off_plane_mask)]
         if roi_vals.size >= 100:
             hi_clip = max(float(np.percentile(roi_vals, 99)), lab_thresh * 2.0)
             norm_u8 = np.clip((d_lab / max(hi_clip, 1e-3)) * 255.0, 0.0, 255.0).astype(np.uint8)
-            otsu_t, _ = cv2.threshold(norm_u8[roi_s & (~elevated_mask)], 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+            otsu_t, _ = cv2.threshold(norm_u8[roi_s & (~off_plane_mask)], 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
             eff_thresh = max(lab_thresh, (float(otsu_t) / 255.0) * hi_clip * 0.85)
-            fg = roi_s & (~elevated_mask) & (d_lab >= eff_thresh)
+            fg = roi_s & (~off_plane_mask) & (d_lab >= eff_thresh)
 
     fg_u8 = (fg.astype(np.uint8)) * 255
     k_open = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
     k_close = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
     fg_u8 = cv2.morphologyEx(fg_u8, cv2.MORPH_OPEN, k_open)
     fg_u8 = cv2.morphologyEx(fg_u8, cv2.MORPH_CLOSE, k_close)
+    fg_u8[~(roi_s & (~off_plane_mask))] = 0
+    return {
+        "fg_u8": fg_u8,
+        "scale": scale,
+        "rgb_s": rgb_s,
+        "lab_s": lab_s,
+        "height_map": height_map,
+        "pts_base_map": pts_base_map,
+        "depth_used": depth_used,
+        "camera": camera,
+    }
+
+
+def _footprint_from_table_2d_contour(
+    pts_2d: np.ndarray,
+    *,
+    table_plane: TablePlane,
+    params: Mapping[str, Any],
+    rgb_samples: np.ndarray,
+    lab_samples: np.ndarray,
+    mask_area_px: int,
+    depth_used: bool,
+    camera_label: str,
+) -> tuple[float, TowelFootprint] | None:
+    """Validate and build a ``TowelFootprint`` from a 2D tabletop contour polygon."""
+    geom = _load_geometry()
+    p_cfg = params.get("perception", {})
+    if len(pts_2d) < 8:
+        return None
+    x2, y2 = pts_2d[:, 0], pts_2d[:, 1]
+    mask_area_m2 = 0.5 * abs(float(np.dot(x2, np.roll(y2, -1)) - np.dot(y2, np.roll(x2, -1))))
+    min_area_m2 = float(p_cfg.get("min_towel_area_m2", 0.025))
+    max_area_m2 = float(p_cfg.get("max_towel_area_m2", 0.65))
+    if not (min_area_m2 <= mask_area_m2 <= max_area_m2):
+        return None
+
+    rect = cv2.minAreaRect(pts_2d.astype(np.float32))
+    box_2d = cv2.boxPoints(rect).astype(np.float64)
+    w_r, h_r = float(rect[1][0]), float(rect[1][1])
+    length_m = max(w_r, h_r)
+    width_m = min(w_r, h_r)
+    rect_area_m2 = length_m * width_m
+    if width_m < 0.05 or rect_area_m2 <= 1e-6:
+        return None
+    rectangularity = float(np.clip(mask_area_m2 / rect_area_m2, 0.0, 1.0))
+    if rectangularity < float(p_cfg.get("min_segmentation_rectangularity", 0.45)):
+        return None
+
+    corners_base_arr = table_plane.table_2d_to_base(box_2d, height_m=0.0)
+    corners_ordered = _order_rect_corners(box_2d, corners_base_arr)
+    center_base = table_plane.table_2d_to_base(np.asarray(rect[0], dtype=np.float64), height_m=0.0)
+    e0 = box_2d[1] - box_2d[0]
+    e1 = box_2d[2] - box_2d[1]
+    if float(np.linalg.norm(e0)) >= float(np.linalg.norm(e1)):
+        long_2d, short_2d = e0, e1
+    else:
+        long_2d, short_2d = e1, e0
+    u_hat, v_hat = table_plane.tangent_basis()
+    long_axis = geom.unit_vec3(long_2d[0] * u_hat + long_2d[1] * v_hat)
+    short_axis = geom.unit_vec3(short_2d[0] * u_hat + short_2d[1] * v_hat)
+    appearance = _appearance_from_rgb_pixels(
+        rgb_samples, lab_samples, params, source=f"table_segment:{camera_label}"
+    )
+    fp = TowelFootprint(
+        corners_base=corners_ordered,
+        center_base=center_base,
+        long_axis_base=long_axis,
+        short_axis_base=short_axis,
+        length_m=length_m,
+        width_m=width_m,
+        area_m2=rect_area_m2,
+        mask_area_m2=mask_area_m2,
+        rectangularity=rectangularity,
+        aspect_ratio=float(length_m / max(width_m, 1e-6)),
+        appearance=appearance,
+        mask_area_px=int(mask_area_px),
+        depth_used=depth_used,
+        camera=camera_label,
+    )
+    score = mask_area_m2 * (0.5 + 0.5 * rectangularity)
+    return score, fp
+
+
+def segment_towel_on_table(
+    rgb: np.ndarray,
+    depth: np.ndarray | None,
+    camera: CameraModel,
+    table_plane: TablePlane,
+    params: Mapping[str, Any],
+    *,
+    self_mask_polys: list[dict[str, Any]] | None = None,
+    workspace_xy: tuple[tuple[float, float], tuple[float, float]] | None = None,
+) -> TowelFootprint | None:
+    """Segment the towel without SAM 3.1 using fused RGB-D height + CIE Lab tabletop contrast."""
+    x_bounds, y_bounds = _resolve_table_xy_bounds(params, workspace_xy)
+    extracted = _extract_camera_cloth_mask(
+        rgb,
+        depth,
+        camera,
+        table_plane,
+        params,
+        x_bounds=x_bounds,
+        y_bounds=y_bounds,
+        self_mask_polys=self_mask_polys,
+    )
+    if extracted is None:
+        return None
+    fg_u8 = extracted["fg_u8"]
+    scale = float(extracted["scale"])
+    rgb_s = extracted["rgb_s"]
+    lab_s = extracted["lab_s"]
+    depth_used = bool(extracted["depth_used"])
 
     n_lab, labels, stats, _ = cv2.connectedComponentsWithStats(fg_u8, connectivity=8)
     if n_lab <= 1:
         return None
 
-    min_area_m2 = float(p_cfg.get("min_towel_area_m2", 0.025))
-    max_area_m2 = float(p_cfg.get("max_towel_area_m2", 0.65))
     best_candidate: tuple[float, TowelFootprint] | None = None
-
     for comp_id in range(1, n_lab):
         area_px_s = int(stats[comp_id, cv2.CC_STAT_AREA])
         if area_px_s < 40:
@@ -716,66 +1023,351 @@ def segment_towel_on_table(
         if len(pts_base) < 8:
             continue
         pts_2d = table_plane.base_to_table_2d(pts_base)
-        # Compute metric polygon area via shoelace formula on projected contour.
-        x2, y2 = pts_2d[:, 0], pts_2d[:, 1]
-        mask_area_m2 = 0.5 * abs(float(np.dot(x2, np.roll(y2, -1)) - np.dot(y2, np.roll(x2, -1))))
-        if not (min_area_m2 <= mask_area_m2 <= max_area_m2):
-            continue
-
-        rect = cv2.minAreaRect(pts_2d.astype(np.float32))
-        box_2d = cv2.boxPoints(rect).astype(np.float64)
-        w_r, h_r = float(rect[1][0]), float(rect[1][1])
-        length_m = max(w_r, h_r)
-        width_m = min(w_r, h_r)
-        rect_area_m2 = length_m * width_m
-        if width_m < 0.05 or rect_area_m2 <= 1e-6:
-            continue
-        rectangularity = float(np.clip(mask_area_m2 / rect_area_m2, 0.0, 1.0))
-        if rectangularity < float(p_cfg.get("min_segmentation_rectangularity", 0.45)):
-            continue
-
-        corners_base_arr = table_plane.table_2d_to_base(box_2d, height_m=0.0)
-        corners_ordered = _order_rect_corners(box_2d, corners_base_arr)
-        center_base = table_plane.table_2d_to_base(np.asarray(rect[0], dtype=np.float64), height_m=0.0)
-        # Edge directions of fitted rectangle
-        e0 = box_2d[1] - box_2d[0]
-        e1 = box_2d[2] - box_2d[1]
-        if float(np.linalg.norm(e0)) >= float(np.linalg.norm(e1)):
-            long_2d, short_2d = e0, e1
-        else:
-            long_2d, short_2d = e1, e0
-        u_hat, v_hat = table_plane.tangent_basis()
-        long_axis = geom.unit_vec3(long_2d[0] * u_hat + long_2d[1] * v_hat)
-        short_axis = geom.unit_vec3(short_2d[0] * u_hat + short_2d[1] * v_hat)
-
-        # Sample interior pixels for online cloth appearance model (erode away edge bleeding).
-        eroded_comp = cv2.erode(comp_u8, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))) > 0
+        eroded_comp = np.asarray(cv2.erode(comp_u8, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))), dtype=np.uint8) > 0
         sample_mask = eroded_comp if int(np.count_nonzero(eroded_comp)) >= 25 else (comp_u8 > 0)
-        appearance = _appearance_from_rgb_pixels(
-            rgb_s[sample_mask], lab_s[sample_mask], params, source=f"table_segment:{camera.name}"
-        )
-
-        fp = TowelFootprint(
-            corners_base=corners_ordered,
-            center_base=center_base,
-            long_axis_base=long_axis,
-            short_axis_base=short_axis,
-            length_m=length_m,
-            width_m=width_m,
-            area_m2=rect_area_m2,
-            mask_area_m2=mask_area_m2,
-            rectangularity=rectangularity,
-            aspect_ratio=float(length_m / max(width_m, 1e-6)),
-            appearance=appearance,
+        cand = _footprint_from_table_2d_contour(
+            pts_2d,
+            table_plane=table_plane,
+            params=params,
+            rgb_samples=rgb_s[sample_mask],
+            lab_samples=lab_s[sample_mask],
             mask_area_px=int(round(area_px_s / (scale * scale))),
             depth_used=depth_used,
-            camera=camera.name,
+            camera_label=camera.name,
         )
-        score = mask_area_m2 * (0.5 + 0.5 * rectangularity)
-        if best_candidate is None or score > best_candidate[0]:
-            best_candidate = (score, fp)
+        if cand is not None and (best_candidate is None or cand[0] > best_candidate[0]):
+            best_candidate = cand
 
     return None if best_candidate is None else best_candidate[1]
+
+
+def segment_towel_multi_camera(
+    camera_views: Sequence[Mapping[str, Any]],
+    table_plane: TablePlane,
+    params: Mapping[str, Any],
+    *,
+    workspace_xy: tuple[tuple[float, float], tuple[float, float]] | None = None,
+) -> TowelFootprint | None:
+    """Fuse tabletop observations from multiple calibrated cameras in ``base_link``.
+
+    Pools on-table RGB/Lab points from all contributing cameras onto a shared 2D
+    tabletop grid so every camera uses one consistent tabletop-vs-cloth boundary
+    (avoiding per-camera background polarity inversions on close-up wrist views).
+    """
+    p_cfg = params.get("perception", {})
+    x_bounds, y_bounds = _resolve_table_xy_bounds(params, workspace_xy)
+    cloth_max_h = float(p_cfg.get("cloth_max_height_m", 0.055))
+    below_tol_m = float(p_cfg.get("table_below_reject_m", 0.025))
+    z_lo, z_hi = tuple(float(v) for v in p_cfg.get("depth_z_range_m", (0.15, 2.20)))
+
+    pts_2d_list: list[np.ndarray] = []
+    lab_list: list[np.ndarray] = []
+    rgb_list: list[np.ndarray] = []
+    cam_names: list[str] = []
+    view_meta: list[tuple[int, int, str, bool]] = []
+    point_cursor = 0
+    any_depth = False
+
+    for view in camera_views:
+        rgb = view.get("rgb")
+        cam = view.get("camera")
+        if rgb is None or cam is None:
+            continue
+        h_img, w_img = rgb.shape[:2]
+        roi = _table_roi_mask(cam, table_plane, (x_bounds, y_bounds)) > 0
+        self_mask_polys = view.get("self_mask_polys")
+        if self_mask_polys:
+            sm = np.zeros((h_img, w_img), dtype=np.uint8)
+            for item in self_mask_polys:
+                poly = np.round(np.asarray(item["polygon_px"], dtype=np.float64)).astype(np.int32)
+                if len(poly) >= 3:
+                    cv2.fillConvexPoly(sm, poly, (255,))
+            roi &= sm == 0
+        if int(np.count_nonzero(roi)) < 200:
+            continue
+
+        scale = 1.0 if w_img <= 480 else (480.0 / float(w_img))
+        if scale < 1.0:
+            sw = max(64, int(round(w_img * scale)))
+            sh = max(48, int(round(h_img * scale)))
+            rgb_s = cv2.resize(rgb, (sw, sh), interpolation=cv2.INTER_AREA)
+            roi_s = np.asarray(cv2.resize(roi.astype(np.uint8) * 255, (sw, sh), interpolation=cv2.INTER_NEAREST), dtype=np.uint8) > 0
+            raw_depth = view.get("depth")
+            depth_s = (
+                cv2.resize(raw_depth, (sw, sh), interpolation=cv2.INTER_NEAREST)
+                if raw_depth is not None
+                else None
+            )
+        else:
+            sw, sh = w_img, h_img
+            rgb_s = rgb
+            roi_s = roi
+            depth_s = view.get("depth")
+
+        lab_s = _rgb_to_lab_float(rgb_s)
+        pts_base: np.ndarray | None = None
+        vs_keep: np.ndarray | None = None
+        us_keep: np.ndarray | None = None
+
+        if depth_s is not None and depth_s.shape == (sh, sw):
+            z_m = depth_s.astype(np.float64) * cam.depth_scale_m
+            valid_d = roi_s & np.isfinite(z_m) & (z_m >= z_lo) & (z_m <= z_hi)
+            vs, us = np.nonzero(valid_d)
+            if len(vs) >= 150:
+                any_depth = True
+                step = max(1, int(math.ceil(len(vs) / 14000.0)))
+                vs, us = vs[::step], us[::step]
+                uv_full = np.column_stack([us / scale, vs / scale]).astype(np.float64)
+                rays_opt = cam.undistort_pixels(uv_full)
+                pts_opt = rays_opt * z_m[vs, us][:, None]
+                pts = pts_opt @ cam.camera_to_base[:3, :3].T + cam.camera_to_base[:3, 3]
+                hs = table_plane.height_above(pts)
+                keep = (
+                    (pts[:, 0] >= x_bounds[0])
+                    & (pts[:, 0] <= x_bounds[1])
+                    & (pts[:, 1] >= y_bounds[0])
+                    & (pts[:, 1] <= y_bounds[1])
+                    & (hs >= -below_tol_m)
+                    & (hs <= cloth_max_h)
+                )
+                if int(np.count_nonzero(keep)) >= 60:
+                    pts_base = pts[keep]
+                    vs_keep = vs[keep]
+                    us_keep = us[keep]
+
+        if pts_base is None or vs_keep is None or us_keep is None:
+            vs, us = np.nonzero(roi_s)
+            if len(vs) < 150:
+                continue
+            step = max(1, int(math.ceil(len(vs) / 14000.0)))
+            vs, us = vs[::step], us[::step]
+            uv_full = np.column_stack([us / scale, vs / scale]).astype(np.float64)
+            pts, ok_p = cam.intersect_pixels_with_plane(uv_full, table_plane.origin, table_plane.normal)
+            keep = (
+                ok_p
+                & (pts[:, 0] >= x_bounds[0])
+                & (pts[:, 0] <= x_bounds[1])
+                & (pts[:, 1] >= y_bounds[0])
+                & (pts[:, 1] <= y_bounds[1])
+            )
+            if int(np.count_nonzero(keep)) < 60:
+                continue
+            pts_base = pts[keep]
+            vs_keep = vs[keep]
+            us_keep = us[keep]
+
+        pts_2d_view = table_plane.base_to_table_2d(pts_base)
+        pts_2d_list.append(pts_2d_view)
+        lab_list.append(lab_s[vs_keep, us_keep])
+        rgb_list.append(rgb_s[vs_keep, us_keep])
+        cam_names.append(cam.name)
+        n_pts_view = len(pts_2d_view)
+        view_meta.append(
+            (
+                point_cursor,
+                point_cursor + n_pts_view,
+                cam.name,
+                bool(view.get("has_fk_joint_map", False)),
+            )
+        )
+        point_cursor += n_pts_view
+
+    if not pts_2d_list:
+        return None
+    pts_2d_all = np.vstack(pts_2d_list)
+    lab_all = np.vstack(lab_list)
+    rgb_all = np.vstack(rgb_list)
+
+    res_m = max(0.002, float(p_cfg.get("multi_cam_grid_resolution_m", 0.005)))
+    pad_m = 0.04
+    u_min = float(np.min(pts_2d_all[:, 0])) - pad_m
+    u_max = float(np.max(pts_2d_all[:, 0])) + pad_m
+    v_min = float(np.min(pts_2d_all[:, 1])) - pad_m
+    v_max = float(np.max(pts_2d_all[:, 1])) + pad_m
+    nu = int(math.ceil((u_max - u_min) / res_m)) + 1
+    nv = int(math.ceil((v_max - v_min) / res_m)) + 1
+    if nu < 5 or nv < 5 or nu > 1000 or nv > 1000:
+        return None
+
+    iu = np.clip(np.round((pts_2d_all[:, 0] - u_min) / res_m).astype(np.int32), 0, nu - 1)
+    iv = np.clip(np.round((pts_2d_all[:, 1] - v_min) / res_m).astype(np.int32), 0, nv - 1)
+    table_grid = np.zeros((nv, nu), dtype=np.uint8)
+    table_grid[iv, iu] = 255
+
+    seam_m = float(p_cfg.get("multi_cam_seam_close_m", 0.07))
+    close_cells = max(3, int(round(seam_m / res_m)))
+    if close_cells % 2 == 0:
+        close_cells += 1
+    close_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (close_cells, close_cells))
+    table_grid = np.asarray(cv2.morphologyEx(table_grid, cv2.MORPH_CLOSE, close_kernel), dtype=np.uint8)
+
+    rim_cells = max(5, int(round(0.05 / res_m)))
+    if rim_cells % 2 == 0:
+        rim_cells += 1
+    inner_table = (
+        np.asarray(
+            cv2.erode(table_grid, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (rim_cells, rim_cells))),
+            dtype=np.uint8,
+        )
+        > 0
+    )
+    on_rim = ((table_grid > 0) & (~inner_table))[iv, iu]
+
+    # Separate bare tabletop from cloth using one shared Lab model across all views.
+    fg_mask: np.ndarray | None = None
+    med_all = np.median(lab_all, axis=0)
+    mad_all = np.median(np.abs(lab_all - med_all[None, :]), axis=0) * 1.4826
+    min_bimodal_sep = float(p_cfg.get("multi_cam_min_bimodal_lab_sep", 12.0))
+    if len(lab_all) >= 120 and (float(mad_all[0]) > 5.0 or float(np.linalg.norm(mad_all[1:])) > 4.0):
+        ch = int(np.argmax(mad_all))
+        vals = lab_all[:, ch]
+        lo_v = float(np.percentile(vals, 1))
+        hi_v = float(np.percentile(vals, 99))
+        if hi_v - lo_v >= min_bimodal_sep:
+            scaled = np.clip((vals - lo_v) / (hi_v - lo_v) * 255.0, 0.0, 255.0).astype(np.uint8)
+            otsu_u8, _ = cv2.threshold(scaled, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+            thresh = lo_v + (float(otsu_u8) / 255.0) * (hi_v - lo_v)
+            m0 = vals <= thresh
+            m1 = ~m0
+            if int(np.count_nonzero(m0)) >= 40 and int(np.count_nonzero(m1)) >= 40:
+                med0 = np.median(lab_all[m0], axis=0)
+                med1 = np.median(lab_all[m1], axis=0)
+                if float(np.linalg.norm(med1 - med0)) >= min_bimodal_sep:
+                    r0 = float(np.mean(on_rim[m0]))
+                    r1 = float(np.mean(on_rim[m1]))
+                    bg_sel = m0 if r0 >= r1 else m1
+                    bg_med = np.median(lab_all[bg_sel], axis=0)
+                    fg_sel = ~bg_sel
+                    fg_delta = np.linalg.norm(lab_all - bg_med[None, :], axis=1)
+                    fg_mask = fg_sel & (fg_delta >= 0.7 * min_bimodal_sep)
+
+    if fg_mask is None:
+        rim_lab = lab_all[on_rim] if int(np.count_nonzero(on_rim)) >= 40 else lab_all
+        bg_med = np.median(rim_lab, axis=0)
+        bg_mad = np.median(np.abs(rim_lab - bg_med[None, :]), axis=0) * 1.4826
+        min_sig_l = float(p_cfg.get("bg_min_sigma_l", 3.5))
+        min_sig_ab = float(p_cfg.get("bg_min_sigma_ab", 2.5))
+        bg_sig = np.maximum(bg_mad, np.array([min_sig_l, min_sig_ab, min_sig_ab], dtype=np.float32))
+        z_lab = (lab_all - bg_med[None, :]) / bg_sig[None, :]
+        d_lab = np.sqrt(0.65 * z_lab[:, 0] ** 2 + 1.25 * z_lab[:, 1] ** 2 + 1.25 * z_lab[:, 2] ** 2)
+        fg_mask = d_lab >= float(p_cfg.get("towel_lab_z_threshold", 4.2))
+
+    if int(np.count_nonzero(fg_mask)) < 40:
+        return None
+
+    open_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+
+    def _extract_best(sel_mask: np.ndarray, label: str) -> tuple[TowelFootprint | None, np.ndarray | None]:
+        if int(np.count_nonzero(sel_mask)) < 40:
+            return None, None
+        fg_grid = np.zeros((nv, nu), dtype=np.uint8)
+        fg_grid[iv[sel_mask], iu[sel_mask]] = 255
+        fg_grid = cv2.morphologyEx(fg_grid, cv2.MORPH_CLOSE, close_kernel)
+        fg_grid = cv2.morphologyEx(fg_grid, cv2.MORPH_OPEN, open_kernel)
+
+        n_lab, labels, stats, _ = cv2.connectedComponentsWithStats(fg_grid, connectivity=8)
+        if n_lab <= 1:
+            return None, None
+
+        best_cand: tuple[float, TowelFootprint, np.ndarray] | None = None
+        for comp_id in range(1, n_lab):
+            if int(stats[comp_id, cv2.CC_STAT_AREA]) < 20:
+                continue
+            comp_u8 = ((labels == comp_id).astype(np.uint8)) * 255
+            contours, _ = cv2.findContours(comp_u8, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+            if not contours:
+                continue
+            contour_px = max(contours, key=cv2.contourArea).reshape(-1, 2).astype(np.float64)
+            if len(contour_px) < 8:
+                continue
+            contour_2d = np.column_stack(
+                [u_min + contour_px[:, 0] * res_m, v_min + contour_px[:, 1] * res_m]
+            )
+            in_comp = sel_mask & (labels[iv, iu] == comp_id)
+            if int(np.count_nonzero(in_comp)) < 20:
+                in_comp = sel_mask
+            cand = _footprint_from_table_2d_contour(
+                contour_2d,
+                table_plane=table_plane,
+                params=params,
+                rgb_samples=rgb_all[in_comp],
+                lab_samples=lab_all[in_comp],
+                mask_area_px=int(np.count_nonzero(in_comp)),
+                depth_used=any_depth,
+                camera_label=label,
+            )
+            if cand is not None and (best_cand is None or cand[0] > best_cand[0]):
+                best_cand = (cand[0], cand[1], comp_u8 > 0)
+        if best_cand is None:
+            return None, None
+        return best_cand[1], best_cand[2]
+
+    cam_label = "+".join(cam_names)
+    fp_multi, _ = _extract_best(fg_mask, cam_label)
+    if fp_multi is None:
+        return None
+
+    # Guard against inter-camera extrinsic misregistration bloating overlapping views of the
+    # same towel: compare per-camera foreground masks ONLY inside their shared observed
+    # tabletop footprint. Well-registered complementary halves agree ~100% inside the
+    # shared FOV (so union stitching stays intact), whereas extrinsically offset views
+    # disagree inside the shared FOV and inflate the union area.
+    if len(view_meta) >= 2:
+        max_reg_sep = float(p_cfg.get("multi_cam_max_registration_disagreement_m", 0.045))
+        min_ov = float(p_cfg.get("multi_cam_disagreement_overlap_min", 0.45))
+        max_bloat = float(p_cfg.get("multi_cam_max_union_bloat_ratio", 1.15))
+        singles: list[tuple[TowelFootprint, np.ndarray, np.ndarray, bool]] = []
+        for s_idx, e_idx, v_name, has_fk_map in view_meta:
+            sel_v = np.zeros_like(fg_mask)
+            sel_v[s_idx:e_idx] = fg_mask[s_idx:e_idx]
+            fp_v, grid_v = _extract_best(sel_v, v_name)
+            if fp_v is not None and grid_v is not None:
+                tgrid_v = np.zeros((nv, nu), dtype=np.uint8)
+                tgrid_v[iv[s_idx:e_idx], iu[s_idx:e_idx]] = 255
+                tgrid_v = np.asarray(cv2.morphologyEx(tgrid_v, cv2.MORPH_CLOSE, close_kernel), dtype=np.uint8)
+                singles.append((fp_v, grid_v, tgrid_v > 0, has_fk_map))
+        if len(singles) >= 2:
+            max_single_area = max(fp_v.area_m2 for fp_v, _, _, _ in singles)
+            bloat_ratio = fp_multi.area_m2 / max(max_single_area, 1e-6)
+            misregistered = False
+            if bloat_ratio >= max_bloat:
+                for i in range(len(singles)):
+                    _, gi, ti, _ = singles[i]
+                    ai = int(np.count_nonzero(gi))
+                    for j in range(i + 1, len(singles)):
+                        _, gj, tj, _ = singles[j]
+                        aj = int(np.count_nonzero(gj))
+                        ov = float(np.count_nonzero(gi & gj)) / float(max(1, min(ai, aj)))
+                        if ov < min_ov:
+                            continue
+                        shared_fov = ti & tj
+                        gi_s = gi & shared_fov
+                        gj_s = gj & shared_fov
+                        ni_s = int(np.count_nonzero(gi_s))
+                        nj_s = int(np.count_nonzero(gj_s))
+                        if ni_s < 20 or nj_s < 20:
+                            continue
+                        vi_s, ui_s = np.nonzero(gi_s)
+                        vj_s, uj_s = np.nonzero(gj_s)
+                        ci_s = np.array([u_min + float(np.mean(ui_s)) * res_m, v_min + float(np.mean(vi_s)) * res_m])
+                        cj_s = np.array([u_min + float(np.mean(uj_s)) * res_m, v_min + float(np.mean(vj_s)) * res_m])
+                        sep_shared = float(np.linalg.norm(ci_s - cj_s))
+                        if sep_shared >= max_reg_sep:
+                            misregistered = True
+                            break
+                    if misregistered:
+                        break
+            if misregistered:
+                singles.sort(
+                    key=lambda item: (
+                        0 if not item[3] else 1,
+                        -float(item[0].rectangularity),
+                        -float(item[0].area_m2),
+                    )
+                )
+                return singles[0][0]
+
+    return fp_multi
 
 
 def lock_cloth_appearance_from_wrists(
@@ -822,7 +1414,7 @@ def lock_cloth_appearance_from_wrists(
         )
         for item in polys:
             poly = np.round(item["polygon_px"]).astype(np.int32)
-            cv2.fillConvexPoly(sm, poly, 255)
+            cv2.fillConvexPoly(sm, poly, (255,))
 
         # Project a 3D patch right ahead of the nip (+30..+120 mm along palm +Z) on the table plane.
         nip_base = palm_se3[:3, 3] + palm_se3[:3, :3] @ profile.nip_in_palm_m
@@ -846,7 +1438,7 @@ def lock_cloth_appearance_from_wrists(
         patch_mask = np.zeros((h_img, w_img), dtype=np.uint8)
         if len(pts) >= 3:
             hull = cv2.convexHull(pts.astype(np.float32)).reshape(-1, 2)
-            cv2.fillConvexPoly(patch_mask, np.round(hull).astype(np.int32), 255)
+            cv2.fillConvexPoly(patch_mask, np.round(hull).astype(np.int32), (255,))
         else:
             patch_mask[h_img // 4 : (3 * h_img) // 4, w_img // 4 : (3 * w_img) // 4] = 255
         cand = (patch_mask > 0) & (sm == 0)
@@ -994,9 +1586,9 @@ class WristHemDetector:
         )
         for item in polys:
             pts = np.round(item["polygon_px"]).astype(np.int32)
-            cv2.fillConvexPoly(sm_all, pts, 255)
+            cv2.fillConvexPoly(sm_all, pts, (255,))
             if item["part_type"] == "pad":
-                cv2.fillConvexPoly(sm_pad, pts, 255)
+                cv2.fillConvexPoly(sm_pad, pts, (255,))
         return sm_all, sm_pad
 
     def grasp_heights(
@@ -1016,7 +1608,8 @@ class WristHemDetector:
             hand, _ = self._build_self_masks(camera, palm, opening)
             mask |= hand
         cloth = self._segment_cloth(frame["rgb"], mask)
-        xyz, _ = camera.backproject_depth_to_base(depth, mask=cloth, stride=1)
+        z_hi = float(params.get("perception", {}).get("depth_z_range_m", (0.15, 2.20))[1])
+        xyz, _ = camera.backproject_depth_to_base(depth, mask=cloth, stride=1, z_range_m=(0.05, z_hi))
         xy = self.table_plane.base_to_table_2d(xyz)
         heights = self.table_plane.height_above(xyz)
         cfg = params["verification"]
@@ -1539,11 +2132,17 @@ def verify_proof_lift(
     nips_base: np.ndarray,
     params: Mapping[str, Any],
 ) -> dict[str, Any]:
-    """Require matching RGB-D cloth evidence at both hands in distinct captures."""
+    """Require matching RGB-D cloth evidence at both hands in distinct captures.
+
+    Prefers a single camera observing both hands (e.g. calibrated ``base``), and
+    falls back to combining per-hand evidence across calibrated wrist cameras
+    (``left_arm`` for hand 0, ``right_arm`` for hand 1) on wrist-only stations.
+    """
     min_lift = float(params["verification"]["min_proof_lift_m"])
     radius = float(params["verification"]["cloth_patch_radius_m"])
     nip_heights = detector.table_plane.height_above(nips_base)
-    evidence = []
+    evidence: list[str] = []
+    per_cam_points: dict[str, dict[int, dict[str, Any]]] = {}
     for name in ("base", "left_arm", "right_arm"):
         first = before["cams"].get(name)
         last = after["cams"].get(name)
@@ -1554,17 +2153,38 @@ def verify_proof_lift(
         if t0 is None or t1 is None or t1 <= t0:
             continue
         baseline = detector.grasp_heights(first, before["palms"], before["openings"], grasp_points_base, params)
-        lifted = detector.grasp_heights(last, after["palms"], after["openings"], grasp_points_base, params)
-        points = []
+        lifted = detector.grasp_heights(last, after["palms"], after["openings"], nips_base, params)
+        cam_pts: dict[int, dict[str, Any]] = {}
         for i, (low, high) in enumerate(zip(baseline, lifted)):
             if low is None or high is None:
-                break
+                continue
             delta = high - low
             ok = delta >= min_lift and high >= min_lift and abs(high - nip_heights[i]) <= radius
-            points.append({"index": i, "ok": bool(ok), "lift_m": round(delta, 4)})
-        if len(points) == 2:
+            cam_pts[i] = {"index": i, "ok": bool(ok), "lift_m": round(delta, 4), "camera": name}
+        if len(cam_pts) == 2 and (name == "base" or all(pt["ok"] for pt in cam_pts.values())):
+            points = [cam_pts[0], cam_pts[1]]
             return {"ok": all(pt["ok"] for pt in points), "camera": name, "points": points}
+        if cam_pts:
+            per_cam_points[name] = cam_pts
         evidence.append(name)
+
+    # Combine per-hand evidence across calibrated cameras (left_arm -> hand 0, right_arm -> hand 1).
+    hand_prefs = (("base", "left_arm", "right_arm"), ("base", "right_arm", "left_arm"))
+    merged: list[dict[str, Any]] = []
+    used_cams: list[str] = []
+    for hand_idx, prefs in enumerate(hand_prefs):
+        chosen: dict[str, Any] | None = None
+        for cname in prefs:
+            cand = per_cam_points.get(cname, {}).get(hand_idx)
+            if cand is not None:
+                chosen = cand
+                if cname not in used_cams:
+                    used_cams.append(cname)
+                break
+        if chosen is not None:
+            merged.append(chosen)
+    if len(merged) == 2:
+        return {"ok": all(pt["ok"] for pt in merged), "camera": "+".join(used_cams), "points": merged}
     return {"ok": False, "reason": "insufficient_rgbd_cloth_evidence", "cameras": evidence}
 
 
