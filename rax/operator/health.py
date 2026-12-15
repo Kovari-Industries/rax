@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import argparse
 import base64
+from datetime import datetime, timezone
 from io import BytesIO
 import json
 import math
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import time
@@ -93,19 +95,143 @@ def check_camera(client, name, cam, ident, depth_expected, save_dir, *, query_ev
     return result
 
 
+SNAPSHOT_SCHEMA = 'rax.station-snapshot/1'
+
+
+def _load_backend_options_json(path):
+    if path is None:
+        return None
+    payload = json.loads(Path(path).read_text(encoding='utf-8'))
+    if not isinstance(payload, dict):
+        raise ValueError('backend_options JSON must be an object')
+    return payload
+
+
 def _load_wrist_captures(backend_options, wrist_captures):
     if backend_options and wrist_captures:
         raise ValueError('Use --backend-options or --wrist-captures, not both')
     if wrist_captures is not None:
-        return validate_wrist_captures(json.loads(Path(wrist_captures).read_text()))
+        return validate_wrist_captures(json.loads(Path(wrist_captures).read_text(encoding='utf-8')))
     if backend_options is not None:
-        payload = json.loads(Path(backend_options).read_text())
-        if isinstance(payload, dict) and payload.get('wrist_captures'):
+        payload = _load_backend_options_json(backend_options)
+        if payload and payload.get('wrist_captures'):
             return validate_wrist_captures(payload['wrist_captures'])
     return None
 
 
-def inspect(client, save_dir=None, *, wrist_captures=None):
+def _write_station_snapshot(
+    save_dir: Path,
+    *,
+    client,
+    caps: dict,
+    status: dict,
+    obs: dict,
+    cams: dict,
+    obs_errors: dict,
+    obs_ok,
+    report: dict,
+    backend_options_data: dict | None = None,
+    urdf_path: Path | None = None,
+) -> Path:
+    """Persist a complete read-only ``rax.station-snapshot/1`` bundle for offline shadow replay."""
+    save_dir.mkdir(parents=True, exist_ok=True)
+    files: dict[str, str] = {}
+
+    caps_dump = dict(caps)
+    if backend_options_data:
+        if 'fixed_sim_joints' in backend_options_data and 'fixed_sim_joints' not in caps_dump:
+            caps_dump['fixed_sim_joints'] = list(backend_options_data['fixed_sim_joints'])
+        if 'joint_bounds' in backend_options_data and 'joint_bounds' not in caps_dump:
+            caps_dump['joint_bounds'] = dict(backend_options_data['joint_bounds'])
+    (save_dir / 'capabilities.json').write_text(json.dumps(caps_dump, indent=2, sort_keys=True) + '\n')
+    files['capabilities'] = 'capabilities.json'
+
+    (save_dir / 'status.json').write_text(json.dumps(status, indent=2, sort_keys=True) + '\n')
+    files['status'] = 'status.json'
+
+    obs_cams: dict[str, dict] = {}
+    for name, cam in cams.items():
+        if not isinstance(cam, dict):
+            continue
+        meta = {k: v for k, v in cam.items() if k not in ('jpeg', 'depth_png')}
+        if (save_dir / f'{name}.jpg').is_file():
+            meta['path'] = f'{name}.jpg'
+        if (save_dir / f'{name}_depth.png').is_file():
+            meta['depth_path'] = f'{name}_depth.png'
+        obs_cams[name] = meta
+    obs_dump = {
+        'observation_id': obs.get('observation_id', 'snapshot'),
+        'ok': obs_ok if obs_ok is not None else not bool(obs_errors),
+        'cameras': obs_cams,
+        'errors': dict(obs_errors),
+    }
+    (save_dir / 'observation.json').write_text(json.dumps(obs_dump, indent=2, sort_keys=True) + '\n')
+    files['observation'] = 'observation.json'
+
+    try:
+        fk_payload = client.read('fk', links=['left_palm', 'right_palm', 'carriage_link'])
+        if isinstance(fk_payload, dict) and isinstance(fk_payload.get('poses'), dict):
+            (save_dir / 'fk.json').write_text(json.dumps(fk_payload, indent=2, sort_keys=True) + '\n')
+            files['fk'] = 'fk.json'
+    except Exception:
+        pass
+
+    tool_names = {
+        t.get('name') for t in (caps.get('tools') or ()) if isinstance(t, dict) and isinstance(t.get('name'), str)
+    }
+    if not tool_names or 'evo_dynamics' in tool_names:
+        dyn_dump: dict[str, dict] = {}
+        for side in ('left', 'right'):
+            try:
+                reply = client.read('dynamics', side=side)
+                if isinstance(reply, dict):
+                    dyn_dump[side] = reply
+            except Exception:
+                continue
+        if dyn_dump:
+            (save_dir / 'dynamics.json').write_text(json.dumps(dyn_dump, indent=2, sort_keys=True) + '\n')
+            files['dynamics'] = 'dynamics.json'
+
+    if backend_options_data is not None:
+        (save_dir / 'backend_options.json').write_text(
+            json.dumps(backend_options_data, indent=2, sort_keys=True) + '\n'
+        )
+        files['backend_options'] = 'backend_options.json'
+
+    has_urdf = False
+    if urdf_path is not None:
+        src = Path(urdf_path).expanduser().resolve()
+        if not src.is_file():
+            raise FileNotFoundError(f'URDF file does not exist: {urdf_path}')
+        shutil.copy2(src, save_dir / 'robot.urdf')
+        files['urdf'] = 'robot.urdf'
+        has_urdf = True
+
+    manifest = {
+        'schema': SNAPSHOT_SCHEMA,
+        'captured_utc': datetime.now(timezone.utc).isoformat(),
+        'observation_id': obs.get('observation_id'),
+        'ok': bool(report.get('ok')),
+        'errors': list(report.get('errors') or ()),
+        'cameras': sorted(obs_cams),
+        'files': files,
+        'has_backend_options': backend_options_data is not None,
+        'has_urdf': has_urdf,
+    }
+    manifest_path = save_dir / 'snapshot.json'
+    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n')
+    return manifest_path
+
+
+def inspect(
+    client,
+    save_dir=None,
+    *,
+    wrist_captures=None,
+    save_snapshot=False,
+    backend_options_data=None,
+    urdf_path=None,
+):
     caps = client.read('capabilities')
     require(caps['robot'] == 'evo-v3' and caps['control'] == 'exclusive_agent', 'unexpected robot or control mode')
     depth = caps['depth_cameras']
@@ -233,6 +359,23 @@ def inspect(client, save_dir=None, *, wrist_captures=None):
         report['capabilities']['allowed_actions'] = caps['allowed_actions']
     if wrist_report is not None:
         report['wrist_captures'] = wrist_report
+    if save_snapshot:
+        if save_dir is None:
+            raise ValueError('save_snapshot=True requires save_dir')
+        snap_path = _write_station_snapshot(
+            Path(save_dir),
+            client=client,
+            caps=caps,
+            status=status,
+            obs=obs,
+            cams=cams,
+            obs_errors=obs_errors,
+            obs_ok=obs_ok,
+            report=report,
+            backend_options_data=backend_options_data,
+            urdf_path=urdf_path,
+        )
+        report['snapshot_path'] = str(snap_path)
     return report
 
 
@@ -264,6 +407,9 @@ def main(argv=None):
     parser.add_argument('--socket', default=DEFAULTS['control_socket'])
     parser.add_argument('--timeout', type=float, default=5.0)
     parser.add_argument('--save-dir', type=Path)
+    parser.add_argument('--snapshot', action='store_true', help='Also save a full rax.station-snapshot/1 into --save-dir')
+    parser.add_argument('--snapshot-dir', type=Path, help='Shorthand for --save-dir <dir> --snapshot')
+    parser.add_argument('--urdf', type=Path, help='Optional robot URDF to copy into the saved station snapshot')
     parser.add_argument('--backend-options', type=Path, help='Optional backend-options JSON containing wrist_captures')
     parser.add_argument('--wrist-captures', type=Path, help='Optional JSON config for host EVR1 wrist captures')
     parser.add_argument('--json', action='store_true')
@@ -272,8 +418,18 @@ def main(argv=None):
     options = {'control_socket': args.socket, 'socket_timeout_s': args.timeout}
     report = {'ok': False, 'errors': []}
     try:
+        save_dir = args.snapshot_dir or args.save_dir
+        save_snapshot = bool(args.snapshot or args.snapshot_dir)
+        backend_options_data = _load_backend_options_json(args.backend_options) if args.backend_options else None
         wrist_cfg = _load_wrist_captures(args.backend_options, args.wrist_captures)
-        report = inspect(EvoReader(options), args.save_dir, wrist_captures=wrist_cfg)
+        report = inspect(
+            EvoReader(options),
+            save_dir,
+            wrist_captures=wrist_cfg,
+            save_snapshot=save_snapshot,
+            backend_options_data=backend_options_data,
+            urdf_path=args.urdf,
+        )
         if args.supervised_motion and report['ok']:
             report['hold'] = supervised_hold(options)
     except (OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:

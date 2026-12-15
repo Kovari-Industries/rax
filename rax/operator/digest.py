@@ -1,21 +1,30 @@
-"""Build an offline evidence digest from saved session artifacts."""
+"""Build an offline multimodal evidence digest from saved session artifacts."""
 from __future__ import annotations
 
-import json
+from collections import Counter
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
+import json
+import math
 from pathlib import Path
 from typing import Any
+
+import numpy as np
 
 from rax.json_io import write_private_json
 from sdk.perception import measure_background_compensated_change
 
 
-def _discover_frames(target: Path) -> list[tuple[Path, dict[str, Any]]]:
+def _discover_frames(
+    target: Path,
+    extra_roots: Sequence[Path] = (),
+) -> list[tuple[Path, dict[str, Any]]]:
     """Find saved frame ``meta.json`` records ordered chronologically."""
     roots = [
         target / "agent-workspace" / "runtime" / "frames",
         target / "runtime" / "frames",
         target,
+        *(Path(r).resolve() for r in extra_roots),
     ]
     found: list[tuple[Path, dict[str, Any]]] = []
     seen: set[Path] = set()
@@ -62,16 +71,388 @@ def _summarize_sensors_jsonl(path: Path) -> dict[str, Any]:
     }
 
 
+def _quat_xyzw_to_rot(q: Sequence[float]) -> np.ndarray:
+    arr = np.asarray(q, dtype=np.float64).reshape(4)
+    n = float(np.linalg.norm(arr))
+    if not math.isfinite(n) or n < 1e-12:
+        return np.eye(3, dtype=np.float64)
+    qx, qy, qz, qw = (arr / n).tolist()
+    return np.array(
+        [
+            [1.0 - 2.0 * (qy * qy + qz * qz), 2.0 * (qx * qy - qz * qw), 2.0 * (qx * qz + qy * qw)],
+            [2.0 * (qx * qy + qz * qw), 1.0 - 2.0 * (qx * qx + qz * qz), 2.0 * (qy * qz - qx * qw)],
+            [2.0 * (qx * qz - qy * qw), 2.0 * (qy * qz + qx * qw), 1.0 - 2.0 * (qx * qx + qy * qy)],
+        ],
+        dtype=np.float64,
+    )
+
+
+def _camera_extrinsics_and_k(cam_meta: Mapping[str, Any]) -> tuple[np.ndarray, np.ndarray, np.ndarray, str | None] | None:
+    """Extract ``(T_cam_base, K, dist, dist_model)`` from a frame's camera metadata."""
+    c2b = cam_meta.get("camera_to_base")
+    if c2b is None:
+        return None
+    try:
+        if isinstance(c2b, Mapping) and "position" in c2b and "quaternion_xyzw" in c2b:
+            t_b_c = np.eye(4, dtype=np.float64)
+            t_b_c[:3, :3] = _quat_xyzw_to_rot(c2b["quaternion_xyzw"])
+            t_b_c[:3, 3] = np.asarray(c2b["position"], dtype=np.float64).reshape(3)
+        else:
+            t_b_c = np.asarray(c2b, dtype=np.float64).reshape(4, 4)
+        rot_t = t_b_c[:3, :3].T
+        t_c_b = np.eye(4, dtype=np.float64)
+        t_c_b[:3, :3] = rot_t
+        t_c_b[:3, 3] = -(rot_t @ t_b_c[:3, 3])
+    except (TypeError, ValueError):
+        return None
+
+    raw_k = cam_meta.get("k")
+    raw_intr = cam_meta.get("intrinsics")
+    dist_raw = cam_meta.get("distortion")
+    dist_model = cam_meta.get("distortion_model")
+    if raw_k is None and isinstance(raw_intr, Mapping):
+        raw_k = raw_intr.get("k")
+        if dist_raw is None:
+            dist_raw = raw_intr.get("d")
+        if dist_model is None:
+            dist_model = raw_intr.get("distortion_model")
+    elif raw_k is None and raw_intr is not None:
+        raw_k = raw_intr
+    if raw_k is None:
+        return None
+    try:
+        k_mat = np.asarray(raw_k, dtype=np.float64).reshape(3, 3)
+        dist = np.asarray(dist_raw if dist_raw is not None else (), dtype=np.float64).reshape(-1)
+    except (TypeError, ValueError):
+        return None
+    return t_c_b, k_mat, dist, str(dist_model) if dist_model is not None else None
+
+
+def _project_point_base(
+    pt_base: Sequence[float],
+    t_cam_base: np.ndarray,
+    k_mat: np.ndarray,
+    dist: np.ndarray,
+    dist_model: str | None,
+    img_hw: tuple[int, int],
+) -> tuple[int, int] | None:
+    import cv2
+
+    p = np.asarray(pt_base, dtype=np.float64).reshape(3)
+    pc = t_cam_base[:3, :3] @ p + t_cam_base[:3, 3]
+    if not np.isfinite(pc).all() or pc[2] <= 0.02:
+        return None
+    zero = np.zeros(3, dtype=np.float64)
+    if dist_model == "equidistant" and dist.size == 4:
+        uv, _ = cv2.fisheye.projectPoints(pc.reshape(1, 1, 3), zero, zero, k_mat, dist)
+    else:
+        d_use = dist if dist.size in (0, 4, 5, 8, 12, 14) else np.zeros(5, dtype=np.float64)
+        uv, _ = cv2.projectPoints(pc.reshape(1, 3), zero, zero, k_mat, d_use)
+    u, v = float(uv.reshape(-1, 2)[0, 0]), float(uv.reshape(-1, 2)[0, 1])
+    h, w = img_hw
+    if not (math.isfinite(u) and math.isfinite(v) and -20.0 <= u < w + 20.0 and -20.0 <= v < h + 20.0):
+        return None
+    return int(round(np.clip(u, 0, w - 1))), int(round(np.clip(v, 0, h - 1)))
+
+
+def _summarize_trace(
+    trace_path: Path | None,
+    run_results: Sequence[Mapping[str, Any]],
+    failure_bundles: Sequence[Mapping[str, Any]],
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    """Extract a concise diagnostic summary from ``trace.json`` (if present)."""
+    raw_trace: list[dict[str, Any]] = []
+    measured: dict[str, Any] = {}
+    if trace_path is not None and trace_path.is_file():
+        try:
+            payload = json.loads(trace_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            payload = {}
+        if isinstance(payload, Mapping):
+            if isinstance(payload.get("trace"), list):
+                raw_trace = [ev for ev in payload["trace"] if isinstance(ev, dict)]
+            if isinstance(payload.get("measured"), Mapping):
+                measured = dict(payload["measured"])
+
+    if not raw_trace and not run_results and not failure_bundles:
+        return None, []
+
+    counts = Counter(str(ev.get("event", "unknown")) for ev in raw_trace)
+    gate_bypassed = [
+        {
+            "gate": ev.get("gate", ""),
+            "stage": ev.get("stage", ""),
+            "reason": ev.get("reason", ""),
+        }
+        for ev in raw_trace
+        if ev.get("event") == "gate_bypassed"
+    ]
+
+    planned_vs_actual_palms: list[dict[str, Any]] = []
+    for ev in raw_trace:
+        if ev.get("event") == "laydown_check":
+            entry: dict[str, Any] = {"event": "laydown_check", "reason": ev.get("reason")}
+            for k in (
+                "left_error_m", "right_error_m",
+                "left_planned_palm", "left_actual_palm",
+                "right_planned_palm", "right_actual_palm",
+            ):
+                if k in ev:
+                    entry[k] = ev[k]
+            planned_vs_actual_palms.append(entry)
+
+    hover_refinements = [
+        {k: ev[k] for k in ("stage", "applied", "sides") if k in ev}
+        for ev in raw_trace
+        if ev.get("event") == "hover_refine"
+    ]
+    ik_fallbacks = [
+        {k: ev[k] for k in ("event", "stage", "pitch_deg", "left_pitch_deg", "right_pitch_deg", "inset", "jaw_axis_mode", "clamp_inward", "last_reason", "validated_via") if k in ev}
+        for ev in raw_trace
+        if ev.get("event") in ("ik_fallback_selected", "ik_fallback_exhausted")
+    ]
+
+    first_divergence: dict[str, Any] | None = None
+    for ev in raw_trace:
+        etype = ev.get("event")
+        if etype == "gate_bypassed":
+            first_divergence = {"source": "gate_bypassed", "stage": ev.get("stage") or ev.get("gate"), "reason": ev.get("reason", "")}
+            break
+        if etype == "ik_fallback_exhausted":
+            first_divergence = {"source": etype, "stage": ev.get("stage", ""), "reason": ev.get("last_reason", "")}
+            break
+        if etype in ("proof_lift", "fold1_half_fold_verify", "fold2_terminal_verify") and ev.get("ok") is False:
+            first_divergence = {"source": etype, "stage": ev.get("stage", etype), "reason": ev.get("reason", "")}
+            break
+        if etype == "laydown_check" and ev.get("reason") != "completed":
+            first_divergence = {"source": etype, "stage": "laydown", "reason": str(ev.get("reason", ""))}
+            break
+        if etype == "preview" and ev.get("valid") is False:
+            first_divergence = {"source": "preview", "stage": ev.get("label", ""), "reason": ev.get("reason", "")}
+            break
+    if first_divergence is None and failure_bundles:
+        fb = failure_bundles[0]
+        first_divergence = {"source": "failure_bundle", "stage": fb.get("step", ""), "reason": fb.get("error", "")}
+
+    run_ok = all((r.get("summary") or {}).get("ok") is True for r in run_results) if run_results else True
+    term_ver = measured.get("terminal_verification")
+    mid_ver = measured.get("fold1_verification")
+    ver_ok = True
+    if isinstance(term_ver, Mapping) and term_ver.get("ok") is False:
+        ver_ok = False
+    if isinstance(mid_ver, Mapping) and mid_ver.get("ok") is False and measured.get("mode") == "fold1_only":
+        ver_ok = False
+    goal_achieved = bool(run_ok and not failure_bundles and not gate_bypassed and ver_ok)
+
+    measured_compact = {
+        k: measured[k]
+        for k in (
+            "mode", "execute", "gripper_profile",
+            "fold1_direction", "fold2_direction", "pre_pull_executed",
+            "fold1_verification", "terminal_verification",
+        )
+        if k in measured
+    }
+    summary = {
+        "trace_path": str(trace_path) if trace_path is not None else None,
+        "event_count": len(raw_trace),
+        "event_counts": dict(sorted(counts.items())),
+        "gate_bypassed": gate_bypassed,
+        "goal_achieved": goal_achieved,
+        "first_divergence": first_divergence,
+        "planned_vs_actual_palms": planned_vs_actual_palms,
+        "hover_refinements": hover_refinements,
+        "ik_fallbacks": ik_fallbacks,
+        "measured": measured_compact,
+    }
+    return summary, raw_trace
+
+
+def _render_keyframe_strip(
+    folder: Path,
+    meta: Mapping[str, Any],
+    out_file: Path,
+    *,
+    title: str,
+    corners_base: Mapping[str, Sequence[float]] | None = None,
+    dots_base: Mapping[str, tuple[Sequence[float], tuple[int, int, int]]] | None = None,
+    banner: str = "",
+) -> str | None:
+    import cv2
+
+    tiles: list[np.ndarray] = []
+    for cam_name in ("left_arm", "right_arm", "base"):
+        img_file = folder / f"{cam_name}.jpg"
+        if not img_file.is_file():
+            continue
+        img = cv2.imread(str(img_file), cv2.IMREAD_COLOR)
+        if img is None:
+            continue
+        cam_meta = (meta.get("cameras") or {}).get(cam_name) or {}
+        calib = _camera_extrinsics_and_k(cam_meta)
+        if calib is not None:
+            t_c_b, k_mat, dist, dist_model = calib
+            hw = (img.shape[0], img.shape[1])
+            if corners_base:
+                poly_pts = []
+                for cname in ("near_left", "near_right", "far_right", "far_left"):
+                    if cname in corners_base:
+                        uv = _project_point_base(corners_base[cname], t_c_b, k_mat, dist, dist_model, hw)
+                        if uv is not None:
+                            poly_pts.append(uv)
+                if len(poly_pts) >= 3:
+                    cv2.polylines(img, [np.asarray(poly_pts, dtype=np.int32)], True, (255, 255, 0), 3)
+            if dots_base:
+                for label, (pt3, bgr) in dots_base.items():
+                    uv = _project_point_base(pt3, t_c_b, k_mat, dist, dist_model, hw)
+                    if uv is not None:
+                        cv2.circle(img, uv, 9, bgr, -1)
+                        cv2.circle(img, uv, 11, (0, 0, 0), 2)
+                        cv2.putText(img, label, (uv[0] + 10, max(22, uv[1] - 4)), cv2.FONT_HERSHEY_SIMPLEX, 0.75, bgr, 2)
+        tile = cv2.resize(img, (420, 280), interpolation=cv2.INTER_AREA)
+        cv2.putText(tile, f"{title} | {cam_name}", (8, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.58, (255, 255, 255), 2)
+        if banner:
+            cv2.putText(tile, banner[:48], (8, 268), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (0, 255, 255), 1)
+        tiles.append(tile)
+    if not tiles:
+        return None
+    out_file.parent.mkdir(parents=True, exist_ok=True)
+    strip = np.hstack(tiles)
+    return str(out_file) if cv2.imwrite(str(out_file), strip) else None
+
+
+def _build_keyframes(
+    frames: Sequence[tuple[Path, dict[str, Any]]],
+    raw_trace: Sequence[dict[str, Any]],
+    out_dir: Path,
+) -> dict[str, str]:
+    """Render compact annotated keyframe strips (observe, hover, post-lift, post-fold)."""
+    if not frames:
+        return {}
+    by_key: dict[str, tuple[Path, dict[str, Any]]] = {}
+    for folder, meta in frames:
+        for key in (meta.get("observation_id"), meta.get("frame_id"), folder.name):
+            if isinstance(key, str) and key:
+                by_key[key] = (folder, meta)
+        for cam_meta in (meta.get("cameras") or {}).values():
+            if isinstance(cam_meta, Mapping) and isinstance(cam_meta.get("path"), str):
+                by_key[Path(cam_meta["path"]).parent.name] = (folder, meta)
+    kf_events = [ev for ev in raw_trace if ev.get("event") == "keyframe"]
+    kf_dir = out_dir / "keyframes"
+    saved: dict[str, str] = {}
+
+    def _match_frame(ev: Mapping[str, Any] | None, fallback_idx: int) -> tuple[Path, dict[str, Any]]:
+        if ev is not None:
+            oid = ev.get("observation_id")
+            if isinstance(oid, str) and oid:
+                if oid in by_key:
+                    return by_key[oid]
+                for key, pair in by_key.items():
+                    if oid.startswith(f"{key}-") or key.startswith(f"{oid}-"):
+                        return pair
+            for path_str in (ev.get("cameras") or {}).values():
+                if isinstance(path_str, str):
+                    parent_name = Path(path_str).parent.name
+                    if parent_name in by_key:
+                        return by_key[parent_name]
+        return frames[fallback_idx]
+
+    # 1. Observe overlay (segmented towel polygon + planned grasp/receive dots).
+    obs_kf = next((ev for ev in kf_events if ev.get("tag") == "observe"), None)
+    obs_folder, obs_meta = _match_frame(obs_kf, 0)
+    corners = (obs_kf or {}).get("corners_base")
+    if corners is None:
+        loc_ev = next((ev for ev in raw_trace if ev.get("event") == "initial_towel_localized"), None)
+        if loc_ev:
+            corners = loc_ev.get("corners_base")
+    dots: dict[str, tuple[Sequence[float], tuple[int, int, int]]] = {}
+    if obs_kf:
+        pg = obs_kf.get("planned_grasps") or {}
+        pr = obs_kf.get("planned_receives") or {}
+        if "left" in pg:
+            dots["L_grasp"] = (pg["left"], (0, 255, 0))
+        if "right" in pg:
+            dots["R_grasp"] = (pg["right"], (255, 0, 255))
+        if "left" in pr:
+            dots["L_recv"] = (pr["left"], (0, 165, 255))
+        if "right" in pr:
+            dots["R_recv"] = (pr["right"], (0, 140, 255))
+    path_obs = _render_keyframe_strip(
+        obs_folder, obs_meta, kf_dir / "observe_overlay.jpg",
+        title="observe", corners_base=corners, dots_base=dots,
+    )
+    if path_obs:
+        saved["observe_overlay"] = path_obs
+
+    # 2. Hover close-up overlay (planned vs refined grasp dots).
+    hover_kfs = [ev for ev in kf_events if str(ev.get("tag", "")).endswith("_hover")]
+    if hover_kfs:
+        hkf = hover_kfs[-1]
+        h_folder, h_meta = _match_frame(hkf, min(len(frames) - 1, 1))
+        h_dots: dict[str, tuple[Sequence[float], tuple[int, int, int]]] = {}
+        pg = hkf.get("planned_grasps") or {}
+        if "left" in pg:
+            h_dots["L_plan"] = (pg["left"], (0, 255, 255))
+        if "right" in pg:
+            h_dots["R_plan"] = (pg["right"], (0, 255, 255))
+        ref_evs = [ev for ev in raw_trace if ev.get("event") == "hover_refine" and ev.get("stage") == hkf.get("stage")]
+        banner = ""
+        if ref_evs and ref_evs[-1].get("applied"):
+            sides = ref_evs[-1].get("sides") or {}
+            parts = []
+            for sname, label in (("left", "L_ref"), ("right", "R_ref")):
+                sdata = sides.get(sname) or {}
+                if sdata.get("applied") and sname in pg and "delta_base" in sdata:
+                    shifted = (np.asarray(pg[sname], dtype=np.float64) + np.asarray(sdata["delta_base"], dtype=np.float64)).tolist()
+                    h_dots[label] = (shifted, (0, 255, 0))
+                    parts.append(f"{sname[0].upper()}:dt={sdata.get('delta_t_mm', 0)}mm,dz={sdata.get('delta_z_mm', 0)}mm")
+            banner = " ".join(parts)
+        path_h = _render_keyframe_strip(
+            h_folder, h_meta, kf_dir / "hover_closeup.jpg",
+            title="hover", dots_base=h_dots, banner=banner,
+        )
+        if path_h:
+            saved["hover_closeup"] = path_h
+
+    # 3. Post-lift keyframe.
+    lift_kfs = [ev for ev in kf_events if str(ev.get("tag", "")).endswith("_post_lift")]
+    if lift_kfs:
+        lkf = lift_kfs[-1]
+        l_folder, l_meta = _match_frame(lkf, -1)
+        proof_evs = [ev for ev in raw_trace if ev.get("event") == "proof_lift"]
+        banner = ""
+        if proof_evs:
+            p_last = proof_evs[-1]
+            banner = "proof_lift:OK" if p_last.get("ok") else f"proof_lift:FAIL({p_last.get('reason', '')})"
+        path_l = _render_keyframe_strip(l_folder, l_meta, kf_dir / "post_lift.jpg", title="post_lift", banner=banner)
+        if path_l:
+            saved["post_lift"] = path_l
+
+    # 4. Post-fold keyframe.
+    fold_kfs = [ev for ev in kf_events if ev.get("tag") in ("post_fold", "post_fold1")]
+    f_folder, f_meta = _match_frame(fold_kfs[-1] if fold_kfs else None, -1)
+    ver_evs = [ev for ev in raw_trace if ev.get("event") in ("fold2_terminal_verify", "fold1_half_fold_verify")]
+    banner = ""
+    if ver_evs:
+        v = ver_evs[-1]
+        banner = f"ratio={v.get('area_ratio')} rect={v.get('rectangularity')} ok={v.get('ok')}"
+    path_f = _render_keyframe_strip(f_folder, f_meta, kf_dir / "post_fold.jpg", title="post_fold", banner=banner)
+    if path_f:
+        saved["post_fold"] = path_f
+
+    return saved
+
+
 def build_digest(
     target_path: str | Path,
     *,
     output_dir: Path | None = None,
     mcap_path: str | Path | None = None,
     camera: str | None = None,
+    extra_frame_roots: Sequence[Path] = (),
 ) -> dict[str, Any]:
     """Build a unified offline multimodal review/failure digest from a trial or session."""
     import cv2
-    import numpy as np
 
     target = Path(target_path).resolve()
     if not target.exists():
@@ -79,7 +460,7 @@ def build_digest(
     out_dir = Path(output_dir).resolve() if output_dir else (target / "digest")
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    frames = _discover_frames(target)
+    frames = _discover_frames(target, extra_roots=extra_frame_roots)
     frame_summaries = []
     for folder, meta in frames:
         cams_summary = {}
@@ -130,7 +511,7 @@ def build_digest(
     # Build a compact side-by-side preview image from the latest frame's RGB views.
     preview_path = None
     if frames:
-        latest_folder, latest_meta = frames[-1]
+        latest_folder, _ = frames[-1]
         tiles = []
         for cam_name in ("base", "left_arm", "right_arm"):
             img_file = latest_folder / f"{cam_name}.jpg"
@@ -146,7 +527,7 @@ def build_digest(
             if cv2.imwrite(str(preview_file), preview):
                 preview_path = str(preview_file)
 
-    # Collect failure bundles & run receipts
+    # Collect failure bundles, run receipts, and trace.json summary.
     failure_bundles = [
         json.loads(p.read_text())
         for p in sorted(target.glob("**/failure.json"))
@@ -155,6 +536,11 @@ def build_digest(
         {"path": str(p), "summary": json.loads(p.read_text())}
         for p in sorted(target.glob("**/result.json"))
     ]
+    trace_files = sorted(target.glob("**/trace.json"), key=lambda p: p.stat().st_mtime)
+    trace_summary, raw_trace = _summarize_trace(
+        trace_files[-1] if trace_files else None, run_results, failure_bundles
+    )
+    keyframes = _build_keyframes(frames, raw_trace, out_dir)
 
     # Collect telemetry from the session sensor log.
     telemetry: dict[str, Any] = {}
@@ -180,6 +566,8 @@ def build_digest(
         "frames": frame_summaries,
         "ecc_diff": ecc_diff,
         "preview_image": preview_path,
+        "keyframes": keyframes,
+        "trace_summary": trace_summary,
         "failure_bundles": failure_bundles,
         "run_results": run_results,
         "telemetry": telemetry,

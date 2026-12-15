@@ -1,6 +1,7 @@
 """ECC static-background registration and background-compensated RGB-D change detection."""
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 import math
 from typing import Any
 
@@ -266,3 +267,52 @@ def measure_background_compensated_change(
         cv2.error,
     ) as exc:
         return {"valid": False, "reason": str(exc), **diagnostics}
+
+
+def merge_per_hand_evidence(
+    per_camera_points: Mapping[str, Mapping[int, Mapping[str, Any]]],
+    *,
+    camera_order: Sequence[str] = ("base", "left_arm", "right_arm"),
+    hand_preferences: Sequence[Sequence[str]] = (
+        ("base", "left_arm", "right_arm"),
+        ("base", "right_arm", "left_arm"),
+    ),
+    prefer_single_camera: str = "base",
+) -> dict[str, Any] | None:
+    """Aggregate dual-hand proof-lift or contact evidence across single or wrist-only cameras.
+
+    Prefers a single camera observing both hands (e.g. ``base``, or any camera where both
+    hands pass), then merges per-hand evidence across cameras according to ``hand_preferences``.
+    Returns ``None`` when fewer than ``len(hand_preferences)`` hands have evidence.
+    """
+    n_hands = len(hand_preferences)
+    for name in camera_order:
+        cam_pts = per_camera_points.get(name)
+        if not cam_pts or len(cam_pts) < n_hands:
+            continue
+        if not all(idx in cam_pts for idx in range(n_hands)):
+            continue
+        pts = [dict(cam_pts[idx]) for idx in range(n_hands)]
+        if name == prefer_single_camera or all(bool(pt.get("ok")) for pt in pts):
+            return {"ok": all(bool(pt.get("ok")) for pt in pts), "camera": name, "points": pts}
+
+    merged: list[dict[str, Any]] = []
+    used_cams: list[str] = []
+    for hand_idx, prefs in enumerate(hand_preferences):
+        chosen: dict[str, Any] | None = None
+        for cname in prefs:
+            cand = per_camera_points.get(cname, {}).get(hand_idx)
+            if cand is not None:
+                chosen = dict(cand)
+                if cname not in used_cams:
+                    used_cams.append(cname)
+                break
+        if chosen is not None:
+            merged.append(chosen)
+    if len(merged) == n_hands:
+        return {
+            "ok": all(bool(pt.get("ok")) for pt in merged),
+            "camera": "+".join(used_cams),
+            "points": merged,
+        }
+    return None

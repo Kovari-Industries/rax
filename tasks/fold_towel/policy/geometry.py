@@ -1,14 +1,16 @@
 """Embodied OpenArm parallel-jaw kinematics, CAD clearance floor, and self-mask geometry.
 
 All coordinates use Evo v3 conventions: ``base_link`` world frame, XYZW unit
-quaternions, and ``left_palm`` / ``right_palm`` end-effector frames. Gripper
-dimensions live strictly in ``policy.json`` (no hardcoded CAD constants here).
+quaternions, and ``left_palm`` / ``right_palm`` end-effector frames. Immutable
+CAD gripper tables live in sibling ``gripper_profiles.json``.
 """
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+import json
 import math
+from pathlib import Path
 from typing import Any
 
 import cv2
@@ -299,6 +301,63 @@ class OpenArmProfile:
             palm = palm + (float(min_clearance_m) - clearance) * normal
         return palm
 
+    def read_openings(self, status: Mapping[str, Any]) -> tuple[float, float]:
+        """Read ``(left, right)`` opening fractions in ``[0, 1]`` from ``evo_status``."""
+        pos = (status.get("state") or {}).get("positions") or {}
+        return (
+            self.joint_rad_to_opening_fraction(float(pos.get("left_finger_joint1", self.joint_closed_rad))),
+            self.joint_rad_to_opening_fraction(float(pos.get("right_finger_joint1", self.joint_closed_rad))),
+        )
+
+    def grasp_aperture_error(self, status: Mapping[str, Any], max_grasp_aperture_m: float) -> str | None:
+        """Verify both retained and measured finger targets indicate a closed grasp."""
+        if status.get("feedback_fresh") is not True:
+            return "robot_feedback_not_fresh"
+        measured = (status.get("state") or {}).get("positions") or {}
+        retained = status.get("retained_grips") or {}
+        for side in ("left", "right"):
+            joint = f"{side}_finger_joint1"
+            for src, vals in (("retained", retained), ("measured", measured)):
+                angle = vals.get(joint)
+                if not isinstance(angle, (float, int)) or not self.joint_open_rad <= angle <= self.joint_closed_rad:
+                    return f"missing_or_invalid_{src}_grip:{side}"
+                if self.opening_fraction_to_aperture_m(self.joint_rad_to_opening_fraction(angle)) > max_grasp_aperture_m:
+                    return f"open_{src}_grip:{side}"
+        return None
+
+
+def load_gripper_profiles(path: str | Path | None = None) -> dict[str, dict[str, Any]]:
+    """Load read-only CAD gripper profile tables from sibling ``gripper_profiles.json``."""
+    target = Path(path) if path is not None else Path(__file__).resolve().with_name("gripper_profiles.json")
+    raw = json.loads(target.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(f"Expected JSON object in {target}")
+    return raw
+
+
+def load_gripper_profile(
+    name: str,
+    *,
+    params: Mapping[str, Any] | None = None,
+    path: str | Path | None = None,
+) -> OpenArmProfile:
+    """Resolve an ``OpenArmProfile`` from ``gripper_profiles.json`` (or an explicit override in ``params``)."""
+    profiles = (params or {}).get("gripper_profiles")
+    if not isinstance(profiles, Mapping) or name not in profiles:
+        profiles = load_gripper_profiles(path)
+    if name not in profiles:
+        raise KeyError(f"Unknown gripper_profile {name!r}; available: {sorted(profiles)}")
+    return OpenArmProfile.from_dict(name, profiles[name])
+
+
+def _rodrigues(vec: np.ndarray, axis: np.ndarray, angle_rad: float) -> np.ndarray:
+    if abs(angle_rad) < 1e-12:
+        return vec
+    k = unit_vec3(axis)
+    c = math.cos(angle_rad)
+    s = math.sin(angle_rad)
+    return vec * c + np.cross(k, vec) * s + k * float(np.dot(k, vec)) * (1.0 - c)
+
 
 def build_grasp_palm_quat(
     approach_dir_base: Any,
@@ -306,6 +365,9 @@ def build_grasp_palm_quat(
     table_normal_base: Any,
     *,
     pitch_down_rad: float,
+    yaw_offset_rad: float = 0.0,
+    roll_offset_rad: float = 0.0,
+    up_hint_base: Any | None = None,
 ) -> np.ndarray:
     """Build a right-handed ``palm`` orientation for symmetric OpenArm parallel-jaw grasping.
 
@@ -315,27 +377,38 @@ def build_grasp_palm_quat(
       right finger along ``-Y``).
     - ``+X`` completes the right-handed triad (``+Y x +Z``).
 
-    ``approach_dir_base`` is projected tangent to ``table_normal_base`` and pitched
-    downward by ``pitch_down_rad`` toward ``-table_normal_base``.
+    ``approach_dir_base`` is projected tangent to ``table_normal_base``, optionally
+    rotated by ``yaw_offset_rad`` about ``table_normal_base``, and pitched downward
+    by ``pitch_down_rad`` (supporting shallow to steep top-down grasps up to 85 deg)
+    toward ``-table_normal_base``. Optional ``roll_offset_rad`` rotates about ``+Z``.
     """
     n_hat = unit_vec3(table_normal_base)
     a_raw = np.asarray(approach_dir_base, dtype=np.float64).reshape(3)
     a_tan = a_raw - float(a_raw @ n_hat) * n_hat
     a_tan = unit_vec3(a_tan)
-    z_axis = unit_vec3(math.cos(pitch_down_rad) * a_tan - math.sin(pitch_down_rad) * n_hat)
+    if abs(yaw_offset_rad) > 1e-12:
+        a_tan = unit_vec3(_rodrigues(a_tan, n_hat, float(yaw_offset_rad)))
+    pitch = float(np.clip(pitch_down_rad, math.radians(-10.0), math.radians(85.0)))
+    z_axis = unit_vec3(math.cos(pitch) * a_tan - math.sin(pitch) * n_hat)
 
     y_raw = np.asarray(jaw_open_axis_base, dtype=np.float64).reshape(3)
+    if abs(yaw_offset_rad) > 1e-12:
+        y_raw = _rodrigues(y_raw, n_hat, float(yaw_offset_rad))
     y_orth = y_raw - float(y_raw @ z_axis) * z_axis
     if float(np.linalg.norm(y_orth)) < 1e-6:
         y_orth = np.cross(n_hat, z_axis)
     y_axis = unit_vec3(y_orth)
     x_axis = unit_vec3(np.cross(y_axis, z_axis))
-    # OpenArm jaws are symmetric along +-Y; keep palm +X pointing upward
-    # (+X · table_normal >= 0) so the wrist stays right-side up near J5=0,
-    # keeping the wrist camera above the hand and fine-tip pads below.
-    if float(x_axis @ n_hat) < 0.0:
+    # OpenArm jaws are symmetric along +-Y; keep palm +X aligned with up_hint (table normal
+    # by default) so the wrist stays right-side up near J5=0, keeping the wrist camera above
+    # the hand and fine-tip pads below.
+    hint = unit_vec3(up_hint_base) if up_hint_base is not None else n_hat
+    dot_hint = float(x_axis @ hint)
+    if dot_hint < -1e-6 or (abs(dot_hint) <= 1e-6 and float(x_axis @ n_hat) < 0.0):
         y_axis = -y_axis
         x_axis = -x_axis
+    if abs(roll_offset_rad) > 1e-12:
+        x_axis = unit_vec3(_rodrigues(x_axis, z_axis, float(roll_offset_rad)))
     # Re-orthogonalize y_axis to guarantee det(R) == +1.
     y_axis = unit_vec3(np.cross(z_axis, x_axis))
     rot = np.column_stack([x_axis, y_axis, z_axis])

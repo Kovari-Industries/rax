@@ -110,6 +110,7 @@ Each cell shows whether the option takes a value, acts as a flag, or is unavaila
 | `--thermal-trip-c` | — | value | — | — | Set a temperature threshold in Celsius for a custom monitored task plugin. |
 | `--rest-targets` | — | value | — | — | Supply a JSON joint pose for parking between trials. |
 | `--stop-on-success` | — | flag | — | — | End the series on success. |
+| `--always-revise` | — | flag | — | — | Run between-trial revision after every trial (< `--trials`), even when `ok=True`. |
 | `--task` | — | — | value | — | Required task ID. Run and learn take it positionally. |
 | `--cli` | — | — | value | value | Select the agent executable when configuring or launching. |
 | `--agent-python` | — | — | value | — | Choose the base interpreter for the workspace environment. |

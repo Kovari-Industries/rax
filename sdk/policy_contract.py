@@ -1023,6 +1023,65 @@ def check_policy_bundle(bundle_path, *, capabilities=None, verify_hashes=True, r
     return report
 
 
+def rehash_bundle(
+    bundle_path: str | Path,
+    *,
+    include_files: Sequence[str | Path] = (),
+    include_all_py: bool = True,
+) -> dict[str, Any]:
+    """Recompute and atomically persist ``source_hashes`` for a ``PolicyBundle`` after edits."""
+    path = Path(bundle_path).absolute()
+    if any(part.is_symlink() for part in (path, *path.parents)):
+        raise ValueError("Symlink in bundle path")
+    manifest_path = _bundle_file(path.resolve(), "policy.json") if path.is_dir() else _bundle_file(path.parent, path.name)
+    raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError("policy.json must contain a JSON object")
+    root = manifest_path.resolve().parent
+    bundle = PolicyBundle(**raw, bundle_dir=root)
+
+    entry_path, _ = bundle.entrypoint_path()
+    tracked: set[Path] = {entry_path}
+    for rel in bundle.source_hashes:
+        candidate = root / rel
+        if candidate.is_file():
+            tracked.add(_bundle_file(root, rel))
+    if include_all_py:
+        for py_file in sorted(root.rglob("*.py")):
+            if "__pycache__" in py_file.parts:
+                continue
+            tracked.add(_bundle_file(root, py_file.relative_to(root).as_posix()))
+    for extra in include_files:
+        extra_path = Path(extra)
+        rel = extra_path.resolve().relative_to(root).as_posix() if extra_path.is_absolute() else extra_path.as_posix()
+        tracked.add(_bundle_file(root, rel))
+
+    new_hashes = source_manifest(sorted(tracked), root=root)
+    updated_files = sorted(
+        k for k in set(new_hashes) | set(bundle.source_hashes)
+        if new_hashes.get(k) != bundle.source_hashes.get(k)
+    )
+    updated = PolicyBundle(
+        task=bundle.task,
+        entrypoint=bundle.entrypoint,
+        parameters=bundle.parameters,
+        provenance=bundle.provenance,
+        structure=bundle.structure,
+        source_hashes=new_hashes,
+        status=bundle.status,
+        schema=bundle.schema,
+        bundle_dir=root,
+    )
+    updated.save(manifest_path)
+    return {
+        "ok": True,
+        "manifest": str(manifest_path),
+        "bundle_hash": updated.content_hash(),
+        "source_hashes": updated.source_hashes,
+        "updated": updated_files,
+    }
+
+
 def build_cli_parser():
     parser = argparse.ArgumentParser(prog="python -m api.policy_contract")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1033,11 +1092,28 @@ def build_cli_parser():
     source.add_argument("--live", action="store_true", help="Read capabilities from the managed session")
     check.add_argument("--no-verify-hashes", action="store_true")
     check.add_argument("--lint", action="store_true")
+
+    rehash = sub.add_parser("rehash", help="Refresh SHA-256 source_hashes in policy.json after editing bundle files.")
+    rehash.add_argument("bundle_dir", type=Path)
+    rehash.add_argument("--files", nargs="*", default=(), help="Optional extra relative files to include in source_hashes")
+    rehash.add_argument("--tracked-only", action="store_true", help="Only rehash files already listed in source_hashes (plus entrypoint)")
     return parser
 
 
 def main(argv=None) -> int:
     args = build_cli_parser().parse_args(argv)
+    if args.command == "rehash":
+        try:
+            report = rehash_bundle(
+                args.bundle_dir,
+                include_files=args.files,
+                include_all_py=not args.tracked_only,
+            )
+        except (OSError, RuntimeError, ValueError) as exc:
+            report = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+        print(json.dumps(report, separators=(",", ":"), allow_nan=False))
+        return int(not report["ok"])
+
     try:
         caps = None
         if args.live:

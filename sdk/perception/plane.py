@@ -1,6 +1,7 @@
 """Deterministic RANSAC + SVD dominant-plane fitting and height-above-plane queries."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 import math
 from typing import Any
 
@@ -127,3 +128,100 @@ def height_above_plane(points: np.ndarray, origin: Any, normal: Any) -> np.ndarr
         raise ValueError("Invalid plane normal")
     n = n / norm
     return (pts - p0) @ n
+
+
+def fit_dominant_plane_multi(
+    point_clouds: Mapping[str, np.ndarray],
+    *,
+    inlier_threshold_m: float = 0.006,
+    refine_threshold_m: float = 0.008,
+    min_points: int = 200,
+    max_sample: int = 1800,
+    iterations: int = 96,
+    seed: int = 1462,
+    max_divergence_deg: float = 2.5,
+    orient_z_positive: bool = True,
+) -> dict[str, Any]:
+    """Fit one shared dominant plane by pooling 3D point clouds from multiple cameras.
+
+    When two or more cameras yield valid individual planes whose normals diverge by
+    more than ``max_divergence_deg`` (for instance due to slight extrinsic bias or
+    unequal point density across dual wrists), the returned plane balances their unit
+    normals and median-refines the origin across all pooled points.
+    """
+    clouds: list[np.ndarray] = []
+    used_names: list[str] = []
+    for name, raw_pts in point_clouds.items():
+        pts = np.asarray(raw_pts, dtype=np.float64)
+        if pts.ndim == 2 and pts.shape[1] == 3:
+            pts = pts[np.isfinite(pts).all(axis=1)]
+            if len(pts) > 0:
+                clouds.append(pts)
+                used_names.append(str(name))
+    if not clouds:
+        raise ValueError("No valid 3D points across camera clouds")
+
+    merged = np.vstack(clouds)
+    if len(merged) > 30000:
+        merged = merged[:: max(1, len(merged) // 30000)]
+    pooled = fit_dominant_plane(
+        merged,
+        inlier_threshold_m=inlier_threshold_m,
+        refine_threshold_m=refine_threshold_m,
+        min_points=min_points,
+        max_sample=max_sample,
+        iterations=iterations,
+        seed=seed,
+    )
+    pooled_normal = unit_vector(pooled["normal"], 3)
+    if orient_z_positive and pooled_normal[2] < 0.0:
+        pooled_normal = -pooled_normal
+    pooled["normal"] = pooled_normal.tolist()
+    pooled["cameras"] = list(used_names)
+    pooled["source"] = "rgbd_plane_fit_multi" if len(used_names) > 1 else "rgbd_plane_fit"
+
+    if len(clouds) >= 2:
+        per_cam: list[tuple[np.ndarray, np.ndarray]] = []
+        for cloud in clouds:
+            try:
+                sample = cloud[:: max(1, len(cloud) // 30000)] if len(cloud) > 30000 else cloud
+                fit = fit_dominant_plane(
+                    sample,
+                    inlier_threshold_m=inlier_threshold_m,
+                    refine_threshold_m=refine_threshold_m,
+                    min_points=min_points,
+                    max_sample=max_sample,
+                    iterations=iterations,
+                    seed=seed,
+                )
+            except ValueError:
+                continue
+            n = unit_vector(fit["normal"], 3)
+            if orient_z_positive and n[2] < 0.0:
+                n = -n
+            per_cam.append((np.asarray(fit["origin"], dtype=np.float64).reshape(3), n))
+        if len(per_cam) >= 2:
+            max_div_deg = max(
+                math.degrees(math.acos(min(1.0, max(-1.0, float(a[1] @ b[1])))))
+                for i, a in enumerate(per_cam)
+                for b in per_cam[i + 1 :]
+            )
+            pooled["max_camera_divergence_deg"] = round(max_div_deg, 3)
+            if max_div_deg > float(max_divergence_deg):
+                avg_normal = unit_vector(np.sum([n for _, n in per_cam], axis=0), 3)
+                if orient_z_positive and avg_normal[2] < 0.0:
+                    avg_normal = -avg_normal
+                avg_origin = np.mean([o for o, _ in per_cam], axis=0)
+                signed = (merged - avg_origin) @ avg_normal
+                inliers = np.abs(signed) <= max(float(refine_threshold_m) * 2.5, 0.02)
+                if np.any(inliers):
+                    avg_origin = avg_origin + float(np.median(signed[inliers])) * avg_normal
+                    signed = (merged - avg_origin) @ avg_normal
+                mad_m = float(np.median(np.abs(signed[inliers]))) if np.any(inliers) else float(pooled["mad_m"])
+                pooled["origin"] = avg_origin.tolist()
+                pooled["normal"] = avg_normal.tolist()
+                pooled["mad_m"] = mad_m
+                pooled["inlier_count"] = int(np.count_nonzero(inliers))
+                pooled["inlier_fraction"] = float(np.mean(inliers))
+                pooled["source"] = "rgbd_plane_fit_multi_balanced"
+    return pooled

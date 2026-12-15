@@ -155,7 +155,7 @@ def _render_synthetic_table_scene(
 def test_bundle_preflight_and_hashes_pass():
     bundle = PolicyBundle.load(BUNDLE_DIR)
     verified = bundle.verify_sources()
-    assert set(verified) == {"geometry.py", "perception.py", "policy.py", "trajectories.py"}
+    assert set(verified) == {"geometry.py", "gripper_profiles.json", "perception.py", "policy.py", "trajectories.py"}
     assert bundle.task == "fold_towel"
     assert bundle.parameters["gripper_profile"] == "openarm_fine_tip"
     assert bundle.status == "rehearsed"
@@ -179,10 +179,7 @@ def test_bundle_preflight_and_hashes_pass():
 @pytest.mark.parametrize("profile_name", ["openarm_stock", "openarm_fine_tip"])
 def test_openarm_profiles_kinematics_pad_floor_and_self_mask(profile_name):
     geom = _load_bundle_mod("geometry")
-    bundle = PolicyBundle.load(BUNDLE_DIR)
-    profile = geom.OpenArmProfile.from_dict(
-        profile_name, bundle.parameters["gripper_profiles"][profile_name]
-    )
+    profile = geom.load_gripper_profile(profile_name)
 
     # Opening fraction <-> finger_joint1_rad mapping respects Evo v3 open margin.
     closed_rad = profile.opening_fraction_to_joint_rad(0.0)
@@ -320,9 +317,7 @@ def test_wrist_hem_detector_and_causal_feature_state():
     geom = _load_bundle_mod("geometry")
     perc = _load_bundle_mod("perception")
     bundle = PolicyBundle.load(BUNDLE_DIR)
-    profile = geom.OpenArmProfile.from_dict(
-        "openarm_stock", bundle.parameters["gripper_profiles"]["openarm_stock"]
-    )
+    profile = geom.load_gripper_profile("openarm_stock")
 
     table_origin = np.array([0.55, 0.0, 0.60])
     table_normal = np.array([0.0, 0.0, 1.0])
@@ -421,9 +416,7 @@ def test_fold1_and_fold2_trajectories_respect_invariants():
     perc = _load_bundle_mod("perception")
     traj = _load_bundle_mod("trajectories")
     bundle = PolicyBundle.load(BUNDLE_DIR)
-    profile = geom.OpenArmProfile.from_dict(
-        "openarm_fine_tip", bundle.parameters["gripper_profiles"]["openarm_fine_tip"]
-    )
+    profile = geom.load_gripper_profile("openarm_fine_tip")
     plane = perc.TablePlane(
         origin=np.array([0.55, 0.0, 0.60]),
         normal=np.array([0.0, 0.0, 1.0]),
@@ -557,7 +550,7 @@ class FakeEvoTowelEnv:
         self._reason = "completed"
         params = PolicyBundle.load(BUNDLE_DIR).parameters
         name = params["gripper_profile"]
-        self.profile = self.geom.OpenArmProfile.from_dict(name, params["gripper_profiles"][name])
+        self.profile = self.geom.load_gripper_profile(name, params=params)
         if start_half_folded:
             self.lifted_corners = np.array([[0.51, 0.15, 0.60], [0.51, -0.15, 0.60]])
             for palm, corner in zip((self.left_palm, self.right_palm), self.lifted_corners):
@@ -744,6 +737,7 @@ def _strict_params(base_params: dict[str, Any], *, mode: str | None = None) -> d
     p = copy.deepcopy(base_params)
     if mode is not None:
         p["mode"] = mode
+    p["dynamics"]["sag_compensation"] = True
     p["dynamics"]["use_contact_stop"] = True
     p["dynamics"]["strict_dynamics_check"] = True
     v = p["verification"]
@@ -1491,6 +1485,7 @@ def test_bringup_gates_degrade_gracefully_and_log_telemetry(tmp_path, monkeypatc
 
     bundle, run = load_policy(BUNDLE_DIR)
     params = copy.deepcopy(bundle.parameters)
+    params["dynamics"]["sag_compensation"] = True  # verify graceful degradation even when requested
     params["dynamics"]["use_contact_stop"] = True  # verify graceful degradation even when requested
     params["observe"]["settle_s"] = 0.0
     params["verification"]["post_release_settle_s"] = 0.0
@@ -1658,10 +1653,7 @@ def test_fold1_apex_scale_pre_pull_reach_clamp_and_fold1_only_mode(tmp_path):
     perc = _load_bundle_mod("perception")
     traj = _load_bundle_mod("trajectories")
 
-    profile = geom.OpenArmProfile.from_dict(
-        bundle.parameters["gripper_profile"],
-        bundle.parameters["gripper_profiles"][bundle.parameters["gripper_profile"]],
-    )
+    profile = geom.load_gripper_profile(bundle.parameters["gripper_profile"], params=bundle.parameters)
     plane = perc.TablePlane(
         origin=np.array([0.65, 0.0, 0.68]),
         normal=np.array([0.0, 0.0, 1.0]),
@@ -1882,6 +1874,7 @@ def test_three_tier_model_busy_retry_across_tools_and_dispatched_no_retry(tmp_pa
     params["mode"] = "fold1_only"
     params["observe"]["settle_s"] = 0.0
     params["verification"]["post_release_settle_s"] = 0.0
+    params["dynamics"]["sag_compensation"] = True
     params["dynamics"]["model_busy_backoff_s"] = [0.0, 0.0, 0.0, 0.0]
 
     out_dir = tmp_path / "out_busy_all"
@@ -1893,6 +1886,8 @@ def test_three_tier_model_busy_retry_across_tools_and_dispatched_no_retry(tmp_pa
     assert len(retries) >= len(busy_once)
 
     # Dispatched EvoActionFailed and ambiguous/timeout errors MUST NEVER retry.
+    from sdk.evo import call_with_busy_retry
+
     dispatched_calls = {"n": 0}
 
     def fail_dispatched() -> None:
@@ -1900,7 +1895,7 @@ def test_three_tier_model_busy_retry_across_tools_and_dispatched_no_retry(tmp_pa
         raise EvoActionFailed({"state": "failed", "reason": "model busy during control tick", "physical_stop_verified": False})
 
     with pytest.raises(EvoActionFailed):
-        policy_mod._call_with_busy_retry(fail_dispatched, params, "dispatched_test", [])
+        call_with_busy_retry(fail_dispatched, backoff_s=(0.0, 0.0), label="dispatched_test", trace=[])
     assert dispatched_calls["n"] == 1
 
     ambiguous_calls = {"n": 0}
@@ -1910,7 +1905,7 @@ def test_three_tier_model_busy_retry_across_tools_and_dispatched_no_retry(tmp_pa
         raise RuntimeError("action_id=act-9 accepted then timeout after model busy during control tick")
 
     with pytest.raises(RuntimeError):
-        policy_mod._call_with_busy_retry(fail_ambiguous, params, "ambiguous_test", [])
+        call_with_busy_retry(fail_ambiguous, backoff_s=(0.0, 0.0), label="ambiguous_test", trace=[])
     assert ambiguous_calls["n"] == 1
 
 
@@ -2053,6 +2048,8 @@ def test_three_tier_ik_fallback_sweep_preview_and_exhaustion(tmp_path, monkeypat
     monkeypatch.setattr(env_ik, "value", ik_pitch_gate)
     params_ik = copy.deepcopy(bundle.parameters)
     params_ik["mode"] = "fold1_only"
+    params_ik["pickup"]["grasp_pitch_down_deg"] = 15.0
+    params_ik["pickup"]["pitch_candidates_deg"] = [25.0, 45.0, 60.0]
     params_ik["verification"]["post_release_settle_s"] = 0.0
     res_ik = run(env_ik, params_ik, execute=True, workspace=ws_ik, output_dir=out_ik)
     assert res_ik.ok is True, res_ik
@@ -2186,6 +2183,8 @@ def test_hover_self_collision_preview_selects_25deg_and_rechecks_after_grip_open
     monkeypatch.setattr(env_ok, "value", sc_val)
     params = copy.deepcopy(bundle.parameters)
     params["mode"] = "fold1_only"
+    params["pickup"]["grasp_pitch_down_deg"] = 15.0
+    params["pickup"]["pitch_candidates_deg"] = [25.0, 45.0, 60.0]
     params["verification"]["post_release_settle_s"] = 0.0
     res_ok = run(env_ok, params, execute=True, workspace=ws_ok, output_dir=out_ok)
     assert res_ok.ok is True, res_ok
@@ -2266,3 +2265,222 @@ def test_hover_self_collision_preview_selects_25deg_and_rechecks_after_grip_open
     res_inv = run(env_inv, params, execute=True, workspace=ws_inv, output_dir=out_inv)
     assert res_inv.ok is False and "no_valid_approach" in res_inv.why
     assert not any(t in ("evo_move_body", "evo_move_pair") for t, _ in env_inv.calls)
+
+
+@pytest.mark.parametrize(
+    "err_msg",
+    [
+        "path acceleration limit: right_joint3; increase segment duration",
+        "sag_compensation (0.69s ramp): path acceleration limit: right_joint3; increase segment duration",
+    ],
+)
+def test_sag_compensation_rate_limit_falls_back_immediately(tmp_path, monkeypatch, err_msg):
+    """When sag_compensation trips an unannotated or sag-labeled rate limit, disable sag immediately."""
+    from sdk.evo import Evo
+
+    ws = tmp_path / "ws_sag_fb"
+    ws.mkdir()
+    env = FakeEvoTowelEnv(ws)
+    orig_val = env.value
+    seen_calls: list[dict[str, Any]] = []
+
+    def sag_fail_val(tool: str, **kwargs: Any) -> dict[str, Any]:
+        if tool == "evo_move_pair":
+            seen_calls.append(copy.deepcopy(kwargs))
+            if kwargs.get("sag_compensation") is True:
+                raise RuntimeError(f'EvoRefused: {{"code": "refused", "message": "{err_msg}"}}')
+        return orig_val(tool, **kwargs)
+
+    monkeypatch.setattr(env, "value", sag_fail_val)
+    wp = {
+        "midpoint": [0.55, 0.0, 0.78],
+        "separation": [0.0, 0.30, 0.0],
+        "left_quaternion_xyzw": [0.0, 0.0, 0.0, 1.0],
+        "right_quaternion_xyzw": [0.0, 0.0, 0.0, 1.0],
+        "speed_scale": 0.55,
+    }
+    trace: list[dict[str, Any]] = []
+    res = Evo(env).move_pair_safe(
+        [wp],
+        joint_vel_limits={"left_joint1": 0.3, "right_joint1": 0.3},
+        sag_compensation=True,
+        label="descend_test",
+        trace=trace,
+    )
+    assert res["state"] == "succeeded"
+    # Exactly 2 attempts: 1st with sag_compensation=True, 2nd immediately with sag_compensation=False
+    # at the EXACT same speed_scale (never burning retries shrinking speed_scale).
+    assert len(seen_calls) == 2
+    assert seen_calls[0].get("sag_compensation") is True
+    assert "sag_compensation" not in seen_calls[1]
+    assert seen_calls[0]["waypoints"][0]["speed_scale"] == seen_calls[1]["waypoints"][0]["speed_scale"]
+    degraded = [ev for ev in trace if ev.get("event") == "dynamics_degraded"]
+    assert len(degraded) == 1 and degraded[0]["disabled"] == "sag_compensation"
+    assert not any(ev.get("event") == "rate_limit_slowdown" for ev in trace)
+
+
+def test_steep_top_down_and_independent_left_right_wrist_orientations():
+    geom = _load_bundle_mod("geometry")
+    perc = _load_bundle_mod("perception")
+    traj = _load_bundle_mod("trajectories")
+    bundle = PolicyBundle.load(BUNDLE_DIR)
+    profile = geom.load_gripper_profile("openarm_fine_tip")
+
+    plane = perc.TablePlane(
+        origin=np.array([0.55, 0.0, 0.65]),
+        normal=np.array([0.0, 0.0, 1.0]),
+        mad_m=0.0, inlier_fraction=1.0, span_major_m=1.0, span_minor_m=1.0,
+        broad_support=True, camera="left_arm+right_arm",
+    )
+    app = perc.ClothAppearance(
+        chroma_mean_normrgb=np.array([0.33, 0.33, 0.34]), chroma_radius=0.12,
+        lab_mean=np.array([80.0, 0.0, 0.0]), lab_std=np.array([5.0, 5.0, 5.0]),
+        min_intensity_sum=30.0, source="test",
+    )
+    fp = perc.TowelFootprint(
+        corners_base={
+            "near_left": np.array([0.45, 0.20, 0.65]),
+            "near_right": np.array([0.45, -0.20, 0.65]),
+            "far_left": np.array([0.80, 0.20, 0.65]),
+            "far_right": np.array([0.80, -0.20, 0.65]),
+        },
+        center_base=np.array([0.625, 0.0, 0.65]),
+        long_axis_base=np.array([1.0, 0.0, 0.0]),
+        short_axis_base=np.array([0.0, 1.0, 0.0]),
+        length_m=0.35, width_m=0.40, area_m2=0.14, mask_area_m2=0.14,
+        rectangularity=0.98, aspect_ratio=1.14, appearance=app,
+        mask_area_px=8000, depth_used=True, camera="left_arm+right_arm",
+    )
+
+    # 1. Independent left/right steep pitches + opposing toe-in yaw produce distinct valid SO(3) palm quats.
+    params_asym = copy.deepcopy(bundle.parameters)
+    params_asym["pickup"]["left_pitch_down_deg"] = 60.0
+    params_asym["pickup"]["right_pitch_down_deg"] = 45.0
+    params_asym["pickup"]["left_yaw_offset_deg"] = 15.0
+    params_asym["pickup"]["right_yaw_offset_deg"] = -15.0
+    plan_asym = traj.choose_fold_plan(fp, 1, plane, params_asym)
+    assert not np.allclose(plan_asym.left_quat_xyzw, plan_asym.right_quat_xyzw)
+    rot_l = geom.quat_xyzw_to_rot(plan_asym.left_quat_xyzw)
+    rot_r = geom.quat_xyzw_to_rot(plan_asym.right_quat_xyzw)
+    assert math.degrees(math.asin(float(np.clip(-rot_l[2, 2], -1.0, 1.0)))) == pytest.approx(60.0, abs=0.2)
+    assert math.degrees(math.asin(float(np.clip(-rot_r[2, 2], -1.0, 1.0)))) == pytest.approx(45.0, abs=0.2)
+
+    # 2. Steep top-down "across_edge" mode aligns palm +Y jaw axis along travel_dir (+X) instead of edge (+Y).
+    params_across = copy.deepcopy(bundle.parameters)
+    params_across["pickup"]["grasp_pitch_down_deg"] = 75.0
+    params_across["pickup"]["jaw_axis_mode"] = "across_edge"
+    plan_across = traj.choose_fold_plan(fp, 1, plane, params_across)
+    rot_a = geom.quat_xyzw_to_rot(plan_across.left_quat_xyzw)
+    assert abs(float(rot_a[:, 1] @ np.array([1.0, 0.0, 0.0]))) > 0.90
+    legs = traj.pickup_pinch_waypoints(plan_across, profile, plane, params_across)
+    for wp in legs["approach_and_gather"] + legs["proof_lift"]:
+        mid, sep = np.asarray(wp["midpoint"]), np.asarray(wp["separation"])
+        assert profile.pad_min_table_clearance(mid + 0.5 * sep, wp["left_quaternion_xyzw"], plane.origin, plane.normal) >= 0.0039
+
+    # 3. Candidate generator covers steep top-down pitches (45-75 deg) and asymmetric wrists.
+    cands = traj.pickup_pose_candidates(bundle.parameters)
+    assert any(c["pitch_deg"] >= 60.0 for c in cands)
+    assert any(abs(c["left_yaw_deg"] - c["right_yaw_deg"]) >= 10.0 for c in cands)
+    assert any(c["jaw_axis_mode"] == "across_edge" for c in cands)
+
+
+def test_hover_closeup_refinement_and_exception_trace_persistence(tmp_path, monkeypatch):
+    import json
+    from sdk.evo import EvoActionFailed
+
+    geom = _load_bundle_mod("geometry")
+    perc = _load_bundle_mod("perception")
+    bundle, run = load_policy(BUNDLE_DIR)
+    profile = geom.load_gripper_profile("openarm_fine_tip")
+
+    # 1. Close-up wrist hover check measures a 2.0 cm shifted towel edge and returns bounded XY/Z delta.
+    table_origin = np.array([0.55, 0.0, 0.65])
+    table_normal = np.array([0.0, 0.0, 1.0])
+    plane = perc.TablePlane(
+        origin=table_origin, normal=table_normal, mad_m=0.0, inlier_fraction=1.0,
+        span_major_m=1.0, span_minor_m=1.0, broad_support=True, camera="left_arm+right_arm",
+    )
+    towel_rgb = (35, 145, 150)
+    k_wrist = np.array([[320.0, 0.0, 160.0], [0.0, 320.0, 120.0], [0.0, 0.0, 1.0]])
+    cam_l = perc.CameraModel(
+        name="left_arm", width=320, height=240, k_mat=k_wrist,
+        distortion=np.zeros(0), distortion_model=None,
+        camera_to_base=_look_at_camera_to_base(
+            np.array([0.44, 0.14, 0.85]), np.array([0.49, 0.14, 0.65]), np.array([1.0, 0.0, 0.0])
+        ),
+    )
+    cam_r = perc.CameraModel(
+        name="right_arm", width=320, height=240, k_mat=k_wrist,
+        distortion=np.zeros(0), distortion_model=None,
+        camera_to_base=_look_at_camera_to_base(
+            np.array([0.44, -0.14, 0.85]), np.array([0.49, -0.14, 0.65]), np.array([1.0, 0.0, 0.0])
+        ),
+    )
+    # Actual towel near edge sits at x = 0.50 (center 0.65, length 0.30), thickness 1.0 cm.
+    rgb_l, dep_l = _render_synthetic_table_scene(
+        cam_model=cam_l, table_origin=table_origin, table_normal=table_normal,
+        towel_center_2d=(0.10, 0.0), towel_size_m=(0.30, 0.40), towel_yaw_rad=0.0,
+        towel_rgb=towel_rgb, towel_thickness_m=0.010,
+    )
+    rgb_r, dep_r = _render_synthetic_table_scene(
+        cam_model=cam_r, table_origin=table_origin, table_normal=table_normal,
+        towel_center_2d=(0.10, 0.0), towel_size_m=(0.30, 0.40), towel_yaw_rad=0.0,
+        towel_rgb=towel_rgb, towel_thickness_m=0.010,
+    )
+    towel_lab = cv2.cvtColor(np.array([[towel_rgb]], dtype=np.uint8), cv2.COLOR_RGB2LAB).reshape(3).astype(np.float64)
+    towel_lab[0] *= 100.0 / 255.0
+    towel_lab[1:] -= 128.0
+    s_rgb = float(sum(towel_rgb))
+    app = perc.ClothAppearance(
+        chroma_mean_normrgb=np.array([c / s_rgb for c in towel_rgb], dtype=np.float64),
+        chroma_radius=0.12, lab_mean=towel_lab, lab_std=np.array([6.0, 6.0, 6.0]),
+        min_intensity_sum=30.0, source="test",
+    )
+    det = perc.WristHemDetector(profile, app, plane, bundle.parameters)
+    cams = {
+        "left_arm": {"rgb": rgb_l, "depth": dep_l, "camera": cam_l, "meta": {}},
+        "right_arm": {"rgb": rgb_r, "depth": dep_r, "camera": cam_r, "meta": {}},
+    }
+    palm_l = np.eye(4); palm_l[:3, 3] = [0.40, 0.14, 0.88]
+    palm_r = np.eye(4); palm_r[:3, 3] = [0.40, -0.14, 0.88]
+    # Planned target was 2.0 cm short of the actual near edge (x=0.48 vs actual x=0.50).
+    dl, dr, info = perc.refine_grasp_at_hover(
+        detector=det, cams=cams, palms=(palm_l, palm_r), openings=(0.72, 0.72),
+        left_target_base=np.array([0.48, 0.14, 0.65]),
+        right_target_base=np.array([0.48, -0.14, 0.65]),
+        travel_dir_base=np.array([1.0, 0.0, 0.0]),
+        params=bundle.parameters,
+    )
+    assert info["applied"] is True, info
+    assert 0.010 <= float(dl[0]) <= 0.030 and 0.010 <= float(dr[0]) <= 0.030
+    assert 0.005 <= float(dl[2]) <= 0.018 and 0.005 <= float(dr[2]) <= 0.018
+
+    # 2. Mid-run EvoActionFailed still writes trace.json with observe keyframe via finally block.
+    ws = tmp_path / "ws_exc_trace"
+    ws.mkdir()
+    out_dir = tmp_path / "out_exc_trace"
+    env = FakeEvoTowelEnv(ws)
+    orig_val = env.value
+
+    def fail_on_move(tool: str, **kwargs: Any) -> dict[str, Any]:
+        if tool == "evo_action_status":
+            return {"action_id": kwargs["action_id"], "state": "failed", "reason": "target tracking timeout", "physical_stop_verified": True}
+        return orig_val(tool, **kwargs)
+
+    monkeypatch.setattr(env, "value", fail_on_move)
+    params = copy.deepcopy(bundle.parameters)
+    params["mode"] = "fold1_only"
+    with pytest.raises(EvoActionFailed):
+        run(env, params, execute=True, workspace=ws, output_dir=out_dir)
+    trace_file = out_dir / "trace.json"
+    assert trace_file.is_file()
+    tr = json.loads(trace_file.read_text())["trace"]
+    assert any(ev.get("event") == "keyframe" and ev.get("tag") == "observe" for ev in tr)
+
+
+def test_fold_towel_bundle_keeps_cad_tables_out_of_policy_json():
+    bundle = PolicyBundle.load(BUNDLE_DIR)
+    assert "gripper_profiles" not in bundle.parameters
+    assert (BUNDLE_DIR / "gripper_profiles.json").is_file()
+    assert len((BUNDLE_DIR / "policy.json").read_text().splitlines()) < 260
+    assert len((BUNDLE_DIR / "policy.py").read_text().splitlines()) < 950

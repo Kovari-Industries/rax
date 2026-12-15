@@ -110,9 +110,19 @@ def choose_fold_plan(
         # Fold 1 folds along the longer axis of the unfolded towel.
         use_front_back = nf_len >= lr_len
 
-    inset = float(params.get("pickup", {}).get("corner_inset_fraction", 0.15))
+    pk = params.get("pickup", {})
+    inset = float(pk.get("corner_inset_fraction", 0.15))
     inset = float(np.clip(inset, 0.05, 0.35))
-    pitch_rad = math.radians(float(params.get("pickup", {}).get("grasp_pitch_down_deg", 15.0)))
+    nom_pitch_deg = float(pk.get("grasp_pitch_down_deg", 15.0))
+    left_pitch_rad = math.radians(
+        float(pk["left_pitch_down_deg"]) if pk.get("left_pitch_down_deg") is not None else nom_pitch_deg
+    )
+    right_pitch_rad = math.radians(
+        float(pk["right_pitch_down_deg"]) if pk.get("right_pitch_down_deg") is not None else nom_pitch_deg
+    )
+    left_yaw_rad = math.radians(float(pk.get("left_yaw_offset_deg", 0.0)))
+    right_yaw_rad = math.radians(float(pk.get("right_yaw_offset_deg", 0.0)))
+    jaw_axis_mode = str(pk.get("jaw_axis_mode", "along_edge"))
 
     if use_front_back:
         direction_name = "near_to_far"
@@ -147,14 +157,29 @@ def choose_fold_plan(
         raise ValueError("Moving towel edge span too short for bimanual grasp")
     crease_2d = np.vstack([mid_2d - 0.5 * edge_2d, mid_2d + 0.5 * edge_2d])
 
-    # OpenArm parallel-jaw closing axis (+Y in palm) aligned perpendicular to the cloth edge
-    # (along travel_dir or vertical) so opposing jaws pinch across the cloth edge cleanly.
+    # OpenArm parallel-jaw opening axis (+Y in palm):
+    # - "along_edge": jaws open along edge_unit (pinching a lateral ridge along the hem;
+    #   keeps palm +X upright so wrist camera sits above the hand across 5-80 deg pitch).
+    # - "across_edge": at steep top-down pitch (>= 35 deg), jaws open along travel_dir
+    #   (straddling perpendicular across the cloth edge).
     edge_unit = geom.unit_vec3(left_grasp - right_grasp)
-    q_grasp = geom.build_grasp_palm_quat(
+    use_across = jaw_axis_mode == "across_edge" and min(left_pitch_rad, right_pitch_rad) >= math.radians(30.0)
+    jaw_axis = travel_dir if use_across else edge_unit
+    q_left = geom.build_grasp_palm_quat(
         approach_dir_base=travel_dir,
-        jaw_open_axis_base=edge_unit,
+        jaw_open_axis_base=jaw_axis,
         table_normal_base=table_plane.normal,
-        pitch_down_rad=pitch_rad,
+        pitch_down_rad=left_pitch_rad,
+        yaw_offset_rad=left_yaw_rad,
+        up_hint_base=edge_unit if use_across else table_plane.normal,
+    )
+    q_right = geom.build_grasp_palm_quat(
+        approach_dir_base=travel_dir,
+        jaw_open_axis_base=jaw_axis,
+        table_normal_base=table_plane.normal,
+        pitch_down_rad=right_pitch_rad,
+        yaw_offset_rad=right_yaw_rad,
+        up_hint_base=-edge_unit if use_across else table_plane.normal,
     )
     return FoldGeometryPlan(
         fold_index=int(fold_index),
@@ -167,8 +192,8 @@ def choose_fold_plan(
         travel_dir_base=travel_dir,
         grasp_edge_span_m=float(np.linalg.norm(left_grasp - right_grasp)),
         travel_distance_m=travel_dist,
-        left_quat_xyzw=q_grasp,
-        right_quat_xyzw=q_grasp.copy(),
+        left_quat_xyzw=q_left,
+        right_quat_xyzw=q_right,
     )
 
 
@@ -332,6 +357,286 @@ def pickup_pinch_waypoints(
     return {
         "approach_and_gather": [wp_hover, wp_descend, wp_gather],
         "proof_lift": [wp_lift],
+    }
+
+
+def apply_hover_refinement(
+    plan: FoldGeometryPlan,
+    delta_left_base: np.ndarray,
+    delta_right_base: np.ndarray,
+    table_plane: Any,
+) -> FoldGeometryPlan:
+    """Shift a fold plan's pickup grasp points by a bounded hover close-up correction."""
+    new_l = np.asarray(plan.left_grasp_base, dtype=np.float64) + np.asarray(delta_left_base, dtype=np.float64)
+    new_r = np.asarray(plan.right_grasp_base, dtype=np.float64) + np.asarray(delta_right_base, dtype=np.float64)
+    g_2d = table_plane.base_to_table_2d(np.vstack([new_l, new_r]))
+    r_2d = table_plane.base_to_table_2d(np.vstack([plan.left_receive_base, plan.right_receive_base]))
+    edge_2d = g_2d[0] - g_2d[1]
+    if float(np.linalg.norm(edge_2d)) < 0.04:
+        return plan
+    mid_2d = 0.25 * (g_2d[0] + g_2d[1] + r_2d[0] + r_2d[1])
+    crease_2d = np.vstack([mid_2d - 0.5 * edge_2d, mid_2d + 0.5 * edge_2d])
+    return FoldGeometryPlan(
+        fold_index=plan.fold_index,
+        direction_name=plan.direction_name,
+        left_grasp_base=new_l,
+        right_grasp_base=new_r,
+        left_receive_base=plan.left_receive_base,
+        right_receive_base=plan.right_receive_base,
+        crease_line_2d=crease_2d,
+        travel_dir_base=plan.travel_dir_base,
+        grasp_edge_span_m=float(np.linalg.norm(new_l - new_r)),
+        travel_distance_m=max(0.05, float(np.linalg.norm(0.5 * (plan.left_receive_base + plan.right_receive_base) - 0.5 * (new_l + new_r)))),
+        left_quat_xyzw=plan.left_quat_xyzw,
+        right_quat_xyzw=plan.right_quat_xyzw,
+    )
+
+
+def clamp_plan_grasp_inward(
+    plan: FoldGeometryPlan,
+    table_plane: Any,
+    workspace_xy: tuple[tuple[float, float], tuple[float, float]] | None,
+    params: Mapping[str, Any],
+) -> FoldGeometryPlan:
+    """Pull grasp & receiving targets slightly inward inside reachable workspace bounds."""
+    rc = params.get("reach", {})
+    margin = max(0.005, float(rc.get("workspace_margin_m", rc.get("ik_fallback_workspace_margin_m", 0.03))))
+    min_x = float(rc.get("min_reachable_nip_x_m", 0.42))
+    max_x = float(rc.get("max_reachable_nip_x_m", 0.755))
+    y_bounds: tuple[float, float] | None = None
+    if workspace_xy is not None:
+        ws_x0, ws_x1 = float(workspace_xy[0][0]), float(workspace_xy[0][1])
+        ws_y0, ws_y1 = float(workspace_xy[1][0]), float(workspace_xy[1][1])
+        x_lo, x_hi = max(min_x, ws_x0 + margin), min(max_x, ws_x1 - margin)
+        if x_lo >= x_hi:
+            x_lo, x_hi = min_x, max_x
+        y_bounds = (ws_y0 + margin, ws_y1 - margin) if (ws_y0 + margin) < (ws_y1 - margin) else (ws_y0, ws_y1)
+    else:
+        x_lo, x_hi = min_x + margin, max(min_x + margin + 0.04, max_x - margin)
+
+    def _clamp_pt(pt: np.ndarray, *, pull_hi_margin: float = 0.0) -> np.ndarray:
+        p = np.asarray(pt, dtype=np.float64).copy()
+        p[0] = float(np.clip(p[0], x_lo, max(x_lo, x_hi - pull_hi_margin)))
+        if y_bounds is not None:
+            p[1] = float(np.clip(p[1], y_bounds[0], y_bounds[1]))
+        return table_plane.project_onto_plane(p)
+
+    new_l = _clamp_pt(plan.left_grasp_base, pull_hi_margin=margin)
+    new_r = _clamp_pt(plan.right_grasp_base, pull_hi_margin=margin)
+    if max(float(np.linalg.norm(new_l - plan.left_grasp_base)), float(np.linalg.norm(new_r - plan.right_grasp_base))) < 0.002:
+        edge = new_l - new_r
+        span = float(np.linalg.norm(edge))
+        if span > 0.09:
+            inward = min(margin, 0.5 * (span - 0.08))
+            new_l = new_l - inward * (edge / span)
+            new_r = new_r + inward * (edge / span)
+        delta = np.array([float(np.clip(0.5 * (x_lo + x_hi) - 0.5 * (new_l[0] + new_r[0]), -margin, margin)), 0.0, 0.0])
+        new_l = table_plane.project_onto_plane(new_l + delta)
+        new_r = table_plane.project_onto_plane(new_r + delta)
+
+    new_rl, new_rr = _clamp_pt(plan.left_receive_base), _clamp_pt(plan.right_receive_base)
+    g_2d = table_plane.base_to_table_2d(np.vstack([new_l, new_r]))
+    r_2d = table_plane.base_to_table_2d(np.vstack([new_rl, new_rr]))
+    edge_2d = g_2d[0] - g_2d[1]
+    new_travel = float(np.linalg.norm(0.5 * (new_rl + new_rr) - 0.5 * (new_l + new_r)))
+    if float(np.linalg.norm(edge_2d)) < 0.04 or new_travel < 0.05:
+        return plan
+    mid_2d = 0.25 * (g_2d[0] + g_2d[1] + r_2d[0] + r_2d[1])
+    return FoldGeometryPlan(
+        fold_index=plan.fold_index,
+        direction_name=plan.direction_name,
+        left_grasp_base=new_l,
+        right_grasp_base=new_r,
+        left_receive_base=new_rl,
+        right_receive_base=new_rr,
+        crease_line_2d=np.vstack([mid_2d - 0.5 * edge_2d, mid_2d + 0.5 * edge_2d]),
+        travel_dir_base=plan.travel_dir_base,
+        grasp_edge_span_m=float(np.linalg.norm(new_l - new_r)),
+        travel_distance_m=new_travel,
+        left_quat_xyzw=plan.left_quat_xyzw,
+        right_quat_xyzw=plan.right_quat_xyzw,
+    )
+
+
+def pickup_pose_candidates(
+    params: Mapping[str, Any],
+    *,
+    include_nominal: bool = False,
+) -> list[dict[str, Any]]:
+    """Generate ordered pickup pose candidates: steep top-down pitches, asymmetric wrists, insets, and clamp."""
+    pk = params.get("pickup", {})
+    rc = params.get("reach", {})
+    nom_pitch = float(pk.get("grasp_pitch_down_deg", 15.0))
+    nom_hover = float(pk.get("hover_height_m", 0.06))
+    nom_inset = float(pk.get("corner_inset_fraction", 0.15))
+    nom_jaw = str(pk.get("jaw_axis_mode", "along_edge"))
+    max_cands = int(np.clip(pk.get("max_pose_candidates", rc.get("ik_fallback_max_candidates", 14)), 1, 28))
+    raw_pitches = pk.get("pitch_candidates_deg", rc.get("ik_fallback_pitch_deg", (22.0, 30.0, 10.0, 45.0, 60.0)))
+    raw_hovers = pk.get("hover_height_candidates_m", (nom_hover, max(0.04, round(nom_hover - 0.015, 4))))
+    raw_insets = pk.get("inset_candidates", rc.get("ik_fallback_insets", (0.15, 0.22)))
+    allow_asym = bool(pk.get("allow_asymmetric_wrists", True))
+    yaw_asym = float(pk.get("asymmetric_yaw_offset_deg", 15.0))
+
+    pitches: list[float] = [nom_pitch]
+    for p in raw_pitches:
+        if isinstance(p, (int, float)) and math.isfinite(float(p)) and all(abs(float(p) - prev) > 0.25 for prev in pitches):
+            pitches.append(float(p))
+    hovers: list[float] = [nom_hover]
+    for hh in raw_hovers:
+        if isinstance(hh, (int, float)) and math.isfinite(float(hh)):
+            clamped_h = float(np.clip(float(hh), 0.035, 0.14))
+            if all(abs(clamped_h - prev) > 1e-3 for prev in hovers):
+                hovers.append(clamped_h)
+    insets: list[float] = [nom_inset]
+    for ins in raw_insets:
+        if isinstance(ins, (int, float)) and math.isfinite(float(ins)):
+            clamped = float(np.clip(float(ins), 0.05, 0.35))
+            if all(abs(clamped - prev) > 1e-3 for prev in insets):
+                insets.append(clamped)
+
+    ordered: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+
+    def _add(
+        pitch_deg: float,
+        inset: float,
+        *,
+        hover_height_m: float = nom_hover,
+        clamp_inward: bool = False,
+        left_pitch_deg: float | None = None,
+        right_pitch_deg: float | None = None,
+        left_yaw_deg: float = 0.0,
+        right_yaw_deg: float = 0.0,
+        jaw_axis_mode: str = nom_jaw,
+    ) -> None:
+        lp = pitch_deg if left_pitch_deg is None else left_pitch_deg
+        rp = pitch_deg if right_pitch_deg is None else right_pitch_deg
+        key = (
+            round(lp, 1), round(rp, 1), round(left_yaw_deg, 1), round(right_yaw_deg, 1),
+            round(inset, 3), round(hover_height_m, 3), jaw_axis_mode, clamp_inward,
+        )
+        if key not in seen and len(ordered) < max_cands:
+            seen.add(key)
+            ordered.append(
+                {
+                    "pitch_deg": round(0.5 * (lp + rp), 2),
+                    "left_pitch_deg": lp,
+                    "right_pitch_deg": rp,
+                    "left_yaw_deg": left_yaw_deg,
+                    "right_yaw_deg": right_yaw_deg,
+                    "inset": inset,
+                    "hover_height_m": round(hover_height_m, 4),
+                    "jaw_axis_mode": jaw_axis_mode,
+                    "clamp_inward": clamp_inward,
+                }
+            )
+
+    if include_nominal:
+        _add(nom_pitch, nom_inset)
+    else:
+        seen.add((round(nom_pitch, 1), round(nom_pitch, 1), 0.0, 0.0, round(nom_inset, 3), round(nom_hover, 3), nom_jaw, False))
+    # 1. Lower hover height at nominal pitch (rescues near-torso / post-pull hover Z ceiling).
+    for hh in hovers[1:]:
+        _add(nom_pitch, nom_inset, hover_height_m=hh)
+    # 2. Symmetric pitch sweep (reachable shallow/moderate pitches first, then steeper top-down).
+    for p in pitches[1:]:
+        _add(p, nom_inset)
+    # 3. Larger inset sweep (tighter hand span) before asymmetric / clamped fallbacks.
+    for ins in insets[1:]:
+        for p in pitches[:3]:
+            _add(p, ins)
+    # 4. Independent left/right wrist orientations (inward toe-in yaw or asymmetric pitch for left_joint6 relief).
+    if allow_asym:
+        mod_pitch = min(35.0, max(20.0, nom_pitch + 10.0))
+        _add(mod_pitch, nom_inset, left_yaw_deg=yaw_asym, right_yaw_deg=-yaw_asym)
+        _add(mod_pitch, nom_inset, left_pitch_deg=min(45.0, mod_pitch + 10.0), right_pitch_deg=nom_pitch)
+        _add(35.0, nom_inset, jaw_axis_mode="across_edge")
+    # 5. Workspace inward clamp across insets and pitches (using lowest hover clearance).
+    low_hover = min(hovers)
+    for ins in insets:
+        for p in pitches:
+            _add(p, ins, hover_height_m=low_hover, clamp_inward=True)
+    return ordered
+
+
+def build_candidate_plan(
+    footprint: Any,
+    fold_index: int,
+    table_plane: Any,
+    params: Mapping[str, Any],
+    candidate: Mapping[str, Any],
+    *,
+    previous_travel_dir_base: np.ndarray | None = None,
+    workspace_xy: tuple[tuple[float, float], tuple[float, float]] | None = None,
+    apply_reach_clamp: bool = True,
+) -> tuple[FoldGeometryPlan, dict[str, Any]]:
+    """Build a ``FoldGeometryPlan`` and parameter overlay from a ``pickup_pose_candidates`` entry."""
+    cand_params = dict(params)
+    cand_pk = dict(params.get("pickup", {}))
+    cand_pk.update(
+        grasp_pitch_down_deg=candidate["pitch_deg"],
+        left_pitch_down_deg=candidate["left_pitch_deg"],
+        right_pitch_down_deg=candidate["right_pitch_deg"],
+        left_yaw_offset_deg=candidate["left_yaw_deg"],
+        right_yaw_offset_deg=candidate["right_yaw_deg"],
+        corner_inset_fraction=candidate["inset"],
+        jaw_axis_mode=candidate["jaw_axis_mode"],
+    )
+    if candidate.get("hover_height_m") is not None:
+        cand_pk["hover_height_m"] = float(candidate["hover_height_m"])
+    cand_params["pickup"] = cand_pk
+    plan = choose_fold_plan(
+        footprint, fold_index, table_plane, cand_params, previous_travel_dir_base=previous_travel_dir_base
+    )
+    if apply_reach_clamp:
+        plan, _ = clamp_fold_plan_reach(plan, table_plane, cand_params)
+    if candidate.get("clamp_inward"):
+        plan = clamp_plan_grasp_inward(plan, table_plane, workspace_xy, cand_params)
+    return plan, cand_params
+
+
+def plan_fold2_handoff_geometry(
+    start_l: np.ndarray,
+    start_r: np.ndarray,
+    corners_base: Mapping[str, Any],
+    table_plane: Any,
+    params: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Compute Fold-2 receiving edge, crease, travel direction, and edge alignment from live handoff nips."""
+    geom = _load_geometry()
+    nips = np.vstack([start_l, start_r])
+    start_2d = table_plane.base_to_table_2d(nips)
+    hem_2d = start_2d[0] - start_2d[1]
+    if float(np.linalg.norm(hem_2d)) < 0.05:
+        return {"ok": False, "reason": "bimanual_handoff_span_too_narrow"}
+    hem_dir = hem_2d / float(np.linalg.norm(hem_2d))
+    fwd_2d = np.array([hem_dir[1], -hem_dir[0]], dtype=np.float64)
+    rel = table_plane.base_to_table_2d(np.vstack(list(corners_base.values()))) - start_2d.mean(axis=0)
+    if float(rel.mean(axis=0) @ fwd_2d) < 0.0:
+        fwd_2d = -fwd_2d
+    projs = np.sort(rel @ fwd_2d)
+    radius = float(params["verification"]["cloth_patch_radius_m"])
+    aligned = bool(np.max(np.abs(projs[:2])) <= radius and np.ptp(projs[2:]) <= radius)
+    carry_m = float(np.mean(projs[2:]))
+    if carry_m < float(params["fold2"]["min_carry_distance_m"]):
+        return {
+            "ok": False,
+            "reason": "handoff_receiving_hem_too_close",
+            "aligned": aligned,
+            "projections_m": [round(float(v), 4) for v in projs],
+        }
+    recv_2d = start_2d + carry_m * fwd_2d[None, :]
+    crease_mid = 0.5 * (start_2d.mean(axis=0) + recv_2d.mean(axis=0))
+    u_hat, v_hat = table_plane.tangent_basis()
+    return {
+        "ok": True,
+        "aligned": aligned,
+        "projections_m": [round(float(v), 4) for v in projs],
+        "carry_distance_m": carry_m,
+        "receive_left_base": table_plane.table_2d_to_base(recv_2d[0], height_m=0.0),
+        "receive_right_base": table_plane.table_2d_to_base(recv_2d[1], height_m=0.0),
+        "crease_line_2d": np.vstack([crease_mid - 0.5 * hem_2d, crease_mid + 0.5 * hem_2d]),
+        "travel_dir_base": geom.unit_vec3(fwd_2d[0] * u_hat + fwd_2d[1] * v_hat),
     }
 
 

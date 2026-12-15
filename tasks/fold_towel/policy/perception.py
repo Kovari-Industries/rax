@@ -49,6 +49,30 @@ def _import_plane_fitter() -> Any:
     return None
 
 
+def _import_multi_plane_fitter() -> Any:
+    for mod_name in ("api.perception.plane", "sdk.perception.plane"):
+        try:
+            mod = importlib.import_module(mod_name)
+            fn = getattr(mod, "fit_dominant_plane_multi", None)
+            if fn is not None:
+                return fn
+        except ImportError:
+            continue
+    return None
+
+
+def _import_evidence_merger() -> Any:
+    for mod_name in ("api.perception.change", "sdk.perception.change"):
+        try:
+            mod = importlib.import_module(mod_name)
+            fn = getattr(mod, "merge_per_hand_evidence", None)
+            if fn is not None:
+                return fn
+        except ImportError:
+            continue
+    return None
+
+
 def _load_rgb_image(path: str | Path) -> np.ndarray:
     bgr = cv2.imread(str(path), cv2.IMREAD_COLOR)
     if bgr is None:
@@ -422,62 +446,57 @@ def fit_tabletop_plane_multi(
     search_bounds_xyz: Mapping[str, Sequence[float]] | None = None,
 ) -> TablePlane:
     """Fit one shared tabletop plane in ``base_link`` by pooling multiple calibrated RGB-D cameras."""
+    geom = _load_geometry()
     p_cfg = params.get("perception", {})
     stride = int(p_cfg.get("plane_depth_stride", 4))
     z_range = tuple(float(v) for v in p_cfg.get("depth_z_range_m", (0.15, 2.20)))
     bounds = search_bounds_xyz or p_cfg.get("table_search_bounds", {})
-    clouds: list[np.ndarray] = []
-    used_names: list[str] = []
+    cloud_map: dict[str, np.ndarray] = {}
     for camera, depth in cameras_and_depths:
         pts_base, _ = camera.backproject_depth_to_base(depth, stride=stride, z_range_m=(z_range[0], z_range[1]))
         pts_base = _filter_table_search_points(pts_base, bounds)
         if len(pts_base) > 0:
-            clouds.append(pts_base)
-            used_names.append(camera.name)
-    if not clouds:
+            cloud_map[camera.name] = pts_base
+    if not cloud_map:
         raise ValueError("No 3D points inside tabletop search bounds across calibrated RGB-D cameras")
-    merged = np.vstack(clouds)
-    cam_label = "+".join(used_names)
-    src = "rgbd_plane_fit_multi" if len(used_names) > 1 else "rgbd_plane_fit"
-    pooled = _fit_plane_from_points(merged, params, camera_name=cam_label, source=src)
-    if len(clouds) >= 2:
-        geom = _load_geometry()
-        per_cam: list[TablePlane] = []
-        for cname, cloud in zip(used_names, clouds):
-            try:
-                per_cam.append(_fit_plane_from_points(cloud, params, camera_name=cname, source="rgbd_plane_fit"))
-            except ValueError:
-                continue
-        if len(per_cam) >= 2:
-            max_div_deg = max(
-                math.degrees(math.acos(min(1.0, max(-1.0, float(a.normal @ b.normal)))))
-                for i, a in enumerate(per_cam)
-                for b in per_cam[i + 1 :]
-            )
-            if max_div_deg > 2.5:
-                avg_normal = geom.unit_vec3(np.sum([p.normal for p in per_cam], axis=0))
-                if avg_normal[2] < 0.0:
-                    avg_normal = -avg_normal
-                avg_origin = np.mean([p.origin for p in per_cam], axis=0)
-                signed = (merged - avg_origin) @ avg_normal
-                refine_th = float(p_cfg.get("plane_refine_threshold_m", 0.008))
-                inliers = np.abs(signed) <= max(refine_th * 2.5, 0.02)
-                if np.any(inliers):
-                    avg_origin = avg_origin + float(np.median(signed[inliers])) * avg_normal
-                    signed = (merged - avg_origin) @ avg_normal
-                mad_m = float(np.median(np.abs(signed[inliers]))) if np.any(inliers) else pooled.mad_m
-                return TablePlane(
-                    origin=avg_origin,
-                    normal=avg_normal,
-                    mad_m=mad_m,
-                    inlier_fraction=float(np.mean(inliers)),
-                    span_major_m=pooled.span_major_m,
-                    span_minor_m=pooled.span_minor_m,
-                    broad_support=pooled.broad_support,
-                    camera=cam_label,
-                    source="rgbd_plane_fit_multi_balanced",
-                )
-    return pooled
+
+    inlier_th = float(p_cfg.get("plane_inlier_threshold_m", 0.006))
+    refine_th = float(p_cfg.get("plane_refine_threshold_m", 0.008))
+    min_pts = int(p_cfg.get("plane_min_points", 200))
+    multi_fitter = _import_multi_plane_fitter()
+    if multi_fitter is not None:
+        raw = multi_fitter(
+            cloud_map,
+            inlier_threshold_m=inlier_th,
+            refine_threshold_m=refine_th,
+            min_points=min_pts,
+            max_divergence_deg=2.5,
+            orient_z_positive=True,
+        )
+        origin = np.asarray(raw["origin"], dtype=np.float64).reshape(3)
+        normal = geom.unit_vec3(raw["normal"])
+        if normal[2] < 0.0:
+            normal = -normal
+        max_tilt_deg = float(p_cfg.get("max_table_tilt_deg", 12.0))
+        tilt_deg = math.degrees(math.acos(min(1.0, max(-1.0, float(normal[2])))))
+        if tilt_deg > max_tilt_deg:
+            raise ValueError(f"Fitted plane tilt {tilt_deg:.1f} deg exceeds tabletop limit {max_tilt_deg:.1f} deg")
+        return TablePlane(
+            origin=origin,
+            normal=normal,
+            mad_m=float(raw["mad_m"]),
+            inlier_fraction=float(raw["inlier_fraction"]),
+            span_major_m=float(raw["span_major_m"]),
+            span_minor_m=float(raw["span_minor_m"]),
+            broad_support=bool(raw.get("broad_support", True)),
+            camera="+".join(raw.get("cameras", list(cloud_map.keys()))),
+            source=str(raw.get("source", "rgbd_plane_fit_multi")),
+        )
+
+    merged = np.vstack(list(cloud_map.values()))
+    cam_label = "+".join(cloud_map.keys())
+    src = "rgbd_plane_fit_multi" if len(cloud_map) > 1 else "rgbd_plane_fit"
+    return _fit_plane_from_points(merged, params, camera_name=cam_label, source=src)
 
 
 @dataclass(frozen=True)
@@ -2161,31 +2180,170 @@ def verify_proof_lift(
             delta = high - low
             ok = delta >= min_lift and high >= min_lift and abs(high - nip_heights[i]) <= radius
             cam_pts[i] = {"index": i, "ok": bool(ok), "lift_m": round(delta, 4), "camera": name}
-        if len(cam_pts) == 2 and (name == "base" or all(pt["ok"] for pt in cam_pts.values())):
-            points = [cam_pts[0], cam_pts[1]]
-            return {"ok": all(pt["ok"] for pt in points), "camera": name, "points": points}
         if cam_pts:
             per_cam_points[name] = cam_pts
         evidence.append(name)
 
-    # Combine per-hand evidence across calibrated cameras (left_arm -> hand 0, right_arm -> hand 1).
+    merger = _import_evidence_merger()
+    if merger is not None:
+        combined = merger(
+            per_cam_points,
+            camera_order=("base", "left_arm", "right_arm"),
+            hand_preferences=(("base", "left_arm", "right_arm"), ("base", "right_arm", "left_arm")),
+            prefer_single_camera="base",
+        )
+        if combined is not None:
+            return combined
+        return {"ok": False, "reason": "insufficient_rgbd_cloth_evidence", "cameras": evidence}
+
+    # Fallback when SDK change merger is unavailable.
+    for name in ("base", "left_arm", "right_arm"):
+        cam_pts = per_cam_points.get(name, {})
+        if len(cam_pts) == 2 and (name == "base" or all(pt["ok"] for pt in cam_pts.values())):
+            points = [cam_pts[0], cam_pts[1]]
+            return {"ok": all(pt["ok"] for pt in points), "camera": name, "points": points}
     hand_prefs = (("base", "left_arm", "right_arm"), ("base", "right_arm", "left_arm"))
     merged: list[dict[str, Any]] = []
     used_cams: list[str] = []
     for hand_idx, prefs in enumerate(hand_prefs):
-        chosen: dict[str, Any] | None = None
         for cname in prefs:
             cand = per_cam_points.get(cname, {}).get(hand_idx)
             if cand is not None:
-                chosen = cand
+                merged.append(cand)
                 if cname not in used_cams:
                     used_cams.append(cname)
                 break
-        if chosen is not None:
-            merged.append(chosen)
     if len(merged) == 2:
         return {"ok": all(pt["ok"] for pt in merged), "camera": "+".join(used_cams), "points": merged}
     return {"ok": False, "reason": "insufficient_rgbd_cloth_evidence", "cameras": evidence}
+
+
+def refine_grasp_at_hover(
+    *,
+    detector: WristHemDetector,
+    cams: Mapping[str, dict[str, Any]],
+    palms: tuple[np.ndarray, np.ndarray],
+    openings: tuple[float, float],
+    left_target_base: np.ndarray,
+    right_target_base: np.ndarray,
+    travel_dir_base: np.ndarray,
+    params: Mapping[str, Any],
+) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
+    """Measure the cloth edge right below each wrist camera at hover and return bounded XY/Z corrections."""
+    pk = params.get("pickup", {})
+    max_xy_m = max(0.0, float(pk.get("hover_refine_max_xy_m", 0.04)))
+    max_z_m = max(0.0, float(pk.get("hover_refine_max_z_m", 0.025)))
+    min_samples = max(12, int(params.get("verification", {}).get("min_cloth_samples", 12)))
+    search_r = max(0.08, 2.5 * max_xy_m)
+    plane = detector.table_plane
+    n_hat = plane.normal
+
+    t_vec = np.asarray(travel_dir_base, dtype=np.float64).reshape(3)
+    t_vec = t_vec - float(t_vec @ n_hat) * n_hat
+    t_norm = float(np.linalg.norm(t_vec))
+    t_hat = t_vec / t_norm if t_norm > 1e-6 else np.array([1.0, 0.0, 0.0], dtype=np.float64)
+    e_vec = np.cross(n_hat, t_hat)
+    e_norm = float(np.linalg.norm(e_vec))
+    e_hat = e_vec / e_norm if e_norm > 1e-6 else np.array([0.0, 1.0, 0.0], dtype=np.float64)
+
+    deltas = [np.zeros(3, dtype=np.float64), np.zeros(3, dtype=np.float64)]
+    side_reports: dict[str, dict[str, Any]] = {}
+    targets = (
+        ("left", "left_arm", np.asarray(left_target_base, dtype=np.float64).reshape(3)),
+        ("right", "right_arm", np.asarray(right_target_base, dtype=np.float64).reshape(3)),
+    )
+
+    for idx, (side_name, cam_name, target_pt) in enumerate(targets):
+        frame = cams.get(cam_name)
+        if not frame or frame.get("camera") is None or frame.get("depth") is None:
+            side_reports[side_name] = {"applied": False, "reason": "no_wrist_rgbd"}
+            continue
+        camera = frame["camera"]
+        rgb = frame["rgb"]
+        depth = frame["depth"]
+        if depth.shape != rgb.shape[:2]:
+            side_reports[side_name] = {"applied": False, "reason": "depth_shape_mismatch"}
+            continue
+
+        self_mask = np.zeros(rgb.shape[:2], dtype=np.uint8)
+        for palm, opening in zip(palms, openings):
+            hand, _ = detector._build_self_masks(camera, palm, opening)
+            self_mask |= hand
+        cloth_mask = detector._segment_cloth(rgb, self_mask)
+        if int(np.count_nonzero(cloth_mask)) < min_samples:
+            side_reports[side_name] = {"applied": False, "reason": "no_cloth_visible", "camera": cam_name}
+            continue
+
+        xyz, uv = camera.backproject_depth_to_base(depth, mask=cloth_mask, stride=2, z_range_m=(0.05, 0.90))
+        if len(xyz) < min_samples:
+            side_reports[side_name] = {"applied": False, "reason": "insufficient_cloth_depth", "camera": cam_name}
+            continue
+
+        heights = plane.height_above(xyz)
+        rel = xyz - target_pt[None, :]
+        along_t = rel @ t_hat
+        along_e = rel @ e_hat
+        near = (np.hypot(along_t, along_e) <= search_r) & (heights >= -0.025) & (heights <= 0.06)
+        if int(np.count_nonzero(near)) < min_samples:
+            side_reports[side_name] = {"applied": False, "reason": "no_cloth_near_target", "camera": cam_name}
+            continue
+
+        loc_t = along_t[near]
+        loc_e = along_e[near]
+        loc_h = heights[near]
+        loc_uv = uv[near]
+
+        # Detect the leading cloth edge along travel_dir (low percentile) and verify it is unclipped in FOV.
+        h_img, w_img = rgb.shape[:2]
+        edge_t = float(np.percentile(loc_t, 10))
+        edge_band = np.abs(loc_t - edge_t) <= 0.012
+        edge_uv = loc_uv[edge_band] if np.any(edge_band) else loc_uv
+        border_px = 6.0
+        unclipped_frac = float(
+            np.mean(
+                (edge_uv[:, 0] > border_px)
+                & (edge_uv[:, 0] < w_img - border_px)
+                & (edge_uv[:, 1] > border_px)
+                & (edge_uv[:, 1] < h_img - border_px)
+            )
+        )
+
+        # Lateral shift along the cloth edge is disabled by default so inward wrist-FOV
+        # cloth bias never pulls a wrist across the torso into self-collision.
+        delta_e = 0.0
+        if bool(pk.get("hover_refine_allow_lateral", False)):
+            e_lo, e_hi = float(np.percentile(loc_e, 5)), float(np.percentile(loc_e, 95))
+            e_margin = 0.015
+            if e_hi - e_lo >= 2.0 * e_margin:
+                raw_e = float(np.clip(0.0, e_lo + e_margin, e_hi - e_margin))
+            else:
+                raw_e = 0.5 * (e_lo + e_hi)
+            delta_e = float(np.clip(raw_e, -0.015, 0.015))
+
+        delta_t = edge_t if unclipped_frac >= 0.5 else 0.0
+        xy_vec = delta_t * t_hat + delta_e * e_hat
+        xy_norm = float(np.linalg.norm(xy_vec))
+        if xy_norm > max_xy_m and xy_norm > 1e-9:
+            xy_vec = xy_vec * (max_xy_m / xy_norm)
+
+        target_h = float(plane.height_above(target_pt.reshape(1, 3))[0])
+        meas_h = float(np.median(loc_h[edge_band])) if np.any(edge_band) else float(np.median(loc_h))
+        dz = float(np.clip(meas_h - target_h, -max_z_m, max_z_m))
+        delta = xy_vec + dz * n_hat
+        deltas[idx] = delta
+        side_reports[side_name] = {
+            "applied": True,
+            "camera": cam_name,
+            "samples": int(np.count_nonzero(near)),
+            "edge_unclipped_frac": round(unclipped_frac, 3),
+            "delta_t_mm": round(float(xy_vec @ t_hat) * 1000.0, 2),
+            "delta_e_mm": round(float(xy_vec @ e_hat) * 1000.0, 2),
+            "delta_z_mm": round(dz * 1000.0, 2),
+            "delta_base": [round(float(v), 5) for v in delta],
+        }
+
+    applied_any = any(r.get("applied") for r in side_reports.values())
+    return deltas[0], deltas[1], {"applied": applied_any, "sides": side_reports}
 
 
 def verify_settled_fold(
@@ -2241,6 +2399,211 @@ def verify_settled_fold(
         "expected_area_ratio": round(float(expected_area_ratio), 4),
         "rectangularity": round(fp2.rectangularity, 4),
         "aspect_ratio": round(fp2.aspect_ratio, 4),
+    }
+
+
+def calibrate_table_from_cams(
+    cams: Mapping[str, dict[str, Any]],
+    params: Mapping[str, Any],
+) -> tuple[TablePlane | None, str]:
+    """Fit tabletop plane across calibrated RGB-D cameras (base -> multi-wrist -> single -> optional fallback)."""
+    geom = _load_geometry()
+    p_cfg = params.get("perception", {})
+    preferred = tuple(p_cfg.get("table_plane_cameras", ("base", "left_arm", "right_arm")))
+    allow_narrow = bool(p_cfg.get("allow_narrow_plane_support", False))
+    errors: list[str] = []
+    tried: set[str] = set()
+
+    if "base" in preferred:
+        b = cams.get("base")
+        if b is None:
+            errors.append("base:missing")
+        elif b.get("camera") is None:
+            errors.append("base:uncalibrated")
+        elif b.get("depth") is None:
+            errors.append("base:no_depth")
+        else:
+            tried.add("base")
+            try:
+                pl = fit_tabletop_plane(b["depth"], b["camera"], params)
+                if pl.broad_support or allow_narrow:
+                    return pl, ""
+                errors.append("base:narrow_plane_support")
+            except Exception as exc:
+                errors.append(f"base:{exc}")
+
+    rgbd = [
+        (cams[c]["camera"], cams[c]["depth"])
+        for c in preferred
+        if cams.get(c) and cams[c].get("camera") is not None and cams[c].get("depth") is not None
+    ]
+    if len(rgbd) >= 2:
+        try:
+            pl = fit_tabletop_plane_multi(rgbd, params)
+            if pl.broad_support or allow_narrow:
+                return pl, ""
+            errors.append(f"{pl.camera}:narrow_plane_support")
+        except Exception as exc:
+            errors.append(f"multi:{exc}")
+
+    for c in preferred:
+        if c in tried:
+            continue
+        entry = cams.get(c)
+        if not entry:
+            errors.append(f"{c}:missing")
+            continue
+        if entry.get("camera") is None or entry.get("depth") is None:
+            if c != "base":
+                errors.append(f"{c}:{'uncalibrated' if entry.get('camera') is None else 'no_depth'}")
+            continue
+        try:
+            pl = fit_tabletop_plane(entry["depth"], entry["camera"], params)
+            if pl.broad_support or allow_narrow:
+                return pl, ""
+            errors.append(f"{c}:narrow_plane_support")
+        except Exception as exc:
+            errors.append(f"{c}:{exc}")
+
+    if bool(p_cfg.get("allow_rgb_only_fallback_plane", False)):
+        fb = p_cfg.get("fallback_table_plane")
+        if isinstance(fb, Mapping) and "origin" in fb and "normal" in fb:
+            return TablePlane(
+                origin=np.asarray(fb["origin"], dtype=np.float64).reshape(3),
+                normal=geom.unit_vec3(fb["normal"]),
+                mad_m=0.0,
+                inlier_fraction=1.0,
+                span_major_m=1.0,
+                span_minor_m=1.0,
+                broad_support=True,
+                camera="fallback",
+                source="configured_rgb_only_fallback",
+            ), ""
+    return None, "; ".join(errors) if errors else "no_rgbd_camera_with_depth"
+
+
+def segment_towel_from_cams(
+    cams: Mapping[str, dict[str, Any]],
+    table_plane: TablePlane,
+    profile: Any,
+    palms: tuple[np.ndarray, np.ndarray],
+    openings: tuple[float, float],
+    params: Mapping[str, Any],
+    workspace_xy: tuple[tuple[float, float], tuple[float, float]] | None,
+) -> TowelFootprint | None:
+    """Segment towel from best calibrated view (base -> fused dual wrists -> single wrist)."""
+    geom = _load_geometry()
+    p_cfg = params.get("perception", {})
+    preferred = tuple(p_cfg.get("localize_cameras", ("base", "left_arm", "right_arm")))
+    margin_px = float(p_cfg.get("self_mask_margin_px", 3.0))
+
+    def _masks(cam: CameraModel, rgb: np.ndarray) -> list[dict[str, Any]]:
+        return [
+            poly
+            for palm, op in zip(palms, openings)
+            for poly in geom.project_self_mask_polygons(
+                profile,
+                op,
+                palm_se3_in_base=palm,
+                camera_to_base_se3=cam.camera_to_base,
+                k_mat=cam.k_mat,
+                distortion=cam.distortion,
+                distortion_model=cam.distortion_model,
+                image_hw=rgb.shape[:2],
+                margin_px=margin_px,
+            )
+        ]
+
+    if "base" in preferred and cams.get("base") and cams["base"].get("camera") is not None:
+        b = cams["base"]
+        fp = segment_towel_on_table(
+            b["rgb"], b.get("depth"), b["camera"], table_plane, params,
+            self_mask_polys=_masks(b["camera"], b["rgb"]), workspace_xy=workspace_xy,
+        )
+        if fp is not None:
+            return fp
+
+    views: list[dict[str, Any]] = [
+        {
+            "rgb": cams[c]["rgb"],
+            "depth": cams[c].get("depth"),
+            "camera": cams[c]["camera"],
+            "self_mask_polys": _masks(cams[c]["camera"], cams[c]["rgb"]),
+            "has_fk_joint_map": bool((cams[c].get("meta") or {}).get("fk_joint_map")),
+        }
+        for c in preferred
+        if c != "base" and cams.get(c) and cams[c].get("camera") is not None
+    ]
+    if len(views) >= 2:
+        fp_m = segment_towel_multi_camera(views, table_plane, params, workspace_xy=workspace_xy)
+        if fp_m is not None:
+            return fp_m
+    for v in views:
+        fp = segment_towel_on_table(
+            v["rgb"], v.get("depth"), v["camera"], table_plane, params,
+            self_mask_polys=v["self_mask_polys"], workspace_xy=workspace_xy,
+        )
+        if fp is not None:
+            return fp
+    return None
+
+
+def verify_handoff_lift(
+    cams: Mapping[str, dict[str, Any]],
+    palms: tuple[np.ndarray, np.ndarray],
+    openings: tuple[float, float],
+    nips: np.ndarray,
+    profile: Any,
+    appearance: ClothAppearance,
+    table_plane: TablePlane,
+    params: Mapping[str, Any],
+) -> list[bool]:
+    """Check whether calibrated RGB-D views confirm lifted cloth matching ``appearance`` at both hands."""
+    det = WristHemDetector(profile, appearance, table_plane, params)
+    nip_h = table_plane.height_above(nips)
+    min_lift = float(params["verification"]["min_proof_lift_m"])
+    radius = float(params["verification"]["cloth_patch_radius_m"])
+    verified = [False, False]
+    for cam in cams.values():
+        for idx, (h, z) in enumerate(zip(det.grasp_heights(cam, palms, openings, nips, params), nip_h)):
+            if h is not None and h >= min_lift and z >= min_lift and abs(h - z) <= radius:
+                verified[idx] = True
+        if all(verified):
+            break
+    return verified
+
+
+def apply_pbvs_hem_reanchor(
+    nom_l: np.ndarray,
+    nom_r: np.ndarray,
+    causal: CausalFeatureState,
+    table_plane: TablePlane,
+    params: Mapping[str, Any],
+) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
+    """Apply bounded ``neon-v4-apex`` PBVS far-hem re-anchoring when wrist visual lock is valid."""
+    f2 = params.get("fold2", {})
+    if not causal.initialized or causal.x0_est is None or causal.confidence < float(f2.get("pbvs_min_confidence", 0.35)):
+        return nom_l, nom_r, {"applied": False, "reason": "low_confidence_or_uninitialized"}
+    max_s = float(f2.get("pbvs_max_correction_m", 0.030))
+    nom_2d = table_plane.base_to_table_2d(np.vstack([nom_l, nom_r]))
+    h_nom = table_plane.height_above(np.vstack([nom_l, nom_r]))
+    yl, yr = float(nom_2d[0, 1]), float(nom_2d[1, 1])
+    dy = (
+        float(np.clip(float(causal.y_mid_est) - 0.5 * (yl + yr), -max_s, max_s))
+        if (causal.y_mid_est is not None and causal.y_mid_update_count > 0)
+        else 0.0
+    )
+    yl, yr = yl + dy, yr + dy
+    dxl = float(np.clip(float(causal.x0_est) + float(causal.slope_est) * yl + float(f2.get("dx_rel_from_hem_l_m", -0.004037)) - float(nom_2d[0, 0]), -max_s, max_s))
+    dxr = float(np.clip(float(causal.x0_est) + float(causal.slope_est) * yr + float(f2.get("dx_rel_from_hem_r_m", -0.005126)) - float(nom_2d[1, 0]), -max_s, max_s))
+    adj_l = table_plane.table_2d_to_base(np.array([float(nom_2d[0, 0]) + dxl, yl]), height_m=float(h_nom[0]))
+    adj_r = table_plane.table_2d_to_base(np.array([float(nom_2d[1, 0]) + dxr, yr]), height_m=float(h_nom[1]))
+    return adj_l, adj_r, {
+        "applied": True,
+        "dx_l_mm": round(dxl * 1000.0, 2),
+        "dx_r_mm": round(dxr * 1000.0, 2),
+        "dy_mid_mm": round(dy * 1000.0, 2),
+        "confidence": round(float(causal.confidence), 4),
     }
 
 

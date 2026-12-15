@@ -15,7 +15,11 @@ from .camera import (
     project_optical_points as project_points_to_image,
     project_points_to_image as project_points,
 )
-from .change import measure_background_compensated_change, register_static_background
+from .change import (
+    measure_background_compensated_change,
+    merge_per_hand_evidence,
+    register_static_background,
+)
 from .cli import (
     build_cli_parser,
     cli_diff,
@@ -28,7 +32,12 @@ from .cli import (
     main,
 )
 from .overlay import render_geometry_overlay, render_table_geometry_overlay
-from .plane import fit_dominant_plane, height_above_plane, plane_tangent_basis
+from .plane import (
+    fit_dominant_plane,
+    fit_dominant_plane_multi,
+    height_above_plane,
+    plane_tangent_basis,
+)
 
 cli_overlay = cli_table_overlay
 
@@ -45,9 +54,11 @@ __all__ = [
     "cli_sam",
     "cli_table_overlay",
     "fit_dominant_plane",
+    "fit_dominant_plane_multi",
     "height_above_plane",
     "main",
     "measure_background_compensated_change",
+    "merge_per_hand_evidence",
     "plane_tangent_basis",
     "project_points",
     "project_points_to_image",

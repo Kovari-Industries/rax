@@ -578,3 +578,180 @@ def test_operator_controls_requests_reply_and_configure_subcommand(tmp_path, mon
 
     assert controls.main(["status"]) == 0
     assert session_root.name in capsys.readouterr().out
+
+
+def test_policy_contract_rehash_cli_and_sdk_station_helpers(tmp_path, capsys):
+    from sdk import evo as evo_sdk
+    from sdk.policy_contract import PolicyBundle, file_sha256, main as contract_main, rehash_bundle
+
+    bdir = tmp_path / "demo_policy"
+    bdir.mkdir()
+    pol_py = bdir / "policy.py"
+    pol_py.write_text("def run(ctx, parameters):\n    return {'ok': True}\n", encoding="utf-8")
+    manifest = {
+        "schema": "rax.policy-bundle/1",
+        "task": "demo",
+        "status": "draft",
+        "entrypoint": "policy.py:run",
+        "parameters": {"k": 1},
+        "provenance": {"origin": "test"},
+        "source_hashes": {"policy.py": file_sha256(pol_py)},
+    }
+    (bdir / "policy.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    # Mutate policy.py so hash becomes stale, then refresh via CLI.
+    pol_py.write_text("def run(ctx, parameters):\n    return {'ok': bool(parameters.get('k'))}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="hash mismatch"):
+        PolicyBundle.load(bdir).verify_sources()
+
+    assert contract_main(["rehash", str(bdir)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["ok"] is True and "policy.py" in out["updated"]
+    assert PolicyBundle.load(bdir).verify_sources()["policy.py"] == file_sha256(pol_py)
+    assert rehash_bundle(bdir)["updated"] == []
+
+    # Verify new sdk.evo helpers.
+    assert evo_sdk.check_station_ready({"feedback_fresh": True, "armed": True, "motion_blocked": False, "state": {"fault": None}, "active_action": None}) is None
+    assert evo_sdk.check_station_ready({"feedback_fresh": True, "armed": False, "motion_blocked": False}) == "robot_not_armed"
+    assert evo_sdk.extract_workspace_xy({"workspace": {"frame": "base_link", "min": [0.1, -0.5, 0.2], "max": [0.9, 0.5, 1.2]}}) == ((0.1, 0.9), (-0.5, 0.5))
+    assert evo_sdk.station_supports_tool({"tools": [{"name": "evo_ik"}]}, "evo_ik") is True
+
+
+def test_digest_keyframe_overlays_and_learn_triggers_on_gate_bypassed_and_always_revise(tmp_path):
+    # 1. Verify build_digest renders observe/hover/post_lift/post_fold overlays and summarizes trace.json.
+    trial_dir = tmp_path / "trial_evidence"
+    ws = trial_dir / "agent-workspace"
+    bgr = _textured_bgr(120, 160, seed=7)
+    depth = np.full((120, 160), 400, dtype=np.uint16)
+    _save_workspace_frame(ws, "f0", "obs-0", "left_arm", bgr, depth)
+    # Inject calibrated camera_to_base so 3D grasp projection draws onto the keyframe.
+    meta0_path = ws / "runtime" / "frames" / "f0" / "meta.json"
+    meta0 = json.loads(meta0_path.read_text())
+    meta0["cameras"]["left_arm"]["camera_to_base"] = [
+        [1.0, 0.0, 0.0, 0.50],
+        [0.0, -1.0, 0.0, 0.00],
+        [0.0, 0.0, -1.0, 1.05],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
+    meta0_path.write_text(json.dumps(meta0))
+    time.sleep(0.02)
+    _save_workspace_frame(ws, "f1", "obs-1", "left_arm", bgr, depth)
+    meta1_path = ws / "runtime" / "frames" / "f1" / "meta.json"
+    meta1 = json.loads(meta1_path.read_text())
+    meta1["cameras"]["left_arm"]["camera_to_base"] = meta0["cameras"]["left_arm"]["camera_to_base"]
+    meta1_path.write_text(json.dumps(meta1))
+
+    trace_payload = {
+        "measured": {"mode": "fold1_only", "fold1_verification": {"ok": False, "area_ratio": 0.95}},
+        "trace": [
+            {
+                "event": "keyframe", "tag": "observe", "observation_id": "obs-0",
+                "corners_base": {
+                    "near_left": [0.45, 0.10, 0.65], "near_right": [0.45, -0.10, 0.65],
+                    "far_right": [0.60, -0.10, 0.65], "far_left": [0.60, 0.10, 0.65],
+                },
+                "planned_grasps": {"left": [0.45, 0.07, 0.65], "right": [0.45, -0.07, 0.65]},
+                "planned_receives": {"left": [0.60, 0.07, 0.65], "right": [0.60, -0.07, 0.65]},
+            },
+            {
+                "event": "keyframe", "tag": "fold1_pickup_approach_gather_hover", "stage": "fold1_pickup_approach_gather",
+                "observation_id": "obs-1",
+                "planned_grasps": {"left": [0.45, 0.07, 0.65], "right": [0.45, -0.07, 0.65]},
+            },
+            {
+                "event": "hover_refine", "stage": "fold1_pickup_approach_gather", "applied": True,
+                "sides": {"left": {"applied": True, "delta_t_mm": 12.0, "delta_z_mm": 4.0, "delta_base": [0.012, 0.0, 0.004]}},
+            },
+            {"event": "keyframe", "tag": "fold1_pickup_post_lift", "observation_id": "obs-1"},
+            {"event": "proof_lift", "stage": "fold1_pickup", "ok": False, "reason": "insufficient_rgbd_cloth_evidence"},
+            {"event": "gate_bypassed", "gate": "proof_lift", "stage": "fold1_pickup", "reason": "insufficient_rgbd_cloth_evidence"},
+            {
+                "event": "laydown_check", "reason": "completed", "left_error_m": 0.012, "right_error_m": 0.015,
+                "left_planned_palm": [0.55, 0.1, 0.72], "left_actual_palm": [0.54, 0.1, 0.72],
+            },
+            {"event": "keyframe", "tag": "post_fold1", "observation_id": "obs-1"},
+        ],
+    }
+    ep_dir = trial_dir / "episode-001"
+    ep_dir.mkdir(parents=True)
+    (ep_dir / "trace.json").write_text(json.dumps(trace_payload))
+    (trial_dir / "result.json").write_text(json.dumps({"ok": True, "episodes_completed": 1}))
+
+    dig = build_digest(trial_dir)
+    assert dig["ok"] is True
+    for kname in ("observe_overlay", "hover_closeup", "post_lift", "post_fold"):
+        assert kname in dig["keyframes"] and Path(dig["keyframes"][kname]).is_file()
+    ts = dig["trace_summary"]
+    assert ts["goal_achieved"] is False
+    assert len(ts["gate_bypassed"]) == 1 and ts["gate_bypassed"][0]["gate"] == "proof_lift"
+    assert ts["first_divergence"]["source"] == "proof_lift"
+    assert len(ts["planned_vs_actual_palms"]) == 1
+    assert len(ts["hover_refinements"]) == 1
+
+    # 2. Verify learn --mode revise-between wakes LLM when ok=True but gate_bypassed is non-empty!
+    session_root = tmp_path / "sess_bypass"
+    session_root.mkdir()
+    cfg_file = session_root / "operator-input.json"
+    cfg_file.write_text("{}")
+    policy_dir = tmp_path / "pol_bypass"
+    policy_dir.mkdir()
+    rev_prompts: list[str] = []
+
+    def bypass_runner(cmd, *, capture_output=False):
+        if any("rax.operator.configure" in str(c) for c in cmd):
+            return SimpleNamespace(returncode=0, stdout=str(cfg_file) + "\n", stderr="")
+        if "--run-policy" in cmd:
+            run_idx = len([p for p in (session_root / "policy-runs").glob("run-*")]) + 1 if (session_root / "policy-runs").exists() else 1
+            run_dir = session_root / "policy-runs" / f"run-{run_idx}"
+            (run_dir / "episode-001").mkdir(parents=True, exist_ok=True)
+            (run_dir / "result.json").write_text(json.dumps({"ok": True, "episodes_completed": 1}))
+            # Trial 1 bypasses proof_lift (bring-up ok=True, goal_achieved=False); Trial 2 achieves goal.
+            tr = {"measured": {"mode": "fold1_only"}, "trace": [{"event": "gate_bypassed", "gate": "proof_lift", "stage": "fold1", "reason": "missed"}]} if run_idx == 1 else {"measured": {"mode": "fold1_only"}, "trace": []}
+            (run_dir / "episode-001" / "trace.json").write_text(json.dumps(tr))
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        if "--revision" in cmd:
+            rev_prompts.append(cmd[cmd.index("--exec-prompt") + 1])
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    args = operator_cli.build_parser().parse_args([
+        "learn", "fold_towel", "--trials", "2", "--mode", "revise-between",
+        "--policy", str(policy_dir), "--stop-on-success",
+    ])
+    summary = cmd_learn(args, runner=bypass_runner)
+    assert summary["trials_completed"] == 2
+    assert summary["trials"][0]["ok"] is True and summary["trials"][0]["goal_achieved"] is False
+    assert summary["trials"][0]["revision"] is not None
+    assert "api.policy_contract rehash" in rev_prompts[0]
+    assert "api.check" in rev_prompts[0]
+    assert "proof_lift" in rev_prompts[0]
+    assert summary["trials"][1]["goal_achieved"] is True and summary["trials"][1]["revision"] is None
+
+    # 3. Verify --always-revise wakes LLM even when Trial 1 is fully ok + goal_achieved.
+    session_root2 = tmp_path / "sess_always"
+    session_root2.mkdir()
+    cfg_file2 = session_root2 / "operator-input.json"
+    cfg_file2.write_text("{}")
+    always_revs = {"n": 0}
+
+    def always_runner(cmd, *, capture_output=False):
+        if any("rax.operator.configure" in str(c) for c in cmd):
+            return SimpleNamespace(returncode=0, stdout=str(cfg_file2) + "\n", stderr="")
+        if "--run-policy" in cmd:
+            run_idx = len([p for p in (session_root2 / "policy-runs").glob("run-*")]) + 1 if (session_root2 / "policy-runs").exists() else 1
+            run_dir = session_root2 / "policy-runs" / f"run-{run_idx}"
+            run_dir.mkdir(parents=True, exist_ok=True)
+            (run_dir / "result.json").write_text(json.dumps({"ok": True, "episodes_completed": 1}))
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        if "--revision" in cmd:
+            always_revs["n"] += 1
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    args_always = operator_cli.build_parser().parse_args([
+        "learn", "fold_towel", "--trials", "2", "--mode", "revise-between",
+        "--policy", str(policy_dir), "--always-revise", "--stop-on-success",
+    ])
+    summary2 = cmd_learn(args_always, runner=always_runner)
+    assert summary2["trials_completed"] == 2 and always_revs["n"] == 1
+    assert summary2["always_revise"] is True
