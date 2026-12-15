@@ -330,6 +330,12 @@ def build_grasp_palm_quat(
         y_orth = np.cross(n_hat, z_axis)
     y_axis = unit_vec3(y_orth)
     x_axis = unit_vec3(np.cross(y_axis, z_axis))
+    # OpenArm jaws are symmetric along +-Y; keep palm +X pointing upward
+    # (+X · table_normal >= 0) so the wrist stays right-side up near J5=0,
+    # keeping the wrist camera above the hand and fine-tip pads below.
+    if float(x_axis @ n_hat) < 0.0:
+        y_axis = -y_axis
+        x_axis = -x_axis
     # Re-orthogonalize y_axis to guarantee det(R) == +1.
     y_axis = unit_vec3(np.cross(z_axis, x_axis))
     rot = np.column_stack([x_axis, y_axis, z_axis])

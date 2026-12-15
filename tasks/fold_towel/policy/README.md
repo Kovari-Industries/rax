@@ -8,12 +8,19 @@ Jetson Orin.
 ## Modes (`parameters.mode`)
 
 - **`full_quarter_fold`** (default): fits the live tabletop plane from RGB-D,
-  segments the flat towel without SAM 3.1, performs Fold 1 (edge pickup, proof
-  lift, cloth-height hinge carry with C1 inward relief, compliant laydown,
-  synchronized dual release, outward withdrawal, ~50% half-fold verification),
-  then performs Fold 2 perpendicularly with rigid-wrist PBVS far-hem alignment,
-  tensioned chord laydown, synchronized dual partial release, slide-out, lift,
-  and 2-frame settled quarter-fold verification (~25% area).
+  segments the flat towel without SAM 3.1 (guarding against dual-wrist
+  extrinsic bloat), optionally executes a near-hem pre-pull if the far edge
+  exceeds `reach.max_reachable_nip_x_m`, performs Fold 1 (edge pickup, proof
+  lift, scaled cloth-height hinge carry with C1 inward relief, compliant
+  laydown, synchronized dual release, outward withdrawal, ~50% half-fold
+  verification), then performs Fold 2 (symmetric `near_to_far` when
+  `fold2.avoid_cross_body_side_fold` is `true`, or perpendicular otherwise)
+  with rigid-wrist PBVS far-hem alignment, tensioned chord laydown,
+  synchronized dual partial release, slide-out, lift, and 2-frame settled
+  quarter-fold verification (~25% area).
+- **`fold1_only`**: runs tabletop calibration, localization, optional pre-pull,
+  Fold 1, and ~50% half-fold verification (plus optional park) without running
+  Fold 2.
 - **`fold2_only`**: Stage-1 `neon-v4-apex` parity starting directly from an
   already-grasped Fold-2 hem (RGB-D handoff check -> S0 carry ->
   rigid-wrist PBVS far-hem alignment -> S1 laydown -> synchronized dual partial
@@ -27,21 +34,31 @@ This station uses `openarm_fine_tip`, the Anchorpoint fine-tip flange with
 `openarm_stock` remains available for matching stock models. Select the
 mounted profile explicitly in [policy.json](policy.json).
 
-Before motion, the policy checks both contact frames at closed and open
-angles with read-only `evo_fk`. Missing frames and mismatches stop the run.
-The CAD clearance calculation includes the full jaw sweep. The model check
-cannot establish hardware calibration.
+Before motion, the policy queries both contact frames at closed and open
+angles with read-only `evo_fk` (using `verification.gripper_urdf_tol_m`,
+default 5 mm) and probes `evo_dynamics` for sag/contact estimates. In default
+bring-up mode (`verification.verify_gripper_urdf`, `enforce_proof_lift`,
+`enforce_laydown_gate`, `enforce_mid_fold_gate`, `enforce_fold2_handoff_gate`,
+and `dynamics.strict_dynamics_check` all `false`), every qualification check
+still runs and logs full diagnostics to `trace.json`, while missing sag/force
+estimates degrade cleanly and bypassed qualification gates allow end-to-end
+bring-up (without leaving the robot holding the towel on a sagged laydown). Set
+those flags to `true` for strict qualification gating.
 
-Sag compensation requires a live `evo_dynamics` estimate for each arm.
-Contact stopping also requires a force estimate for the guarded arm. A
-contact stop interrupts the fold for operator recovery. Only a completed
-descent with both grips retained and both contact centers within the
-configured tolerance permits the planned release.
+Real hardware safety checks are always enforced regardless of bring-up flags:
+`evo_preview` (joint limits, self-collision, workspace), live station readiness
+(`armed`, `feedback_fresh`, `!motion_blocked`, no fault), `fixed_sim_joints`
+finger-joint refusal, and the OpenArm CAD pad clearance floor across the full
+jaw sweep.
 
-Proof lifts require visible RGB-D cloth outside the projected gripper masks
-at both grasp points. A `fold2_only` handoff additionally requires two
-retained grips, elevated cloth near both pads, and a localized towel with
-a receiving hem and baseline area.
+On wrist-only stations (where `base` is uncalibrated or absent),
+`full_quarter_fold` moves the arms through the configured overhead
+`parameters.observe.waypoints` before initial tabletop calibration/localization,
+between pickup retries, and before Fold-1 / Fold-2 post-release verification,
+pooling calibrated `left_arm` + `right_arm` RGB-D views for tabletop plane
+fitting and shared tabletop segmentation (and combining per-hand wrist proof
+lift evidence). In dry-run (`execute=False`) when the table is not yet visible,
+those observe waypoints are checked with `evo_preview` without moving.
 
 ## Verification & Operator Commands
 

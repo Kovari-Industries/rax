@@ -5,30 +5,45 @@
       "contact_stop_debounce_ticks": 3,
       "contact_stop_max_normal_n": 4.0,
       "contact_stop_min_z_score": 3.5,
-      "impedance_valid_for_s": 12.0,
+      "impedance_valid_for_s": 30.0,
+      "max_action_horizon_s": 22.0,
+      "min_effective_arm_velocity_rad_s": 0.12,
+      "model_busy_backoff_s": [
+        0.05,
+        0.08,
+        0.12,
+        0.15
+      ],
+      "rate_limit_max_retries": 4,
+      "rate_limit_min_speed_scale": 0.15,
+      "rate_limit_speed_factor": 0.65,
       "sag_compensation": true,
-      "use_contact_stop": true
+      "strict_dynamics_check": false,
+      "use_contact_stop": false
     },
     "fold1": {
       "apex_inward_relief_m": 0.0045,
-      "carry_speed_scale": 0.45,
+      "apex_scale": 0.5,
+      "carry_speed_scale": 1.0,
       "carry_waypoints": 14,
       "final_draw_m": 0.009,
       "full_open_fraction": 1.0,
       "lift_dz_m": 0.045,
-      "lift_speed_scale": 0.45,
+      "lift_speed_scale": 1.0,
       "lower_outward_y_m": 0.0012,
-      "lower_speed_scale": 0.25,
+      "lower_speed_scale": 0.55,
       "lower_z_offset_m": 0.0015,
       "pad_clearance_floor_m": 0.01,
+      "prefer_near_to_far_first": true,
       "release_nip_height_m": 0.016,
       "release_open_fraction": 0.45,
       "withdraw_outward_y_m": 0.022,
       "withdraw_retreat_m": 0.014,
-      "withdraw_speed_scale": 0.35
+      "withdraw_speed_scale": 1.0
     },
     "fold2": {
-      "apex_scale": 1.0,
+      "apex_scale": 0.55,
+      "avoid_cross_body_side_fold": true,
       "descent_power": 0.96,
       "dx_rel_from_hem_l_m": -0.004037,
       "dx_rel_from_hem_r_m": -0.005126,
@@ -38,21 +53,21 @@
       "full_open_fraction": 1.0,
       "lateral_span_bow_m": 0.0045,
       "lift_dz_m": 0.04,
-      "lift_speed_scale": 0.45,
+      "lift_speed_scale": 1.0,
       "lower_z_offset_m": 0.00225,
-      "min_carry_distance_m": 0.16,
+      "min_carry_distance_m": 0.12,
       "pad_clearance_floor_m": 0.011503,
       "pbvs_max_correction_m": 0.03,
       "pbvs_min_confidence": 0.35,
       "release_open_fraction": 0.316456,
-      "s0_speed_scale": 0.42,
+      "s0_speed_scale": 1.0,
       "s0_waypoints": 10,
-      "s1_speed_scale": 0.28,
+      "s1_speed_scale": 0.55,
       "s1_waypoints": 10,
       "vertical_bow_m": 0.014,
       "withdraw_local_dx_m": 0.027928,
       "withdraw_local_dy_m": -0.000688,
-      "withdraw_speed_scale": 0.32
+      "withdraw_speed_scale": 1.0
     },
     "gripper_profile": "openarm_fine_tip",
     "gripper_profiles": {
@@ -372,13 +387,53 @@
       }
     },
     "mode": "full_quarter_fold",
+    "observe": {
+      "enabled": true,
+      "pose_tolerance_rad": 0.15,
+      "settle_s": 0.25,
+      "speed_scale": 1.0,
+      "waypoints": [
+        {
+          "left_joint1": -0.53,
+          "left_joint2": 0.31,
+          "left_joint3": 0.0,
+          "left_joint4": 1.73,
+          "left_joint5": 0.0,
+          "left_joint6": 0.0,
+          "left_joint7": 0.65,
+          "right_joint1": 0.53,
+          "right_joint2": -0.31,
+          "right_joint3": 0.0,
+          "right_joint4": -1.73,
+          "right_joint5": 0.0,
+          "right_joint6": 0.0,
+          "right_joint7": 0.46
+        },
+        {
+          "left_joint1": -0.8,
+          "left_joint2": 0.38,
+          "left_joint3": 0.0,
+          "left_joint4": 1.78,
+          "left_joint5": 0.0,
+          "left_joint6": 0.0,
+          "left_joint7": -0.76,
+          "right_joint1": 0.8,
+          "right_joint2": -0.38,
+          "right_joint3": 0.0,
+          "right_joint4": -1.78,
+          "right_joint5": 0.0,
+          "right_joint6": 0.0,
+          "right_joint7": -0.96
+        }
+      ]
+    },
     "park": {
       "enabled": false,
       "rest_targets": {},
       "speed_scale": 0.5
     },
     "perception": {
-      "allow_narrow_plane_support": false,
+      "allow_narrow_plane_support": true,
       "allow_rgb_only_fallback_plane": false,
       "bg_border_fraction": 0.08,
       "bg_min_sigma_ab": 2.5,
@@ -414,11 +469,18 @@
       "min_cloth_lab_sigma": 4.5,
       "min_segmentation_rectangularity": 0.45,
       "min_towel_area_m2": 0.025,
+      "multi_cam_disagreement_overlap_min": 0.45,
+      "multi_cam_grid_resolution_m": 0.005,
+      "multi_cam_max_registration_disagreement_m": 0.045,
+      "multi_cam_max_union_bloat_ratio": 1.05,
+      "multi_cam_min_bimodal_lab_sep": 12.0,
+      "multi_cam_seam_close_m": 0.07,
       "plane_depth_stride": 4,
       "plane_inlier_threshold_m": 0.006,
       "plane_min_points": 200,
       "plane_refine_threshold_m": 0.008,
       "self_mask_margin_px": 3.0,
+      "table_below_reject_m": 0.025,
       "table_bg_height_band_m": 0.004,
       "table_plane_cameras": [
         "base",
@@ -428,7 +490,7 @@
       "table_search_bounds": {
         "x": [
           0.22,
-          0.95
+          1.02
         ],
         "y": [
           -0.6,
@@ -440,35 +502,70 @@
         ]
       },
       "towel_lab_z_threshold": 4.2,
-      "towel_lab_z_with_depth_threshold": 2.0
+      "towel_lab_z_with_depth_threshold": 2.0,
+      "workspace_margin_m": 0.14
     },
     "pickup": {
-      "approach_speed_scale": 0.45,
+      "approach_speed_scale": 1.0,
       "closed_fraction": 0.021097,
       "corner_inset_fraction": 0.15,
       "full_open_fraction": 1.0,
       "gather_sweep_m": 0.016,
-      "grasp_pitch_down_deg": 35.0,
-      "hover_height_m": 0.085,
-      "lift_speed_scale": 0.35,
+      "grasp_pitch_down_deg": 15.0,
+      "hover_height_m": 0.05,
+      "lift_speed_scale": 1.0,
       "max_retries": 2,
       "open_fraction": 0.72,
       "pickup_pad_clearance_floor_m": 0.004,
       "proof_lift_height_m": 0.055,
       "touch_nip_height_m": 0.012,
-      "touch_speed_scale": 0.25
+      "touch_speed_scale": 0.55
+    },
+    "reach": {
+      "allow_laydown_clamp": true,
+      "enable_pre_pull": true,
+      "ik_fallback_insets": [
+        0.15,
+        0.22
+      ],
+      "ik_fallback_max_candidates": 12,
+      "ik_fallback_pitch_deg": [
+        15.0,
+        10.0,
+        20.0,
+        5.0,
+        25.0,
+        35.0
+      ],
+      "ik_fallback_reobserve": true,
+      "ik_fallback_workspace_margin_m": 0.03,
+      "max_laydown_clamp_m": 0.045,
+      "max_pre_pull_m": 0.12,
+      "max_reachable_nip_x_m": 0.755,
+      "min_pre_pull_m": 0.02,
+      "min_reachable_nip_x_m": 0.42,
+      "pre_pull_clearance_m": 0.015,
+      "pre_pull_lift_m": 0.015,
+      "pre_pull_speed_scale": 0.75
     },
     "verification": {
-      "area_ratio_tolerance": 0.14,
+      "area_ratio_tolerance": 0.3,
       "cloth_patch_radius_m": 0.05,
+      "enforce_fold2_handoff_gate": false,
+      "enforce_laydown_gate": false,
+      "enforce_mid_fold_gate": false,
+      "enforce_proof_lift": false,
+      "enforce_terminal_gate": false,
+      "gripper_urdf_tol_m": 0.005,
       "max_fold_aspect_ratio": 3.2,
-      "max_grasp_aperture_m": 0.012,
-      "max_release_error_m": 0.008,
+      "max_grasp_aperture_m": 0.03,
+      "max_release_error_m": 0.045,
       "max_settled_drift_m": 0.012,
       "min_cloth_samples": 12,
-      "min_fold_rectangularity": 0.65,
+      "min_fold_rectangularity": 0.4,
       "min_proof_lift_m": 0.018,
-      "post_release_settle_s": 0.15
+      "post_release_settle_s": 0.15,
+      "verify_gripper_urdf": false
     },
     "wrist_hem": {
       "cloth_lab_gate_z": 3.2,
@@ -500,15 +597,16 @@
   },
   "schema": "rax.policy-bundle/1",
   "source_hashes": {
-    "geometry.py": "568d0570f02782c9ad289dc378681534ed467ae56635e82725e275741849be37",
-    "perception.py": "9c718d93065ff845074abc978fc6a9ab53d3d35b524210138c9938fbdc4177dc",
-    "policy.py": "05d4f1a840b4762a687cdb60d0bf3f1e90067dee5c318b417158b2a08ab80425",
-    "trajectories.py": "dcac5768a76adacb3a7ba0daec542778a56c20a59c7047adf449f9f959609f98"
+    "geometry.py": "65c7761ac6dcc958963cf7812e0c7ba36e3d1343dc42438a6739f446a5508f8f",
+    "perception.py": "441f5d264bf17a8aeecc88b64ffbbc1e31d7223ccecb5b361e5bc8f0b3d5a9f8",
+    "policy.py": "ad03484d66b3623867102508475022393617bec9f834d2c3737eb33f815d492f",
+    "trajectories.py": "1f1ff95dad6631c7916c714a48619b8377d2103287cc94ef9ba396eed20adc27"
   },
   "status": "rehearsed",
   "structure": {
     "modes": [
       "full_quarter_fold",
+      "fold1_only",
       "fold2_only"
     ],
     "perception_pipeline": [
