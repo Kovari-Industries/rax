@@ -282,7 +282,6 @@ class StationShadowContext:
         self.previews: list[dict[str, Any]] = []
         self.ik_checks: list[dict[str, Any]] = []
         self.issues: list[dict[str, Any]] = []
-        self._obs_seq = 0
         self._action_seq = 0
         self._actions: dict[str, dict[str, Any]] = {}
 
@@ -369,6 +368,7 @@ class StationShadowContext:
         *,
         speed_scale: float = 1.0,
         duration_s: float | None = None,
+        start: Mapping[str, float] | None = None,
     ) -> float:
         scale = float(np.clip(speed_scale, 1e-3, 1.0))
         max_dur = 0.0
@@ -380,7 +380,7 @@ class StationShadowContext:
             if lo is not None and hi is not None:
                 if goal < lo - self.overshoot_tolerance_rad or goal > hi + self.overshoot_tolerance_rad:
                     raise _refused(f"joint limit: {name}={goal:.4f} outside [{lo:.4f}, {hi:.4f}]")
-            cur = self.positions.get(name)
+            cur = (self.positions if start is None else start).get(name)
             vel = lim.get("velocity")
             if cur is not None and vel is not None and vel > 0.0:
                 dq = abs(goal - cur)
@@ -402,14 +402,11 @@ class StationShadowContext:
         return est_dur
 
     def _handle_observe(self) -> dict[str, Any]:
-        self._obs_seq += 1
+        # A repeated read of one frozen frame cannot prove a settled scene.
         obs = copy.deepcopy(self.observation)
-        obs["observation_id"] = f"{obs.get('observation_id', 'shadow')}-{self._obs_seq}"
         for cam_name, cam in (obs.get("cameras") or {}).items():
             if not isinstance(cam, dict):
                 continue
-            if isinstance(cam.get("capture_us"), int):
-                cam["capture_us"] = int(cam["capture_us"]) + self._obs_seq * 100_000
             rels = self._frame_rel_paths.get(cam_name, {})
             if "path" in rels:
                 cam["path"] = rels["path"]
@@ -610,7 +607,7 @@ class StationShadowContext:
                         {k: next_q[k] for k in next_q if k in cur_q and abs(next_q[k] - cur_q[k]) > 1e-6}
                         or next_q,
                         speed_scale=wp_scale,
-                        duration_s=wp_dur,
+                        duration_s=wp_dur, start=cur_q,
                     )
                     self._validate_native_joint_segment(cur_q, next_q, samples=6)
                     cur_q = next_q

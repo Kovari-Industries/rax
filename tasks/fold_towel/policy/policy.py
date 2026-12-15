@@ -73,6 +73,7 @@ class FoldRunner:
         self.geom = _load_bundle_module("geometry")
         self.perc = _load_bundle_module("perception")
         self.traj = _load_bundle_module("trajectories")
+        self.checks = _load_bundle_module("qualification").ApproachChecks(self)
         self.evo_sdk, self.contract = _import_sdk("evo"), _import_sdk("policy_contract")
         self.evo = self.evo_sdk.Evo(ctx)
 
@@ -89,6 +90,7 @@ class FoldRunner:
         self.appearance: Any = None
         self.frames_log: list[str] = []
         self.obs_ids: list[str] = []
+        self.last_observation: dict[str, Any] = {}
         self.trace: list[dict[str, Any]] = []
         self.measured: dict[str, Any] = {"mode": self.mode, "execute": self.execute, "gripper_profile": self.profile_name}
         self._trace_written = False
@@ -129,6 +131,7 @@ class FoldRunner:
         data.setdefault("execute", self.execute)
         data.setdefault("gripper_profile", self.profile_name)
         data["trace_events"] = len(self.trace)
+        data["goal_achieved"] = bool(ok and self.execute and not any(ev.get("event") == "gate_bypassed" for ev in self.trace))
         self.write_trace(data)
         return self.contract.PolicyStepResult(step=step, ok=bool(ok), measured=data, why=why, frames=tuple(self.frames_log), observation_ids=tuple(self.obs_ids))
 
@@ -143,8 +146,22 @@ class FoldRunner:
     def read_status(self, label: str = "evo_status") -> dict[str, Any]:
         return self.evo.status_safe(backoff_s=self.backoff, label=label, trace=self.trace)
 
-    def read_palms(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        poses = self.evo.fk_safe(["left_palm", "right_palm"], backoff_s=self.backoff, label="evo_fk_palms", trace=self.trace)["poses"]
+    def read_palms(
+        self, label: str = "evo_fk_palms", *, joints: Mapping[str, float] | None = None,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        def _fk() -> dict[str, Any]:
+            return self.evo.fk_safe(["left_palm", "right_palm"], joints=joints, backoff_s=self.backoff, label=label, trace=self.trace)
+
+        try:
+            reply = _fk()
+        except RuntimeError as exc:
+            if not self.evo_sdk.is_model_timeout(str(exc), "evo_fk"):
+                raise
+            delay_s = float(self.dyn.get("palm_fk_timeout_retry_s", 0.25))
+            self.trace.append({"event": "palm_fk_timeout_retry", "label": label, "delay_s": delay_s, "reason": str(exc)})
+            time.sleep(delay_s)
+            reply = _fk()
+        poses = reply["poses"]
         return (
             self.geom.pose_to_se3(poses["left_palm"]), self.geom.pose_to_se3(poses["right_palm"]),
             self.geom.normalize_quat_xyzw(poses["left_palm"]["quaternion_xyzw"]),
@@ -169,6 +186,7 @@ class FoldRunner:
             lambda: self.ctx.value("evo_observe", include_images=False),
             backoff_s=self.backoff, label="evo_observe", trace=self.trace,
         )
+        self.last_observation = obs
         oid = obs.get("observation_id") or obs.get("frame_id") or obs.get("id")
         if isinstance(oid, str) and oid:
             self.obs_ids.append(oid)
@@ -178,24 +196,34 @@ class FoldRunner:
             self.record_keyframe(tag, oid if isinstance(oid, str) else None, cams, **extra)
         return obs, cams
 
+    def preview_action(
+        self, action: Mapping[str, Any], label: str, *, sag: bool = False, contact_stop: dict[str, Any] | None = None,
+    ) -> tuple[bool, str]:
+        payload = dict(action)
+        kind = payload["kind"]
+        min_vel = float(self.dyn.get("min_effective_arm_velocity_rad_s", 0.12))
+        if kind == "move_pair":
+            payload["frame"] = payload.get("frame", "base_link")
+            payload["waypoints"] = self.evo_sdk.scale_pair_waypoints(
+                action["waypoints"], self.joint_vel_limits, min_effective_arm_velocity_rad_s=min_vel,
+            )
+            if sag:
+                payload["sag_compensation"] = True
+            if contact_stop is not None:
+                payload["contact_stop"] = contact_stop
+        elif kind == "move_body":
+            payload["speed_scale"] = self.evo_sdk.effective_speed_scale(
+                float(action.get("speed_scale", 1.0)), self.joint_vel_limits, min_effective_arm_velocity_rad_s=min_vel,
+            )
+        return self.evo.preview_safe(payload, backoff_s=self.backoff, label=label, trace=self.trace)
+
     def run_or_preview(
         self, action: Mapping[str, Any], label: str, *, sag: bool = False, contact_stop: dict[str, Any] | None = None,
     ) -> tuple[bool, str, dict[str, Any]]:
-        kind = str(action["kind"])
-        min_vel = float(self.dyn.get("min_effective_arm_velocity_rad_s", 0.12))
         if not self.execute:
-            payload = dict(action)
-            if kind == "move_pair":
-                payload["frame"] = payload.get("frame", "base_link")
-                payload["waypoints"] = self.evo_sdk.scale_pair_waypoints(action["waypoints"], self.joint_vel_limits, min_effective_arm_velocity_rad_s=min_vel)
-                if sag:
-                    payload["sag_compensation"] = True
-                if contact_stop is not None:
-                    payload["contact_stop"] = contact_stop
-            elif kind == "move_body":
-                payload["speed_scale"] = self.evo_sdk.effective_speed_scale(float(action.get("speed_scale", 1.0)), self.joint_vel_limits, min_effective_arm_velocity_rad_s=min_vel)
-            ok, reason = self.evo.preview_safe(payload, backoff_s=self.backoff, label=label, trace=self.trace)
+            ok, reason = self.preview_action(action, label, sag=sag, contact_stop=contact_stop)
             return ok, reason, {}
+        kind = str(action["kind"])
         if kind == "set_grip":
             res = self.evo.set_grip_safe(str(action["side"]), float(action["position_rad"]), retain=bool(action.get("retain", False)), wait_timeout_s=self.grip_wait_s, backoff_s=self.backoff, label=label, trace=self.trace)
             return True, "", res
@@ -234,7 +262,10 @@ class FoldRunner:
         return True
 
     def segment(self, cams: Mapping[str, dict[str, Any]], palms: tuple[np.ndarray, np.ndarray], openings: tuple[float, float]) -> Any | None:
-        return self.perc.segment_towel_from_cams(cams, self.table_plane, self.profile, palms, openings, self.params, self.workspace_xy)
+        evidence: dict[str, Any] = {"event": "view_agreement"}
+        fp = self.perc.segment_towel_from_cams(cams, self.table_plane, self.profile, palms, openings, self.params, self.workspace_xy, diagnostics=evidence)
+        self.trace.append({**evidence, "ok": fp is not None})
+        return fp
 
     def grasp_error(self, status: Mapping[str, Any]) -> str | None:
         return self.profile.grasp_aperture_error(status, float(self.params["verification"]["max_grasp_aperture_m"]))
@@ -326,6 +357,8 @@ class FoldRunner:
                         self.trace.append({"event": "hover_ik_solved", "label": label, **hm_c})
                     return True, "", cp, cpar, cl, hj_c
                 last = rc or last
+                if not self.evo_sdk.is_approach_geometry_refusal(last):
+                    break
             return False, last, None, {}, {}, None
 
         if footprint is None:
@@ -333,7 +366,7 @@ class FoldRunner:
         ok_fb, reason_fb, cp, cpar, cl, chj = _sweep(footprint, False, already_reobserved)
         if ok_fb:
             return True, "", cp, cpar, cl, chj, footprint, already_reobserved
-        if self.execute and not already_reobserved and reobserve_fn is not None and bool(self.params.get("reach", {}).get("ik_fallback_reobserve", True)):
+        if self.evo_sdk.is_approach_geometry_refusal(reason_fb) and self.execute and not already_reobserved and reobserve_fn is not None and bool(self.params.get("reach", {}).get("ik_fallback_reobserve", True)):
             fp_new = reobserve_fn()
             self.trace.append({"event": "ik_fallback_reobserve", "stage": label, "detected": fp_new is not None})
             if fp_new is not None:
@@ -374,6 +407,8 @@ class FoldRunner:
                 return False, f"{label}_{'ik_unreachable' if self.evo_sdk.is_ik_refusal(rh) else 'no_valid_approach'}:{rh}", plan, legs, footprint
         elif not self.execute:
             ok_p, rp, _ = self._pair(wps, label, sag=self.use_sag)
+            if c_params["reach"].get("require_full_preview"):
+                return ok_p, rp, plan, legs, footprint
             if not ok_p and self.evo_sdk.is_approach_geometry_refusal(rp) and footprint is not None:
                 ok_fb, why_fb, plan, _, legs, _, footprint, _ = self._plan_approach(
                     plan, footprint, build_legs_fn, fold_index=fold_index, prev_dir=prev_dir,
@@ -391,7 +426,10 @@ class FoldRunner:
         try:
             _hover(wps[0], hj, f"{label}_hover")
         except RuntimeError as exc:
-            if hasattr(exc, "result") or not self.evo_sdk.is_approach_geometry_refusal(str(exc)) or footprint is None:
+            if isinstance((receipt := getattr(exc, "result", None)), Mapping):
+                self.checks.record_failed_approach(f"{label}_hover", wps[0], receipt)
+                raise
+            if self.params["reach"].get("require_full_preview") or not self.evo_sdk.is_approach_geometry_refusal(str(exc)) or footprint is None:
                 raise
             ok_fb, why_fb, plan, c_params, legs, fb_hj, footprint, _ = self._plan_approach(
                 plan, footprint, build_legs_fn, fold_index=fold_index, prev_dir=prev_dir,
@@ -402,6 +440,9 @@ class FoldRunner:
                 return False, why_fb, plan, legs, footprint
             wps = list(legs["approach_and_gather"])
             _hover(wps[0], fb_hj, f"{label}_fb_hover")
+
+        if (miss := self.checks.check_palm_endpoint(f"{label}_hover", wps[0])):
+            return False, miss, plan, legs, footprint
 
         # Close-up wrist hover check before descending to re-center jaws over the live cloth edge.
         if bool(c_params.get("pickup", {}).get("hover_refine_enabled", True)) and self.appearance is not None:
@@ -419,28 +460,38 @@ class FoldRunner:
                 ref_plan = self.traj.apply_hover_refinement(plan, dl, dr, self.table_plane)
                 ref_legs, _ = build_legs_fn(ref_plan, c_params)
                 ref_wps = list(ref_legs["approach_and_gather"])
-                if self.has_ik:
-                    min_vel = float(self.dyn.get("min_effective_arm_velocity_rad_s", 0.12))
-                    ok_ref, why_ref = self.evo.preview_safe(
-                        {
-                            "kind": "move_pair",
-                            "frame": "base_link",
-                            "waypoints": self.evo_sdk.scale_pair_waypoints(ref_wps[1:], self.joint_vel_limits, min_effective_arm_velocity_rad_s=min_vel),
-                            **({"sag_compensation": True} if self.use_sag else {}),
-                        },
-                        backoff_s=self.backoff,
-                        label=f"{label}_hover_ref_preview",
-                        trace=self.trace,
-                    )
+                ok_ref, why_ref = self.checks.preview_post_hover(ref_wps[1:], f"{label}_refined")
+                if ok_ref and c_params["reach"].get("require_full_preview"):
+                    support = self.perc.plan_support(footprint, ref_plan, self.table_plane, c_params)
+                    ok_ref, why_ref = support["ok"], support["reason"]
                     if ok_ref:
-                        plan, legs, wps = ref_plan, ref_legs, ref_wps
-                    else:
-                        self.trace.append({"event": "hover_refine_rejected", "stage": label, "reason": why_ref})
-                else:
+                        path = self.traj.nominal_fold_path(ref_plan, self.profile, self.table_plane, c_params)
+                        ok_ref, why_ref = self.preview_action({"kind": "move_pair", "waypoints": path[1:]}, f"{label}_refined_full", sag=self.use_sag)
+                if ok_ref:
                     plan, legs, wps = ref_plan, ref_legs, ref_wps
+                else:
+                    self.trace.append({"event": "hover_refine_rejected", "stage": label, "reason": why_ref})
+                    if not self.evo_sdk.is_approach_geometry_refusal(why_ref):
+                        return False, why_ref, plan, legs, footprint
 
+        if len(wps) > 1:
+            ok_path, why_path = self.checks.preview_post_hover(wps[1:], label)
+            if not ok_path:
+                return False, why_path, plan, legs, footprint
         for idx, wp in enumerate(wps[1:], start=1):
-            self._pair([wp], f"{label}_{'descend' if idx == 1 else ('gather' if idx == 2 else f'leg{idx}')}", sag=self.use_sag)
+            leg = f"{label}_{'descend' if idx == 1 else ('gather' if idx == 2 else f'leg{idx}')}"
+            if idx > 1:
+                ok_leg, why_leg = self.preview_action({"kind": "move_pair", "waypoints": [wp]}, leg, sag=self.use_sag)
+                if not ok_leg:
+                    return False, why_leg, plan, legs, footprint
+            try:
+                self._pair([wp], leg, sag=self.use_sag)
+            except RuntimeError as exc:
+                if isinstance((receipt := getattr(exc, "result", None)), Mapping):
+                    self.checks.record_failed_approach(leg, wp, receipt)
+                raise
+            if (miss := self.checks.check_palm_endpoint(leg, wp)):
+                return False, miss, plan, legs, footprint
         return True, "", plan, legs, footprint
 
     def run_pickup(self, plan: Any, footprint: Any | None, prev_dir: np.ndarray | None, stage: str) -> tuple[bool, str, Any]:
@@ -455,12 +506,21 @@ class FoldRunner:
 
         cur_plan, cur_fp = plan, footprint
         for attempt in range(1, max_retries + 1):
-            ok_ik, why_ik, cur_plan, cpar, legs, hj, cur_fp, reobs = self._plan_approach(
-                cur_plan, cur_fp, _legs, fold_index=cur_plan.fold_index, prev_dir=prev_dir,
-                apply_reach_clamp=True, label=f"{stage}_approach_gather", reobserve_fn=reobs_fn,
-            )
-            if not ok_ik:
-                return False, why_ik, cur_plan
+            if self.params["reach"].get("require_full_preview"):
+                cur_plan, cpar, why = self.checks.qualified_plan(cur_fp, plan.fold_index, prev_dir)
+                if cur_plan is None:
+                    return False, f"fold_path_unqualified:{why}", plan
+                if self.execute and (why := self.checks.repeat_localization(cur_fp, cur_plan)):
+                    return False, why, cur_plan
+                legs, _ = _legs(cur_plan, cpar)
+                hj, reobs = None, False
+            else:
+                ok_ik, why_ik, cur_plan, cpar, legs, hj, cur_fp, reobs = self._plan_approach(
+                    cur_plan, cur_fp, _legs, fold_index=cur_plan.fold_index, prev_dir=prev_dir,
+                    apply_reach_clamp=True, label=f"{stage}_approach_gather", reobserve_fn=reobs_fn,
+                )
+                if not ok_ik:
+                    return False, why_ik, cur_plan
 
             ok_o, why_o, _ = self._grip(float(pk.get("open_fraction", 0.72)), f"{stage}_open")
             before_palms, before_ops, before_cams, has_rgbd = None, (0.0, 0.0), {}, False
@@ -515,8 +575,8 @@ class FoldRunner:
             if self.gate("proof_lift", bool(proof["ok"]), str(proof.get("reason", "proof_lift_not_verified")), stage=stage, enforced=enforced):
                 return True, "", cur_plan
 
-            self._grip(float(pk.get("full_open_fraction", 1.0)), f"{stage}_retry_open")
             if attempt < max_retries:
+                self._grip(float(pk.get("full_open_fraction", 1.0)), f"{stage}_retry_open")
                 fp_retry = self._reobserve_towel(f"{stage}_retry_observe")
                 if fp_retry is None:
                     return False, f"{stage}_retry_localization_failed", cur_plan
@@ -530,7 +590,7 @@ class FoldRunner:
     def run_fold2_tail(
         self, start_l: np.ndarray, start_r: np.ndarray, recv_l: np.ndarray, recv_r: np.ndarray,
         crease_2d: np.ndarray, travel_dir: np.ndarray, q_l: np.ndarray, q_r: np.ndarray,
-        initial_area_m2: float, expected_ratio: float,
+        initial_area_m2: float, expected_ratio: float, *, initial: Any = None, plan: Any = None,
     ) -> tuple[bool, str, dict[str, Any]]:
         f2, w_cfg = self.params.get("fold2", {}), self.params.get("wrist_hem", {})
         span_nom = float(np.linalg.norm(start_l - start_r))
@@ -594,17 +654,9 @@ class FoldRunner:
 
         if not self.maybe_park("fold2_park") and not self.has_calibrated_base:
             self.move_observe("fold2_verify_observe", final_only=True)
-        settle_s = float(self.params["verification"].get("post_release_settle_s", 0.15))
-        op_end, palms_end = self.profile.read_openings(self.read_status("fold2_end_status")), self.read_palms()[:2]
-        _, c1 = self.observe()
-        if settle_s > 0.0:
-            time.sleep(min(settle_s, 1.0))
-        _, c2 = self.observe("post_fold")
-        fp1, fp2 = self.segment(c1, palms_end, op_end), self.segment(c2, palms_end, op_end)
-        settled = self.perc.verify_settled_fold(fp1, fp2, initial_area_m2, expected_ratio, self.params)
+        settled, fp_final = self.checks.verify_release("post_fold", initial_area_m2, expected_ratio, initial, plan)
         enforce_t = bool(self.params["verification"].get("enforce_terminal_gate", False))
         self.trace.append({"event": "fold2_terminal_verify", "enforced": enforce_t, **settled})
-        fp_final = fp2 if fp2 is not None else fp1
         ok_t = bool(settled["ok"]) or (fp_final is not None and self.gate("terminal_verify", False, str(settled.get("reason", "")), enforced=enforce_t))
         return ok_t, "" if ok_t else str(settled.get("reason", "")), {
             "causal_state": causal.to_dict(), "pbvs": pbvs,
@@ -612,6 +664,10 @@ class FoldRunner:
         }
 
     def run(self) -> Any:
+        if self.params.get("reach", {}).get("require_full_preview") and (
+            self.params["reach"].get("enable_pre_pull") or self.params["reach"].get("allow_laydown_clamp")
+        ):
+            return self.result("validate_parameters", False, "fixed_scene_requires_unmodified_reach")
         if self.mode not in ("full_quarter_fold", "fold1_only", "fold2_only"):
             return self.result("validate_parameters", False, f"unsupported mode {self.mode!r}")
         try:
@@ -751,7 +807,7 @@ class FoldRunner:
 
     def _run_from_flat(self, t_l0: np.ndarray, t_r0: np.ndarray, openings0: tuple[float, float], cams0: dict[str, dict[str, Any]], moved_obs: bool, refresh_fn: Callable[[], Any]) -> Any:
         fp_init = self.segment(cams0, (t_l0, t_r0), openings0)
-        if fp_init is None and not moved_obs:
+        if fp_init is None and not moved_obs and not self.has_calibrated_base and not self.evo_sdk.at_observe_pose(self.status, self.params.get("observe"), self.fixed_sim_joints):
             att, ok_o, obs_why = self.move_observe("initial_localize_observe")
             if att and self.execute and ok_o:
                 t_l0, t_r0, _, _, openings0, cams0 = refresh_fn()
@@ -762,7 +818,9 @@ class FoldRunner:
             elif att and not self.execute:
                 return self.result("localize_initial_towel", False, "observe_pose_preview_ok_requires_execute" if ok_o else obs_why, {"table_plane": self.table_plane.to_dict(), "observe_preview_ok": ok_o})
         if fp_init is None:
-            return self.result("localize_initial_towel", False, "initial_towel_not_detected_on_table", {"table_plane": self.table_plane.to_dict()})
+            evidence = self.trace[-1]
+            self.record_keyframe("observe", self.obs_ids[-1] if self.obs_ids else None, cams0)
+            return self.result("localize_initial_towel", False, evidence.get("reason", "no_consistent_calibrated_towel_view"), {"table_plane": self.table_plane.to_dict(), "view_agreement": evidence})
 
         self.appearance = fp_init.appearance
         self.trace.append({"event": "initial_towel_localized", **fp_init.to_dict()})
@@ -822,14 +880,9 @@ class FoldRunner:
 
         if not self.has_calibrated_base:
             self.move_observe("fold1_verify_observe", final_only=True)
-        op_m, palms_m = self.profile.read_openings(self.read_status("fold1_verify_status")), self.read_palms()[:2]
-        _, cm1 = self.observe()
-        _, cm2 = self.observe("post_fold1")
-        fp_m1, fp_m2 = self.segment(cm1, palms_m, op_m), self.segment(cm2, palms_m, op_m)
-        mid_ver = self.perc.verify_settled_fold(fp_m1, fp_m2, fp_init.area_m2, 0.50, self.params)
+        mid_ver, fp_mid = self.checks.verify_release("post_fold1", fp_init.area_m2, 0.50, fp_init, plan1)
         enforce_m = bool(self.params["verification"].get("enforce_mid_fold_gate", False))
         self.trace.append({"event": "fold1_half_fold_verify", "enforced": enforce_m, **mid_ver})
-        fp_mid = fp_m2 if fp_m2 is not None else fp_m1
         if fp_mid is None or not self.gate("mid_fold", bool(mid_ver["ok"]), str(mid_ver.get("reason", "unknown")), enforced=enforce_m):
             return self.result("fold1_verify", False, f"fold1_verification_failed:{mid_ver.get('reason', 'unknown')}", {"initial_footprint": fp_init.to_dict(), "mid_footprint": None if fp_mid is None else fp_mid.to_dict(), "fold1_verification": mid_ver})
 
@@ -848,7 +901,7 @@ class FoldRunner:
         tl2, tr2, ql2, qr2 = self.read_palms()
         ok_f2, why_f2, f2_details = self.run_fold2_tail(
             self.profile.nip_position_from_palm(tl2[:3, 3], ql2), self.profile.nip_position_from_palm(tr2[:3, 3], qr2),
-            plan2.left_receive_base, plan2.right_receive_base, plan2.crease_line_2d, plan2.travel_dir_base, ql2, qr2, fp_init.area_m2, 0.25,
+            plan2.left_receive_base, plan2.right_receive_base, plan2.crease_line_2d, plan2.travel_dir_base, ql2, qr2, fp_init.area_m2, 0.25, initial=fp_mid, plan=plan2,
         )
         return self.result(
             "quarter_fold_complete" if ok_f2 else "fold2_failed", ok_f2, why_f2,

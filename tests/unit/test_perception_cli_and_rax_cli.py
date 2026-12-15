@@ -294,7 +294,8 @@ def test_configure_session_composes_goal_with_base_fold_towel_task_file(tmp_path
     assert "cloth-handling" in cfg.task_description
 
 
-def test_rax_cli_learn_revise_between_full_loop(tmp_path, capsys):
+def test_rax_cli_learn_revise_between_full_loop(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr("rax.operator.learn._validate_revised_policy", lambda *a, **kw: {"ok": True, "status": "passed"})
     session_root = tmp_path / "session-learn"
     session_root.mkdir()
     cfg_file = session_root / "operator-input.json"
@@ -617,7 +618,8 @@ def test_policy_contract_rehash_cli_and_sdk_station_helpers(tmp_path, capsys):
     assert evo_sdk.station_supports_tool({"tools": [{"name": "evo_ik"}]}, "evo_ik") is True
 
 
-def test_digest_keyframe_overlays_and_learn_triggers_on_gate_bypassed_and_always_revise(tmp_path):
+def test_digest_keyframe_overlays_and_learn_triggers_on_gate_bypassed_and_always_revise(tmp_path, monkeypatch):
+    monkeypatch.setattr("rax.operator.learn._validate_revised_policy", lambda *a, **kw: {"ok": True, "status": "passed"})
     # 1. Verify build_digest renders observe/hover/post_lift/post_fold overlays and summarizes trace.json.
     trial_dir = tmp_path / "trial_evidence"
     ws = trial_dir / "agent-workspace"
@@ -679,7 +681,8 @@ def test_digest_keyframe_overlays_and_learn_triggers_on_gate_bypassed_and_always
 
     dig = build_digest(trial_dir)
     assert dig["ok"] is True
-    for kname in ("observe_overlay", "hover_closeup", "post_lift", "post_fold"):
+    assert "post_fold" not in dig["keyframes"]
+    for kname in ("observe_overlay", "hover_closeup", "post_lift", "post_fold1"):
         assert kname in dig["keyframes"] and Path(dig["keyframes"][kname]).is_file()
     ts = dig["trace_summary"]
     assert ts["goal_achieved"] is False
@@ -706,7 +709,7 @@ def test_digest_keyframe_overlays_and_learn_triggers_on_gate_bypassed_and_always
             (run_dir / "episode-001").mkdir(parents=True, exist_ok=True)
             (run_dir / "result.json").write_text(json.dumps({"ok": True, "episodes_completed": 1}))
             # Trial 1 bypasses proof_lift (bring-up ok=True, goal_achieved=False); Trial 2 achieves goal.
-            tr = {"measured": {"mode": "fold1_only"}, "trace": [{"event": "gate_bypassed", "gate": "proof_lift", "stage": "fold1", "reason": "missed"}]} if run_idx == 1 else {"measured": {"mode": "fold1_only"}, "trace": []}
+            tr = {"measured": {"mode": "fold1_only"}, "trace": [{"event": "gate_bypassed", "gate": "proof_lift", "stage": "fold1", "reason": "missed"}]} if run_idx == 1 else {"measured": {"mode": "fold1_only", "execute": True, "fold1_verification": {"ok": True}}, "trace": []}
             (run_dir / "episode-001" / "trace.json").write_text(json.dumps(tr))
             return SimpleNamespace(returncode=0, stdout="", stderr="")
         if "--revision" in cmd:

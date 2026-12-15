@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+import json
 import math
 import time
 from typing import Any
@@ -235,6 +236,18 @@ def split_body_move_segments(
 
 def is_horizon_refusal(reason: str) -> bool:
     return "preparation horizon" in reason.lower()
+
+
+def is_model_timeout(reason: str, operation: str) -> bool:
+    _, marker, detail = reason.partition("MCP tool failed: ")
+    if not marker:
+        return False
+    try:
+        payload = json.loads(detail)
+    except ValueError:
+        return False
+    error = payload.get("error") if isinstance(payload, Mapping) else None
+    return isinstance(error, Mapping) and error.get("type") == "TimeoutError" and error.get("operation") == operation
 
 
 def is_model_busy_refusal(reason: str) -> bool:

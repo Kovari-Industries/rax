@@ -133,7 +133,7 @@ class EvoV3Backend:
         try:
             if name in self.stop_tools:
                 rpc_options["timeout"] = 0.2
-            elif name == "evo_preview" or name in MOTION:
+            elif name in ("evo_preview", "evo_ik", "evo_fk") or name in MOTION:
                 rpc_options["timeout"] = 20.0
             params = arguments
             if name == "evo_observe":

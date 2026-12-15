@@ -67,6 +67,7 @@ def choose_fold_plan(
     *,
     previous_travel_dir_base: np.ndarray | None = None,
     prefer_side_direction: str = "left_to_right",
+    force_direction: str | None = None,
 ) -> FoldGeometryPlan:
     """Compute bimanual grasp points, crease midline, and OpenArm palm orientations.
 
@@ -93,15 +94,12 @@ def choose_fold_plan(
     nf_dir = geom.unit_vec3(nf_vec)
     lr_dir = geom.unit_vec3(lr_vec)
 
-    if previous_travel_dir_base is not None:
-        if bool(params.get("fold2", {}).get("avoid_cross_body_side_fold", False)):
-            # Fixed-carriage stations cannot reach across midline with 90-deg sideways
-            # wrists; keep Fold 2 symmetric near-to-far (left on +Y, right on -Y).
-            use_front_back = True
-        else:
-            prev = geom.unit_vec3(previous_travel_dir_base)
-            # Fold 2 folds perpendicularly to Fold 1.
-            use_front_back = abs(float(nf_dir @ prev)) < abs(float(lr_dir @ prev))
+    if force_direction:
+        use_front_back = force_direction == "near_to_far"
+        prefer_side_direction = force_direction
+    elif previous_travel_dir_base is not None:
+        prev = geom.unit_vec3(previous_travel_dir_base)
+        use_front_back = abs(float(nf_dir @ prev)) < abs(float(lr_dir @ prev))
     elif bool(params.get("fold1", {}).get("prefer_near_to_far_first", False)):
         # Prefer symmetric dual-arm near-to-far Fold 1 (left on +Y, right on -Y,
         # zero cross-body reach) even when the towel is laid out landscape.
@@ -586,7 +584,8 @@ def build_candidate_plan(
         cand_pk["hover_height_m"] = float(candidate["hover_height_m"])
     cand_params["pickup"] = cand_pk
     plan = choose_fold_plan(
-        footprint, fold_index, table_plane, cand_params, previous_travel_dir_base=previous_travel_dir_base
+        footprint, fold_index, table_plane, cand_params, previous_travel_dir_base=previous_travel_dir_base,
+        force_direction=candidate.get("direction"),
     )
     if apply_reach_clamp:
         plan, _ = clamp_fold_plan_reach(plan, table_plane, cand_params)
@@ -1081,3 +1080,40 @@ def fold2_withdraw_and_lift_waypoints(
         speed_scale=lift_speed,
     )
     return [wp_slide], [wp_lift]
+
+def predicted_half_corners(corners: Mapping[str, np.ndarray], direction: str) -> dict[str, np.ndarray]:
+    """Ideal receiving half for feasibility checks. Execution always re-segments."""
+    new = dict(corners)
+    for side in ("left", "right"):
+        if direction == "near_to_far":
+            moving, fixed = f"near_{side}", f"far_{side}"
+        else:
+            row = "near" if side == "left" else "far"
+            start, end = direction.split("_to_")
+            moving, fixed = f"{row}_{start}", f"{row}_{end}"
+        new[moving] = (corners[moving] + corners[fixed]) / 2
+    return new
+
+
+def nominal_fold_path(plan: FoldGeometryPlan, profile: Any, plane: Any, params: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Cartesian preview from pickup through withdrawal, before touching cloth."""
+    legs = pickup_pinch_waypoints(plan, profile, plane, params)
+    path = legs["approach_and_gather"] + legs["proof_lift"]
+    quats = plan.left_quat_xyzw, plan.right_quat_xyzw
+
+    def nips(wp: Mapping[str, Any]) -> list[np.ndarray]:
+        mid, half = np.asarray(wp["midpoint"]), np.asarray(wp["separation"]) / 2
+        return [profile.nip_position_from_palm(p, q) for p, q in zip((mid + half, mid - half), quats)]
+
+    start = nips(path[-1])
+    if plan.fold_index == 1:
+        carry, lower = first_fold_hinge_waypoints(*start, *quats, plan.crease_line_2d, profile, plane, params)
+        withdraw = fold1_withdraw_and_lift_waypoints
+    else:
+        carry, apex = second_fold_s0_carry_waypoints(*start, *quats, plan.crease_line_2d, profile, plane, params)
+        lower = second_fold_s1_laydown_waypoints(
+            *_from_table_3d(apex, plane), plan.left_receive_base, plan.right_receive_base, *quats, profile, plane, params,
+        )
+        withdraw = fold2_withdraw_and_lift_waypoints
+    slide, lift = withdraw(*nips(lower[-1]), *quats, plan.travel_dir_base, profile, plane, params)
+    return path + carry + lower + slide + lift

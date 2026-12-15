@@ -205,6 +205,8 @@ def test_zero_duration_drive_sends_no_socket_request(tmp_path):
         ("evo_hold", {}, {"timeout": 0.2}),
         ("evo_cancel", {"action_id": "action-a"}, {"timeout": 0.2}),
         ("evo_status", {}, {}),
+        ("evo_fk", {"links": ["left_palm"]}, {"timeout": 20.0}),
+        ("evo_ik", {"frame": "base_link", "left": {"position": [0.4, 0.1, 0.6], "quaternion_xyzw": [0, 0, 0, 1]}}, {"timeout": 20.0}),
     ],
 )
 def test_tool_rpc_timeout(tmp_path, monkeypatch, name, args, rpc_kwargs):

@@ -313,7 +313,7 @@ def test_shadow_check_catches_fixed_sim_workspace_and_horizon_offline(tmp_path):
     assert rep_ok["previews"] and rep_ok["previews"][0]["valid"] is True
 
 
-def test_fold_towel_bundle_passes_wrist_only_station_shadow_check_and_cli(tmp_path, capsys):
+def test_fold_towel_bundle_rejects_shadow_without_gripper_geometry(tmp_path, capsys):
     client = _SnapshotEvoClient(wrist_only=True)
     snap_dir = tmp_path / "wrist_snap"
     health.inspect(
@@ -335,16 +335,16 @@ def test_fold_towel_bundle_passes_wrist_only_station_shadow_check_and_cli(tmp_pa
             "--json",
         ]
     )
-    assert rc == 0
+    assert rc == 1
     payload = json.loads(capsys.readouterr().out)
-    assert payload["ok"] is True, payload
+    assert payload["ok"] is False, payload
     assert payload["preflight"]["ok"] is True
     shadow = payload["shadow_check"]
-    assert shadow["ok"] is True, shadow
+    assert shadow["ok"] is False, shadow
     assert shadow["station_constraints"]["calibrated_cameras"] == ["left_arm", "right_arm"]
     assert shadow["station_constraints"]["fixed_sim_joints"] == ["carriage_joint"]
-    assert shadow["tool_counts"].get("evo_observe", 0) >= 1
-    assert shadow["tool_counts"].get("evo_preview", 0) >= 1
+    assert "gripper_geometry_unavailable" in shadow["result"]["why"]
+    assert not shadow["previews"]
 
 
 def test_sdk_multi_camera_plane_and_per_hand_evidence_helpers():

@@ -36,7 +36,6 @@
     },
     "fold2": {
       "apex_scale": 0.55,
-      "avoid_cross_body_side_fold": true,
       "end_height_m": 0.016,
       "lift_dz_m": 0.04,
       "lift_speed_scale": 1.0,
@@ -99,7 +98,11 @@
     "perception": {
       "allow_narrow_plane_support": true,
       "allow_rgb_only_fallback_plane": false,
+      "max_edge_error_m": 0.01,
+      "min_edge_consensus": 0.5,
+      "multi_cam_max_registration_disagreement_m": 0.01,
       "multi_cam_max_union_bloat_ratio": 1.05,
+      "require_view_agreement": true,
       "table_search_bounds": {
         "x": [
           0.22,
@@ -142,7 +145,7 @@
       "left_yaw_offset_deg": 0.0,
       "lift_speed_scale": 1.0,
       "max_pose_candidates": 14,
-      "max_retries": 2,
+      "max_retries": 1,
       "open_fraction": 0.72,
       "pickup_pad_clearance_floor_m": 0.004,
       "pitch_candidates_deg": [
@@ -159,8 +162,8 @@
       "touch_speed_scale": 0.55
     },
     "reach": {
-      "allow_laydown_clamp": true,
-      "enable_pre_pull": true,
+      "allow_laydown_clamp": false,
+      "enable_pre_pull": false,
       "max_laydown_clamp_m": 0.045,
       "max_pre_pull_m": 0.12,
       "max_reachable_nip_x_m": 0.755,
@@ -168,32 +171,41 @@
       "min_reachable_nip_x_m": 0.42,
       "pre_pull_clearance_m": 0.015,
       "pre_pull_lift_m": 0.015,
-      "pre_pull_speed_scale": 0.75
+      "pre_pull_speed_scale": 0.75,
+      "require_full_preview": true
     },
     "verification": {
-      "area_ratio_tolerance": 0.3,
+      "area_ratio_tolerance": 0.09,
       "cloth_patch_radius_m": 0.05,
-      "enforce_fold2_handoff_gate": false,
-      "enforce_laydown_gate": false,
-      "enforce_mid_fold_gate": false,
-      "enforce_proof_lift": false,
-      "enforce_terminal_gate": false,
+      "enforce_fold2_handoff_gate": true,
+      "enforce_laydown_gate": true,
+      "enforce_mid_fold_gate": true,
+      "enforce_proof_lift": true,
+      "enforce_terminal_gate": true,
       "gripper_urdf_tol_m": 0.005,
+      "max_axis_error_deg": 12.0,
       "max_fold_aspect_ratio": 3.2,
+      "max_fold_height_m": 0.035,
+      "max_fold_height_spread_m": 0.02,
       "max_grasp_aperture_m": 0.03,
-      "max_release_error_m": 0.045,
+      "max_palm_error_m": 0.01,
+      "max_receiving_center_error_m": 0.04,
+      "max_release_error_m": 0.01,
       "max_settled_drift_m": 0.012,
       "min_cloth_samples": 12,
-      "min_fold_rectangularity": 0.4,
+      "min_fold_rectangularity": 0.65,
       "min_proof_lift_m": 0.018,
+      "min_release_open_fraction": 0.9,
+      "min_retracted_pad_height_m": 0.03,
       "post_release_settle_s": 0.15,
-      "verify_gripper_urdf": false
+      "verify_gripper_urdf": true
     }
   },
   "provenance": {
     "embodiment_adapter": "evo@v3 OpenArm parallel-jaw (CAD profiles in sibling gripper_profiles.json)",
     "jetson_orin_segmentation": "Zero-SAM CPU RGB-D tabletop plane fit + CIE Lab tabletop contrast + hover wrist refinement",
     "method": "sim_to_real_policy_transfer",
+    "qualification": "Offline fixed-scene RGB-D replay and simulated perpendicular folds. Physical tracking and camera alignment still require station qualification.",
     "source_bundle": "evo-sim@b4a6cc9 outputs/pixel-code-policy/candidates-r8-neon/neon-v4-apex",
     "station_gripper": "Operator-confirmed Anchorpoint fine tip (openarm_fine_tip)."
   },
@@ -201,9 +213,10 @@
   "source_hashes": {
     "geometry.py": "ffa24a3d8b2c40c1fc5d01ec41acf135646bf7113a867d2dadd5f4abc0792c93",
     "gripper_profiles.json": "0c2bf2154552a91294acde6f14772c1b15346f967aa44e8544c8365dabdddc23",
-    "perception.py": "3c5c7c09ed9eb929ed2017ca4d83ead8a72b62861c472975319da504130fe351",
-    "policy.py": "513620b73c8075d5a6d7775cbe5d0fe6bae4a6857f523a41d981427211b339f8",
-    "trajectories.py": "f1b10f422c8beddf3a099128c2fdca3cedeaaa2c6bc2c51644932dab176b949b"
+    "perception.py": "1e12a5677d5a6881eb6c08b8ad0b42f6961bfb7a8782ed902d59853467b32411",
+    "policy.py": "5be2740b70ed5ff9e8713cd4b6e8023ed6634ca99267f4984cc27592f506482b",
+    "qualification.py": "7dab7c3410c471b6fbdada19cae4c84f01d09c7f086475189e4f9a1cc7cced11",
+    "trajectories.py": "ac2299c21770fa4a5b0aac24ec0284d3fc3a81b74ad5aa9ca3cab9511c839b32"
   },
   "status": "rehearsed",
   "structure": {

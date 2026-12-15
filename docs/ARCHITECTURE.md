@@ -129,6 +129,20 @@ Each cell shows whether the option takes a value, acts as a flag, or is unavaila
 | `--revision` | — | — | — | flag | Start a fresh read-only revision. |
 | `--run-policy` | — | — | — | value | Launch a compiled bundle from a path with the saved configuration. |
 
+### Offline revision checks
+
+After an Evo policy revision, the host pairs the trial's observe frame with capture-time joints and measured FK. It checks the bundle and runs the revised code in a read-only Bubblewrap sandbox with no robot socket. A failed or inconclusive check ends the series. The learn summary reports the stop reason separately from trial completion and verified task success.
+
+For physical revisions, set RAX_SHADOW_MODEL_CONFIG to an operator-owned JSON file. Supply absolute paths for agent_model_lib (the native Evo model library) and urdf. The optional packages and library_dirs arrays name robot package roots and shared-library directories. The optional allowed_collisions path points to the station's JSON list of link pairs. Use resources from the same robot configuration as the recording.
+
+Replay a closed series without moving hardware by running the following command from the checkout.
+
+```bash
+.venv/bin/python scripts/tools/replay_learn_series.py /path/to/session tasks/fold_towel/policy
+```
+
+The command returns a nonzero exit status if any trial lacks aligned evidence, needs physical observation, or fails qualification. The replay assesses nominal feasibility. Actual pickup, hand clearance, and settled cloth require fresh observations during execution.
+
 ### Resume examples
 
 Use the saved configuration path in both cases. The wrapper takes the task ID and a path after `--resume`. The lower-level launcher reads the path from `--config`. Choose one command.

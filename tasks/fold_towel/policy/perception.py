@@ -539,6 +539,8 @@ class TowelFootprint:
     mask_area_px: int
     depth_used: bool
     camera: str
+    contour_2d: np.ndarray | None = None
+    edge_consensus: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -549,6 +551,7 @@ class TowelFootprint:
             "area_m2": round(float(self.area_m2), 5),
             "mask_area_m2": round(float(self.mask_area_m2), 5),
             "rectangularity": round(float(self.rectangularity), 4),
+            "edge_consensus": round(self.edge_consensus, 4),
             "aspect_ratio": round(float(self.aspect_ratio), 4),
             "mask_area_px": int(self.mask_area_px),
             "depth_used": bool(self.depth_used),
@@ -920,6 +923,49 @@ def _extract_camera_cloth_mask(
     }
 
 
+def _edge_rectangle(points: np.ndarray, tolerance: float) -> tuple[np.ndarray, float]:
+    """Fit a rectangle using the long, straight parts of the hem.
+
+    Four times the segment heading makes perpendicular edges vote together.
+    Weight by length squared so a jagged occlusion has little leverage. Use
+    trimmed projection bounds to suppress isolated protrusions.
+    """
+    poly = cv2.approxPolyDP(points.astype(np.float32), tolerance, True).reshape(-1, 2)
+    edges = np.roll(poly, -1, axis=0) - poly
+    weights = np.sum(edges ** 2, axis=1)
+    headings = np.arctan2(edges[:, 1], edges[:, 0])
+    vote = np.sum(weights * np.exp(4j * headings)) / max(float(weights.sum()), 1e-12)
+    angle = float(np.angle(vote)) / 4
+    c, s = math.cos(angle), math.sin(angle)
+    axes = np.array([[c, -s], [s, c]])
+    # Sample uniformly by arclength, independent of contour compression.
+    segments = np.roll(points, -1, axis=0) - points
+    lengths = np.linalg.norm(segments, axis=1)
+    ends = np.cumsum(lengths)
+    samples = np.linspace(0, ends[-1], max(len(points), 256), endpoint=False)
+    idx = np.searchsorted(ends, samples, side="right")
+    alpha = 1 - (ends[idx] - samples) / lengths[idx]
+    xy = (points[idx] + alpha[:, None] * segments[idx]) @ axes
+    (x0, y0), (x1, y1) = np.percentile(xy, (1, 99), axis=0)
+    return np.array([[x0,y0],[x1,y0],[x1,y1],[x0,y1]]) @ axes.T, float(abs(vote))
+
+
+def plan_support(fp: TowelFootprint, plan: Any, plane: TablePlane, params: Mapping[str, Any]) -> dict[str, Any]:
+    """Check each proposed hem contact against the actual mask, including cutouts."""
+    cfg = params["perception"]
+    if fp.contour_2d is None:
+        return {"ok": False, "reason": "missing_contour"}
+    keys = ("left_grasp", "right_grasp", "left_receive", "right_receive")
+    pts = plane.base_to_table_2d(np.vstack([getattr(plan, k + "_base") for k in keys]))
+    distances = {k: float(cv2.pointPolygonTest(fp.contour_2d, tuple(pt), True)) for k, pt in zip(keys, pts)}
+    why = ""
+    if fp.edge_consensus < float(cfg["min_edge_consensus"]):
+        why = "ambiguous_edge_orientation"
+    elif not all(abs(d) <= float(cfg["max_edge_error_m"]) for d in distances.values()):
+        why = "unsupported_hem"
+    return {"ok": not why, "reason": why, "edge_distances_m": distances, "edge_consensus": fp.edge_consensus}
+
+
 def _footprint_from_table_2d_contour(
     pts_2d: np.ndarray,
     *,
@@ -943,9 +989,8 @@ def _footprint_from_table_2d_contour(
     if not (min_area_m2 <= mask_area_m2 <= max_area_m2):
         return None
 
-    rect = cv2.minAreaRect(pts_2d.astype(np.float32))
-    box_2d = cv2.boxPoints(rect).astype(np.float64)
-    w_r, h_r = float(rect[1][0]), float(rect[1][1])
+    box_2d, consensus = _edge_rectangle(pts_2d, float(p_cfg.get("max_edge_error_m", 0.01)))
+    w_r, h_r = (float(np.linalg.norm(box_2d[i] - box_2d[i-1])) for i in (1, 2))
     length_m = max(w_r, h_r)
     width_m = min(w_r, h_r)
     rect_area_m2 = length_m * width_m
@@ -957,7 +1002,7 @@ def _footprint_from_table_2d_contour(
 
     corners_base_arr = table_plane.table_2d_to_base(box_2d, height_m=0.0)
     corners_ordered = _order_rect_corners(box_2d, corners_base_arr)
-    center_base = table_plane.table_2d_to_base(np.asarray(rect[0], dtype=np.float64), height_m=0.0)
+    center_base = table_plane.table_2d_to_base(box_2d.mean(axis=0), height_m=0.0)
     e0 = box_2d[1] - box_2d[0]
     e1 = box_2d[2] - box_2d[1]
     if float(np.linalg.norm(e0)) >= float(np.linalg.norm(e1)):
@@ -985,6 +1030,8 @@ def _footprint_from_table_2d_contour(
         mask_area_px=int(mask_area_px),
         depth_used=depth_used,
         camera=camera_label,
+        contour_2d=pts_2d.astype(np.float32),
+        edge_consensus=consensus,
     )
     score = mask_area_m2 * (0.5 + 0.5 * rectangularity)
     return score, fp
@@ -1066,6 +1113,7 @@ def segment_towel_multi_camera(
     params: Mapping[str, Any],
     *,
     workspace_xy: tuple[tuple[float, float], tuple[float, float]] | None = None,
+    diagnostics: dict[str, Any] | None = None,
 ) -> TowelFootprint | None:
     """Fuse tabletop observations from multiple calibrated cameras in ``base_link``.
 
@@ -1191,6 +1239,10 @@ def segment_towel_multi_camera(
         )
         point_cursor += n_pts_view
 
+    if p_cfg.get("require_view_agreement") and len(view_meta) < 2:
+        if diagnostics is not None:
+            diagnostics["reason"] = "missing_calibrated_wrist_support"
+        return None
     if not pts_2d_list:
         return None
     pts_2d_all = np.vstack(pts_2d_list)
@@ -1345,11 +1397,15 @@ def segment_towel_multi_camera(
                 tgrid_v[iv[s_idx:e_idx], iu[s_idx:e_idx]] = 255
                 tgrid_v = np.asarray(cv2.morphologyEx(tgrid_v, cv2.MORPH_CLOSE, close_kernel), dtype=np.uint8)
                 singles.append((fp_v, grid_v, tgrid_v > 0, has_fk_map))
+        if len(singles) < 2 and p_cfg.get("require_view_agreement"):
+            if diagnostics is not None:
+                diagnostics["reason"] = "insufficient_independent_wrist_masks"
+            return None
         if len(singles) >= 2:
             max_single_area = max(fp_v.area_m2 for fp_v, _, _, _ in singles)
             bloat_ratio = fp_multi.area_m2 / max(max_single_area, 1e-6)
             misregistered = False
-            if bloat_ratio >= max_bloat:
+            if bloat_ratio >= max_bloat or p_cfg.get("require_view_agreement"):
                 for i in range(len(singles)):
                     _, gi, ti, _ = singles[i]
                     ai = int(np.count_nonzero(gi))
@@ -1357,7 +1413,7 @@ def segment_towel_multi_camera(
                         _, gj, tj, _ = singles[j]
                         aj = int(np.count_nonzero(gj))
                         ov = float(np.count_nonzero(gi & gj)) / float(max(1, min(ai, aj)))
-                        if ov < min_ov:
+                        if ov < min_ov and not p_cfg.get("require_view_agreement"):
                             continue
                         shared_fov = ti & tj
                         gi_s = gi & shared_fov
@@ -1365,18 +1421,29 @@ def segment_towel_multi_camera(
                         ni_s = int(np.count_nonzero(gi_s))
                         nj_s = int(np.count_nonzero(gj_s))
                         if ni_s < 20 or nj_s < 20:
+                            if p_cfg.get("require_view_agreement"):
+                                if diagnostics is not None:
+                                    diagnostics["reason"] = "insufficient_shared_wrist_support"
+                                return None
                             continue
                         vi_s, ui_s = np.nonzero(gi_s)
                         vj_s, uj_s = np.nonzero(gj_s)
                         ci_s = np.array([u_min + float(np.mean(ui_s)) * res_m, v_min + float(np.mean(vi_s)) * res_m])
                         cj_s = np.array([u_min + float(np.mean(uj_s)) * res_m, v_min + float(np.mean(vj_s)) * res_m])
                         sep_shared = float(np.linalg.norm(ci_s - cj_s))
+                        if diagnostics is not None:
+                            diagnostics.update(shared_centroid_gap_m=sep_shared, max_registration_gap_m=max_reg_sep,
+                                               cameras=[singles[i][0].camera, singles[j][0].camera])
                         if sep_shared >= max_reg_sep:
                             misregistered = True
                             break
                     if misregistered:
                         break
             if misregistered:
+                if p_cfg.get("require_view_agreement"):
+                    if diagnostics is not None:
+                        diagnostics["reason"] = "wrist_registration_disagreement"
+                    return None
                 singles.sort(
                     key=lambda item: (
                         0 if not item[3] else 1,
@@ -2374,10 +2441,11 @@ def verify_settled_fold(
     if initial_area_m2 is None or not math.isfinite(initial_area_m2) or initial_area_m2 <= 0.0:
         return {"ok": False, "reason": "missing_initial_towel_area"}
     area_ratio = float(fp2.area_m2 / initial_area_m2)
-    area_ok = abs(area_ratio - float(expected_area_ratio)) <= area_tol
-
-    rect_ok = fp2.rectangularity >= min_rect
-    aspect_ok = fp2.aspect_ratio <= max_aspect
+    # Half and quarter acceptance bands must never intersect, even on a relaxed replay.
+    area_tol = min(area_tol, 0.12)
+    area_ok = all(abs(fp.area_m2 / initial_area_m2 - expected_area_ratio) <= area_tol for fp in (fp1, fp2))
+    rect_ok = all(fp.rectangularity >= min_rect for fp in (fp1, fp2))
+    aspect_ok = all(fp.aspect_ratio <= max_aspect for fp in (fp1, fp2))
     ok = settled and area_ok and rect_ok and aspect_ok
     reasons = []
     if not settled:
@@ -2490,6 +2558,7 @@ def segment_towel_from_cams(
     openings: tuple[float, float],
     params: Mapping[str, Any],
     workspace_xy: tuple[tuple[float, float], tuple[float, float]] | None,
+    diagnostics: dict[str, Any] | None = None,
 ) -> TowelFootprint | None:
     """Segment towel from best calibrated view (base -> fused dual wrists -> single wrist)."""
     geom = _load_geometry()
@@ -2514,14 +2583,16 @@ def segment_towel_from_cams(
             )
         ]
 
+    require_agreement = p_cfg.get("require_view_agreement", False)
+    base_fp = None
     if "base" in preferred and cams.get("base") and cams["base"].get("camera") is not None:
         b = cams["base"]
-        fp = segment_towel_on_table(
+        base_fp = segment_towel_on_table(
             b["rgb"], b.get("depth"), b["camera"], table_plane, params,
             self_mask_polys=_masks(b["camera"], b["rgb"]), workspace_xy=workspace_xy,
         )
-        if fp is not None:
-            return fp
+        if base_fp is not None and not require_agreement:
+            return base_fp
 
     views: list[dict[str, Any]] = [
         {
@@ -2535,9 +2606,24 @@ def segment_towel_from_cams(
         if c != "base" and cams.get(c) and cams[c].get("camera") is not None
     ]
     if len(views) >= 2:
-        fp_m = segment_towel_multi_camera(views, table_plane, params, workspace_xy=workspace_xy)
+        fp_m = segment_towel_multi_camera(views, table_plane, params, workspace_xy=workspace_xy, diagnostics=diagnostics)
+        if require_agreement:
+            if fp_m is None:
+                return None
+            if base_fp is not None:
+                delta = max(float(np.linalg.norm(base_fp.corners_base[k] - v)) for k, v in fp_m.corners_base.items())
+                if delta > float(p_cfg["max_edge_error_m"]):
+                    if diagnostics is not None:
+                        diagnostics.update(reason="base_wrist_disagreement", max_corner_gap_m=delta)
+                    return None
+                return base_fp
+            return fp_m
         if fp_m is not None:
             return fp_m
+    if require_agreement:
+        if base_fp is None and diagnostics is not None:
+            diagnostics["reason"] = "missing_calibrated_views"
+        return base_fp
     for v in views:
         fp = segment_towel_on_table(
             v["rgb"], v.get("depth"), v["camera"], table_plane, params,

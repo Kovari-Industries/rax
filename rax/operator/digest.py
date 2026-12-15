@@ -190,8 +190,8 @@ def _summarize_trace(
 
     planned_vs_actual_palms: list[dict[str, Any]] = []
     for ev in raw_trace:
-        if ev.get("event") == "laydown_check":
-            entry: dict[str, Any] = {"event": "laydown_check", "reason": ev.get("reason")}
+        if ev.get("event") in ("laydown_check", "approach_fk", "approach_hover_fk", "approach_stopped_fk"):
+            entry: dict[str, Any] = {"event": ev["event"], "stage": ev.get("stage"), "reason": ev.get("reason")}
             for k in (
                 "left_error_m", "right_error_m",
                 "left_planned_palm", "left_actual_palm",
@@ -215,6 +215,12 @@ def _summarize_trace(
     first_divergence: dict[str, Any] | None = None
     for ev in raw_trace:
         etype = ev.get("event")
+        if etype == "view_agreement" and ev.get("ok") is False and ev.get("reason"):
+            first_divergence = {"source": etype, "stage": "localize", "reason": ev["reason"]}
+            break
+        if etype == "approach_action_failed":
+            first_divergence = {"source": etype, "stage": ev.get("stage"), "reason": ev.get("reason")}
+            break
         if etype == "gate_bypassed":
             first_divergence = {"source": "gate_bypassed", "stage": ev.get("stage") or ev.get("gate"), "reason": ev.get("reason", "")}
             break
@@ -227,9 +233,6 @@ def _summarize_trace(
         if etype == "laydown_check" and ev.get("reason") != "completed":
             first_divergence = {"source": etype, "stage": "laydown", "reason": str(ev.get("reason", ""))}
             break
-        if etype == "preview" and ev.get("valid") is False:
-            first_divergence = {"source": "preview", "stage": ev.get("label", ""), "reason": ev.get("reason", "")}
-            break
     if first_divergence is None and failure_bundles:
         fb = failure_bundles[0]
         first_divergence = {"source": "failure_bundle", "stage": fb.get("step", ""), "reason": fb.get("error", "")}
@@ -237,12 +240,16 @@ def _summarize_trace(
     run_ok = all((r.get("summary") or {}).get("ok") is True for r in run_results) if run_results else True
     term_ver = measured.get("terminal_verification")
     mid_ver = measured.get("fold1_verification")
-    ver_ok = True
-    if isinstance(term_ver, Mapping) and term_ver.get("ok") is False:
-        ver_ok = False
-    if isinstance(mid_ver, Mapping) and mid_ver.get("ok") is False and measured.get("mode") == "fold1_only":
-        ver_ok = False
-    goal_achieved = bool(run_ok and not failure_bundles and not gate_bypassed and ver_ok)
+    mode = measured.get("mode")
+    ver_ok = measured.get("goal_achieved") is not False and measured.get("execute") is not False
+    if mode in ("fold1_only", "full_quarter_fold"):
+        ver_ok = ver_ok and isinstance(mid_ver, Mapping) and mid_ver.get("ok") is True
+    if mode in ("fold2_only", "full_quarter_fold"):
+        ver_ok = ver_ok and isinstance(term_ver, Mapping) and term_ver.get("ok") is True
+    executed = all(r.get("summary", {}).get("execute") is not False for r in run_results)
+    if any(r.get("summary", {}).get("task") == "fold_towel" for r in run_results):
+        ver_ok = ver_ok and measured.get("goal_achieved") is True
+    goal_achieved = bool(run_results and executed and run_ok and not failure_bundles and not gate_bypassed and ver_ok)
 
     measured_compact = {
         k: measured[k]
@@ -261,6 +268,8 @@ def _summarize_trace(
         "goal_achieved": goal_achieved,
         "first_divergence": first_divergence,
         "planned_vs_actual_palms": planned_vs_actual_palms,
+        "view_agreement": [ev for ev in raw_trace if ev.get("event") == "view_agreement"],
+        "qualified_paths": [ev for ev in raw_trace if ev.get("event") == "fold_path_qualified"],
         "hover_refinements": hover_refinements,
         "ik_fallbacks": ik_fallbacks,
         "measured": measured_compact,
@@ -341,54 +350,50 @@ def _build_keyframes(
     kf_dir = out_dir / "keyframes"
     saved: dict[str, str] = {}
 
-    def _match_frame(ev: Mapping[str, Any] | None, fallback_idx: int) -> tuple[Path, dict[str, Any]]:
-        if ev is not None:
-            oid = ev.get("observation_id")
-            if isinstance(oid, str) and oid:
-                if oid in by_key:
-                    return by_key[oid]
-                for key, pair in by_key.items():
-                    if oid.startswith(f"{key}-") or key.startswith(f"{oid}-"):
-                        return pair
-            for path_str in (ev.get("cameras") or {}).values():
-                if isinstance(path_str, str):
-                    parent_name = Path(path_str).parent.name
-                    if parent_name in by_key:
-                        return by_key[parent_name]
-        return frames[fallback_idx]
+    def _match_frame(ev: Mapping[str, Any] | None) -> tuple[Path, dict[str, Any]] | None:
+        if not ev:
+            return None
+        oid = ev.get("observation_id")
+        if isinstance(oid, str) and oid:
+            return by_key.get(oid)
+        for path_str in (ev.get("cameras") or {}).values():
+            if isinstance(path_str, str) and (frame := by_key.get(Path(path_str).parent.name)):
+                return frame
+        return None
 
     # 1. Observe overlay (segmented towel polygon + planned grasp/receive dots).
     obs_kf = next((ev for ev in kf_events if ev.get("tag") == "observe"), None)
-    obs_folder, obs_meta = _match_frame(obs_kf, 0)
-    corners = (obs_kf or {}).get("corners_base")
-    if corners is None:
-        loc_ev = next((ev for ev in raw_trace if ev.get("event") == "initial_towel_localized"), None)
-        if loc_ev:
-            corners = loc_ev.get("corners_base")
-    dots: dict[str, tuple[Sequence[float], tuple[int, int, int]]] = {}
-    if obs_kf:
-        pg = obs_kf.get("planned_grasps") or {}
-        pr = obs_kf.get("planned_receives") or {}
-        if "left" in pg:
-            dots["L_grasp"] = (pg["left"], (0, 255, 0))
-        if "right" in pg:
-            dots["R_grasp"] = (pg["right"], (255, 0, 255))
-        if "left" in pr:
-            dots["L_recv"] = (pr["left"], (0, 165, 255))
-        if "right" in pr:
-            dots["R_recv"] = (pr["right"], (0, 140, 255))
-    path_obs = _render_keyframe_strip(
-        obs_folder, obs_meta, kf_dir / "observe_overlay.jpg",
-        title="observe", corners_base=corners, dots_base=dots,
-    )
-    if path_obs:
-        saved["observe_overlay"] = path_obs
+    if (matched := _match_frame(obs_kf)):
+        obs_folder, obs_meta = matched
+        corners = (obs_kf or {}).get("corners_base")
+        if corners is None:
+            loc_ev = next((ev for ev in raw_trace if ev.get("event") == "initial_towel_localized"), None)
+            if loc_ev:
+                corners = loc_ev.get("corners_base")
+        dots: dict[str, tuple[Sequence[float], tuple[int, int, int]]] = {}
+        if obs_kf:
+            pg = obs_kf.get("planned_grasps") or {}
+            pr = obs_kf.get("planned_receives") or {}
+            if "left" in pg:
+                dots["L_grasp"] = (pg["left"], (0, 255, 0))
+            if "right" in pg:
+                dots["R_grasp"] = (pg["right"], (255, 0, 255))
+            if "left" in pr:
+                dots["L_recv"] = (pr["left"], (0, 165, 255))
+            if "right" in pr:
+                dots["R_recv"] = (pr["right"], (0, 140, 255))
+        path_obs = _render_keyframe_strip(
+            obs_folder, obs_meta, kf_dir / "observe_overlay.jpg",
+            title="observe", corners_base=corners, dots_base=dots,
+        )
+        if path_obs:
+            saved["observe_overlay"] = path_obs
 
     # 2. Hover close-up overlay (planned vs refined grasp dots).
     hover_kfs = [ev for ev in kf_events if str(ev.get("tag", "")).endswith("_hover")]
-    if hover_kfs:
+    if hover_kfs and (matched := _match_frame(hover_kfs[-1])):
         hkf = hover_kfs[-1]
-        h_folder, h_meta = _match_frame(hkf, min(len(frames) - 1, 1))
+        h_folder, h_meta = matched
         h_dots: dict[str, tuple[Sequence[float], tuple[int, int, int]]] = {}
         pg = hkf.get("planned_grasps") or {}
         if "left" in pg:
@@ -416,9 +421,8 @@ def _build_keyframes(
 
     # 3. Post-lift keyframe.
     lift_kfs = [ev for ev in kf_events if str(ev.get("tag", "")).endswith("_post_lift")]
-    if lift_kfs:
-        lkf = lift_kfs[-1]
-        l_folder, l_meta = _match_frame(lkf, -1)
+    if lift_kfs and (matched := _match_frame(lift_kfs[-1])):
+        l_folder, l_meta = matched
         proof_evs = [ev for ev in raw_trace if ev.get("event") == "proof_lift"]
         banner = ""
         if proof_evs:
@@ -429,16 +433,15 @@ def _build_keyframes(
             saved["post_lift"] = path_l
 
     # 4. Post-fold keyframe.
-    fold_kfs = [ev for ev in kf_events if ev.get("tag") in ("post_fold", "post_fold1")]
-    f_folder, f_meta = _match_frame(fold_kfs[-1] if fold_kfs else None, -1)
-    ver_evs = [ev for ev in raw_trace if ev.get("event") in ("fold2_terminal_verify", "fold1_half_fold_verify")]
-    banner = ""
-    if ver_evs:
-        v = ver_evs[-1]
-        banner = f"ratio={v.get('area_ratio')} rect={v.get('rectangularity')} ok={v.get('ok')}"
-    path_f = _render_keyframe_strip(f_folder, f_meta, kf_dir / "post_fold.jpg", title="post_fold", banner=banner)
-    if path_f:
-        saved["post_fold"] = path_f
+    for tag, verification in (("post_fold1", "fold1_half_fold_verify"), ("post_fold", "fold2_terminal_verify")):
+        event = next((ev for ev in reversed(kf_events) if ev.get("tag") == tag), None)
+        if not (matched := _match_frame(event)):
+            continue
+        v = next((ev for ev in reversed(raw_trace) if ev.get("event") == verification), None)
+        banner = f"ratio={v.get('area_ratio')} rect={v.get('rectangularity')} ok={v.get('ok')}" if v else ""
+        path_f = _render_keyframe_strip(*matched, kf_dir / f"{tag}.jpg", title=tag, banner=banner)
+        if path_f:
+            saved[tag] = path_f
 
     return saved
 

@@ -155,7 +155,7 @@ def _render_synthetic_table_scene(
 def test_bundle_preflight_and_hashes_pass():
     bundle = PolicyBundle.load(BUNDLE_DIR)
     verified = bundle.verify_sources()
-    assert set(verified) == {"geometry.py", "gripper_profiles.json", "perception.py", "policy.py", "trajectories.py"}
+    assert set(verified) == {"geometry.py", "gripper_profiles.json", "perception.py", "policy.py", "qualification.py", "trajectories.py"}
     assert bundle.task == "fold_towel"
     assert bundle.parameters["gripper_profile"] == "openarm_fine_tip"
     assert bundle.status == "rehearsed"
@@ -445,14 +445,9 @@ def test_fold1_and_fold2_trajectories_respect_invariants():
 
     plan1 = traj.choose_fold_plan(fp, 1, plane, bundle.parameters)
     assert plan1.direction_name == "near_to_far"
-    # With avoid_cross_body_side_fold=True (default for fixed-carriage Evo v3), Fold 2 stays symmetric near_to_far.
-    plan2_sym = traj.choose_fold_plan(fp, 2, plane, bundle.parameters, previous_travel_dir_base=plan1.travel_dir_base)
-    assert plan2_sym.direction_name == "near_to_far"
-    # With avoid_cross_body_side_fold=False, Fold 2 folds perpendicularly (left_to_right).
-    params_perp = copy.deepcopy(bundle.parameters)
-    params_perp["fold2"]["avoid_cross_body_side_fold"] = False
-    plan2 = traj.choose_fold_plan(fp, 2, plane, params_perp, previous_travel_dir_base=plan1.travel_dir_base)
+    plan2 = traj.choose_fold_plan(fp, 2, plane, bundle.parameters, previous_travel_dir_base=plan1.travel_dir_base)
     assert plan2.direction_name == "left_to_right"
+    assert abs(plan1.travel_dir_base @ plan2.travel_dir_base) < 1e-6
 
     # Landscape towel (wide along Y) still chooses symmetric near_to_far Fold 1 when prefer_near_to_far_first=True.
     fp_land = perc.TowelFootprint(
@@ -732,9 +727,22 @@ class FakeEvoTowelEnv:
         return None
 
 
+def _bringup_params(base_params: dict[str, Any]) -> dict[str, Any]:
+    """Explicit opt-in for mock stations with partial views, unlimited reach and approximate FK."""
+    params = copy.deepcopy(base_params)
+    params["reach"].update(require_full_preview=False, enable_pre_pull=True, allow_laydown_clamp=True)
+    params["perception"].update(require_view_agreement=False, multi_cam_max_registration_disagreement_m=0.045)
+    params["pickup"]["max_retries"] = 2
+    ver = params["verification"]
+    ver.update({key: False for key in ver if key.startswith("enforce_")})
+    ver.update(verify_gripper_urdf=False, min_fold_rectangularity=0.4, max_release_error_m=0.045)
+    ver.pop("max_palm_error_m")
+    return params
+
+
 def _strict_params(base_params: dict[str, Any], *, mode: str | None = None) -> dict[str, Any]:
     """Enable strict qualification gates on top of the bundle's bring-up defaults."""
-    p = copy.deepcopy(base_params)
+    p = _bringup_params(base_params)
     if mode is not None:
         p["mode"] = mode
     p["dynamics"]["sag_compensation"] = True
@@ -773,9 +781,9 @@ def test_replay_policy_preview_and_live_execution_both_modes(tmp_path):
 
     env_preview._write_obs = _abs_obs  # type: ignore[method-assign]
     replay = replay_policy(BUNDLE_DIR, [("preview_ep", env_preview)])
-    assert replay["passed"] == 1 and replay["failed"] == 0, replay
+    assert replay["passed"] == 0 and replay["failed"] == 1, replay
     called_tools = [name for name, _ in env_preview.calls]
-    assert "evo_preview" in called_tools
+    assert "evo_observe" in called_tools
     assert "evo_move_pair" not in called_tools
     assert "evo_set_grip" not in called_tools
 
@@ -793,13 +801,14 @@ def test_replay_policy_preview_and_live_execution_both_modes(tmp_path):
     assert grip_sides and all(s == "both" for s in grip_sides)
     assert any(name == "evo_move_pair" and "contact_stop" in args for name, args in env_full.calls)
 
-    # 2b. Default bring-up bundle via run_policy_bundle also completes quarter-fold cleanly.
+    # 2b. The same out-of-reach scene must stop before any contact under shipped settings.
     env_default = FakeEvoTowelEnv(ws)
     summary_full = run_policy_bundle(
         BUNDLE_DIR, ws, tmp_path / "run_full", execute=True, episodes=1, context_factory=lambda: env_default
     )
-    assert summary_full["ok"] is True, summary_full
-    assert summary_full["outcomes"][0]["result"]["step"] == "quarter_fold_complete"
+    assert summary_full["ok"] is False, summary_full
+    assert summary_full["outcomes"][0]["result"]["step"] in ("localize_initial_towel", "fold1_pickup")
+    assert not any(t in ("evo_move_pair", "evo_set_grip") for t, _ in env_default.calls)
     assert (tmp_path / "run_full" / "episode-001" / "trace.json").is_file()
 
     # 3. Stage-1 neon-v4-apex parity mode ("fold2_only") in strict mode with contact_stop!
@@ -1353,7 +1362,7 @@ class FakeWristOnlyEvoEnv(FakeEvoTowelEnv):
 
 def test_wrist_only_station_moves_to_observe_and_completes_quarter_fold(tmp_path):
     bundle, run = load_policy(BUNDLE_DIR)
-    params = copy.deepcopy(bundle.parameters)
+    params = _bringup_params(bundle.parameters)
     params["observe"]["settle_s"] = 0.0
     params["verification"]["post_release_settle_s"] = 0.0
     # Inject a fixed_sim_joint into observe waypoint to verify it is stripped cleanly.
@@ -1406,7 +1415,7 @@ def test_wrist_only_station_moves_to_observe_and_completes_quarter_fold(tmp_path
 
 def test_supervised_horizon_chunking_for_move_body_and_move_pair(tmp_path, monkeypatch):
     bundle, run = load_policy(BUNDLE_DIR)
-    params = copy.deepcopy(bundle.parameters)
+    params = _bringup_params(bundle.parameters)
     params["observe"]["settle_s"] = 0.0
     params["verification"]["post_release_settle_s"] = 0.0
 
@@ -1463,14 +1472,15 @@ def test_supervised_horizon_chunking_for_move_body_and_move_pair(tmp_path, monke
     assert res_prev.why == "observe_pose_preview_ok_requires_execute"
     assert res_prev.measured["observe_preview_ok"] is True
 
-    # Live execution must dispatch directly (no duplicate evo_preview calls) and still chunk horizon refusals.
+    # Joint motion still chunks horizon refusals. Recheck Cartesian descent from the measured hover.
     env.calls.clear()
     split_once["done"] = False
     res_live = run(env, params, execute=True, workspace=ws, output_dir=tmp_path / "out_live")
     assert res_live.ok is True, res_live
     assert res_live.step == "quarter_fold_complete"
     assert split_once["done"] is True
-    assert not any(t == "evo_preview" for t, _ in env.calls)
+    previews = [args["action"] for t, args in env.calls if t == "evo_preview"]
+    assert previews and all(a["kind"] == "move_pair" for a in previews)
     move_bodies = [args for t, args in env.calls if t == "evo_move_body"]
     # Hanging -> wp0 (delta J4 ~ 1.73 rad at 0.075 rad/s -> > 22 s) splits into >= 2 segments.
     assert len(move_bodies) >= 5
@@ -1484,7 +1494,7 @@ def test_bringup_gates_degrade_gracefully_and_log_telemetry(tmp_path, monkeypatc
     import json
 
     bundle, run = load_policy(BUNDLE_DIR)
-    params = copy.deepcopy(bundle.parameters)
+    params = _bringup_params(bundle.parameters)
     params["dynamics"]["sag_compensation"] = True  # verify graceful degradation even when requested
     params["dynamics"]["use_contact_stop"] = True  # verify graceful degradation even when requested
     params["observe"]["settle_s"] = 0.0
@@ -1528,7 +1538,7 @@ def test_bringup_gates_degrade_gracefully_and_log_telemetry(tmp_path, monkeypatc
     # 2. fold2_only bring-up closes & retains open grips in place and proceeds even without lifted cloth.
     ws_f2 = tmp_path / "ws_bu_f2"
     ws_f2.mkdir()
-    params_f2 = copy.deepcopy(bundle.parameters)
+    params_f2 = _bringup_params(bundle.parameters)
     params_f2["mode"] = "fold2_only"
     params_f2["verification"]["post_release_settle_s"] = 0.0
     env_f2 = FakeEvoTowelEnv(ws_f2, start_half_folded=True)
@@ -1544,7 +1554,7 @@ def test_bringup_gates_degrade_gracefully_and_log_telemetry(tmp_path, monkeypatc
     ws_err = tmp_path / "ws_err"
     ws_err.mkdir()
     env_err = FakeWristOnlyEvoEnv(ws_err, start_hanging=True)
-    params_no_obs = copy.deepcopy(bundle.parameters)
+    params_no_obs = _bringup_params(bundle.parameters)
     params_no_obs["observe"]["enabled"] = False
     out_err = run(env_err, params_no_obs, execute=False, workspace=ws_err)
     assert out_err.ok is False
@@ -1640,7 +1650,8 @@ def test_multi_wrist_registration_bloat_prefers_unremapped_camera():
         {"camera": cam_l_bad, "rgb": rgb_l, "depth": dep_l, "has_fk_joint_map": True},
         {"camera": cam_r, "rgb": rgb_r, "depth": dep_r, "has_fk_joint_map": False},
     ]
-    fp = perc.segment_towel_multi_camera(views, plane, bundle.parameters)
+    assert perc.segment_towel_multi_camera(views, plane, bundle.parameters) is None
+    fp = perc.segment_towel_multi_camera(views, plane, _bringup_params(bundle.parameters))
     assert fp is not None
     assert fp.camera == "right_arm"
     assert abs(fp.area_m2 - (0.34 * 0.42)) < 0.025
@@ -1695,21 +1706,22 @@ def test_fold1_apex_scale_pre_pull_reach_clamp_and_fold1_only_mode(tmp_path):
     )
 
     plan_far = traj.choose_fold_plan(fp_far, 1, plane, bundle.parameters)
-    pull_m = traj.compute_pre_pull_distance_m(plan_far, bundle.parameters)
+    assert traj.compute_pre_pull_distance_m(plan_far, bundle.parameters) == 0
+    pull_m = traj.compute_pre_pull_distance_m(plan_far, _bringup_params(bundle.parameters))
     assert 0.06 <= pull_m <= 0.12
     pp = traj.pre_pull_waypoints(plan_far, pull_m, profile, plane, bundle.parameters)
     assert len(pp["approach_and_gather"]) == 3 and len(pp["slide"]) == 3 and len(pp["lift_clear"]) == 1
     assert pp["pull_vector_base"][0] < -0.05
 
     # Reach clamp pulls excess receiving X inward cleanly.
-    clamped, info = traj.clamp_fold_plan_reach(plan_far, plane, bundle.parameters)
+    clamped, info = traj.clamp_fold_plan_reach(plan_far, plane, _bringup_params(bundle.parameters))
     assert info is not None and info["clamped_shift_m"] > 0.0
     assert float(clamped.left_receive_base[0]) < float(plan_far.left_receive_base[0])
 
     # fold1.apex_scale lowers peak hinge height relative to apex_scale=1.0.
-    p_full = copy.deepcopy(bundle.parameters)
+    p_full = _bringup_params(bundle.parameters)
     p_full["fold1"]["apex_scale"] = 1.0
-    p_flat = copy.deepcopy(bundle.parameters)
+    p_flat = _bringup_params(bundle.parameters)
     p_flat["fold1"]["apex_scale"] = 0.5
     s_l = clamped.left_grasp_base + np.array([0.0, 0.0, 0.055])
     s_r = clamped.right_grasp_base + np.array([0.0, 0.0, 0.055])
@@ -1745,7 +1757,7 @@ def test_fold1_apex_scale_pre_pull_reach_clamp_and_fold1_only_mode(tmp_path):
         return res
 
     env.value = shift_on_pre_pull  # type: ignore[method-assign]
-    params_f1 = copy.deepcopy(bundle.parameters)
+    params_f1 = _bringup_params(bundle.parameters)
     params_f1["mode"] = "fold1_only"
     params_f1["verification"]["post_release_settle_s"] = 0.0
 
@@ -1808,7 +1820,7 @@ def test_joint_space_hover_model_busy_retry_and_rate_limit_backoff(tmp_path, mon
         return orig_val(tool, **kwargs)
 
     monkeypatch.setattr(env, "value", enhanced_val)
-    params = copy.deepcopy(bundle.parameters)
+    params = _bringup_params(bundle.parameters)
     params["mode"] = "fold1_only"
     params["observe"]["settle_s"] = 0.0
     params["verification"]["post_release_settle_s"] = 0.0
@@ -1832,7 +1844,6 @@ def test_three_tier_model_busy_retry_across_tools_and_dispatched_no_retry(tmp_pa
     from sdk.evo import EvoActionFailed
 
     bundle, run = load_policy(BUNDLE_DIR)
-    policy_mod = _load_bundle_mod("policy")
     ws = tmp_path / "ws_busy_all"
     ws.mkdir()
     env = FakeWristOnlyEvoEnv(ws, start_hanging=False)
@@ -1870,7 +1881,7 @@ def test_three_tier_model_busy_retry_across_tools_and_dispatched_no_retry(tmp_pa
         return orig_val(tool, **kwargs)
 
     monkeypatch.setattr(env, "value", busy_val)
-    params = copy.deepcopy(bundle.parameters)
+    params = _bringup_params(bundle.parameters)
     params["mode"] = "fold1_only"
     params["observe"]["settle_s"] = 0.0
     params["verification"]["post_release_settle_s"] = 0.0
@@ -1944,7 +1955,7 @@ def test_three_tier_laydown_safety_and_terminal_gate_separation(tmp_path, monkey
             return orig_val(tool, **kwargs)
 
         monkeypatch.setattr(env, "value", inject_t3)
-        params = copy.deepcopy(bundle.parameters)
+        params = _bringup_params(bundle.parameters)
         params["mode"] = "fold2_only"
         params["verification"]["enforce_laydown_gate"] = False
         params["verification"]["post_release_settle_s"] = 0.0
@@ -1978,7 +1989,7 @@ def test_three_tier_laydown_safety_and_terminal_gate_separation(tmp_path, monkey
         return res
 
     monkeypatch.setattr(env_stale, "value", inject_stale)
-    params_bu = copy.deepcopy(bundle.parameters)
+    params_bu = _bringup_params(bundle.parameters)
     params_bu["mode"] = "fold1_only"
     params_bu["verification"]["enforce_proof_lift"] = False
     res_stale = run(env_stale, params_bu, execute=True, workspace=ws_stale)
@@ -1989,7 +2000,7 @@ def test_three_tier_laydown_safety_and_terminal_gate_separation(tmp_path, monkey
     ws_term.mkdir()
     out_term = tmp_path / "out_term"
     env_term = FakeEvoTowelEnv(ws_term, start_half_folded=True)
-    params_term = copy.deepcopy(bundle.parameters)
+    params_term = _bringup_params(bundle.parameters)
     params_term["mode"] = "fold2_only"
     params_term["verification"]["enforce_terminal_gate"] = False
     params_term["verification"]["post_release_settle_s"] = 0.0
@@ -2046,7 +2057,7 @@ def test_three_tier_ik_fallback_sweep_preview_and_exhaustion(tmp_path, monkeypat
         return orig_ik(tool, **kwargs)
 
     monkeypatch.setattr(env_ik, "value", ik_pitch_gate)
-    params_ik = copy.deepcopy(bundle.parameters)
+    params_ik = _bringup_params(bundle.parameters)
     params_ik["mode"] = "fold1_only"
     params_ik["pickup"]["grasp_pitch_down_deg"] = 15.0
     params_ik["pickup"]["pitch_candidates_deg"] = [25.0, 45.0, 60.0]
@@ -2181,7 +2192,7 @@ def test_hover_self_collision_preview_selects_25deg_and_rechecks_after_grip_open
         return orig_ok(tool, **kwargs)
 
     monkeypatch.setattr(env_ok, "value", sc_val)
-    params = copy.deepcopy(bundle.parameters)
+    params = _bringup_params(bundle.parameters)
     params["mode"] = "fold1_only"
     params["pickup"]["grasp_pitch_down_deg"] = 15.0
     params["pickup"]["pitch_candidates_deg"] = [25.0, 45.0, 60.0]
@@ -2353,7 +2364,7 @@ def test_steep_top_down_and_independent_left_right_wrist_orientations():
     )
 
     # 1. Independent left/right steep pitches + opposing toe-in yaw produce distinct valid SO(3) palm quats.
-    params_asym = copy.deepcopy(bundle.parameters)
+    params_asym = _bringup_params(bundle.parameters)
     params_asym["pickup"]["left_pitch_down_deg"] = 60.0
     params_asym["pickup"]["right_pitch_down_deg"] = 45.0
     params_asym["pickup"]["left_yaw_offset_deg"] = 15.0
@@ -2366,7 +2377,7 @@ def test_steep_top_down_and_independent_left_right_wrist_orientations():
     assert math.degrees(math.asin(float(np.clip(-rot_r[2, 2], -1.0, 1.0)))) == pytest.approx(45.0, abs=0.2)
 
     # 2. Steep top-down "across_edge" mode aligns palm +Y jaw axis along travel_dir (+X) instead of edge (+Y).
-    params_across = copy.deepcopy(bundle.parameters)
+    params_across = _bringup_params(bundle.parameters)
     params_across["pickup"]["grasp_pitch_down_deg"] = 75.0
     params_across["pickup"]["jaw_axis_mode"] = "across_edge"
     plan_across = traj.choose_fold_plan(fp, 1, plane, params_across)
@@ -2468,7 +2479,7 @@ def test_hover_closeup_refinement_and_exception_trace_persistence(tmp_path, monk
         return orig_val(tool, **kwargs)
 
     monkeypatch.setattr(env, "value", fail_on_move)
-    params = copy.deepcopy(bundle.parameters)
+    params = _bringup_params(bundle.parameters)
     params["mode"] = "fold1_only"
     with pytest.raises(EvoActionFailed):
         run(env, params, execute=True, workspace=ws, output_dir=out_dir)
@@ -2484,3 +2495,123 @@ def test_fold_towel_bundle_keeps_cad_tables_out_of_policy_json():
     assert (BUNDLE_DIR / "gripper_profiles.json").is_file()
     assert len((BUNDLE_DIR / "policy.json").read_text().splitlines()) < 260
     assert len((BUNDLE_DIR / "policy.py").read_text().splitlines()) < 950
+
+def _reachable_station(tmp_path):
+    bundle, run = load_policy(BUNDLE_DIR)
+    params = copy.deepcopy(bundle.parameters)
+    # This synthetic station has a calibrated overhead camera and no wrist alignment error.
+    params["perception"]["localize_cameras"] = ["base"]
+    params["pickup"]["hover_refine_enabled"] = False
+    params["verification"]["post_release_settle_s"] = 0
+    env = FakeEvoTowelEnv(tmp_path)
+    shapes = [((0.04, 0.0), (0.28, 0.48)), ((0.04, -0.12), (0.28, 0.24)), ((0.11, -0.12), (0.14, 0.24))]
+    env._current_towel_geom = lambda: shapes[env.fold_stage]
+    return env, params, run
+
+
+def test_fixed_scene_previews_both_axes_and_verifies_independent_frames(tmp_path):
+    import json
+
+    env, params, run = _reachable_station(tmp_path)
+    assert not params["reach"]["enable_pre_pull"] and not params["reach"]["allow_laydown_clamp"]
+    assert all(v for k, v in params["verification"].items() if k.startswith("enforce_"))
+    preview = run(env, params, execute=False, workspace=tmp_path)
+    assert preview.ok and not preview.measured["goal_achieved"]
+    assert all(name not in ("evo_move_pair", "evo_set_grip") for name, _ in env.calls)
+    env.calls.clear()
+    result = run(env, params, execute=True, workspace=tmp_path, output_dir=tmp_path / "out")
+    assert result.ok and result.measured["goal_achieved"], result
+    assert result.measured["fold1_direction"] == "left_to_right"
+    assert result.measured["fold2_direction"] == "near_to_far"
+    terminal = result.measured["terminal_verification"]
+    assert terminal["ok"] and terminal["release"]["ok"]
+    assert len(terminal["surfaces"]) == 2 and all(e["ok"] for e in terminal["surfaces"])
+    first_open = next(i for i, (tool, _) in enumerate(env.calls) if tool == "evo_set_grip")
+    paths = [args["action"]["waypoints"] for tool, args in env.calls[:first_open] if tool == "evo_preview"]
+    assert len(paths) == 2 and all(10 < len(path) <= 32 for path in paths)
+    events = json.loads((tmp_path / "out" / "trace.json").read_text())["trace"]
+    assert sum(e["event"] == "repeat_localization" for e in events) == 2
+    assert sum(e["event"] == "approach_fk" for e in events) == 6
+
+
+@pytest.mark.parametrize("failure", ["unreachable", "second_fold_collision", "palm_error", "stale_observation"])
+def test_fixed_scene_rejects_before_contact(tmp_path, failure):
+    env, params, run = _reachable_station(tmp_path)
+    orig = env.value
+    if failure == "unreachable":
+        params["reach"]["max_reachable_nip_x_m"] = 0.50
+    def value(tool, **kw):
+        if tool == "evo_preview" and failure == "second_fold_collision" and any(t == tool for t, _ in env.calls):
+            raise RuntimeError("self collision")
+        data = orig(tool, **kw)
+        if tool == "evo_observe" and failure == "stale_observation":
+            data["observation_id"] = "duplicate"
+        if tool == "evo_fk" and failure == "palm_error" and any(t == "evo_move_pair" for t, _ in env.calls):
+            data = copy.deepcopy(data)
+            data["poses"]["left_palm"]["position"][0] += 0.011
+        return data
+    env.value = value
+    out = run(env, params, execute=True, workspace=tmp_path)
+    assert not out.ok and not out.measured["goal_achieved"]
+    if failure == "palm_error":
+        assert "endpoint_missed:left" in out.why
+        assert sum(t == "evo_move_pair" for t, _ in env.calls) == 1
+        assert not any(t == "evo_set_grip" and kw.get("retain") for t, kw in env.calls)
+    else:
+        assert not any(t in ("evo_move_pair", "evo_set_grip") for t, _ in env.calls)
+
+
+def test_fold_verification_rejects_half_as_quarter_and_bad_first_frame():
+    from types import SimpleNamespace
+
+    perc = _load_bundle_mod("perception")
+    params = copy.deepcopy(PolicyBundle.load(BUNDLE_DIR).parameters)
+    params["verification"]["area_ratio_tolerance"] = 0.30
+    pts = {k: np.zeros(3) for k in ("near_left", "near_right", "far_left", "far_right")}
+    def fp(area):
+        return SimpleNamespace(center_base=np.zeros(3), corners_base=pts, area_m2=area, aspect_ratio=1.3, rectangularity=0.9)
+    assert not perc.verify_settled_fold(fp(0.5), fp(0.5), 1.0, 0.25, params)["ok"]
+    assert not perc.verify_settled_fold(fp(0.5), fp(0.25), 1.0, 0.25, params)["ok"]
+    assert perc.verify_settled_fold(fp(0.25), fp(0.25), 1.0, 0.25, params)["ok"]
+
+
+def test_contour_support_rejects_a_corner_cutout():
+    from types import SimpleNamespace
+
+    perc = _load_bundle_mod("perception")
+    params = PolicyBundle.load(BUNDLE_DIR).parameters
+    contour = np.array([[0, 0], [0, .2], [.05, .2], [.05, .3], [.4, .3], [.4, 0]], dtype=np.float32)
+    fp = SimpleNamespace(contour_2d=contour, edge_consensus=.95)
+    plane = SimpleNamespace(base_to_table_2d=lambda pts: pts[:, :2])
+    plan = SimpleNamespace(left_grasp_base=[0,.25,0], right_grasp_base=[0,.05,0],
+                           left_receive_base=[.4,.25,0], right_receive_base=[.4,.05,0])
+    evidence = perc.plan_support(fp, plan, plane, params)
+    assert evidence["reason"] == "unsupported_hem"
+    assert evidence["edge_distances_m"]["left_grasp"] < -.04
+    plan.left_grasp_base = [0,.18,0]
+    assert perc.plan_support(fp, plan, plane, params)["ok"]
+
+def test_release_requires_open_clear_grippers_and_a_flat_surface(tmp_path):
+    from types import SimpleNamespace
+
+    env, params, _ = _reachable_station(tmp_path)
+    mod = _load_bundle_mod("policy")
+    r = mod.FoldRunner(env, params, execute=True, workspace=tmp_path, output_dir=None)
+    r.profile = env.profile
+    r.table_plane = SimpleNamespace(origin=env.table_origin, normal=env.table_normal, height_above=lambda pts: pts[:, 2] - 0.6)
+    poses = r.read_palms()
+    status = env.value("evo_status")
+    assert r.checks._release_evidence(status, poses)["reason"] == "grippers_not_open"
+    for side in ("left", "right"):
+        status["state"]["positions"][side + "_finger_joint1"] = env.profile.opening_fraction_to_joint_rad(1)
+    poses[0][2, 3] = env.table_origin[2]
+    assert r.checks._release_evidence(status, poses)["reason"] == "grippers_not_clear"
+    fp = SimpleNamespace(center_base=env.table_origin, long_axis_base=np.array([1,0,0]),
+                         short_axis_base=np.array([0,1,0]), length_m=0.3, width_m=0.2)
+    pts = np.tile(env.table_origin, (50,1))
+    cam = SimpleNamespace(backproject_depth_to_base=lambda *a, **kw: (pts, None))
+    view = {"base": {"camera": cam, "depth": np.ones((50, 1))}}
+    assert r.checks._surface_evidence(fp, view)["ok"]
+    pts[:10, 2] += 0.06
+    assert r.checks._surface_evidence(fp, view)["reason"] == "uneven_fold_surface"
+    assert not r.checks._surface_evidence(fp, {})["ok"]
