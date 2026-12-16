@@ -2735,3 +2735,37 @@ def test_free_space_tracking_reference_is_bounded_and_rejects_unseen_approaches(
     evo.move_body.assert_called_once_with(command, speed_scale=0.5, preview=True)
     assert evo.fk_safe.call_args_list[0].kwargs["joints"] == target
     assert max(out["palm_error_m"].values()) == 0.0
+
+
+@pytest.mark.parametrize("width,height", [(1280, 800), (641, 479), (480, 320)])
+def test_registered_wrist_reduction_uses_the_same_source_pixel_for_depth_and_ray(width, height, monkeypatch):
+    from types import SimpleNamespace
+
+    perc = _load_bundle_mod("perception")
+    params = PolicyBundle.load(BUNDLE_DIR).parameters
+    sh = round(height * 480 / width)
+    src_u = perc._source_centres(width, 480)
+    src_v = perc._source_centres(height, sh)
+    assert np.array_equal(src_u, np.floor((np.arange(480) + 0.5) * width / 480))
+    assert np.array_equal(src_v, np.floor((np.arange(sh) + 0.5) * height / sh))
+    # Encode a different optical depth in each source column. At ties the
+    # colour patch centre maps to the higher of the two nearest indices.
+    depth = np.broadcast_to(30000 + np.arange(width, dtype=np.uint16), (height, width))
+    rgb = np.zeros((height, width, 3), np.uint8)
+    monkeypatch.setattr(perc, "_table_roi_mask", lambda *args: np.ones((height, width), np.uint8))
+    rays = []
+    def undistort(pixels):
+        rays.append(pixels)
+        return np.tile([0., 0., 1.], (len(pixels), 1))
+
+    def heights(pts):
+        uv = rays[-1].astype(int)
+        assert np.all(np.isin(uv[:, 0], src_u)) and np.all(np.isin(uv[:, 1], src_v))
+        assert np.allclose(pts[:, 2], depth[uv[:, 1], uv[:, 0]] * 0.00002, rtol=0, atol=1e-10)
+        return np.zeros(len(pts))
+
+    cam = SimpleNamespace(name="wrist", camera_to_base=np.eye(4), depth_scale_m=0.00002, undistort_pixels=undistort)
+    plane = SimpleNamespace(height_above=heights, base_to_table_2d=lambda pts: pts[:, :2])
+    perc.segment_towel_multi_camera([dict(camera=cam, rgb=rgb, depth=depth)], plane, params,
+                                   workspace_xy=((-1., 1.), (-1., 1.)))
+    assert len(rays) == 1

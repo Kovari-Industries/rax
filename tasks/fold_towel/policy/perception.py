@@ -1131,6 +1131,11 @@ def segment_towel_on_table(
     return None if best_candidate is None else best_candidate[1]
 
 
+def _source_centres(source: int, reduced: int) -> np.ndarray:
+    """Nearest input index to each output pixel centre, breaking ties upward."""
+    return ((2 * np.arange(reduced) + 1) * source) // (2 * reduced)
+
+
 def segment_towel_multi_camera(
     camera_views: Sequence[Mapping[str, Any]],
     table_plane: TablePlane,
@@ -1178,18 +1183,19 @@ def segment_towel_multi_camera(
             sw = max(64, int(round(w_img * scale)))
             sh = max(48, int(round(h_img * scale)))
             rgb_s = cv2.resize(rgb, (sw, sh), interpolation=cv2.INTER_AREA)
-            roi_s = np.asarray(cv2.resize(roi.astype(np.uint8) * 255, (sw, sh), interpolation=cv2.INTER_NEAREST), dtype=np.uint8) > 0
-            raw_depth = view.get("depth")
-            depth_s = (
-                cv2.resize(raw_depth, (sw, sh), interpolation=cv2.INTER_NEAREST)
-                if raw_depth is not None
-                else None
-            )
         else:
             sw, sh = w_img, h_img
             rgb_s = rgb
-            roi_s = roi
-            depth_s = view.get("depth")
+        # Area-averaged RGB represents the centre of each source patch.
+        # Sample ROI, registered depth and ray at the same source pixel.
+        # Using nearest resize and dividing by scale mixes two different
+        # optical rays, especially on grazing wrist views.
+        u_src = _source_centres(w_img, sw)
+        v_src = _source_centres(h_img, sh)
+        roi_s = roi[np.ix_(v_src, u_src)]
+        raw_depth = view.get("depth")
+        depth_s = (raw_depth[np.ix_(v_src, u_src)]
+                   if raw_depth is not None and raw_depth.shape == (h_img, w_img) else None)
 
         lab_s = _rgb_to_lab_float(rgb_s)
         pts_base: np.ndarray | None = None
@@ -1213,7 +1219,7 @@ def segment_towel_multi_camera(
                 any_depth = True
                 step = max(1, int(math.ceil(len(vs) / 14000.0)))
                 vs, us = vs[::step], us[::step]
-                uv_full = np.column_stack([us / scale, vs / scale]).astype(np.float64)
+                uv_full = np.column_stack([u_src[us], v_src[vs]]).astype(np.float64)
                 rays_opt = cam.undistort_pixels(uv_full)
                 pts_opt = rays_opt * z_m[vs, us][:, None]
                 pts = pts_opt @ cam.camera_to_base[:3, :3].T + cam.camera_to_base[:3, 3]
@@ -1240,7 +1246,7 @@ def segment_towel_multi_camera(
                 continue
             step = max(1, int(math.ceil(len(vs) / 14000.0)))
             vs, us = vs[::step], us[::step]
-            uv_full = np.column_stack([us / scale, vs / scale]).astype(np.float64)
+            uv_full = np.column_stack([u_src[us], v_src[vs]]).astype(np.float64)
             pts, ok_p = cam.intersect_pixels_with_plane(uv_full, table_plane.origin, table_plane.normal)
             keep = (
                 ok_p

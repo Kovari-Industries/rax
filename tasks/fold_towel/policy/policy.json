@@ -237,7 +237,7 @@
   "source_hashes": {
     "geometry.py": "1cd634ac05f8373468a423c33723bc6b80efbfae4da57e8a8b906f031c8b7972",
     "gripper_profiles.json": "0c2bf2154552a91294acde6f14772c1b15346f967aa44e8544c8365dabdddc23",
-    "perception.py": "f2c14b971e4c1f887a9b284d03a2e91ad68022a947b36f86b288ed4442428b16",
+    "perception.py": "d8aba9192bab6a84c9219683e9e999874e8434321c81c8182dfe3a62071e805b",
     "policy.py": "fa6f8ed8ea94f2c5a72ac7b4821368a2ccb636dcc986d0ad4437daee21893a81",
     "qualification.py": "bfca711dfa1cee5e222d74b06c05d3f35931c81f7a5d80ea2a939bcda4325b86",
     "trajectories.py": "c3f6344847fc6bd8658fd4d1c7e2f115792a1bae71169468b20107384a4cb77c"
