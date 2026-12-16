@@ -207,6 +207,13 @@ def run(ctx, params):
         server.join(timeout=3.0)
         listener.close()
         frontend.close()
+        # Removing the workspace from sys.path alone leaves its API cached.
+        # Later offline policies would raise a different EvoActionFailed class.
+        for name, module in tuple(sys.modules.items()):
+            if name == "api" or name.startswith("api."):
+                source = getattr(module, "__file__", None)
+                if source and Path(source).is_relative_to(ws / "api"):
+                    del sys.modules[name]
 
 
 def test_session_launcher_run_policy_cli_and_env(tmp_path, monkeypatch, mock_uv_sync):
