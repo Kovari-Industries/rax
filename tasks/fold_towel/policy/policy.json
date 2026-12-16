@@ -243,7 +243,7 @@
     "gripper_profiles.json": "0c2bf2154552a91294acde6f14772c1b15346f967aa44e8544c8365dabdddc23",
     "perception.py": "4520600fd7b47355621709ffef45edea1c9ba5ecfa718aecc72129de944fa7f8",
     "policy.py": "94e45eab837f8b29c9ff5de3e6454325690280c80f2378601dbd5846abb02788",
-    "qualification.py": "8dcce0c16756d0a0ac4970641b8216507dce47d70d47914c713324c0e4929c4d",
+    "qualification.py": "16bcf73fc9af4f59b640037b50ebf57c01553f87d03c95d822a36a909abd5204",
     "trajectories.py": "00ddcfc552b8719eab6e832a113985f36733878fa693ca291b5c206e119e0c54"
   },
   "status": "rehearsed",

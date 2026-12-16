@@ -159,8 +159,10 @@ class ApproachChecks:
 
     def _retryable(self, reason: str) -> bool:
         sdk = self.runner.evo_sdk
+        # Only classify pre-dispatch preview failures. A rate-limited path
+        # remains rejected, but another wrist pose may meet the original limits.
         return (sdk.is_approach_geometry_refusal(reason) or sdk.is_horizon_refusal(reason)
-                or reason in ("unsupported_hem", "no_supported_fold"))
+                or sdk.is_rate_limit_refusal(reason) or reason in ("unsupported_hem", "no_supported_fold"))
 
     def _release_evidence(self, status: Mapping[str, Any], poses: tuple[Any, ...]) -> dict[str, Any]:
         r = self.runner

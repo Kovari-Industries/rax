@@ -2677,7 +2677,7 @@ def test_fixed_scene_rejects_before_contact(tmp_path, failure):
         assert not any(t in ("evo_move_pair", "evo_set_grip") for t, _ in env.calls)
 
 
-@pytest.mark.parametrize("second", ["remeasured", "collision", "backend_error", "strict"])
+@pytest.mark.parametrize("second", ["remeasured", "collision", "velocity", "backend_error", "strict"])
 def test_prediction_never_authorizes_the_second_pickup(tmp_path, second):
     env, params, run = _reachable_station(tmp_path)
     original = env.value
@@ -2691,6 +2691,8 @@ def test_prediction_never_authorizes_the_second_pickup(tmp_path, second):
             if second == "backend_error":
                 raise RuntimeError("station offline")
             if env.fold_stage == 0:
+                if second == "velocity":
+                    raise RuntimeError("path velocity limit: left_joint4; increase segment duration (min_duration_s >= 38.40)")
                 raise RuntimeError("IK target unreachable within tolerance and joint margin")
             if second == "collision":
                 raise RuntimeError("self collision")
@@ -2736,7 +2738,8 @@ def test_observation_reports_first_only_and_never_dispatches_it(tmp_path):
     assert not any(t in ("evo_move_pair", "evo_set_grip", "evo_drive") for t, _ in env.calls)
 
 
-def test_candidate_horizon_refusal_tries_another_complete_path(tmp_path):
+@pytest.mark.parametrize("refusal", ["trajectory exceeds preparation horizon", "path acceleration limit", "path velocity limit"])
+def test_candidate_timing_refusal_tries_another_complete_path(tmp_path, refusal):
     env, params, run = _reachable_station(tmp_path)
     original = env.value
     paths = []
@@ -2746,7 +2749,7 @@ def test_candidate_horizon_refusal_tries_another_complete_path(tmp_path):
         if tool == "evo_preview" and len(kw["action"].get("waypoints", ())) == 21:
             paths.append(kw["action"]["waypoints"])
             if len(paths) == 1:
-                raise RuntimeError("trajectory exceeds preparation horizon")
+                raise RuntimeError(refusal)
         return reply
 
     env.value = value
