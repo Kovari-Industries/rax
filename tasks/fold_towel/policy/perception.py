@@ -1136,6 +1136,28 @@ def _source_centres(source: int, reduced: int) -> np.ndarray:
     return ((2 * np.arange(reduced) + 1) * source) // (2 * reduced)
 
 
+def _wrist_frame_coverage(
+    fp: TowelFootprint, cameras: Sequence[CameraModel], margin_m: float, resolution_m: float,
+) -> float:
+    """Check the entire fitted perimeter, including space to see past each hem.
+
+    A pair of clipped views can agree perfectly on the visible patch. Sample
+    at the segmentation grid spacing and allow complementary fields of view.
+    """
+    along = fp.long_axis_base * (fp.length_m / 2 + margin_m)
+    across = fp.short_axis_base * (fp.width_m / 2 + margin_m)
+    offsets = np.array([along + across, along - across, -along - across, -along + across])
+    outline = fp.center_base + np.concatenate([
+        np.linspace(a, b, max(1, math.ceil(np.linalg.norm(b - a) / resolution_m)), endpoint=False)
+        for a, b in zip(offsets, np.roll(offsets, -1, axis=0))
+    ])
+    covered = np.zeros(len(outline), dtype=bool)
+    for camera in cameras:
+        _, visible = camera.project_base_points(outline)
+        covered |= visible
+    return float(np.mean(covered))
+
+
 def segment_towel_multi_camera(
     camera_views: Sequence[Mapping[str, Any]],
     table_plane: TablePlane,
@@ -1160,7 +1182,7 @@ def segment_towel_multi_camera(
     pts_2d_list: list[np.ndarray] = []
     lab_list: list[np.ndarray] = []
     rgb_list: list[np.ndarray] = []
-    cam_names: list[str] = []
+    contributors: list[CameraModel] = []
     view_meta: list[tuple[int, int, str, bool]] = []
     point_cursor = 0
     any_depth = False
@@ -1266,7 +1288,7 @@ def segment_towel_multi_camera(
         heights_list.append(table_plane.height_above(pts_base))
         lab_list.append(lab_s[vs_keep, us_keep])
         rgb_list.append(rgb_s[vs_keep, us_keep])
-        cam_names.append(cam.name)
+        contributors.append(cam)
         n_pts_view = len(pts_2d_view)
         view_meta.append(
             (
@@ -1437,7 +1459,7 @@ def segment_towel_multi_camera(
             return None, None
         return best_cand[1], best_cand[2]
 
-    cam_label = "+".join(cam_names)
+    cam_label = "+".join(cam.name for cam in contributors)
     fp_multi, _ = _extract_best(fg_mask, cam_label)
     if fp_multi is None:
         return None
@@ -1539,6 +1561,15 @@ def segment_towel_multi_camera(
                     )
                 )
                 return singles[0][0]
+
+    if p_cfg.get("require_view_agreement"):
+        coverage = _wrist_frame_coverage(fp_multi, contributors, float(p_cfg["max_edge_error_m"]), res_m)
+        if diagnostics is not None:
+            diagnostics["wrist_perimeter_coverage"] = coverage
+        if coverage < 1.0:
+            if diagnostics is not None:
+                diagnostics["reason"] = "wrist_frame_clips_hem"
+            return None
 
     return fp_multi
 

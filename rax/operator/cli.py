@@ -34,6 +34,7 @@ from rax.storage_root import PROJECT as PROJECT_ROOT
 
 from . import configure, task as task_cli
 from .run import cmd_run, default_exec
+from .station_defaults import apply_station_defaults
 
 OPERATOR_PASSTHROUGH = ("arm", "disarm", "status", "requests", "reply", "ship")
 
@@ -295,6 +296,10 @@ def main(argv: list[str] | None = None, *, runner=default_exec, project_root: Pa
     parser = build_parser()
     args = parser.parse_args(raw_argv)
     cmd = args.command
+    try:
+        apply_station_defaults(args)
+    except (OSError, ValueError) as exc:
+        parser.error(f"Station calibration: {exc}")
 
     if cmd == "run":
         result = cmd_run(args, runner=runner, project_root=project_root)

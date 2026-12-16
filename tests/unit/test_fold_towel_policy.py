@@ -991,14 +991,15 @@ def test_sdk_evo_set_grip_and_move_pair_contact_stop_validation():
         ((28, 48, 95), (205, 200, 194)),    # dark navy towel on bright table
     ],
 )
-def test_multi_wrist_plane_fit_and_shared_segmentation(towel_rgb, table_rgb):
+@pytest.mark.parametrize("focal_px", [490.0, 520.0])
+def test_multi_wrist_plane_fit_and_shared_segmentation(towel_rgb, table_rgb, focal_px):
     perc = _load_bundle_mod("perception")
     params = PolicyBundle.load(BUNDLE_DIR).parameters
     table_origin = np.array([0.62, 0.0, 0.72])
     table_normal = np.array([0.03, -0.02, 1.0])
     table_normal /= np.linalg.norm(table_normal)
 
-    k_narrow = np.array([[520.0, 0.0, 320.0], [0.0, 520.0, 180.0], [0.0, 0.0, 1.0]])
+    k_narrow = np.array([[focal_px, 0.0, 320.0], [0.0, focal_px, 180.0], [0.0, 0.0, 1.0]])
     # Left wrist looks primarily at the +Y half; right wrist looks primarily at the -Y half.
     cam_l = perc.CameraModel(
         name="left_arm",
@@ -1049,6 +1050,7 @@ def test_multi_wrist_plane_fit_and_shared_segmentation(towel_rgb, table_rgb):
     assert abs(float(plane.normal @ table_normal)) > 0.999
     assert abs(float((plane.origin - table_origin) @ table_normal)) < 0.005
 
+    evidence = {}
     fp = perc.segment_towel_multi_camera(
         [
             {"camera": cam_l, "rgb": rgb_l, "depth": depth_l},
@@ -1056,9 +1058,19 @@ def test_multi_wrist_plane_fit_and_shared_segmentation(towel_rgb, table_rgb):
         ],
         plane,
         params,
+        diagnostics=evidence,
         workspace_xy=((0.11, 0.88), (-0.55, 0.55)),
     )
+    if focal_px == 520.0:
+        # Both masks agree, but this narrower view cuts through the near hem.
+        assert fp is None
+        assert evidence["reason"] == "wrist_frame_clips_hem"
+        assert 0 < evidence["wrist_perimeter_coverage"] < 1
+        return
     assert fp is not None
+    assert evidence["wrist_perimeter_coverage"] == 1
+    corners = np.array(list(fp.corners_base.values()))
+    assert all(not cam.project_base_points(corners)[1].all() for cam in (cam_l, cam_r))
     assert fp.camera == "left_arm+right_arm"
     # Identical RGB masks cannot compensate for a bad depth extrinsic.
     from dataclasses import replace
