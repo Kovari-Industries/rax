@@ -74,20 +74,20 @@
           "right_joint7": 0
         },
         {
-          "left_joint1": -1.055,
+          "left_joint1": -1.1,
           "left_joint2": 0.43,
-          "left_joint3": 0.023079270618753256,
-          "left_joint4": 1.7463843747615784,
+          "left_joint3": 0.02288853284504455,
+          "left_joint4": 1.7462836652170608,
           "left_joint5": 0,
-          "left_joint6": 0.04,
-          "left_joint7": -0.69,
-          "right_joint1": 1.055,
+          "left_joint6": 0,
+          "left_joint7": -0.74,
+          "right_joint1": 1.1,
           "right_joint2": -0.43,
-          "right_joint3": -0.011430914778362576,
-          "right_joint4": -1.7217967498283375,
+          "right_joint3": -0.010477225909819053,
+          "right_joint4": -1.7219142442969426,
           "right_joint5": 0,
-          "right_joint6": 0.08,
-          "right_joint7": -0.92
+          "right_joint6": 0.055,
+          "right_joint7": -0.96
         }
       ]
     },
@@ -226,7 +226,7 @@
     "embodiment_adapter": "evo@v3 OpenArm parallel-jaw (CAD profiles in sibling gripper_profiles.json)",
     "jetson_orin_segmentation": "Zero-SAM CPU RGB-D tabletop plane fit + CIE Lab tabletop contrast + hover wrist refinement",
     "method": "sim_to_real_policy_transfer",
-    "observation_framing": "Raised approach and paired wrist aim from measured joint lag and calibrated projections. Require combined image coverage beyond each fitted hem by the edge tolerance.",
+    "observation_framing": "Keep the raised shoulder and elbow pose. Aim the wrists using measured tracking and serial-matched projections. Check combined coverage beyond the fitted hems by the edge tolerance.",
     "qualification": "Offline fixed-scene RGB-D replay and simulated perpendicular folds. Physical tracking and camera alignment still require station qualification.",
     "self_mask_depth_margin_m": "Allow for registered depth noise and mount uncertainty beyond each projected CAD box. Missing depth retains the projected mask.",
     "source_bundle": "evo-sim@b4a6cc9 outputs/pixel-code-policy/candidates-r8-neon/neon-v4-apex",
