@@ -197,6 +197,13 @@ def test_zero_duration_drive_sends_no_socket_request(tmp_path):
             {"timeout": 20.0},
         ),
         (
+            "evo_preview",
+            {"action": {"kind": "follow_path", "frame": "base_link", "waypoints": [
+                {"left": {"position": [x, 0.1, 0.6], "quaternion_xyzw": [0, 0, 0, 1]}} for x in (0.4, 0.45)
+            ]}},
+            {"timeout": 60.0},
+        ),
+        (
             "evo_move_body",
             {"targets": {"left_joint1": 0}, "duration_s": 10},
             {"timeout": 20.0},

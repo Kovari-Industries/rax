@@ -2693,6 +2693,7 @@ def test_stationary_side_hems_share_a_crease_and_lateral_carry_keeps_nip_path():
             for side in ("left", "right"):
                 start, end = (getattr(plan, side + suffix) for suffix in ("_grasp_base", "_receive_base"))
                 assert 0.42 < start[0] < end[0] < 0.755
+                assert end[0] + params["fold2"]["withdraw_local_dx_m"] <= 0.755
                 assert start[1] == end[1] == corners["near_" + side][1]
                 assert np.allclose(start + end, corners["near_" + side] + corners["far_" + side])
         else:
@@ -2716,6 +2717,8 @@ def test_free_space_tracking_reference_is_bounded_and_rejects_unseen_approaches(
                physical_stop_verified=True, match_tolerance_rad=0.08, max_correction_rad=0.04, speed_scale=0.5)
     command = compensated_arm_targets(q, target, ref)
     assert command == pytest.approx(dict(target, left_joint4=1.04, right_joint3=-0.22))
+    compensated = dict(ref, commanded=command, settled=target)
+    assert compensated_arm_targets(q, target, compensated) == pytest.approx(command)
     with pytest.raises(ValueError, match="Uncalibrated"):
         compensated_arm_targets(target, target, ref)
     with pytest.raises(ValueError, match="verified"):

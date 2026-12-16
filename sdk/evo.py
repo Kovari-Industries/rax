@@ -76,14 +76,19 @@ def compensated_arm_targets(
         source = reference["start"].get(name)
         goal = reference["requested"].get(name)
         actual = reference["settled"].get(name)
-        if start is None or not all(is_finite_number(v) for v in (start, source, goal, actual, target)):
+        sent = reference.get("commanded", reference["requested"]).get(name)
+        if start is None or not all(is_finite_number(v) for v in (start, source, goal, actual, target, sent)):
             raise ValueError(f"Missing tracking data for {name}")
         if abs(float(start) - source) > tolerance or abs(target - goal) > tolerance:
             raise ValueError(f"Uncalibrated approach for {name}")
-        if abs(goal - actual) > tolerance:
+        if max(abs(goal - actual), abs(sent - actual)) > tolerance or abs(goal - sent) > bound + 1e-9:
             raise ValueError(f"Unreliable tracking reference for {name}")
         if name.endswith(("joint3", "joint4")):
-            error = float(goal - actual)
+            # Measure lag against the actual setpoint, even if the reference
+            # move was already compensated. A stationary hold has no approach.
+            if abs(target - start) < 1e-6:
+                continue
+            error = float(sent - actual)
             if (target - float(start)) * (goal - source) < 0 and abs(target - float(start)) > tolerance:
                 raise ValueError(f"Reversed approach for {name}")
             command[name] += max(-bound, min(bound, error))

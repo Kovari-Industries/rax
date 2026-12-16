@@ -151,6 +151,10 @@ class EvoV3Backend:
         try:
             if name in self.stop_tools:
                 rpc_options["timeout"] = 0.2
+            elif name == "evo_preview" and len(arguments["action"].get("waypoints", ())) > 1:
+                # A full path solves IK at each interpolation tick. Allow
+                # more time only for this read-only, pre-dispatch operation.
+                rpc_options["timeout"] = 60.0
             elif name in ("evo_preview", "evo_ik", "evo_fk") or name in MOTION:
                 rpc_options["timeout"] = 20.0
             params = arguments

@@ -46,6 +46,7 @@
       "release_open_fraction": 0.316456,
       "s0_speed_scale": 1.0,
       "s1_speed_scale": 0.55,
+      "withdraw_local_dx_m": 0.027928,
       "withdraw_speed_scale": 1.0
     },
     "gripper_profile": "openarm_fine_tip",
@@ -188,7 +189,7 @@
       "pre_pull_lift_m": 0.015,
       "pre_pull_speed_scale": 0.75,
       "require_full_preview": true,
-      "side_hem_max_fraction": 0.23,
+      "side_hem_max_fraction": 0.25,
       "side_hem_yaw_deg": [
         -30,
         -10
@@ -239,7 +240,7 @@
     "perception.py": "f2c14b971e4c1f887a9b284d03a2e91ad68022a947b36f86b288ed4442428b16",
     "policy.py": "fa6f8ed8ea94f2c5a72ac7b4821368a2ccb636dcc986d0ad4437daee21893a81",
     "qualification.py": "bfca711dfa1cee5e222d74b06c05d3f35931c81f7a5d80ea2a939bcda4325b86",
-    "trajectories.py": "c42b390dccf0e7a2f58dc196ffa1f0650fa0d76bc4b4a5a2565f1db8bf37d551"
+    "trajectories.py": "c3f6344847fc6bd8658fd4d1c7e2f115792a1bae71169468b20107384a4cb77c"
   },
   "status": "rehearsed",
   "structure": {

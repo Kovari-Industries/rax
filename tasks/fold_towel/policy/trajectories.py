@@ -591,6 +591,10 @@ def stationary_candidates(footprint: Any, index: int, direction: str, params: Ma
         corners = footprint.corners_base
         lo, hi = float(cfg["min_reachable_nip_x_m"]), float(cfg["max_reachable_nip_x_m"])
         margin = float(params["perception"]["max_edge_error_m"])
+        # The second withdrawal extends farther than the receiving hem.
+        # Keep space for the entire slide as well as the edge uncertainty.
+        if index == 2:
+            hi -= max(0.0, float(params["fold2"]["withdraw_local_dx_m"]))
         fraction = 0.0
         for side in ("left", "right"):
             near = float(corners["near_" + side][0])
