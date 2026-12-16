@@ -98,7 +98,9 @@
     "perception": {
       "allow_narrow_plane_support": true,
       "allow_rgb_only_fallback_plane": false,
+      "max_cloth_chroma_distance": 17.0,
       "max_edge_error_m": 0.01,
+      "min_cloth_cell_density": 0.18,
       "min_edge_consensus": 0.5,
       "multi_cam_max_registration_disagreement_m": 0.01,
       "multi_cam_max_union_bloat_ratio": 1.05,
@@ -165,6 +167,18 @@
     "reach": {
       "allow_laydown_clamp": false,
       "enable_pre_pull": false,
+      "lateral_pickup": {
+        "carry_yaw_deg": [
+          -10,
+          -30
+        ],
+        "inset": 0.26,
+        "pitch_deg": 22,
+        "yaw_deg": [
+          35,
+          130
+        ]
+      },
       "max_laydown_clamp_m": 0.045,
       "max_pre_pull_m": 0.12,
       "max_reachable_nip_x_m": 0.755,
@@ -173,7 +187,12 @@
       "pre_pull_clearance_m": 0.015,
       "pre_pull_lift_m": 0.015,
       "pre_pull_speed_scale": 0.75,
-      "require_full_preview": true
+      "require_full_preview": true,
+      "side_hem_max_fraction": 0.23,
+      "side_hem_yaw_deg": [
+        -30,
+        -10
+      ]
     },
     "verification": {
       "area_ratio_tolerance": 0.09,
@@ -209,16 +228,18 @@
     "qualification": "Offline fixed-scene RGB-D replay and simulated perpendicular folds. Physical tracking and camera alignment still require station qualification.",
     "self_mask_depth_margin_m": "Allow for registered depth noise and mount uncertainty beyond each projected CAD box. Missing depth retains the projected mask.",
     "source_bundle": "evo-sim@b4a6cc9 outputs/pixel-code-policy/candidates-r8-neon/neon-v4-apex",
-    "station_gripper": "Operator-confirmed Anchorpoint fine tip (openarm_fine_tip)."
+    "station_gripper": "Operator-confirmed Anchorpoint fine tip (openarm_fine_tip).",
+    "stationary_reach": "Search mirrored side-hem grasps and an asymmetric lateral carry derived from offline dual-arm IK. Retain edge support, full previews and repeat localization.",
+    "wrist_segmentation": "Dual-wrist RGB-D replay with different exposures, cloth shadows and adjacent tape. Reject discontinuous depths and isolated or chromatically distinct points before stitching."
   },
   "schema": "rax.policy-bundle/1",
   "source_hashes": {
     "geometry.py": "1cd634ac05f8373468a423c33723bc6b80efbfae4da57e8a8b906f031c8b7972",
     "gripper_profiles.json": "0c2bf2154552a91294acde6f14772c1b15346f967aa44e8544c8365dabdddc23",
-    "perception.py": "2af302f2e1cfe1a87cfc8dbc06a77fad6f16b5bf41c1c0aa416c9610173d363b",
-    "policy.py": "db699bc59d3d4eaeb060a87fe9a3ae1ac117509c48756d56a518774a54bd017c",
-    "qualification.py": "6d1161a26b58e4f580b68ce049b1ba7f42191f1899ef853be70922ad260ce835",
-    "trajectories.py": "ac2299c21770fa4a5b0aac24ec0284d3fc3a81b74ad5aa9ca3cab9511c839b32"
+    "perception.py": "f2c14b971e4c1f887a9b284d03a2e91ad68022a947b36f86b288ed4442428b16",
+    "policy.py": "fa6f8ed8ea94f2c5a72ac7b4821368a2ccb636dcc986d0ad4437daee21893a81",
+    "qualification.py": "bfca711dfa1cee5e222d74b06c05d3f35931c81f7a5d80ea2a939bcda4325b86",
+    "trajectories.py": "c42b390dccf0e7a2f58dc196ffa1f0650fa0d76bc4b4a5a2565f1db8bf37d551"
   },
   "status": "rehearsed",
   "structure": {

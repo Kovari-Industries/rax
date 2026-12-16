@@ -2670,3 +2670,65 @@ def test_clipped_hand_box_retains_all_intersections():
     clipped = geom._clip_box_front(points, 0.01)
     assert (clipped[:, 2] == 0.01).sum() == 4
     assert len(clipped) == 8
+
+
+def test_stationary_side_hems_share_a_crease_and_lateral_carry_keeps_nip_path():
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    params = PolicyBundle.load(BUNDLE_DIR).parameters
+    traj, perc, geom = (_load_bundle_mod(k) for k in ("trajectories", "perception", "geometry"))
+    plane = perc.TablePlane(np.zeros(3), np.array([0., 0., 1.]), 0., 1., 1., 1., True, "test")
+    profile = geom.load_gripper_profile(params["gripper_profile"])
+    corners = {a + "_" + b: np.array([x, y, 0.]) for a, x in (("near", 0.45), ("far", 0.806))
+               for b, y in (("left", 0.12), ("right", -0.286))}
+    fp = SimpleNamespace(corners_base=corners)
+    for index, direction in ((1, "left_to_right"), (2, "near_to_far")):
+        candidates = traj.stationary_candidates(fp, index, direction, params)
+        alt = next(c for c in candidates if c.get("side_hem_fraction") or c.get("swap_hands"))
+        plan, overlay = traj.build_candidate_plan(fp, index, plane, params, dict(alt, direction=direction), apply_reach_clamp=False)
+        path = traj.nominal_fold_path(plan, profile, plane, overlay)
+        assert 10 < len(path) <= 32
+        if index == 2:
+            for side in ("left", "right"):
+                start, end = (getattr(plan, side + suffix) for suffix in ("_grasp_base", "_receive_base"))
+                assert 0.42 < start[0] < end[0] < 0.755
+                assert start[1] == end[1] == corners["near_" + side][1]
+                assert np.allclose(start + end, corners["near_" + side] + corners["far_" + side])
+        else:
+            assert plan.left_grasp_base[0] < plan.right_grasp_base[0]
+            fixed = traj.nominal_fold_path(replace(plan, carry_yaw_deg=(0., 0.)), profile, plane, overlay)
+            assert fixed[-1]["left_quaternion_xyzw"] != path[-1]["left_quaternion_xyzw"]
+            for i, wp in enumerate(path):
+                for side, sign in (("left", 1), ("right", -1)):
+                    def nip(w):
+                        palm = np.array(w["midpoint"]) + sign * np.array(w["separation"]) / 2
+                        return profile.nip_position_from_palm(palm, w[side + "_quaternion_xyzw"])
+                    assert np.allclose(nip(wp), nip(fixed[i]), atol=0.00003)
+
+
+def test_free_space_tracking_reference_is_bounded_and_rejects_unseen_approaches():
+    from sdk.evo import compensated_arm_targets
+
+    q = {f"{side}_joint{i}": 0.0 for side in ("left", "right") for i in range(1, 8)}
+    target = dict(q, left_joint4=1., right_joint3=-0.2)
+    ref = dict(start=q, requested=target, settled=dict(target, left_joint4=0.94, right_joint3=-0.18, left_joint1=0.01),
+               physical_stop_verified=True, match_tolerance_rad=0.08, max_correction_rad=0.04, speed_scale=0.5)
+    command = compensated_arm_targets(q, target, ref)
+    assert command == pytest.approx(dict(target, left_joint4=1.04, right_joint3=-0.22))
+    with pytest.raises(ValueError, match="Uncalibrated"):
+        compensated_arm_targets(target, target, ref)
+    with pytest.raises(ValueError, match="verified"):
+        compensated_arm_targets(q, target, dict(ref, physical_stop_verified=False))
+    with pytest.raises(ValueError, match="Missing"):
+        compensated_arm_targets(dict(q, right_joint4=float("nan")), target, ref)
+
+    evo = Evo(Mock())
+    status = dict(armed=True, feedback_fresh=True, recording=True, motion_blocked=False)
+    evo.status_safe = Mock(side_effect=[dict(status, state=dict(positions=pos)) for pos in (q, target)])
+    evo.move_body = Mock(return_value=dict(action_id="verified", physical_stop_verified=True))
+    evo.fk_safe = Mock(return_value={"poses": {side + "_palm": {"position": [0., 0., 0.]} for side in ("left", "right")}})
+    out = evo.move_calibrated_arms(target, ref, speed_scale=0.5, settle_s=0.001)
+    evo.move_body.assert_called_once_with(command, speed_scale=0.5, preview=True)
+    assert evo.fk_safe.call_args_list[0].kwargs["joints"] == target
+    assert max(out["palm_error_m"].values()) == 0.0

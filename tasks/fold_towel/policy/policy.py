@@ -867,7 +867,7 @@ class FoldRunner:
             lh = float(self.params["pickup"].get("proof_lift_height_m", 0.055))
             f1_l, f1_r, ql1, qr1 = plan1.left_grasp_base + lh * self.table_plane.normal, plan1.right_grasp_base + lh * self.table_plane.normal, plan1.left_quat_xyzw, plan1.right_quat_xyzw
 
-        f1_carry, f1_lower = self.traj.first_fold_hinge_waypoints(f1_l, f1_r, ql1, qr1, plan1.crease_line_2d, self.profile, self.table_plane, self.params)
+        f1_carry, f1_lower = self.traj.first_fold_hinge_waypoints(f1_l, f1_r, ql1, qr1, plan1.crease_line_2d, self.profile, self.table_plane, self.params, carry_yaw_deg=plan1.carry_yaw_deg)
         f1_cfg = self.params["fold1"]
         f1_contact = _contact_stop("left", self.table_plane.normal, self.params) if self.use_contact_stop else None
         self.set_impedance("carry_impedance_preset")
@@ -884,6 +884,7 @@ class FoldRunner:
         else:
             rh = float(f1_cfg.get("release_nip_height_m", 0.016)) + float(f1_cfg.get("lower_z_offset_m", 0.0015))
             rel1_l, rel1_r = plan1.left_receive_base + rh * self.table_plane.normal, plan1.right_receive_base + rh * self.table_plane.normal
+        ql1, qr1 = np.asarray(f1_lower[-1]["left_quaternion_xyzw"]), np.asarray(f1_lower[-1]["right_quaternion_xyzw"])
         f1_slide, f1_lift = self.traj.fold1_withdraw_and_lift_waypoints(rel1_l, rel1_r, ql1, qr1, plan1.travel_dir_base, self.profile, self.table_plane, self.params)
         ok_w1, _, _ = self._pair(f1_slide, "fold1_withdraw")
         ok_u1, _, _ = self._pair(f1_lift, "fold1_lift")

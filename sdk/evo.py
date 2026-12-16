@@ -52,6 +52,44 @@ def check_station_ready(status: Mapping[str, Any]) -> str | None:
     return None
 
 
+def compensated_arm_targets(
+    current: Mapping[str, float],
+    nominal: Mapping[str, float],
+    reference: Mapping[str, Any],
+) -> dict[str, float]:
+    """Apply a bounded, approach-specific correction to a calibrated free-space move.
+
+    The reference is a prior verified stop at the same approach and target.
+    Use only the residual on the load-bearing impedance joints. Never add
+    increments to previous commands or extrapolate to another arm posture.
+    """
+    arms = {f"{side}_joint{i}" for side in ("left", "right") for i in range(1, 8)}
+    if set(nominal) != arms or reference.get("physical_stop_verified") is not True:
+        raise ValueError("Expected a verified two-arm tracking reference")
+    tolerance = float(reference["match_tolerance_rad"])
+    bound = float(reference["max_correction_rad"])
+    if not 0 < tolerance <= 0.1 or not 0 < bound <= 0.05:
+        raise ValueError("Invalid tracking limits")
+    command = dict(nominal)
+    for name, target in nominal.items():
+        start = current.get(name)
+        source = reference["start"].get(name)
+        goal = reference["requested"].get(name)
+        actual = reference["settled"].get(name)
+        if start is None or not all(is_finite_number(v) for v in (start, source, goal, actual, target)):
+            raise ValueError(f"Missing tracking data for {name}")
+        if abs(float(start) - source) > tolerance or abs(target - goal) > tolerance:
+            raise ValueError(f"Uncalibrated approach for {name}")
+        if abs(goal - actual) > tolerance:
+            raise ValueError(f"Unreliable tracking reference for {name}")
+        if name.endswith(("joint3", "joint4")):
+            error = float(goal - actual)
+            if (target - float(start)) * (goal - source) < 0 and abs(target - float(start)) > tolerance:
+                raise ValueError(f"Reversed approach for {name}")
+            command[name] += max(-bound, min(bound, error))
+    return command
+
+
 def filter_observe_waypoints(
     observe_cfg: Mapping[str, Any] | None,
     fixed_sim_joints: set[str] | Sequence[str] = (),
@@ -1400,6 +1438,37 @@ class Evo:
                 if trace is not None:
                     trace.append({"event": "set_impedance_skipped", "side": side, "preset": preset, "reason": str(exc)})
 
+    def move_calibrated_arms(
+        self, nominal: Mapping[str, float], reference: Mapping[str, Any], *,
+        speed_scale: float, settle_s: float,
+    ) -> dict[str, Any]:
+        """Preview one corrected free-space move and measure its settled nominal FK error."""
+        if not 0 < settle_s <= 1 or speed_scale != reference["speed_scale"]:
+            raise ValueError("Uncalibrated timing")
+
+        def positions() -> dict[str, float]:
+            status = self.status_safe()
+            error = check_station_ready(status)
+            if error or status.get("retained_grips") or not status.get("recording"):
+                raise RuntimeError(error or "Expected recording and unloaded arms")
+            return status["state"]["positions"]
+
+        current = positions()
+        command = compensated_arm_targets(current, nominal, reference)
+        links = ["left_palm", "right_palm"]
+        desired = self.fk_safe(links, joints={**current, **nominal})["poses"]
+        receipt = self.move_body(command, speed_scale=speed_scale, preview=True)
+        time.sleep(settle_s)
+        settled = positions()
+        actual = self.fk_safe(links, joints=settled)["poses"]
+        errors = {link: math.dist(desired[link]["position"], actual[link]["position"]) for link in links}
+        if not all(math.isfinite(error) for error in errors.values()):
+            raise RuntimeError("Invalid settled FK")
+        return dict(action_id=receipt["action_id"], physical_stop_verified=receipt["physical_stop_verified"],
+                    requested=dict(nominal), commanded=command, settled=settled, desired=desired,
+                    actual=actual, palm_error_m=errors,
+                    peak_endpoint_error_rad=max(abs(settled[k] - v) for k, v in nominal.items()))
+
     def move_to_observe_pose(
         self,
         observe_cfg: Mapping[str, Any] | None,
@@ -1426,6 +1495,26 @@ class Evo:
         eff_scale = effective_speed_scale(
             speed_scale, vel_limits, min_effective_arm_velocity_rad_s=min_effective_arm_velocity_rad_s
         )
+        tracking = (observe_cfg or {}).get("tracking_references")
+        if tracking is not None:
+            if len(tracking) != len(waypoints):
+                raise ValueError("Each observe waypoint needs a tracking reference")
+            refs = tracking[-1:] if final_only else tracking
+            limit = float((observe_cfg or {})["max_palm_error_m"])
+            if not 0 < limit <= 0.01:
+                raise ValueError("Invalid observe tracking threshold")
+            if not execute:
+                status = self.status_safe(backoff_s=backoff_s, trace=trace)
+                target = compensated_arm_targets(status["state"]["positions"], steps[0], refs[0])
+                ok, reason = self.preview_safe({"kind": "move_body", "targets": target, "speed_scale": eff_scale})
+                return True, ok, reason
+            for idx, (target, ref) in enumerate(zip(steps, refs)):
+                row = self.move_calibrated_arms(target, ref, speed_scale=eff_scale, settle_s=settle_s)
+                if trace is not None:
+                    trace.append({"event": "observe_tracking", "stage": stage, "waypoint": idx, **row})
+                if max(row["palm_error_m"].values()) > limit:
+                    raise RuntimeError("observe_palm_tracking_out_of_tolerance")
+            return True, True, ""
         if execute:
             for idx, targets in enumerate(steps):
                 self.move_body_safe(

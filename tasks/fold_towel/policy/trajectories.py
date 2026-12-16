@@ -57,6 +57,8 @@ class FoldGeometryPlan:
     travel_distance_m: float
     left_quat_xyzw: np.ndarray
     right_quat_xyzw: np.ndarray
+    carry_yaw_deg: tuple[float, float] = (0.0, 0.0)
+    side_hem: bool = False
 
 
 def choose_fold_plan(
@@ -141,6 +143,16 @@ def choose_fold_plan(
         travel_dir = lr_dir
         travel_dist = lr_len
 
+    side_fraction = float(pk.get("side_hem_fraction", 0.0))
+    if side_fraction:
+        if not use_front_back or not 0 < side_fraction <= 0.25:
+            raise ValueError("Invalid side hem fraction")
+        inset = 0.0
+        m_left, r_left = m_left + side_fraction * (r_left - m_left), r_left + side_fraction * (m_left - r_left)
+        m_right, r_right = m_right + side_fraction * (r_right - m_right), r_right + side_fraction * (m_right - r_right)
+        travel_dist *= 1 - 2 * side_fraction
+    if pk.get("swap_hands"):
+        m_left, m_right, r_left, r_right = m_right, m_left, r_right, r_left
     left_grasp = m_left + inset * (m_right - m_left)
     right_grasp = m_right + inset * (m_left - m_right)
     left_recv = r_left + inset * (r_right - r_left)
@@ -192,6 +204,8 @@ def choose_fold_plan(
         travel_distance_m=travel_dist,
         left_quat_xyzw=q_left,
         right_quat_xyzw=q_right,
+        carry_yaw_deg=tuple(pk.get("carry_yaw_deg", (0.0, 0.0))),
+        side_hem=bool(side_fraction),
     )
 
 
@@ -309,8 +323,13 @@ def pickup_pinch_waypoints(
     n_hat = table_plane.normal
     t_dir = plan.travel_dir_base
     # Pre-sweep starts slightly outside/before the cloth edge so sweeping inward gathers flat cloth.
-    pre_l = plan.left_grasp_base - gather_m * t_dir
-    pre_r = plan.right_grasp_base - gather_m * t_dir
+    if plan.side_hem:
+        outward = _load_geometry().unit_vec3(plan.left_grasp_base - plan.right_grasp_base)
+        pre_l = plan.left_grasp_base + gather_m * outward
+        pre_r = plan.right_grasp_base - gather_m * outward
+    else:
+        pre_l = plan.left_grasp_base - gather_m * t_dir
+        pre_r = plan.right_grasp_base - gather_m * t_dir
 
     wp_hover = _nip_pair_to_move_pair_waypoint(
         pre_l + hover_h * n_hat,
@@ -387,6 +406,8 @@ def apply_hover_refinement(
         travel_distance_m=max(0.05, float(np.linalg.norm(0.5 * (plan.left_receive_base + plan.right_receive_base) - 0.5 * (new_l + new_r)))),
         left_quat_xyzw=plan.left_quat_xyzw,
         right_quat_xyzw=plan.right_quat_xyzw,
+        carry_yaw_deg=plan.carry_yaw_deg,
+        side_hem=plan.side_hem,
     )
 
 
@@ -557,6 +578,44 @@ def pickup_pose_candidates(
     return ordered
 
 
+def stationary_candidates(footprint: Any, index: int, direction: str, params: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Add hem-preserving alternatives to the ordinary edge pickup sweep."""
+    candidates = [c for c in pickup_pose_candidates(params, include_nominal=True) if not c.get("clamp_inward")]
+    cfg = params["reach"]
+    if not candidates:
+        return []
+    extra = []
+    if direction == "near_to_far" and cfg.get("side_hem_max_fraction"):
+        # An edge folded about its midpoint maps a point d from the near
+        # corner to a point d from the far corner on the same side hem.
+        corners = footprint.corners_base
+        lo, hi = float(cfg["min_reachable_nip_x_m"]), float(cfg["max_reachable_nip_x_m"])
+        margin = float(params["perception"]["max_edge_error_m"])
+        fraction = 0.0
+        for side in ("left", "right"):
+            near = float(corners["near_" + side][0])
+            far = float(corners["far_" + side][0])
+            if far <= near:
+                return candidates
+            fraction = max(fraction, (lo + margin - near) / (far - near), (far - hi + margin) / (far - near))
+        if 0 < fraction <= min(0.25, float(cfg["side_hem_max_fraction"])):
+            extra = [dict(c, side_hem_fraction=fraction) for c in candidates if c["inset"] == candidates[0]["inset"]]
+            if "side_hem_yaw_deg" in cfg:
+                left, right = cfg["side_hem_yaw_deg"]
+                if corners["near_left"][1] + corners["near_right"][1] > 0:
+                    left, right = -right, -left
+                extra = [dict(c, left_yaw_deg=left, right_yaw_deg=right) for c in extra] + extra
+    if index == 1 and direction == "left_to_right" and cfg.get("lateral_pickup"):
+        # The near hand can cross the body more easily. Rotate the wrists
+        # through the carry while keeping both nip points on the hinge path.
+        pose = cfg["lateral_pickup"]
+        extra.append(dict(candidates[0], inset=pose["inset"], swap_hands=True,
+                          left_pitch_deg=pose["pitch_deg"], right_pitch_deg=pose["pitch_deg"],
+                          left_yaw_deg=pose["yaw_deg"][0], right_yaw_deg=pose["yaw_deg"][1],
+                          carry_yaw_deg=pose["carry_yaw_deg"]))
+    return candidates + extra
+
+
 def build_candidate_plan(
     footprint: Any,
     fold_index: int,
@@ -578,6 +637,9 @@ def build_candidate_plan(
         left_yaw_offset_deg=candidate["left_yaw_deg"],
         right_yaw_offset_deg=candidate["right_yaw_deg"],
         corner_inset_fraction=candidate["inset"],
+        side_hem_fraction=candidate.get("side_hem_fraction", 0.0),
+        swap_hands=candidate.get("swap_hands", False),
+        carry_yaw_deg=candidate.get("carry_yaw_deg", (0.0, 0.0)),
         jaw_axis_mode=candidate["jaw_axis_mode"],
     )
     if candidate.get("hover_height_m") is not None:
@@ -804,6 +866,7 @@ def first_fold_hinge_waypoints(
     profile: Any,
     table_plane: Any,
     params: Mapping[str, Any],
+    *, carry_yaw_deg: tuple[float, float] = (0.0, 0.0),
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Port of ``evo-sim`` ``first_fold_hinge_path`` split into carry + compliant lower legs."""
     f1 = params.get("fold1", {})
@@ -839,6 +902,17 @@ def first_fold_hinge_waypoints(
     path[..., :2] -= relief[:, None, None] * lateral[None, :, :]
     path[..., :2] -= (final_draw_m * d_draw_s)[:, None, None] * travel_dir[None, :, :]
 
+    geom = _load_geometry()
+
+    def rotated(q: np.ndarray, angle: float, fraction: float) -> np.ndarray:
+        if not angle:
+            return q
+        yaw = math.radians(angle) * fraction
+        rot = geom.quat_xyzw_to_rot(q)
+        return geom.rot_to_quat_xyzw(np.column_stack([
+            geom._rodrigues(col, table_plane.normal, yaw) for col in rot.T
+        ]))
+
     carry_wps: list[dict[str, Any]] = []
     for k in range(len(u)):
         pts_base = _from_table_3d(path[k], table_plane)
@@ -846,8 +920,8 @@ def first_fold_hinge_waypoints(
             _nip_pair_to_move_pair_waypoint(
                 pts_base[0],
                 pts_base[1],
-                q_left,
-                q_right,
+                rotated(q_left, carry_yaw_deg[0], float(u[k])),
+                rotated(q_right, carry_yaw_deg[1], float(u[k])),
                 profile,
                 table_plane,
                 pad_floor_m,
@@ -868,8 +942,8 @@ def first_fold_hinge_waypoints(
         _nip_pair_to_move_pair_waypoint(
             end_base[0],
             end_base[1],
-            q_left,
-            q_right,
+            rotated(q_left, carry_yaw_deg[0], 1.0),
+            rotated(q_right, carry_yaw_deg[1], 1.0),
             profile,
             table_plane,
             pad_floor_m,
@@ -1107,7 +1181,8 @@ def nominal_fold_path(plan: FoldGeometryPlan, profile: Any, plane: Any, params: 
 
     start = nips(path[-1])
     if plan.fold_index == 1:
-        carry, lower = first_fold_hinge_waypoints(*start, *quats, plan.crease_line_2d, profile, plane, params)
+        carry, lower = first_fold_hinge_waypoints(*start, *quats, plan.crease_line_2d, profile, plane, params, carry_yaw_deg=plan.carry_yaw_deg)
+        quats = np.asarray(lower[-1]["left_quaternion_xyzw"]), np.asarray(lower[-1]["right_quaternion_xyzw"])
         withdraw = fold1_withdraw_and_lift_waypoints
     else:
         carry, apex = second_fold_s0_carry_waypoints(*start, *quats, plan.crease_line_2d, profile, plane, params)

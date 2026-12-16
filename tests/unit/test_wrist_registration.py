@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from rax.harness.wrist_registration import WRISTS, fit_pair, replay_registration
+from rax.harness.wrist_registration import WRISTS, fit_pair, refine_pairs, replay_registration
 from rax.robots.evo_v3.backend import EvoV3Backend
 from rax.robots.evo_v3.client import EvoRefused
 
@@ -108,3 +108,31 @@ def test_mounted_wrist_uses_model_correction_once_and_fails_closed(tmp_path, mon
     with pytest.raises(EvoRefused, match="Wrist calibration"):
         backend.call("evo_move_body", {"targets": {"left_joint7": 0.2}})
     assert received == [0.35]
+
+
+def test_stationary_refinement_preserves_prior_and_checks_pose_diversity():
+    obs, marks = scene()
+    prior = fit_pair(obs, marks)
+    before = deepcopy(prior)
+    captures = []
+    for i in range(2):
+        cameras = replay_registration(obs, prior)["cameras"]
+        points = {}
+        for name, sign in zip(WRISTS, (-1, 1)):
+            if i:
+                cameras[name]["camera_to_base"]["quaternion_xyzw"] = [0, 0, 0.5, 3**0.5 / 2]
+            points[name] = [[x, 0.004 * sign, 0.8] for x in np.linspace(-0.15, 0.15, 8)]
+        captures.append(dict(observation_id=str(i), cameras=cameras, points_base_m=points))
+    updated = refine_pairs(prior, captures)
+    assert prior == before
+    assert np.median(updated["refinement"]["after_m"]) < 0.005
+    for name in WRISTS:
+        replay = replay_registration(obs, updated)
+        assert replay["cameras"][name]["camera_in_palm"] == updated["devices"][name]["candidate_camera_in_palm"]
+    with pytest.raises(ValueError, match="distinct"):
+        refine_pairs(prior, [captures[0], captures[0]])
+    with pytest.raises(ValueError, match="angle"):
+        refine_pairs(prior, [captures[0], dict(captures[0], observation_id="another")])
+    captures[1]["cameras"]["left_arm"]["serial"] = "different"
+    with pytest.raises(ValueError, match="identity"):
+        refine_pairs(prior, captures)

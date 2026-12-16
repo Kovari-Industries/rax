@@ -158,6 +158,88 @@ def fit_pair(observation, landmarks):
     }
 
 
+def refine_pairs(candidate, captures):
+    """Refine a prior 3D fit using corresponding stationary marks at different wrist angles.
+
+    Each capture contains observation_id, cameras (as recorded using the
+    candidate mounts), and points_base_m keyed by wrist. The order of the
+    marks must be identical across captures. A line alone does not determine
+    two absolute poses, so keep a tight prior on both optical corrections.
+    """
+    if candidate.get("schema") != "rax.wrist-registration/1" or candidate.get("scope") != "relative_replay_only":
+        raise ValueError("Expected a relative wrist registration")
+    if len(captures) < 2:
+        raise ValueError("Need multiple stationary captures")
+    devices = candidate["devices"]
+    if not devices[WRISTS[0]]["serial"] or devices[WRISTS[0]]["serial"] == devices[WRISTS[1]]["serial"]:
+        raise ValueError("Expected distinct cameras")
+    seen = set()
+    poses = []
+    count = None
+    for capture in captures:
+        key = capture.get("observation_id")
+        if not key or key in seen:
+            raise ValueError("Expected distinct capture IDs")
+        seen.add(key)
+        pair = []
+        for name in WRISTS:
+            camera = capture["cameras"][name]
+            device = devices[name]
+            mount = compose_pose(device["camera_in_palm"], device["optical_correction"])
+            _check_mount(camera, {**device, "camera_in_palm": mount}, name)
+            rotation, origin = _pose(camera["camera_to_base"])
+            xyz = np.asarray(capture["points_base_m"][name], dtype=float)
+            if (xyz.ndim != 2 or xyz.shape[1] != 3 or len(xyz) < 6 or not np.isfinite(xyz).all()
+                    or (count is not None and len(xyz) != count)):
+                raise ValueError("Expected six or more matched finite marks")
+            count = len(xyz)
+            rays = (xyz - origin) @ rotation
+            if (rays[:, 2] <= 0).any() or np.linalg.norm(np.ptp(xyz, axis=0)) < 0.1:
+                raise ValueError("Insufficient visible landmark span")
+            pair.append((rotation, origin, rays))
+        poses.append(pair)
+    for i in range(len(WRISTS)):
+        if max(Rotation.from_matrix(p[i][0] @ poses[0][i][0].T).magnitude() for p in poses) < np.deg2rad(10):
+            raise ValueError("Insufficient change of wrist angle")
+
+    def residual(x, *, raw=False):
+        updates = [_pose(_correction(dx)) for dx in x.reshape(2, 6)]
+        points = np.array([
+            [rays @ (r @ dr).T + origin + r @ dt
+             for (r, origin, rays), (dr, dt) in zip(pair, updates)]
+            for pair in poses
+        ])
+        gaps = points[:, 0] - points[:, 1]
+        if raw:
+            return np.linalg.norm(gaps, axis=2).ravel()
+        # Downweight common-mode arm deflection between poses. A 4 mm
+        # residual costs about as much as 2 mm translation or 0.27 deg tilt.
+        prior = x * np.tile([0.85] * 3 + [2.0] * 3, 2)
+        # The printed surface and registered depth can differ in height.
+        # Give the normal component less weight to preserve the 3D plane fit.
+        gaps[:, :, 2] *= 0.65
+        return np.r_[gaps.ravel(), 0.08 * (points[1:] - points[0]).ravel(), prior]
+
+    start = np.zeros(12)
+    result = least_squares(residual, start, loss="soft_l1", f_scale=0.004)
+    updated = copy.deepcopy(candidate)
+    before, after = residual(start, raw=True), residual(result.x, raw=True)
+    if not result.success or np.median(after) >= np.median(before):
+        raise ValueError("No improvement in paired landmark error")
+    for name, dx in zip(WRISTS, result.x.reshape(2, 6)):
+        if np.linalg.norm(dx[:3]) > np.deg2rad(2) or np.linalg.norm(dx[3:]) > 0.01:
+            raise ValueError("Refinement exceeds small mount correction bounds")
+        device = updated["devices"][name]
+        delta = compose_pose(device["optical_correction"], _correction(dx))
+        device["optical_correction"] = delta
+        device["candidate_camera_in_palm"] = compose_pose(device["camera_in_palm"], delta)
+    updated["refinement"] = {
+        "observation_ids": [c["observation_id"] for c in captures],
+        "before_m": before.tolist(), "after_m": after.tolist(),
+    }
+    return updated
+
+
 def replay_registration(observation, candidate):
     """Recompose an archived observation on a copy, preserving capture-time FK."""
     if candidate.get("schema") != "rax.wrist-registration/1" or candidate.get("scope") != "relative_replay_only":
@@ -179,8 +261,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("observation", type=Path)
     parser.add_argument("landmarks", type=Path)
+    parser.add_argument("--refine", action="store_true", help="Read a prior fit and a list of stationary captures")
     args = parser.parse_args()
-    result = fit_pair(json.loads(args.observation.read_text()), json.loads(args.landmarks.read_text()))
+    fit = refine_pairs if args.refine else fit_pair
+    result = fit(json.loads(args.observation.read_text()), json.loads(args.landmarks.read_text()))
     print(json.dumps(result, indent=2, allow_nan=False))
 
 

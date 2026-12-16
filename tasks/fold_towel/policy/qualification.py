@@ -205,9 +205,7 @@ class ApproachChecks:
         lo, hi = float(cfg["min_reachable_nip_x_m"]), float(cfg["max_reachable_nip_x_m"])
         last = "no_supported_fold"
         for direction in ("near_to_far", "left_to_right", "right_to_left"):
-            for cand in self.runner.traj.pickup_pose_candidates(self.runner.params, include_nominal=True):
-                if cand.get("clamp_inward"):
-                    continue
+            for cand in self.runner.traj.stationary_candidates(fp, index, direction, self.runner.params):
                 plan, overlay = self.runner.traj.build_candidate_plan(
                     fp, index, self.runner.table_plane, self.runner.params, {**cand, "direction": direction}, apply_reach_clamp=False,
                 )

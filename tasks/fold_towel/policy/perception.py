@@ -946,7 +946,7 @@ def _extract_camera_cloth_mask(
     }
 
 
-def _edge_rectangle(points: np.ndarray, tolerance: float) -> tuple[np.ndarray, float]:
+def _edge_rectangle(points: np.ndarray, tolerance: float, *, trim: int = 1) -> tuple[np.ndarray, float]:
     """Fit a rectangle using the long, straight parts of the hem.
 
     Four times the segment heading makes perpendicular edges vote together.
@@ -969,7 +969,7 @@ def _edge_rectangle(points: np.ndarray, tolerance: float) -> tuple[np.ndarray, f
     idx = np.searchsorted(ends, samples, side="right")
     alpha = 1 - (ends[idx] - samples) / lengths[idx]
     xy = (points[idx] + alpha[:, None] * segments[idx]) @ axes
-    (x0, y0), (x1, y1) = np.percentile(xy, (1, 99), axis=0)
+    (x0, y0), (x1, y1) = np.percentile(xy, (trim, 100 - trim), axis=0)
     return np.array([[x0,y0],[x1,y0],[x1,y1],[x0,y1]]) @ axes.T, float(abs(vote))
 
 
@@ -1012,7 +1012,8 @@ def _footprint_from_table_2d_contour(
     if not (min_area_m2 <= mask_area_m2 <= max_area_m2):
         return None
 
-    box_2d, consensus = _edge_rectangle(pts_2d, float(p_cfg.get("max_edge_error_m", 0.01)))
+    trim = 5 if "+" in camera_label and p_cfg.get("require_view_agreement") else 1
+    box_2d, consensus = _edge_rectangle(pts_2d, float(p_cfg.get("max_edge_error_m", 0.01)), trim=trim)
     w_r, h_r = (float(np.linalg.norm(box_2d[i] - box_2d[i-1])) for i in (1, 2))
     length_m = max(w_r, h_r)
     width_m = min(w_r, h_r)
@@ -1198,6 +1199,15 @@ def segment_towel_multi_camera(
         if depth_s is not None and depth_s.shape == (sh, sw):
             z_m = depth_s.astype(np.float64) * cam.depth_scale_m
             valid_d = roi_s & np.isfinite(z_m) & (z_m >= z_lo) & (z_m <= z_hi)
+            if p_cfg.get("require_view_agreement"):
+                # Use measured samples only. Mixed pixels at occlusion boundaries
+                # can land on the table when neither surface is at that depth.
+                depth_f = z_m.astype(np.float32)
+                limit = float(p_cfg["multi_cam_max_registration_disagreement_m"])
+                patch = np.ones((3, 3), np.uint8)
+                spread = cv2.dilate(depth_f, patch) - cv2.erode(depth_f, patch)
+                valid_d &= (np.abs(cv2.medianBlur(depth_f, 5) - depth_f) < limit / 2)
+                valid_d &= spread < below_tol_m
             vs, us = np.nonzero(valid_d)
             if len(vs) >= 150:
                 any_depth = True
@@ -1289,6 +1299,8 @@ def segment_towel_multi_camera(
     table_grid[iv, iu] = 255
 
     seam_m = float(p_cfg.get("multi_cam_seam_close_m", 0.07))
+    if p_cfg.get("require_view_agreement"):
+        seam_m = min(seam_m, below_tol_m)
     close_cells = max(3, int(round(seam_m / res_m)))
     if close_cells % 2 == 0:
         close_cells += 1
@@ -1307,7 +1319,7 @@ def segment_towel_multi_camera(
     )
     on_rim = ((table_grid > 0) & (~inner_table))[iv, iu]
 
-    # Separate bare tabletop from cloth using one shared Lab model across all views.
+    # Use a common contrast channel and foreground polarity across the wrists.
     fg_mask: np.ndarray | None = None
     med_all = np.median(lab_all, axis=0)
     mad_all = np.median(np.abs(lab_all - med_all[None, :]), axis=0) * 1.4826
@@ -1332,6 +1344,18 @@ def segment_towel_multi_camera(
                     bg_sel = m0 if r0 >= r1 else m1
                     bg_med = np.median(lab_all[bg_sel], axis=0)
                     fg_sel = ~bg_sel
+                    if p_cfg.get("require_view_agreement"):
+                        # Different camera exposures can put the lighter tabletop
+                        # above the pooled threshold. Keep the same class polarity.
+                        for start, end, _, _ in view_meta:
+                            local = scaled[start:end]
+                            split, _ = cv2.threshold(local, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+                            dark = local <= split
+                            if min(int(dark.sum()), int((~dark).sum())) < 40:
+                                continue
+                            channel = vals[start:end]
+                            if np.median(channel[~dark]) - np.median(channel[dark]) >= min_bimodal_sep:
+                                fg_sel[start:end] = ~dark if r0 >= r1 else dark
                     fg_delta = np.linalg.norm(lab_all - bg_med[None, :], axis=1)
                     fg_mask = fg_sel & (fg_delta >= 0.7 * min_bimodal_sep)
 
@@ -1346,6 +1370,13 @@ def segment_towel_multi_camera(
         d_lab = np.sqrt(0.65 * z_lab[:, 0] ** 2 + 1.25 * z_lab[:, 1] ** 2 + 1.25 * z_lab[:, 2] ** 2)
         fg_mask = d_lab >= float(p_cfg.get("towel_lab_z_threshold", 4.2))
 
+    if p_cfg.get("require_view_agreement") and np.any(fg_mask):
+        # Reject differently coloured tools touching the cloth. Ignore
+        # luminance so a wrist shadow does not create a false hem.
+        chroma = lab_all[:, 1:]
+        center = np.median(chroma[fg_mask], axis=0)
+        fg_mask &= np.linalg.norm(chroma - center, axis=1) < float(p_cfg["max_cloth_chroma_distance"])
+
     if int(np.count_nonzero(fg_mask)) < 40:
         return None
 
@@ -1356,6 +1387,10 @@ def segment_towel_multi_camera(
             return None, None
         fg_grid = np.zeros((nv, nu), dtype=np.uint8)
         fg_grid[iv[sel_mask], iu[sel_mask]] = 255
+        if p_cfg.get("require_view_agreement"):
+            # Suppress isolated projections before they can bridge a seam.
+            density = cv2.boxFilter((fg_grid > 0).astype(np.float32), -1, (5, 5))
+            fg_grid[density < float(p_cfg["min_cloth_cell_density"])] = 0
         fg_grid = cv2.morphologyEx(fg_grid, cv2.MORPH_CLOSE, close_kernel)
         fg_grid = cv2.morphologyEx(fg_grid, cv2.MORPH_OPEN, open_kernel)
 
