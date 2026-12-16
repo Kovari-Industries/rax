@@ -374,3 +374,55 @@ def test_sdk_multi_camera_plane_and_per_hand_evidence_helpers():
     assert merged["ok"] is True
     assert merged["camera"] == "left_arm+right_arm"
     assert [pt["index"] for pt in merged["points"]] == [0, 1]
+
+
+def test_shadow_preview_returns_plan_points_and_sdk_enforces_joint_bounds(tmp_path):
+    from rax.harness.shadow_check import StationShadowContext, load_station_snapshot
+    from sdk.evo import Evo, is_approach_geometry_refusal
+
+    client = _SnapshotEvoClient(wrist_only=True)
+    snap_dir = tmp_path / "snap"
+    health.inspect(
+        client,
+        snap_dir,
+        save_snapshot=True,
+        backend_options_data={"joint_bounds": {"left_joint6": [-0.8, 0.75]}},
+    )
+    ctx = StationShadowContext(load_station_snapshot(snap_dir), workspace=tmp_path)
+    wp = {
+        "midpoint": [0.55, 0.0, 0.80],
+        "separation": [0.0, 0.24, 0.0],
+        "left_quaternion_xyzw": [0.0, 0.0, 0.0, 1.0],
+        "right_quaternion_xyzw": [0.0, 0.0, 0.0, 1.0],
+    }
+    action = {"kind": "move_pair", "frame": "base_link", "waypoints": [wp, wp, wp]}
+    compact = ctx.value("evo_preview", action=action)
+    full = ctx.value("evo_preview", action=action, include_trajectory=True)
+    assert len(compact["plan"]["points"]) == 2
+    assert len(full["plan"]["points"]) == 4
+    assert full["plan"]["point_count"] == 4
+
+    evo = Evo(ctx)
+    ok, why = evo.preview_safe(action, joint_bounds={"left_joint6": [-0.8, 0.75]})
+    assert ok and why == ""
+    ok_bad, why_bad = evo.preview_safe(action, joint_bounds={"left_joint6": [0.2, 0.5]})
+    assert not ok_bad and "joint_bounds: left_joint6" in why_bad
+    assert is_approach_geometry_refusal(why_bad)
+
+    ctx.value = lambda *args, **kw: compact
+    ok, why = evo.preview_safe(action, joint_bounds={"left_joint6": [-0.8, 0.75]})
+    assert not ok and "joint_bounds_unverified" in why
+
+
+def test_shadow_preserves_advertised_dynamics_without_inventing_samples(tmp_path):
+    from rax.harness.shadow_check import StationShadowContext
+
+    folder = tmp_path / "snap"
+    health.inspect(_SnapshotEvoClient(wrist_only=True), folder, save_snapshot=True)
+    snap = load_station_snapshot(folder)
+    snap["capabilities"]["tools"] = [{"name": "evo_dynamics", "description": "read sample"}]
+    snap["dynamics"] = None
+    ctx = StationShadowContext(snap, workspace=tmp_path)
+    names = {t["name"] for t in ctx.value("evo_capabilities")["tools"]}
+    assert "evo_dynamics" in names and "evo_set_impedance" not in names
+    assert ctx.value("evo_dynamics", side="right")["micro_dynamics"]["error"]

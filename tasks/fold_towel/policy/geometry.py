@@ -326,13 +326,15 @@ class OpenArmProfile:
             self.joint_rad_to_opening_fraction(float(pos.get("right_finger_joint1", self.joint_closed_rad))),
         )
 
-    def grasp_aperture_error(self, status: Mapping[str, Any], max_grasp_aperture_m: float) -> str | None:
+    def grasp_aperture_error(
+        self, status: Mapping[str, Any], max_grasp_aperture_m: float, *, sides: tuple[str, ...] = ("left", "right"),
+    ) -> str | None:
         """Verify both retained and measured finger targets indicate a closed grasp."""
         if status.get("feedback_fresh") is not True:
             return "robot_feedback_not_fresh"
         measured = (status.get("state") or {}).get("positions") or {}
         retained = status.get("retained_grips") or {}
-        for side in ("left", "right"):
+        for side in sides:
             joint = f"{side}_finger_joint1"
             for src, vals in (("retained", retained), ("measured", measured)):
                 angle = vals.get(joint)

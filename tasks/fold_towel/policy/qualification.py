@@ -93,6 +93,29 @@ class ApproachChecks:
             and other[k]["capture_us"] > cameras[k]["capture_us"] for k in calibrated
         )
 
+    def localize_initial_towel(self, t_l: Any, t_r: Any, openings: tuple[float, float], cams: dict[str, dict[str, Any]]) -> Any:
+        """Segment initial flat towel, retrying fresh stationary captures on transient view disagreement."""
+        r = self.runner
+        fp = r.segment(cams, (t_l, t_r), openings)
+        retries = max(0, int((r.params.get("observe") or {}).get("initial_localize_retries", 2))) if r.execute else 0
+        for attempt in range(1, retries + 1):
+            if fp is not None:
+                break
+            prev_obs = r.last_observation
+            evidence = r.trace[-1] if r.trace else {}
+            r.trace.append({"event": "initial_localize_retry", "attempt": attempt, "reason": evidence.get("reason", "")})
+            time.sleep(min(0.5, max(0.0, float((r.params.get("observe") or {}).get("settle_s", 0.3)))))
+            t_l, t_r, _, _, openings, cams = self.capture_scene()
+            if not self.distinct_observations(prev_obs, r.last_observation):
+                break
+            if self.camera_error(cams) or r.evo_sdk.check_station_ready(r.status):
+                break
+            refit, _ = r.perc.calibrate_table_from_cams(cams, r.params)
+            if refit is not None:
+                r.table_plane = refit
+            fp = r.segment(cams, (t_l, t_r), openings)
+        return fp
+
     def _confirm_view(self, references: tuple[Any, ...], details: dict[str, Any] | None) -> tuple[Any, str]:
         r = self.runner
         previous = r.last_observation
@@ -246,12 +269,15 @@ class ApproachChecks:
         if not error <= self.runner.params["verification"]["max_receiving_center_error_m"]:
             verified.update(ok=False, reason="wrong_receiving_half")
 
-    def hover_geometry(self, cams: Mapping[str, Any], plan: Any) -> str | None:
+    def hover_geometry(
+        self, cams: Mapping[str, Any], plan: Any, *, sides: tuple[str, ...] = ("left", "right"),
+    ) -> str | None:
         """Check for pose-dependent disagreement before a wrist-guided descent."""
         r = self.runner
         cfg = r.params["perception"]
         limit = float(cfg["multi_cam_max_registration_disagreement_m"])
-        for name, point in (("left_arm", plan.left_grasp_base), ("right_arm", plan.right_grasp_base)):
+        for side in sides:
+            name, point = side + "_arm", getattr(plan, side + "_grasp_base")
             view = cams.get(name) or {}
             camera, depth = view.get("camera"), view.get("depth")
             if camera is None or depth is None:
@@ -317,6 +343,29 @@ class ApproachChecks:
                 return f"{label}_endpoint_missed:{side}"
         return None
 
+    def retry_pickup_params(self, base_params: Mapping[str, Any], attempt: int) -> dict[str, Any]:
+        """Step pickup touch height and aperture slightly tighter on proof-lift retries."""
+        if attempt <= 1:
+            return dict(base_params)
+        out = dict(base_params)
+        pk = dict(base_params.get("pickup", {}))
+        step = attempt - 1
+        z_step = max(0.0, float(pk.get("retry_z_step_m", 0.002)))
+        touch_m = max(0.004, float(pk.get("touch_nip_height_m", 0.0095)) - z_step * step)
+        open_f = max(0.30, float(pk.get("open_fraction", 0.45)) - 0.05 * step)
+        pk.update(
+            touch_nip_height_m=round(touch_m, 5),
+            open_fraction=round(open_f, 4),
+        )
+        out["pickup"] = pk
+        self.runner.trace.append({
+            "event": "pickup_retry_params", "attempt": attempt,
+            "touch_nip_height_m": pk["touch_nip_height_m"],
+            "pickup_pad_clearance_floor_m": pk["pickup_pad_clearance_floor_m"],
+            "open_fraction": pk["open_fraction"],
+        })
+        return out
+
     def _accept(self, plan: Any, overlay: dict[str, Any], event: dict[str, Any], deferred: str = "") -> tuple[Any, dict[str, Any], str]:
         r = self.runner
         if plan.fold_index == 1:
@@ -368,7 +417,7 @@ class ApproachChecks:
                     if not self._retryable(last):
                         return None, {}, last or "preview_refused"
                     continue
-                if index == 1 and r.mode in ("full_quarter_fold", "observe_only"):
+                if index == 1 and r.mode in ("full_quarter_fold", "observe_only") and cfg.get("preview_predicted_second_fold", True):
                     half = dc_replace(fp, corners_base=r.traj.predicted_half_corners(c, direction))
                     second, _, last = self.qualified_plan(half, 2, plan.travel_dir_base, predicted=True)
                     if second is None:

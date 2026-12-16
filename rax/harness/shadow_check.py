@@ -262,6 +262,14 @@ class StationShadowContext:
             }
         )
         self.station_profile = StationProfile(opts)
+        # Station snapshots contain the already-filtered tool descriptions.
+        # Rehydrate only advertised names so optional dynamics tools survive
+        # a second profile pass. A missing measurement still fails the probe.
+        if "tools" in self.capabilities:
+            self.capabilities["tools"] = [
+                t["name"] if isinstance(t, dict) and "name" in t and "inputSchema" not in t else t
+                for t in self.capabilities["tools"]
+            ]
         self.station_profile.apply_capabilities(self.capabilities)
 
         # Mutable simulated state for optional shadow-execute progression.
@@ -529,11 +537,24 @@ class StationShadowContext:
             )
             prev = q
 
-    def _validate_action(self, kind: str, action: Mapping[str, Any]) -> tuple[float, dict[str, float]]:
+    def _validate_action(
+        self,
+        kind: str,
+        action: Mapping[str, Any],
+        *,
+        points_out: list[dict[str, Any]] | None = None,
+    ) -> tuple[float, dict[str, float]]:
         """Validate an Evo action against snapshot constraints (and optional native Pinocchio model)."""
         tool_name = kind if kind.startswith("evo_") else f"evo_{kind}"
         self._check_station_profile(tool_name, action)
         clean_kind = kind.removeprefix("evo_")
+
+        def _record_point(q_map: Mapping[str, float]) -> None:
+            if points_out is not None:
+                pos = {str(k): float(v) for k, v in q_map.items()}
+                points_out.append({"positions": pos, "velocities": {k: 0.0 for k in pos}})
+
+        _record_point(self.positions)
 
         if clean_kind in ("move_body", "move_joints"):
             targets = action.get("targets") or {}
@@ -547,6 +568,7 @@ class StationShadowContext:
             merged = dict(self.positions)
             merged.update({str(k): float(v) for k, v in targets.items()})
             self._validate_native_joint_segment(self.positions, merged)
+            _record_point(merged)
             return dur, merged
 
         if clean_kind == "set_grip":
@@ -557,6 +579,7 @@ class StationShadowContext:
             dur = self._check_joint_targets_and_horizon(targets, speed_scale=1.0)
             merged = dict(self.positions)
             merged.update(targets)
+            _record_point(merged)
             return dur, merged
 
         if clean_kind in ("move_pair", "follow_path"):
@@ -616,8 +639,10 @@ class StationShadowContext:
                     )
                     self._validate_native_joint_segment(cur_q, next_q, samples=6)
                     cur_q = next_q
+                    _record_point(cur_q)
                 else:
                     seg_dur = float(wp_dur) if wp_dur is not None else max(0.4, 0.8 / max(wp_scale, 0.1))
+                    _record_point(cur_q)
                 total_dur += seg_dur
             if total_dur > MAX_HORIZON_S:
                 raise _refused(
@@ -629,8 +654,10 @@ class StationShadowContext:
             for side in ("left", "right"):
                 if action.get(side) is not None:
                     self._check_pose_workspace(f"{side}_palm", action[side])
+            _record_point(self.positions)
             return 1.0, dict(self.positions)
 
+        _record_point(self.positions)
         return 0.5, dict(self.positions)
 
     def _handle_preview(self, kwargs: Mapping[str, Any]) -> dict[str, Any]:
@@ -638,11 +665,22 @@ class StationShadowContext:
         if not isinstance(action, Mapping) or not isinstance(action.get("kind"), str):
             raise _refused("evo_preview requires action.kind")
         kind = action["kind"]
+        include_trajectory = bool(kwargs.get("include_trajectory", False))
+        points: list[dict[str, Any]] = []
         try:
-            dur, _ = self._validate_action(kind, action)
-            rec = {"kind": kind, "valid": True, "duration_s": round(dur, 3)}
+            dur, _ = self._validate_action(kind, action, points_out=points)
+            dur_r = round(dur, 3)
+            rec = {"kind": kind, "valid": True, "duration_s": dur_r}
             self.previews.append(rec)
-            return rec
+            out_points = points if include_trajectory or len(points) <= 2 else [points[0], points[-1]]
+            return {
+                **rec,
+                "plan": {
+                    "points": out_points,
+                    "point_count": len(points),
+                    "duration_s": dur_r,
+                },
+            }
         except RuntimeError as exc:
             msg = str(exc)
             self.previews.append({"kind": kind, "valid": False, "reason": msg})

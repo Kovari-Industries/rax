@@ -13,13 +13,13 @@
         0.12,
         0.15
       ],
-      "pickup_impedance_preset": null,
+      "pickup_impedance_preset": "compliant_surface",
       "rate_limit_max_retries": 4,
       "rate_limit_min_speed_scale": 0.15,
       "rate_limit_speed_factor": 0.65,
       "sag_compensation": false,
       "strict_dynamics_check": false,
-      "use_contact_stop": false
+      "use_contact_stop": true
     },
     "fold1": {
       "apex_scale": 0.5,
@@ -127,20 +127,17 @@
       "allow_asymmetric_wrists": true,
       "approach_speed_scale": 1.0,
       "asymmetric_yaw_offset_deg": 15.0,
-      "closed_fraction": 0.021097,
+      "closed_fraction": 0.0,
       "corner_inset_fraction": 0.15,
       "full_open_fraction": 1.0,
-      "gather_sweep_m": 0.016,
+      "gather_sweep_m": 0.012,
       "grasp_pitch_down_deg": 15.0,
-      "hover_height_candidates_m": [
-        0.06,
-        0.045
-      ],
-      "hover_height_m": 0.06,
+      "hover_height_m": 0.11,
       "hover_refine_allow_lateral": false,
       "hover_refine_enabled": true,
       "hover_refine_max_xy_m": 0.04,
       "hover_refine_max_z_m": 0.015,
+      "hover_speed_scale": 0.65,
       "inset_candidates": [
         0.15,
         0.22
@@ -149,8 +146,8 @@
       "left_yaw_offset_deg": 0.0,
       "lift_speed_scale": 1.0,
       "max_pose_candidates": 14,
-      "max_retries": 1,
-      "open_fraction": 0.72,
+      "max_retries": 3,
+      "open_fraction": 0.45,
       "pickup_pad_clearance_floor_m": 0.004,
       "pitch_candidates_deg": [
         22.0,
@@ -160,8 +157,9 @@
         60.0
       ],
       "proof_lift_height_m": 0.055,
+      "retry_z_step_m": 0.002,
       "right_yaw_offset_deg": 0.0,
-      "touch_nip_height_m": 0.012,
+      "touch_nip_height_m": 0.0095,
       "touch_speed_scale": 0.55
     },
     "reach": {
@@ -170,13 +168,13 @@
       "enable_pre_pull": false,
       "lateral_pickup": {
         "carry_yaw_deg": [
-          -20,
+          -40,
           -30
         ],
         "inset": 0.35,
         "pitch_deg": 22,
         "yaw_deg": [
-          35,
+          50,
           135
         ]
       },
@@ -230,6 +228,7 @@
     "method": "sim_to_real_policy_transfer",
     "min_flat_cloth_fraction": "Stationary wrist replays showed sparse raised clutter shifting the outline. Require nine tenths of resolved foreground near the table before excluding height outliers from the paired fit. Preserve both independent registration masks.",
     "observation_framing": "Resting wrists produced a narrow false table. Require broad paired support at the raised viewing pose for observation. Aim the wrists using measured tracking and serial-matched projections. Check combined coverage beyond the fitted hems by the edge tolerance.",
+    "pickup": "December manual pickups support partial opening and retained closure. Use a higher hover after early table contact. Tighten aperture and requested nip height on measured misses, keeping the original full-hand clearance floor for every attempt.",
     "qualification": "Offline fixed-scene RGB-D replay and simulated perpendicular folds. Physical tracking and camera alignment still require station qualification.",
     "self_mask_depth_margin_m": "Allow for registered depth noise and mount uncertainty beyond each projected CAD box. Missing depth retains the projected mask.",
     "source_bundle": "evo-sim@b4a6cc9 outputs/pixel-code-policy/candidates-r8-neon/neon-v4-apex",
@@ -239,11 +238,12 @@
   },
   "schema": "rax.policy-bundle/1",
   "source_hashes": {
-    "geometry.py": "1cd634ac05f8373468a423c33723bc6b80efbfae4da57e8a8b906f031c8b7972",
+    "geometry.py": "173c0137439cc6082355fdef66205bb562df9063f23ed95264a25fcdf2918510",
     "gripper_profiles.json": "0c2bf2154552a91294acde6f14772c1b15346f967aa44e8544c8365dabdddc23",
-    "perception.py": "4520600fd7b47355621709ffef45edea1c9ba5ecfa718aecc72129de944fa7f8",
-    "policy.py": "94e45eab837f8b29c9ff5de3e6454325690280c80f2378601dbd5846abb02788",
-    "qualification.py": "16bcf73fc9af4f59b640037b50ebf57c01553f87d03c95d822a36a909abd5204",
+    "perception.py": "c4795703f572ab76f2165272837c4745c183f16425e4aa0e26627bab0294882a",
+    "pickup.py": "c2f407a7b33fb1c4228d99f8d7488b8a00f40fa4bd22eae36351eb4e43c4dc4f",
+    "policy.py": "d3f25ee2e331cd64f71356bba25d190e2fcdfb40c2bbb48fe853fb43f3e42f14",
+    "qualification.py": "d89982bb2933caf8ee00dc05c8fb0f1c4f4e25fdce039fa90d7b7e4271d69bd1",
     "trajectories.py": "00ddcfc552b8719eab6e832a113985f36733878fa693ca291b5c206e119e0c54"
   },
   "status": "rehearsed",

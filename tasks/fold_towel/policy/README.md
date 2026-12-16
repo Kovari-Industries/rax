@@ -40,8 +40,19 @@ mounted profile explicitly in [policy.json](policy.json).
 Before motion, the policy queries both contact frames at closed and open
 angles with read-only `evo_fk` (using `verification.gripper_urdf_tol_m`,
 default 5 mm) and probes `evo_dynamics` for sag/contact estimates. The shipped policy requires gripper model, proof-lift,
-laydown, intermediate and terminal checks. Optional dynamics probes can
-degrade when the station lacks sag or force estimates.
+laydown, intermediate and terminal checks. A station pickup requires calibrated
+force estimates on both arms and confirmed impedance commands. A dry preview
+can still evaluate geometry with missing force data. Inspect the
+`pickup_readiness` trace event separately.
+
+[Guarded pickup](pickup.py) moves one wrist at a time on the approach,
+descent and gather so Evo monitors the moving arm. Only a measured descent
+contact within the endpoint limits can adjust the gather. Each hand keeps
+its own measured clearance. A second independent proof checks retention.
+Two confirmed misses allow a fresh plan. For a single miss, only the empty
+hand retries and the other stays closed. Ambiguous or lost grips stop the
+fold. The aperture and requested height tighten within the attempt budget,
+with the same minimum full-hand clearance on every attempt.
 
 Real hardware safety checks are always enforced regardless of bring-up flags:
 `evo_preview` (joint limits, self-collision, workspace), live station readiness

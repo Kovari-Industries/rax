@@ -156,7 +156,7 @@ def _render_synthetic_table_scene(
 def test_bundle_preflight_and_hashes_pass():
     bundle = PolicyBundle.load(BUNDLE_DIR)
     verified = bundle.verify_sources()
-    assert set(verified) == {"geometry.py", "gripper_profiles.json", "perception.py", "policy.py", "qualification.py", "trajectories.py"}
+    assert set(verified) == {"geometry.py", "gripper_profiles.json", "perception.py", "pickup.py", "policy.py", "qualification.py", "trajectories.py"}
     assert bundle.task == "fold_towel"
     assert bundle.parameters["gripper_profile"] == "openarm_fine_tip"
     assert bundle.status == "rehearsed"
@@ -629,12 +629,12 @@ class FakeEvoTowelEnv:
         if tool == "evo_capabilities":
             return {
                 "robot": "evo-v3",
-                "tools": [{"name": name} for name in ("evo_dynamics", "evo_set_impedance", "evo_move_pair", "evo_set_grip")],
+                "tools": [{"name": name} for name in ("evo_dynamics", "evo_set_impedance", "evo_move_pair", "evo_follow_path", "evo_set_grip")],
                 "fixed_sim_joints": self.fixed_sim_joints,
                 "workspace": {"frame": "base_link", "min": [0.15, -0.65, 0.2], "max": [1.05, 0.65, 1.4]},
             }
         if tool == "evo_dynamics":
-            return {"micro_dynamics": {"sag_q50_rad": [0.0] * 7, "normal_force_n": 0.0, "normal_force_z": 0.0}}
+            return {"micro_dynamics": {"sag_q50_rad": [0.0] * 7, "normal_force_n": 0.0, "normal_force_z": 0.0, "ridge_calibrated": True}}
         if tool == "evo_status":
             return {
                 "retained_grips": {"left_finger_joint1": -0.02, "right_finger_joint1": -0.02} if self.grippers_closed else {},
@@ -667,7 +667,14 @@ class FakeEvoTowelEnv:
         if tool == "evo_preview":
             return {"valid": True}
         if tool == "evo_set_impedance":
-            return {"ok": True}
+            return {"ok": True, "side": kwargs["side"], "valid_for_s": kwargs["valid_for_s"]}
+        if tool == "evo_follow_path":
+            self._action_seq += 1
+            wp = kwargs["waypoints"][-1]
+            side = kwargs["contact_stop"]["side"]
+            assert set(wp) == {side, "speed_scale"}
+            setattr(self, side + "_palm", copy.deepcopy(wp[side]))
+            return {"state": "accepted", "action_id": f"act-{self._action_seq}"}
         if tool == "evo_set_grip":
             self._action_seq += 1
             pos = float(kwargs["position_rad"])
@@ -2647,7 +2654,10 @@ def test_fixed_scene_previews_both_axes_and_verifies_independent_frames(tmp_path
     assert len(paths) == 2 and all(10 < len(path) <= 32 for path in paths)
     events = json.loads((tmp_path / "out" / "trace.json").read_text())["trace"]
     assert sum(e["event"] == "repeat_localization" for e in events) == 2
-    assert sum(e["event"] == "approach_fk" for e in events) == 6
+    assert sum(e["event"] == "approach_fk" for e in events) == 4
+    assert [(e["phase"], e["side"]) for e in events if e["event"] == "pickup_endpoint"] == [
+        (phase, side) for _ in range(2) for phase in ("hover", "descend", "gather") for side in ("left", "right")
+    ]
 
 
 @pytest.mark.parametrize("failure", ["unreachable", "second_fold_collision", "palm_error", "stale_observation"])
@@ -2662,7 +2672,7 @@ def test_fixed_scene_rejects_before_contact(tmp_path, failure):
         data = orig(tool, **kw)
         if tool == "evo_observe" and failure == "stale_observation":
             data["observation_id"] = "duplicate"
-        if tool == "evo_fk" and failure == "palm_error" and any(t == "evo_move_pair" for t, _ in env.calls):
+        if tool == "evo_fk" and failure == "palm_error" and any(t == "evo_follow_path" for t, _ in env.calls):
             data = copy.deepcopy(data)
             data["poses"]["left_palm"]["position"][0] += 0.011
         return data
@@ -2671,7 +2681,7 @@ def test_fixed_scene_rejects_before_contact(tmp_path, failure):
     assert not out.ok and not out.measured["goal_achieved"]
     if failure == "palm_error":
         assert "endpoint_missed:left" in out.why
-        assert sum(t == "evo_move_pair" for t, _ in env.calls) == 1
+        assert sum(t in ("evo_follow_path", "evo_move_pair") for t, _ in env.calls) == 1
         assert not any(t == "evo_set_grip" and kw.get("retain") for t, kw in env.calls)
     else:
         assert not any(t in ("evo_move_pair", "evo_set_grip") for t, _ in env.calls)
@@ -3189,3 +3199,236 @@ def test_observation_rechecks_an_isolated_outlier_without_resetting_reference(tm
     shifts = [ev["max_corner_shift_m"] for ev in events if ev["event"] == "repeat_localization"]
     assert len(shifts) == 3 and shifts[0] > 0.010 >= max(shifts[1:])
     assert not any(name in ("evo_move_pair", "evo_set_grip", "evo_move_body") for name, _ in env.calls)
+
+
+def test_view_agreement_uses_resolved_cloth_not_single_component():
+    from dataclasses import replace
+
+    perc = _load_bundle_mod("perception")
+    params = copy.deepcopy(PolicyBundle.load(BUNDLE_DIR).parameters)
+    origin, normal = np.array([0.60, 0.0, 0.70]), np.array([0.0, 0.0, 1.0])
+    views = []
+    for name, dy in (("left_arm", 0.26), ("right_arm", -0.26)):
+        camera = perc.CameraModel(
+            name=name, width=480, height=360,
+            k_mat=np.array([[500.0, 0.0, 240.0], [0.0, 500.0, 180.0], [0.0, 0.0, 1.0]]),
+            distortion=np.zeros(0), distortion_model=None,
+            camera_to_base=_look_at_camera_to_base(
+                np.array([0.25, dy, 1.36]), origin + [0.0, dy / 2, 0.0], np.array([1.0, 0.0, 0.0]),
+            ),
+        )
+        rgb, depth = _render_synthetic_table_scene(
+            cam_model=camera, table_origin=origin, table_normal=normal, towel_center_2d=(0.0, 0.0),
+            towel_size_m=(0.32, 0.40), towel_yaw_rad=0.0, towel_rgb=(236, 236, 236), table_rgb=(45, 45, 45),
+        )
+        views.append({"camera": camera, "rgb": rgb, "depth": depth})
+    plane = perc.fit_tabletop_plane_multi([(v["camera"], v["depth"]) for v in views], params)
+    # Paint a dark shadow strip that splits only the right camera's towel into two components.
+    right = views[1]
+    yy, xx = np.indices(right["depth"].shape)
+    pts, valid = right["camera"].intersect_pixels_with_plane(np.column_stack([xx.ravel(), yy.ravel()]), origin, normal)
+    dx, dy = (pts - origin)[:, :2].T
+    band = ((dx > 0.03) & (dx < 0.055) & (np.abs(dy) < 0.22) & valid).reshape(yy.shape)
+    right["rgb"][band] = (45, 45, 45)
+    diag: dict[str, Any] = {}
+    fp = perc.segment_towel_multi_camera(
+        views, plane, params, diagnostics=diag, workspace_xy=((0.1, 1.1), (-0.55, 0.55)),
+    )
+    assert fp is not None, diag
+    assert diag["shared_centroid_gap_m"] < 0.01
+
+    # A genuine extrinsic shift in one camera must still fail wrist_registration_disagreement.
+    shifted_t = right["camera"].camera_to_base.copy()
+    shifted_t[1, 3] += 0.025
+    views_shifted = [
+        views[0],
+        {**right, "camera": replace(right["camera"], camera_to_base=shifted_t)},
+    ]
+    diag_bad: dict[str, Any] = {}
+    fp_bad = perc.segment_towel_multi_camera(
+        views_shifted, plane, params, diagnostics=diag_bad, workspace_xy=((0.1, 1.1), (-0.55, 0.55)),
+    )
+    assert fp_bad is None and diag_bad.get("reason") == "wrist_registration_disagreement"
+
+
+def test_initial_localize_retries_stationary_capture_and_preview_toggle(tmp_path, monkeypatch):
+    env, params, run = _reachable_station(tmp_path)
+    params["observe"]["settle_s"] = 0.0
+    params["reach"]["preview_predicted_second_fold"] = False
+
+    runner_cls = run.__globals__["FoldRunner"]
+    orig_segment = runner_cls.segment
+    calls = {"n": 0}
+
+    def flaky_first_segment(self, cams, palms, openings):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            self.trace.append({"event": "view_agreement", "ok": False, "reason": "wrist_registration_disagreement"})
+            return None
+        return orig_segment(self, cams, palms, openings)
+
+    monkeypatch.setattr(runner_cls, "segment", flaky_first_segment)
+    out = run(env, params, execute=True, workspace=tmp_path, output_dir=tmp_path / "out")
+    assert out.ok and out.measured["goal_achieved"], out
+    events = json.loads((tmp_path / "out" / "trace.json").read_text())["trace"]
+    assert any(ev.get("event") == "initial_localize_retry" and ev.get("attempt") == 1 for ev in events)
+    first_open = next(i for i, (tool, _) in enumerate(env.calls) if tool == "evo_set_grip")
+    previews_before_grip = [args for tool, args in env.calls[:first_open] if tool == "evo_preview"]
+    assert len(previews_before_grip) == 1
+
+
+def test_refined_pickup_compliant_touchoff_and_stepped_z_retry(tmp_path):
+    env, params, run = _reachable_station(tmp_path)
+    params["mode"] = "fold1_only"
+    params["reach"]["preview_predicted_second_fold"] = False
+    params["pickup"]["max_retries"] = 2
+    env.fail_first_proof_lift = True
+
+    out = run(env, params, execute=True, workspace=tmp_path, output_dir=tmp_path / "out")
+    assert out.ok, out
+    events = json.loads((tmp_path / "out" / "trace.json").read_text())["trace"]
+    # Attempt 1 whiffs proof-lift, attempt 2 steps Z down and tightens aperture and succeeds.
+    retry_evs = [ev for ev in events if ev.get("event") == "pickup_retry_params"]
+    assert len(retry_evs) == 1 and retry_evs[0]["attempt"] == 2
+    assert retry_evs[0]["touch_nip_height_m"] < params["pickup"]["touch_nip_height_m"]
+    assert retry_evs[0]["open_fraction"] < params["pickup"]["open_fraction"]
+    # Compliant impedance is applied right before descend (after hover), then stiff_carry before lift.
+    imp_presets = [ev["preset"] for ev in events if ev.get("event") == "set_impedance" and ev.get("side") == "left"]
+    assert "compliant_surface" in imp_presets and "stiff_carry" in imp_presets
+    first_compliant_idx = next(i for i, (t, kw) in enumerate(env.calls) if t == "evo_set_impedance" and kw.get("preset") == "compliant_surface")
+    first_move_idx = next(i for i, (t, _) in enumerate(env.calls) if t == "evo_follow_path")
+    assert first_compliant_idx > first_move_idx
+
+    assert retry_evs[0]["pickup_pad_clearance_floor_m"] == params["pickup"]["pickup_pad_clearance_floor_m"] == 0.004
+    assert {e["side"] for e in events if e["event"] == "pickup_endpoint" and e["phase"] == "descend"} == {"left", "right"}
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_measured_contact_clamps_only_that_hand_and_keeps_endpoint_checks(tmp_path, side):
+    env, params, run = _reachable_station(tmp_path)
+    params["mode"] = "fold1_only"
+    original = env.value
+    pending = None
+    moves = {"left": [], "right": []}
+
+    def value(tool, **kw):
+        nonlocal pending
+        result = original(tool, **kw)
+        if tool == "evo_follow_path":
+            arm = kw["contact_stop"]["side"]
+            moves[arm].append(kw["waypoints"][0][arm]["position"])
+            if arm == side and len(moves[arm]) == 2:
+                pending = result["action_id"]
+                getattr(env, side + "_palm")["position"][2] += .008
+        if tool == "evo_action_status" and kw["action_id"] == pending:
+            result.update(reason="contact_detected", contact_stop={
+                "side": side, "source_us": 1234, "normal_force_n": 4.74, "uncertainty_n": 1.0,
+                "z_score": 4.74, "ridge_adapted": True, "consecutive_hits": 3,
+            })
+        return result
+
+    env.value = value
+    result = run(env, params, execute=True, workspace=tmp_path)
+    assert result.ok, result.why
+    for arm in moves:
+        hover, descend, gather = moves[arm]
+        assert hover[2] > descend[2]
+        assert gather[2] - descend[2] == pytest.approx(.008 if arm == side else 0., abs=.0001)
+
+
+@pytest.mark.parametrize("fault", ["wrong_side", "unverified", "missing", "early_hover", "bad_force", "gather_contact"])
+def test_pickup_rejects_untrusted_and_unexpected_contact(fault):
+    mod = _load_bundle_mod("pickup")
+    sample = {"side": "left", "normal_force_n": 5., "z_score": 4., "ridge_adapted": True, "consecutive_hits": 3}
+    receipt = {"state": "succeeded", "reason": "contact_detected", "physical_stop_verified": True, "contact_stop": sample}
+    guard = {"side": "left", "max_normal_n": 4., "min_z_score": 3.5, "debounce_ticks": 3}
+    if fault == "wrong_side":
+        sample["side"] = "right"
+    if fault == "unverified":
+        receipt["physical_stop_verified"] = False
+    if fault == "missing":
+        del receipt["contact_stop"]
+    if fault == "bad_force":
+        sample["normal_force_n"] = float("nan")
+    phase = {"early_hover": "hover", "gather_contact": "gather"}.get(fault, "descend")
+    assert mod.contact_error(receipt, guard, phase)
+
+
+@pytest.mark.parametrize("fault", ["right_force", "uncalibrated", "compliance", "late_force", "unexpected_contact", "joint_limit"])
+def test_station_pickup_cannot_degrade_to_unguarded_motion(tmp_path, fault):
+    env, params, run = _reachable_station(tmp_path)
+    params["mode"] = "fold1_only"
+    original = env.value
+    moves = []
+
+    def value(tool, **kw):
+        reply = original(tool, **kw)
+        if tool == "evo_dynamics" and kw["side"] == "right":
+            if fault == "right_force" or (fault == "late_force" and len(moves) == 2):
+                reply["micro_dynamics"]["normal_force_z"] = None
+            if fault == "uncalibrated":
+                reply["micro_dynamics"]["ridge_calibrated"] = False
+        if tool == "evo_set_impedance" and fault == "compliance":
+            return {"ok": False}
+        if tool == "evo_preview" and kw["action"]["kind"] == "follow_path" and fault == "joint_limit":
+            return {"valid": False, "reason": "joint bound refused"}
+        if tool == "evo_follow_path":
+            moves.append(kw)
+        if tool == "evo_action_status" and moves and fault == "unexpected_contact":
+            reply["reason"] = "contact_detected"
+        return reply
+
+    env.value = value
+    try:
+        result = run(env, params, execute=True, workspace=tmp_path)
+    except RuntimeError as exc:
+        assert fault == "compliance" and "impedance_unconfirmed" in str(exc)
+    else:
+        assert not result.ok
+    assert len(moves) == {"late_force": 2, "compliance": 2, "unexpected_contact": 1}.get(fault, 0)
+    assert not any(t == "evo_move_pair" or (t == "evo_set_grip" and k["retain"]) for t, k in env.calls)
+
+
+@pytest.mark.parametrize("held", ["left", "right", "slip", "stale"])
+def test_station_retries_only_a_confirmed_empty_hand(tmp_path, held):
+    env, params, run = _reachable_station(tmp_path)
+    params["mode"] = "fold1_only"
+    original = env.value
+    captures = 0
+    anchors = None
+    proof_id = None
+    free = "right" if held == "left" else "left"
+    keeper = "left" if free == "right" else "right"
+    events = []
+
+    def value(tool, **kw):
+        nonlocal captures, anchors, proof_id
+        if tool == "evo_observe" and env.fold_stage == 0 and anchors is not None:
+            captures += 1
+            env.lifted_corners = anchors if captures >= 4 else anchors[[0 if keeper == "left" else 1]]
+            if held == "slip" and captures == 2:
+                env.lifted_corners = None
+        if anchors is not None and tool in ("evo_set_grip", "evo_follow_path", "evo_move_pair"):
+            events.append((tool, kw))
+        reply = original(tool, **kw)
+        if tool == "evo_move_pair" and env._proof_lift_attempts == 1 and anchors is None:
+            anchors = env.lifted_corners.copy()
+        if tool == "evo_observe" and captures == 1:
+            proof_id = reply["observation_id"]
+        if tool == "evo_observe" and captures == 2 and held == "stale":
+            reply["observation_id"] = proof_id
+        if tool == "evo_status" and env.fold_stage == 0 and anchors is not None and not env.grippers_closed:
+            reply["retained_grips"] = {keeper + "_finger_joint1": 0.0}
+        if tool == "evo_set_grip" and kw["side"] == free:
+            env.lifted_corners = anchors[[0 if keeper == "left" else 1]]
+        return reply
+
+    env.value = value
+    result = run(env, params, execute=True, workspace=tmp_path, output_dir=tmp_path / "out")
+    if held in ("slip", "stale"):
+        assert not result.ok and not events
+        return
+    assert result.ok, result.why
+    retry = events[:next(i for i, (t, _) in enumerate(events) if t == "evo_move_pair")]
+    assert [(k["side"], k["retain"]) for t, k in retry if t == "evo_set_grip"] == [(free, False), (free, True)]
+    assert [k["contact_stop"]["side"] for t, k in retry if t == "evo_follow_path"] == [free] * 4

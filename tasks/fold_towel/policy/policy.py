@@ -44,13 +44,10 @@ def _import_sdk(submod: str) -> Any:
 
 def _contact_stop(side: str, normal: np.ndarray, params: Mapping[str, Any]) -> dict[str, Any]:
     dyn = params.get("dynamics", {})
-    return {
-        "side": side,
-        "normal_base": [round(float(-v), 6) for v in np.asarray(normal, dtype=np.float64)],
-        "max_normal_n": float(dyn.get("contact_stop_max_normal_n", 4.0)),
-        "min_z_score": float(dyn.get("contact_stop_min_z_score", 3.5)),
-        "debounce_ticks": int(dyn.get("contact_stop_debounce_ticks", 3)),
-    }
+    return {"side": side, "normal_base": [round(float(-v), 6) for v in np.asarray(normal, dtype=np.float64)],
+            "max_normal_n": float(dyn.get("contact_stop_max_normal_n", 4.0)),
+            "min_z_score": float(dyn.get("contact_stop_min_z_score", 3.5)),
+            "debounce_ticks": int(dyn.get("contact_stop_debounce_ticks", 3))}
 
 
 def _is_fatal_laydown(error: str) -> bool:
@@ -74,6 +71,7 @@ class FoldRunner:
         self.perc = _load_bundle_module("perception")
         self.traj = _load_bundle_module("trajectories")
         self.checks = _load_bundle_module("qualification").ApproachChecks(self)
+        self.pickup = _load_bundle_module("pickup").StationPickup(self, _contact_stop)
         self.evo_sdk, self.contract = _import_sdk("evo"), _import_sdk("policy_contract")
         self.evo = self.evo_sdk.Evo(ctx)
 
@@ -131,6 +129,9 @@ class FoldRunner:
         data.setdefault("mode", self.mode)
         data.setdefault("execute", self.execute)
         data.setdefault("gripper_profile", self.profile_name)
+        readiness = next((e for e in self.trace if e.get("event") == "pickup_readiness"), None)
+        if readiness:
+            data["pickup_readiness"] = {"ready": readiness["ready"], "reason": readiness["reason"]}
         agreement = next((e for e in self.trace if e.get("event") == "view_agreement"), None)
         if agreement is not None:
             data.setdefault("view_agreement", agreement)
@@ -172,10 +173,11 @@ class FoldRunner:
             self.geom.normalize_quat_xyzw(poses["right_palm"]["quaternion_xyzw"]),
         )
 
-    def set_impedance(self, key: str) -> None:
+    def set_impedance(self, key: str, *, side: str | None = None) -> None:
         preset = self.dyn.get(key)
         self.evo.set_impedance_preset(
             str(preset) if preset else None, enabled=self.has_impedance, execute=self.execute,
+            required=self.pickup.active, sides=(side,) if side else ("left", "right"),
             valid_for_s=float(self.dyn.get("impedance_valid_for_s", 30.0)), backoff_s=self.backoff, trace=self.trace,
         )
 
@@ -221,7 +223,7 @@ class FoldRunner:
             payload["speed_scale"] = self.evo_sdk.effective_speed_scale(
                 float(action.get("speed_scale", 1.0)), self.joint_vel_limits, min_effective_arm_velocity_rad_s=min_vel,
             )
-        return self.evo.preview_safe(payload, backoff_s=self.backoff, label=label, trace=self.trace)
+        return self.evo.preview_safe(payload, backoff_s=self.backoff, label=label, trace=self.trace, joint_bounds=self.caps.get("joint_bounds"))
 
     def run_or_preview(
         self, action: Mapping[str, Any], label: str, *, sag: bool = False, contact_stop: dict[str, Any] | None = None,
@@ -245,9 +247,9 @@ class FoldRunner:
             return True, "", res
         raise ValueError(f"Unsupported action kind: {kind!r}")
 
-    def _grip(self, opening_fraction: float, label: str, *, retain: bool = False) -> tuple[bool, str, dict[str, Any]]:
+    def _grip(self, opening_fraction: float, label: str, *, retain: bool = False, side: str = "both") -> tuple[bool, str, dict[str, Any]]:
         pos = self.profile.opening_fraction_to_joint_rad(float(opening_fraction))
-        return self.run_or_preview({"kind": "set_grip", "side": "both", "position_rad": pos, "retain": retain}, label)
+        return self.run_or_preview({"kind": "set_grip", "side": side, "position_rad": pos, "retain": retain}, label)
 
     def _pair(self, waypoints: list[dict[str, Any]], label: str, *, sag: bool = False, contact_stop: dict[str, Any] | None = None) -> tuple[bool, str, dict[str, Any]]:
         return self.run_or_preview({"kind": "move_pair", "waypoints": waypoints}, label, sag=sag, contact_stop=contact_stop)
@@ -331,7 +333,7 @@ class FoldRunner:
             act: dict[str, Any] = {"kind": "move_body", "targets": hj, "speed_scale": self.evo_sdk.effective_speed_scale(spd, self.joint_vel_limits, min_effective_arm_velocity_rad_s=min_vel)}
         else:
             act = {"kind": "move_pair", "frame": "base_link", "waypoints": self.evo_sdk.scale_pair_waypoints([wp], self.joint_vel_limits, min_effective_arm_velocity_rad_s=min_vel), **({"sag_compensation": True} if self.use_sag else {})}
-        return self.evo.preview_safe(act, backoff_s=self.backoff, label=f"{label}_hover", trace=self.trace)
+        return self.evo.preview_safe(act, backoff_s=self.backoff, label=f"{label}_hover", trace=self.trace, joint_bounds=self.caps.get("joint_bounds"))
 
     def _validate_wps(self, check_wps: list[dict[str, Any]], label: str) -> tuple[bool, str, dict[str, float] | None, dict[str, Any]]:
         if not check_wps:
@@ -433,13 +435,15 @@ class FoldRunner:
         wps = list(legs["approach_and_gather"])
         if not wps:
             return True, "", plan, legs, footprint
-        if hj is not None:
+        if hj is not None or c_params["reach"].get("require_full_preview"):
+            if hj is None:
+                wps[0] = {**wps[0], "speed_scale": min(wps[0]["speed_scale"], c_params["pickup"]["hover_speed_scale"])}
             ok_h, rh = self._preview_hover(wps[0], hj, label)
-            if not self.execute:
+            if hj is not None and not self.execute:
                 return ok_h, rh or ("" if ok_h else f"{label}_hover_preview_refused"), plan, legs, footprint
-            if not ok_h and not self.evo_sdk.is_horizon_refusal(rh):
-                return False, f"{label}_{'ik_unreachable' if self.evo_sdk.is_ik_refusal(rh) else 'no_valid_approach'}:{rh}", plan, legs, footprint
-        elif not self.execute:
+            if not ok_h and (hj is None or not self.evo_sdk.is_horizon_refusal(rh)):
+                return False, f"{label}_{'hover_preview_refused' if hj is None else ('ik_unreachable' if self.evo_sdk.is_ik_refusal(rh) else 'no_valid_approach')}:{rh}", plan, legs, footprint
+        if hj is None and not self.execute:
             ok_p, rp, _ = self._pair(wps, label, sag=self.use_sag)
             if c_params["reach"].get("require_full_preview"):
                 return ok_p, rp, plan, legs, footprint
@@ -458,8 +462,14 @@ class FoldRunner:
                 self._pair([dict(wp0)], tag, sag=self.use_sag)
 
         try:
-            _hover(wps[0], hj, f"{label}_hover")
+            if self.pickup.active:
+                if why := self.pickup.hover(wps[0], label):
+                    return False, why, plan, legs, footprint
+            else:
+                _hover(wps[0], hj, f"{label}_hover")
         except RuntimeError as exc:
+            if self.pickup.active:
+                raise
             if isinstance((receipt := getattr(exc, "result", None)), Mapping):
                 self.checks.record_failed_approach(f"{label}_hover", wps[0], receipt)
                 raise
@@ -515,6 +525,10 @@ class FoldRunner:
             ok_path, why_path = self.checks.preview_post_hover(wps[1:], label)
             if not ok_path:
                 return False, why_path, plan, legs, footprint
+            if self.pickup.active:
+                error = self.pickup.touch(wps[1:], label)
+                return not error, error, plan, legs, footprint
+            self.set_impedance("pickup_impedance_preset")
         for idx, wp in enumerate(wps[1:], start=1):
             leg = f"{label}_{'descend' if idx == 1 else ('gather' if idx == 2 else f'leg{idx}')}"
             if idx > 1:
@@ -530,97 +544,6 @@ class FoldRunner:
             if (miss := self.checks.check_palm_endpoint(leg, wp)):
                 return False, miss, plan, legs, footprint
         return True, "", plan, legs, footprint
-
-    def run_pickup(self, plan: Any, footprint: Any | None, prev_dir: np.ndarray | None, stage: str) -> tuple[bool, str, Any]:
-        pk = self.params.get("pickup", {})
-        max_retries = 1 if not self.execute else max(1, int(pk.get("max_retries", 2)))
-        enforced = bool(self.params.get("verification", {}).get("enforce_proof_lift", False))
-        reobs_fn = (lambda: self._reobserve_towel(f"{stage}_ik_reobserve")) if self.execute else None
-
-        def _legs(cp: Any, cpar: Mapping[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-            lgs = self.traj.pickup_pinch_waypoints(cp, self.profile, self.table_plane, cpar)
-            return lgs, list(lgs["approach_and_gather"]) + list(lgs["proof_lift"])
-
-        cur_plan, cur_fp = plan, footprint
-        for attempt in range(1, max_retries + 1):
-            if self.params["reach"].get("require_full_preview"):
-                cur_plan, cpar, why = self.checks.pickup_plan(cur_fp, plan.fold_index, prev_dir)
-                if cur_plan is None:
-                    return False, f"fold_path_unqualified:{why}", plan
-                legs, _ = _legs(cur_plan, cpar)
-                hj, reobs = None, False
-            else:
-                ok_ik, why_ik, cur_plan, cpar, legs, hj, cur_fp, reobs = self._plan_approach(
-                    cur_plan, cur_fp, _legs, fold_index=cur_plan.fold_index, prev_dir=prev_dir,
-                    apply_reach_clamp=True, label=f"{stage}_approach_gather", reobserve_fn=reobs_fn,
-                )
-                if not ok_ik:
-                    return False, why_ik, cur_plan
-
-            ok_o, why_o, _ = self._grip(float(pk.get("open_fraction", 0.72)), f"{stage}_open")
-            before_palms, before_ops, before_cams, has_rgbd = None, (0.0, 0.0), {}, False
-            if self.execute:
-                before_palms = self.read_palms()[:2]
-                before_ops = self.profile.read_openings(self.read_status(f"{stage}_before_status"))
-                _, before_cams = self.observe()
-                has_rgbd = any(c["camera"] is not None and c["depth"] is not None for c in before_cams.values())
-                if not has_rgbd:
-                    self.trace.append({"event": "proof_lift_precheck", "stage": stage, "attempt": attempt, "ok": False, "reason": "no_rgbd", "enforced": enforced})
-                    if enforced:
-                        return False, f"{stage}_proof_lift_no_rgbd", cur_plan
-                self.set_impedance("pickup_impedance_preset")
-
-            ok_a, why_a, cur_plan, legs, cur_fp = self._execute_approach(
-                cur_plan, legs, hj, cpar, _legs, footprint=cur_fp, fold_index=cur_plan.fold_index,
-                prev_dir=prev_dir, apply_reach_clamp=True, reobserve_fn=reobs_fn, already_reobserved=reobs, label=f"{stage}_approach_gather",
-            )
-            if not ok_a:
-                return False, why_a, cur_plan
-
-            ok_c, why_c, _ = self._grip(float(pk.get("closed_fraction", 0.021097)), f"{stage}_close", retain=True)
-            if self.execute:
-                g_err = self.grasp_error(self.read_status(f"{stage}_post_close_status"))
-                self.trace.append({"event": "grasp_check", "stage": f"{stage}_post_close", "attempt": attempt, "ok": g_err is None, "reason": g_err or "", "enforced": enforced})
-                if g_err and (enforced or g_err == "robot_feedback_not_fresh"):
-                    return False, g_err, cur_plan
-                self.set_impedance("carry_impedance_preset")
-
-            ok_l, why_l, _ = self._pair(legs["proof_lift"], f"{stage}_proof_lift", sag=self.use_sag)
-            if not self.execute:
-                ok_all = ok_o and ok_a and ok_c and ok_l
-                return ok_all, "" if ok_all else (why_o or why_a or why_c or why_l or f"{stage}_preview_refused"), cur_plan
-
-            after_st = self.read_status(f"{stage}_post_lift_status")
-            g_err2 = self.grasp_error(after_st)
-            self.trace.append({"event": "grasp_check", "stage": f"{stage}_post_lift", "attempt": attempt, "ok": g_err2 is None, "reason": g_err2 or "", "enforced": enforced})
-            if g_err2 and (enforced or g_err2 == "robot_feedback_not_fresh"):
-                return False, g_err2, cur_plan
-
-            tl, tr, ql, qr = self.read_palms()
-            _, after_cams = self.observe(f"{stage}_post_lift", stage=stage)
-            proof = self.perc.verify_proof_lift(
-                detector=self.perc.WristHemDetector(self.profile, self.appearance, self.table_plane, cpar),
-                before={"cams": before_cams, "palms": before_palms, "openings": before_ops},
-                after={"cams": after_cams, "palms": (tl, tr), "openings": self.profile.read_openings(after_st)},
-                grasp_points_base=np.vstack([cur_plan.left_grasp_base, cur_plan.right_grasp_base]),
-                nips_base=np.vstack([self.profile.nip_position_from_palm(tl[:3, 3], ql), self.profile.nip_position_from_palm(tr[:3, 3], qr)]),
-                params=cpar,
-            ) if has_rgbd else {"ok": False, "reason": "no_rgbd"}
-            self.trace.append({"event": "proof_lift", "stage": stage, "attempt": attempt, "enforced": enforced, **proof})
-            if self.gate("proof_lift", bool(proof["ok"]), str(proof.get("reason", "proof_lift_not_verified")), stage=stage, enforced=enforced):
-                return True, "", cur_plan
-
-            if attempt < max_retries:
-                self._grip(float(pk.get("full_open_fraction", 1.0)), f"{stage}_retry_open")
-                fp_retry = self._reobserve_towel(f"{stage}_retry_observe")
-                if fp_retry is None:
-                    return False, f"{stage}_retry_localization_failed", cur_plan
-                cur_fp = fp_retry
-                cur_plan, _ = self.traj.clamp_fold_plan_reach(
-                    self.traj.choose_fold_plan(fp_retry, cur_plan.fold_index, self.table_plane, self.params, previous_travel_dir_base=prev_dir),
-                    self.table_plane, self.params,
-                )
-        return False, f"{stage}_proof_lift_failed_after_{max_retries}_attempts", cur_plan
 
     def run_fold2_tail(
         self, start_l: np.ndarray, start_r: np.ndarray, recv_l: np.ndarray, recv_r: np.ndarray,
@@ -713,6 +636,9 @@ class FoldRunner:
             return self.result("validate_parameters", False, f"unknown gripper_profile {self.profile_name!r}: {exc}")
 
         self.caps = self.evo_sdk.call_with_busy_retry(lambda: self.ctx.value("evo_capabilities"), backoff_s=self.backoff, label="evo_capabilities", trace=self.trace)
+        if (self.execute and self.mode != "observe_only" and self.caps.get("simulated") is False
+                and not self.params["reach"].get("require_full_preview")):
+            return self.result("station_check", False, "physical_pickup_requires_full_preview")
         self.status = self.read_status("startup_status")
         self.fixed_sim_joints = {str(j) for j in self.caps.get("fixed_sim_joints", ())}
         if {"left_finger_joint1", "right_finger_joint1"} & self.fixed_sim_joints:
@@ -731,10 +657,17 @@ class FoldRunner:
         self.grip_wait_s = self.evo_sdk.grip_wait_timeout_s(self.joint_vel_limits)
         self.has_impedance = self.evo_sdk.station_supports_tool(self.caps, "evo_set_impedance")
         self.has_ik = self.evo_sdk.station_supports_tool(self.caps, "evo_ik")
+        station = bool(self.params["reach"].get("require_full_preview"))
         self.use_sag, self.use_contact_stop, dyn_err = self.evo.probe_dynamics(
             self.caps, sag=bool(self.dyn.get("sag_compensation", False)), contact=bool(self.dyn.get("use_contact_stop", False)),
-            strict=bool(self.dyn.get("strict_dynamics_check", False)), backoff_s=self.backoff, trace=self.trace,
+            strict=station or bool(self.dyn.get("strict_dynamics_check", False)), require_calibrated_contact=station,
+            backoff_s=self.backoff, trace=self.trace,
         )
+        if station:
+            error = self.pickup.configuration_error() or dyn_err or ""
+            self.trace.append({"event": "pickup_readiness", "ready": not error, "reason": error})
+            # A read-only model preview reports missing sensing separately.
+            dyn_err = error if self.pickup.active else None
         if dyn_err:
             return self.result("station_check", False, dyn_err, {"sag_compensation": self.use_sag, "use_contact_stop": self.use_contact_stop})
 
@@ -836,7 +769,7 @@ class FoldRunner:
         return True, "", plan1, fp_init, True
 
     def _run_from_flat(self, t_l0: np.ndarray, t_r0: np.ndarray, openings0: tuple[float, float], cams0: dict[str, dict[str, Any]]) -> Any:
-        fp_init = self.segment(cams0, (t_l0, t_r0), openings0)
+        fp_init = self.checks.localize_initial_towel(t_l0, t_r0, openings0, cams0)
         if fp_init is None:
             evidence = self.trace[-1]
             return self.result("localize_initial_towel", False, evidence.get("reason", "no_consistent_calibrated_towel_view"), {"table_plane": self.table_plane.to_dict(), "view_agreement": evidence})
@@ -863,9 +796,11 @@ class FoldRunner:
         if clamp1 is not None:
             self.trace.append({"event": "fold_reach_clamped", "fold": 1, **clamp1})
 
-        ok_pk1, why_pk1, plan1 = self.run_pickup(plan1, fp_init, None, "fold1_pickup")
+        ok_pk1, why_pk1, plan1 = self.pickup.run(plan1, fp_init, None, "fold1_pickup")
         if not ok_pk1:
             return self.result("fold1_pickup", False, why_pk1, {"initial_footprint": fp_init.to_dict()})
+        if not self.execute and self.params["reach"].get("require_full_preview"):
+            return self.result("preview_complete", True, "", {"table_plane": self.table_plane.to_dict(), "initial_footprint": fp_init.to_dict(), "fold1_direction": plan1.direction_name, "fold1_carry_waypoints": int(self.params["fold1"].get("carry_waypoints", 14))})
 
         if self.execute:
             tl1, tr1, ql1, qr1 = self.read_palms()
@@ -916,7 +851,7 @@ class FoldRunner:
         plan2, clamp2 = self.traj.clamp_fold_plan_reach(self.traj.choose_fold_plan(fp_mid, 2, self.table_plane, self.params, previous_travel_dir_base=plan1.travel_dir_base), self.table_plane, self.params)
         if clamp2 is not None:
             self.trace.append({"event": "fold_reach_clamped", "fold": 2, **clamp2})
-        ok_pk2, why_pk2, plan2 = self.run_pickup(plan2, fp_mid, plan1.travel_dir_base, "fold2_pickup")
+        ok_pk2, why_pk2, plan2 = self.pickup.run(plan2, fp_mid, plan1.travel_dir_base, "fold2_pickup")
         if not ok_pk2:
             return self.result("fold2_pickup", False, why_pk2, {"initial_footprint": fp_init.to_dict(), "mid_footprint": fp_mid.to_dict()})
 

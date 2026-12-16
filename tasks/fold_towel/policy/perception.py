@@ -1700,9 +1700,12 @@ def segment_towel_multi_camera(
                 v_idx, u_idx = iv[s_idx:e_idx][keep_v], iu[s_idx:e_idx][keep_v]
                 tgrid_v[v_idx, u_idx] = 255
                 if p_cfg.get("require_view_agreement"):
+                    # Compare directly resolved per-camera cloth cells rather than
+                    # a single morphologically opened component, so shadows splitting
+                    # one camera's contour do not fabricate registration error.
                     measured = np.zeros_like(tgrid_v)
                     measured[iv[sel_v], iu[sel_v]] = 1
-                    grid_v = grid_v & (measured > 0)
+                    grid_v = measured > 0
                     indices = v_idx * nu + u_idx
                     count = np.bincount(indices, minlength=nv * nu)
                     total = np.bincount(indices, weights=heights[s_idx:e_idx][keep_v], minlength=nv * nu)

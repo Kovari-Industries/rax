@@ -327,8 +327,13 @@ def is_self_collision_refusal(reason: str) -> bool:
     return "self collision" in reason.lower().replace("-", " ")
 
 
+def is_joint_bound_refusal(reason: str) -> bool:
+    low = reason.lower().replace("-", " ")
+    return "joint_bound" in low or "joint bound" in low
+
+
 def is_approach_geometry_refusal(reason: str) -> bool:
-    return is_ik_refusal(reason) or is_self_collision_refusal(reason)
+    return is_ik_refusal(reason) or is_self_collision_refusal(reason) or is_joint_bound_refusal(reason)
 
 
 def call_with_busy_retry(
@@ -760,12 +765,17 @@ class Evo:
         backoff_s: Sequence[float] = DEFAULT_BUSY_BACKOFF_S,
         label: str = "preview",
         trace: list[dict[str, Any]] | None = None,
+        joint_bounds: Mapping[str, Sequence[float]] | None = None,
     ) -> tuple[bool, str]:
-        """Run ``evo_preview`` with busy retry, recording a structured event into ``trace``."""
+        """Run ``evo_preview`` with busy retry, checking optional station ``joint_bounds``."""
         duration_s = None
+        bounds = {str(k): (float(v[0]), float(v[1])) for k, v in (joint_bounds or {}).items() if isinstance(v, Sequence) and len(v) == 2}
+        kw: dict[str, Any] = {"action": dict(action)}
+        if bounds:
+            kw["include_trajectory"] = True
         try:
             resp = call_with_busy_retry(
-                lambda: self.context.value("evo_preview", action=dict(action)),
+                lambda: self.context.value("evo_preview", **kw),
                 backoff_s=backoff_s,
                 label=f"{label}_preview",
                 trace=trace,
@@ -773,6 +783,27 @@ class Evo:
             ok = bool(resp.get("valid") is True)
             reason = str(resp.get("reason", ""))
             duration_s = resp.get("duration_s")
+            if ok and bounds:
+                plan = resp.get("plan") or {}
+                points = plan.get("points") or ()
+                if plan.get("point_count", len(points)) != len(points) or not all(isinstance(p, Mapping) for p in points):
+                    points = ()
+                for joint, (lo, hi) in bounds.items():
+                    vals = []
+                    for pt in points:
+                        positions = pt.get("positions")
+                        value = positions.get(joint) if isinstance(positions, Mapping) else None
+                        if value is None or not is_finite_number(value):
+                            break
+                        vals.append(float(value))
+                    if not vals or len(vals) != len(points):
+                        ok, reason = False, f"joint_bounds_unverified:{joint}"
+                        break
+                    lo_v, hi_v = min(vals), max(vals)
+                    if lo_v < lo or hi_v > hi:
+                        ok = False
+                        reason = f"joint_bounds: {joint} [{lo_v:+.4f}, {hi_v:+.4f}] exceeds [{lo:+.4f}, {hi:+.4f}]"
+                        break
         except RuntimeError as exc:
             ok = False
             reason = str(exc)
@@ -1331,6 +1362,7 @@ class Evo:
         sag: bool,
         contact: bool,
         strict: bool = False,
+        require_calibrated_contact: bool = False,
         backoff_s: Sequence[float] = DEFAULT_BUSY_BACKOFF_S,
         trace: list[dict[str, Any]] | None = None,
     ) -> tuple[bool, bool, str | None]:
@@ -1345,8 +1377,9 @@ class Evo:
             if contact:
                 contact_err = "micro_dynamics_unavailable"
         else:
-            for side in ("left", "right") if sag else ("left",):
-                max_attempts = 3 if (contact and side == "left") else 1
+            for side in ("left", "right") if sag or require_calibrated_contact else ("left",):
+                monitor = contact and (side == "left" or require_calibrated_contact)
+                max_attempts = 3 if monitor else 1
                 side_contact_err: str | None = None
                 for attempt in range(max_attempts):
                     try:
@@ -1360,14 +1393,14 @@ class Evo:
                         err = f"micro_dynamics_query_failed:{side}:{exc}"
                         if sag and sag_err is None:
                             sag_err = err
-                        if contact and side == "left":
+                        if monitor:
                             side_contact_err = err
                         break
                     if not isinstance(estimate, Mapping) or "error" in estimate:
                         err = f"micro_dynamics_unavailable:{side}"
                         if sag and sag_err is None:
                             sag_err = err
-                        if contact and side == "left":
+                        if monitor:
                             side_contact_err = err
                         break
                     if sag and sag_err is None:
@@ -1377,18 +1410,20 @@ class Evo:
                         ):
                             sag_err = f"sag_prediction_unavailable:{side}"
                     side_contact_err = None
-                    if contact and side == "left":
+                    if monitor:
                         for key in ("normal_force_n", "normal_force_z"):
                             value = estimate.get(key)
-                            if not isinstance(value, (float, int)) or not math.isfinite(float(value)):
+                            if not is_finite_number(value):
                                 side_contact_err = f"contact_estimate_unavailable:{side}"
                                 break
+                        if require_calibrated_contact and estimate.get("ridge_calibrated") is not True:
+                            side_contact_err = f"force_calibration_unavailable:{side}"
                     if side_contact_err is None:
                         break
                     if attempt + 1 < max_attempts:
                         time.sleep(0.05)
-                if contact and side == "left" and side_contact_err is not None:
-                    contact_err = side_contact_err
+                if monitor and side_contact_err is not None:
+                    contact_err = contact_err or side_contact_err
 
         eff_sag = sag and (sag_err is None)
         eff_contact = contact and (contact_err is None)
@@ -1420,16 +1455,22 @@ class Evo:
         *,
         enabled: bool = True,
         execute: bool = True,
+        required: bool = False,
+        sides: Sequence[str] = ("left", "right"),
         valid_for_s: float = 12.0,
         backoff_s: Sequence[float] = DEFAULT_BUSY_BACKOFF_S,
         trace: list[dict[str, Any]] | None = None,
     ) -> None:
-        """Apply an impedance preset to both arms when supported and executing live."""
-        if not preset or not enabled or not execute:
+        """Apply a preset to selected arms and optionally require per-arm acknowledgement."""
+        if not execute:
             return
-        for side in ("left", "right"):
+        if not preset or not enabled:
+            if required:
+                raise RuntimeError("impedance_unavailable")
+            return
+        for side in sides:
             try:
-                call_with_busy_retry(
+                reply = call_with_busy_retry(
                     lambda s=side: self.context.value(
                         "evo_set_impedance", side=s, preset=preset, valid_for_s=float(valid_for_s)
                     ),
@@ -1437,11 +1478,16 @@ class Evo:
                     label=f"set_impedance_{side}",
                     trace=trace,
                 )
+                if required and (not isinstance(reply, Mapping) or reply.get("ok") is False
+                                 or reply.get("side") != side or reply.get("valid_for_s") != valid_for_s):
+                    raise RuntimeError(f"impedance_unconfirmed:{side}")
                 if trace is not None:
                     trace.append({"event": "set_impedance", "side": side, "preset": preset})
             except Exception as exc:
                 if trace is not None:
                     trace.append({"event": "set_impedance_skipped", "side": side, "preset": preset, "reason": str(exc)})
+                if required:
+                    raise
 
     def move_calibrated_arms(
         self, nominal: Mapping[str, float], reference: Mapping[str, Any], *,
