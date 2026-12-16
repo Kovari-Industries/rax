@@ -131,6 +131,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_learn.add_argument("--dry-run", action="store_true")
 
     for command in (p_run, p_learn):
+        command.add_argument(
+            "--observe-only", action="store_true",
+            help="Move only to the built-in fold_towel wrist viewing pose, capture RGB-D and preview reach",
+        )
         command.add_argument("--agent-model", help="Model ID for the selected harness")
         command.add_argument("--local-model-port", type=int, help="OpenCode model server port on 127.0.0.1")
         command.add_argument(
@@ -296,6 +300,22 @@ def main(argv: list[str] | None = None, *, runner=default_exec, project_root: Pa
     parser = build_parser()
     args = parser.parse_args(raw_argv)
     cmd = args.command
+    if cmd in ("run", "learn") and args.observe_only:
+        policy = project_root / "tasks" / "fold_towel" / "policy"
+        if args.task != "fold_towel" or args.robot != "evo-v3" or args.task_plugin:
+            parser.error("--observe-only requires fold_towel on Evo v3 without a task plugin")
+        if args.policy and args.policy.resolve() not in (policy, policy / "policy.json"):
+            parser.error("--observe-only uses the installed fold_towel policy")
+        if args.policy_execute or args.observation_profile == "rgb-only":
+            parser.error("--observe-only requires RGB-D and cannot be combined with --policy-execute")
+        if cmd == "run" and (args.resume or args.policy_episodes != 1 or args.prepare_only or args.exec_prompt):
+            parser.error("--observe-only runs one fresh compiled episode")
+        if cmd == "learn":
+            if args.trials != 1 or args.rest_targets or args.always_revise:
+                parser.error("--observe-only requires --trials 1 without parking or agent revisions")
+            args.mode = "revise-between"
+        args.policy = policy
+        args.observation_profile = "rgbd"
     try:
         apply_station_defaults(args)
     except (OSError, ValueError) as exc:

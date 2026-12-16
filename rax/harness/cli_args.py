@@ -37,6 +37,7 @@ def add_session_launcher_arguments(parser: argparse.ArgumentParser) -> argparse.
         type=Path,
         help='Run a compiled PolicyBundle (policy.json or directory) directly over RAX MCP',
     )
+    parser.add_argument('--observe-only', action='store_true', help='Permit only the installed wrist observation path')
     parser.add_argument(
         '--policy-execute',
         action='store_true',

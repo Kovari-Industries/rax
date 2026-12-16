@@ -40,6 +40,12 @@ The script installs the locked Python environment and checks Bubblewrap. It does
 
 3. **Monitor and stop.** The default `sol` preset opens Codex in a managed workspace (`--preset` selects another harness). If you started without supervision, wait for the session to bind to Evo. Verify the binding with `scripts/rax status` in another host shell. When the area is clear, use `scripts/rax arm` and verify permission. Handle operator requests in a host shell with `scripts/rax requests` and `scripts/rax reply "done"` after completing the request. When finished, run `scripts/rax disarm` and confirm the physical stop on Evo.
 
+### Inspect a towel without grasping it
+
+`scripts/rax run fold_towel --observe-only` runs the installed policy once. **The arms can move.** With the workspace clear and an operator at the emergency stop, use an authorized Evo run and check `scripts/rax health` first. The service permits only the configured arm waypoints, in order, with previews and verified stops. The arms stay at the viewing pose. Gripper, folding, driving and parking commands are unavailable. Disarm with `scripts/rax disarm` and confirm the stop on Evo.
+
+For a trial digest, use `scripts/rax learn fold_towel --trials 1 --observe-only`. Either command accepts `--dry-run` to print the launch plan without starting a session. A successful observation produces an aligned `snapshot` and an independent `reach_preview` result. `goal_achieved` remains false because no fold was performed. For a stationary capture from the current pose, use `scripts/rax health --snapshot-dir <new-directory>`.
+
 ## Creating new tasks
 
 RAX is not limited to the built-in `fold_towel` task — any task ID matching `[A-Za-z0-9_-]+` works:

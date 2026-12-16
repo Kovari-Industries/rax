@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import importlib.util
+import json
 import math
 from pathlib import Path
 from typing import Any
@@ -1384,6 +1385,90 @@ class FakeWristOnlyEvoEnv(FakeEvoTowelEnv):
         return super().value(tool, **kwargs)
 
 
+def test_observation_runner_moves_only_arms_and_saves_settled_view(tmp_path):
+    env = FakeWristOnlyEvoEnv(tmp_path)
+    out = tmp_path / "out"
+    receipt = run_policy_bundle(BUNDLE_DIR, tmp_path, out, observe_only=True, context_factory=lambda: env)
+    assert receipt["observe_only"] and receipt["ok"], receipt
+    result = receipt["outcomes"][0]["result"]
+    assert result["step"] == "observation_complete"
+    assert not result["measured"]["goal_achieved"]
+    repeat = result["measured"]["repeat_localization"]
+    assert repeat["max_corner_shift_m"] == max(repeat["corner_shifts_m"].values()) <= repeat["tolerance_m"]
+    assert result["measured"]["table_plane"]["broad_support"]
+    assert result["measured"]["reach_preview"]["ok"] is False  # Simulated towel is beyond reach.
+    spec = PolicyBundle.load(BUNDLE_DIR).parameters["observe"]
+    moves = [args for name, args in env.calls if name == "evo_move_body"]
+    assert moves == [{"targets": step, "speed_scale": spec["speed_scale"]} for step in spec["waypoints"]]
+    assert [a["action"] for t, a in env.calls if t == "evo_preview" and a["action"]["kind"] == "move_body"] == [
+        {"kind": "move_body", **args} for args in moves
+    ]
+    assert not any(t in ("evo_set_grip", "evo_move_pair", "evo_set_impedance", "evo_drive") for t, _ in env.calls)
+    trace = json.loads((out / "episode-001" / "trace.json").read_text())["trace"]
+    assert [(e["tag"], e["observation_id"]) for e in trace if e["event"] == "keyframe"] == [
+        ("observe_start", "wrist-obs-001"), ("observe", "wrist-obs-002"), ("confirm_scene", "wrist-obs-003"),
+    ]
+
+
+@pytest.mark.parametrize("case", ["at_view", "retained", "stale", "tracking", "no_depth", "refused"])
+def test_observation_only_fails_closed_and_avoids_unnecessary_motion(tmp_path, case):
+    bundle, run = load_policy(BUNDLE_DIR)
+    params = bundle.parameters
+    params["mode"] = "observe_only"
+    params["observe"]["settle_s"] = 0
+    env = FakeWristOnlyEvoEnv(tmp_path, start_hanging=case != "at_view")
+    if case == "at_view":
+        env.arm_joints.update(params["observe"]["waypoints"][-1])
+    env.grippers_closed = case == "retained"
+    original = env.value
+
+    def value(tool, **kw):
+        reply = original(tool, **kw)
+        if tool == "evo_observe":
+            if case == "stale":
+                reply["observation_id"] = "frozen"
+            if case == "no_depth":
+                reply["cameras"]["left_arm"].pop("depth_path")
+        if tool == "evo_status" and case == "tracking":
+            reply["state"]["positions"]["left_joint1"] = 0.18
+        if tool == "evo_preview" and case == "refused":
+            return {"valid": False, "reason": "refused"}
+        return reply
+
+    env.value = value
+    out = tmp_path / "out"
+    result = run(env, params, execute=True, workspace=tmp_path, output_dir=out)
+    assert result.ok == (case == "at_view"), result
+    assert sum(t == "evo_move_body" for t, _ in env.calls) == {"stale": 2, "tracking": 1}.get(case, 0)
+    assert not any(t in ("evo_set_grip", "evo_move_pair", "evo_set_impedance") for t, _ in env.calls)
+    trace = json.loads((out / "trace.json").read_text())["trace"]
+    if case == "stale":
+        assert not any(e.get("tag") == "observe" for e in trace)
+    if case == "refused":
+        assert any(e.get("tag") == "observe" and e["observation_id"] == "wrist-obs-001" for e in trace)
+
+
+def test_observation_requires_broad_dual_wrist_table_support(monkeypatch):
+    from types import SimpleNamespace
+
+    p = _load_bundle_mod("perception")
+    params = PolicyBundle.load(BUNDLE_DIR).parameters
+    assert not params["perception"]["allow_narrow_plane_support"]
+    assert params["perception"]["max_edge_error_m"] == 0.01
+    params["mode"] = "observe_only"
+    cams = {name: {"camera": object(), "depth": object()} for name in ("base", "left_arm", "right_arm")}
+    plane = SimpleNamespace(camera="left_arm+right_arm", broad_support=False)
+    monkeypatch.setattr(p, "fit_tabletop_plane_multi", lambda *a: plane)
+    monkeypatch.setattr(p, "fit_tabletop_plane", lambda *a: pytest.fail("single-camera fallback"))
+    assert "narrow_plane_support" in p.calibrate_table_from_cams(cams, params)[1]
+    plane.broad_support = True
+    assert p.calibrate_table_from_cams(cams, params) == (plane, "")
+    plane.camera = "left_arm"
+    assert p.calibrate_table_from_cams(cams, params)[0] is None
+    del cams["right_arm"]
+    assert p.calibrate_table_from_cams(cams, params)[0] is None
+
+
 def test_wrist_only_station_moves_to_observe_and_completes_quarter_fold(tmp_path):
     bundle, run = load_policy(BUNDLE_DIR)
     params = _bringup_params(bundle.parameters)
@@ -1400,6 +1485,9 @@ def test_wrist_only_station_moves_to_observe_and_completes_quarter_fold(tmp_path
     assert res_prev.ok is False
     assert res_prev.why == "observe_pose_preview_ok_requires_execute"
     assert res_prev.measured["observe_preview_ok"] is True
+    trace = json.loads((tmp_path / "out_prev" / "trace.json").read_text())["trace"]
+    assert [e["observation_id"] for e in trace if e.get("tag") == "observe"] == ["wrist-obs-001"]
+    assert not any(e["event"] == "table_plane_calibrated" for e in trace)
     assert not any(t in ("evo_move_body", "evo_move_pair", "evo_set_grip") for t, _ in env_prev.calls)
     body_previews = [
         args["action"]
@@ -2878,3 +2966,72 @@ def test_flat_outline_excludes_sparse_height_outliers_without_filtering_registra
     # vote to classify this scene as a single flat sheet.
     heights[:3] = .016
     assert np.array_equal(perc._outline_samples(foreground, heights, tol, fraction), foreground)
+
+
+def test_low_contrast_table_patch_cannot_extend_the_hem_or_restore_contact():
+    perc = _load_bundle_mod("perception")
+    # A weak strip is connected to the edge, with a missing cell and a
+    # high-contrast outlier that was already excluded by the depth check.
+    rows = np.array([0, 0, 0, 0, 0, 0, 1, 2])
+    cols = np.array([0, 1, 2, 3, 4, 5, 1, 1])
+    measured = np.array([True, False, True, True, True, False, True, True])
+    strong = np.array([True, False, False, False, False, True, False, False])
+    tol = PolicyBundle.load(BUNDLE_DIR).parameters["perception"]["max_edge_error_m"]
+    supported = perc._supported_outline(measured, strong, rows, cols, (3, 6), .005, tol)
+    assert supported.tolist() == [True, False, True, False, False, False, True, False]
+    assert not perc._supported_outline(measured, ~measured, rows, cols, (3, 6), .005, tol).any()
+
+
+def test_wrist_table_reflection_does_not_move_the_fitted_corners():
+    perc = _load_bundle_mod("perception")
+    params = PolicyBundle.load(BUNDLE_DIR).parameters
+    origin, normal = np.array([.60, 0., .70]), np.array([0., 0., 1.])
+    views = []
+    for name, dy in (("left_arm", .26), ("right_arm", -.26)):
+        camera = perc.CameraModel(
+            name=name, width=480, height=360,
+            k_mat=np.array([[500., 0., 240.], [0., 500., 180.], [0., 0., 1.]]),
+            distortion=np.zeros(0), distortion_model=None,
+            camera_to_base=_look_at_camera_to_base(
+                np.array([.25, dy, 1.36]), origin + [0., dy / 2, 0.], np.array([1., 0., 0.]),
+            ),
+        )
+        rgb, depth = _render_synthetic_table_scene(
+            cam_model=camera, table_origin=origin, table_normal=normal, towel_center_2d=(0., 0.),
+            towel_size_m=(.32, .4), towel_yaw_rad=0., towel_rgb=(236, 236, 236), table_rgb=(54, 54, 54),
+        )
+        table = (rgb[:, :, 0] < 100) & (depth > 0)
+        gradient = np.linspace(0, 75, num=rgb.shape[1])[None, :, None]
+        rgb[table] = (rgb + gradient)[table]
+        views.append({"camera": camera, "rgb": rgb, "depth": depth})
+    plane = perc.fit_tabletop_plane_multi([(v["camera"], v["depth"]) for v in views], params)
+    right = views[1]
+    yy, xx = np.indices(right["depth"].shape)
+    points, valid = right["camera"].intersect_pixels_with_plane(np.column_stack([xx.ravel(), yy.ravel()]), origin, normal)
+    x, y = (points - origin)[:, :2].T
+    patch = ((y < -.201) & (y > -.27) & (np.abs(x) < .08) & valid).reshape(yy.shape) & (right["rgb"][:, :, 0] < 150)
+    corners = []
+    for brightness in (150, 168):
+        right["rgb"][patch] = (brightness + np.linspace(-30, 6, num=patch.sum())).astype(np.uint8)[:, None]
+        diagnostics = {}
+        fp = perc.segment_towel_multi_camera(
+            views, plane, params, diagnostics=diagnostics, workspace_xy=((.1, 1.1), (-.55, .55)),
+        )
+        assert fp is not None, diagnostics
+        assert (diagnostics["low_contrast_outline_samples_removed"] > 0) == (brightness == 168)
+        corners.append(np.array(list(fp.corners_base.values())))
+    assert np.linalg.norm(corners[1] - corners[0], axis=1).max() <= params["perception"]["max_edge_error_m"]
+
+
+def test_observation_rejects_a_real_shift_in_the_second_render(tmp_path, monkeypatch):
+    bundle, run = load_policy(BUNDLE_DIR)
+    params = bundle.parameters
+    params["mode"] = "observe_only"
+    env = FakeWristOnlyEvoEnv(tmp_path, start_hanging=False)
+    env.arm_joints.update(params["observe"]["waypoints"][-1])
+    monkeypatch.setattr(env, "_current_towel_geom", lambda: ((.04, .03 if env._obs_seq > 1 else 0.), (.64, .42)))
+    result = run(env, params, execute=True, workspace=tmp_path)
+    assert not result.ok and result.why == "unstable_towel_edges", result
+    repeat = result.measured["repeat_localization"]
+    assert repeat["max_corner_shift_m"] > repeat["tolerance_m"] == .01
+    assert not any(name in ("evo_move_pair", "evo_set_grip", "evo_move_body") for name, _ in env.calls)

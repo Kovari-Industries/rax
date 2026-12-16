@@ -1190,6 +1190,26 @@ def _outline_samples(
     return foreground
 
 
+def _supported_outline(
+    outline: np.ndarray, high_contrast: np.ndarray, rows: np.ndarray, cols: np.ndarray,
+    grid_shape: tuple[int, int], resolution_m: float, tolerance_m: float,
+) -> np.ndarray:
+    """Keep borderline colours only within one edge tolerance of clear cloth.
+
+    A reflected patch of tabletop can cross a wrist's colour threshold and
+    join the towel during seam closing. Measure distance once from resolved,
+    high-contrast cloth in table coordinates. Weak samples cannot propagate
+    support to each other, and missing samples never become cloth.
+    """
+    seeds = outline & high_contrast
+    if not np.any(seeds):
+        return seeds
+    background = np.ones(grid_shape, np.uint8)
+    background[rows[seeds], cols[seeds]] = 0
+    distance = cv2.distanceTransform(background, cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
+    return outline & (distance[rows, cols] * resolution_m <= tolerance_m)
+
+
 def _dense_cloth_cells(grid: np.ndarray, min_density: float) -> np.ndarray:
     density = cv2.boxFilter((grid > 0).astype(np.float32), -1, (5, 5))
     return (grid > 0) & (density >= min_density)
@@ -1432,6 +1452,7 @@ def segment_towel_multi_camera(
     on_rim = ((table_grid > 0) & (~inner_table))[iv, iu]
 
     # Use a common contrast channel and foreground polarity across the wrists.
+    high_contrast = np.ones(len(lab_all), dtype=bool)
     fg_mask: np.ndarray | None = None
     med_all = np.median(lab_all, axis=0)
     mad_all = np.median(np.abs(lab_all - med_all[None, :]), axis=0) * 1.4826
@@ -1466,8 +1487,19 @@ def segment_towel_multi_camera(
                             if min(int(dark.sum()), int((~dark).sum())) < 40:
                                 continue
                             channel = vals[start:end]
-                            if np.median(channel[~dark]) - np.median(channel[dark]) >= min_bimodal_sep:
-                                fg_sel[start:end] = ~dark if r0 >= r1 else dark
+                            low, high = np.median(channel[dark]), np.median(channel[~dark])
+                            if high - low < min_bimodal_sep:
+                                continue
+                            # Half the minimum class separation gives a confident
+                            # interior on either polarity. Otsu can split at the
+                            # class median on uniform fabric, so cap the margin there.
+                            cut = lo_v + (float(split) / 255.0) * (hi_v - lo_v)
+                            if r0 >= r1:
+                                fg_sel[start:end] = ~dark
+                                high_contrast[start:end] = channel >= min(high, cut + min_bimodal_sep / 2)
+                            else:
+                                fg_sel[start:end] = dark
+                                high_contrast[start:end] = channel <= max(low, cut - min_bimodal_sep / 2)
                     fg_delta = np.linalg.norm(lab_all - bg_med[None, :], axis=1)
                     fg_mask = fg_sel & (fg_delta >= 0.7 * min_bimodal_sep)
 
@@ -1515,8 +1547,11 @@ def segment_towel_multi_camera(
         # Filter just the fused outline. The independent wrist checks must
         # still see height disagreements, even on a flat sheet.
         outline = _outline_samples(fg_mask, heights, tolerance, float(p_cfg["min_flat_cloth_fraction"]))
+        supported = _supported_outline(outline, high_contrast, iv, iu, (nv, nu), res_m, tolerance)
         if diagnostics is not None:
             diagnostics["off_plane_outline_samples_removed"] = int(np.count_nonzero(fg_mask & ~outline))
+            diagnostics["low_contrast_outline_samples_removed"] = int(np.count_nonzero(outline & ~supported))
+        outline = supported
     open_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (open_size, open_size))
 
     def _extract_best(sel_mask: np.ndarray, label: str) -> tuple[TowelFootprint | None, np.ndarray | None]:
@@ -1684,7 +1719,7 @@ def segment_towel_multi_camera(
         # Contact support needs the local hem, including measured strips the
         # shape estimator removed while smoothing the overall rectangle.
         support = _measured_hem_mask(
-            component, iv[fg_mask], iu[fg_mask], heights[fg_mask],
+            component, iv[outline], iu[outline], heights[outline],
             max_height_m=float(p_cfg["max_edge_error_m"]), min_density=float(p_cfg["min_cloth_cell_density"]),
         )
         restored = int(np.count_nonzero(support & ~component))
@@ -2721,7 +2756,10 @@ def calibrate_table_from_cams(
     geom = _load_geometry()
     p_cfg = params.get("perception", {})
     preferred = tuple(p_cfg.get("table_plane_cameras", ("base", "left_arm", "right_arm")))
-    allow_narrow = bool(p_cfg.get("allow_narrow_plane_support", False))
+    paired = params.get("mode") == "observe_only"
+    if paired:
+        preferred = ("left_arm", "right_arm")
+    allow_narrow = not paired and bool(p_cfg.get("allow_narrow_plane_support", False))
     errors: list[str] = []
     tried: set[str] = set()
 
@@ -2751,11 +2789,16 @@ def calibrate_table_from_cams(
     if len(rgbd) >= 2:
         try:
             pl = fit_tabletop_plane_multi(rgbd, params)
+            if paired and set(pl.camera.split("+")) != set(preferred):
+                return None, "both_wrists_must_support_plane"
             if pl.broad_support or allow_narrow:
                 return pl, ""
             errors.append(f"{pl.camera}:narrow_plane_support")
         except Exception as exc:
             errors.append(f"multi:{exc}")
+
+    if paired:
+        return None, "; ".join(errors) or "paired_wrist_depth_required"
 
     for c in preferred:
         if c in tried:

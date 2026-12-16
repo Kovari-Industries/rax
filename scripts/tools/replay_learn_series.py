@@ -19,6 +19,9 @@ def replay_series(session: Path, bundle: Path, registration: dict | None = None)
     for trial in trials:
         with tempfile.TemporaryDirectory(prefix="rax-replay-") as tmp:
             out = Path(tmp)
+            receipt = trial / "result.json"
+            if receipt.is_file() and not receipt.is_symlink():
+                shutil.copy2(receipt, out / "result.json")
             for trace in sorted(trial.glob("episode-*/trace.json")):
                 if not trace.is_symlink() and not trace.parent.is_symlink():
                     (out / trace.parent.name).mkdir()

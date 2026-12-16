@@ -426,7 +426,11 @@ def start_robot_service(config, deployed, log, *, started_at, timeout=120, runti
     socket.unlink(missing_ok=True)
     args = [sys.executable, '-m', 'rax.service.frontend', '--config', str(deployed['configuration']),
             '--socket', str(socket), '--started-at', str(started_at)]
-    if deployed.get('read_only') or (runtime.get('policy_bundle') and not runtime.get('policy_execute')):
+    if deployed.get('read_only'):
+        args.append('--read-only')
+    elif runtime.get('policy_bundle') and runtime.get('observe_only'):
+        args.append('--observe-only')
+    elif runtime.get('policy_bundle') and not runtime.get('policy_execute'):
         args.append('--read-only')
     if runtime.get('gemini_key_file'):
         args += ['--key-file', runtime['gemini_key_file'], '--gemini-provider', runtime.get('gemini_provider', 'openrouter')]

@@ -87,6 +87,7 @@ def build_start_cmd(
     *,
     policy: Path | None = None,
     policy_execute: bool = False,
+    observe_only: bool = False,
     policy_episodes: int = 1,
     resume: bool = False,
     non_interactive: bool = False,
@@ -99,7 +100,9 @@ def build_start_cmd(
     cmd = [python_exe, "-m", "rax.harness.session_launcher", "--config", str(config_path)]
     if policy is not None:
         cmd.extend(["--run-policy", str(policy)])
-        if policy_execute:
+        if observe_only:
+            cmd.append("--observe-only")
+        elif policy_execute:
             cmd.append("--policy-execute")
         if policy_episodes != 1:
             cmd.extend(["--policy-episodes", str(policy_episodes)])
@@ -184,6 +187,21 @@ def preflight_required_wrist_captures(
         )
 
 
+def observation_report(receipt: dict[str, Any]) -> dict[str, Any]:
+    """Keep imaging success and read-only reach qualification separate in operator output."""
+    outcome = receipt["outcomes"][0]
+    result = outcome.get("result") or {}
+    measured = result.get("measured") or {}
+    return {
+        "step": result.get("step", "exception"),
+        "why": outcome.get("error") or result.get("why"),
+        "table_plane": measured.get("table_plane"),
+        "repeat_localization": measured.get("repeat_localization"),
+        "reach_preview": measured.get("reach_preview"),
+        "goal_achieved": False,
+    }
+
+
 def cmd_run(args: argparse.Namespace, *, runner=default_exec, project_root: Path = PROJECT_ROOT) -> dict[str, Any]:
     """Execute one task in interactive AMP mode or compiled --policy mode."""
     if not args.dry_run and not args.prepare_only:
@@ -207,6 +225,7 @@ def cmd_run(args: argparse.Namespace, *, runner=default_exec, project_root: Path
         config_path,
         policy=args.policy,
         policy_execute=args.policy_execute,
+        observe_only=args.observe_only,
         policy_episodes=args.policy_episodes,
         resume=args.resume is not None,
         non_interactive=args.non_interactive,
@@ -222,7 +241,24 @@ def cmd_run(args: argparse.Namespace, *, runner=default_exec, project_root: Path
             "start_cmd": start_cmd,
         }
     res = runner(start_cmd, capture_output=False)
+    observation = {}
+    if args.observe_only:
+        from .learn import _build_trial_snapshot
+
+        root = config_path.parent
+        frames = root / "agent-workspace" / "runtime" / "frames"
+        runs = list((root / "policy-runs").glob("run-*"))
+        snapshot = None
+        observation = {"observe_only": True, "snapshot": None}
+        if len(runs) == 1 and (runs[0] / "result.json").is_file():
+            receipt = json.loads((runs[0] / "result.json").read_text())
+            if receipt.get("observe_only") and receipt.get("outcomes"):
+                snapshot = _build_trial_snapshot(root, runs[0], list(frames.glob("*")))
+                observation.update(observation_report(receipt), snapshot=str(snapshot) if snapshot else None)
+        if not snapshot and res.returncode == 0:
+            return {"ok": False, "reason": "no_aligned_snapshot", "config": str(config_path), **observation}
     return {
+        **observation,
         "ok": res.returncode == 0,
         "returncode": res.returncode,
         "config": str(config_path),

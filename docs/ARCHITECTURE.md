@@ -86,6 +86,7 @@ Each cell shows whether the option takes a value, acts as a flag, or is unavaila
 | `--preset` | value | value | value | — | Select a harness preset (default sol). |
 | `--policy` | value | value | — | — | Supply a bundle directory or policy.json for a run or revision series. |
 | `--policy-execute` | flag | flag | — | flag | Permit policy motion after normal authorization. Default is preview. |
+| `--observe-only` | flag | flag | — | flag | Permit only the installed wrist viewing path for one fold_towel episode, then capture RGB-D and preview reach. |
 | `--policy-episodes` | value | — | — | value | Set the episode count (default 1). |
 | `--allow-network` | flag | flag | flag | — | Allow network access for harnesses that support it. |
 | `--resume` | value | — | — | flag | Run takes the saved configuration path. Start takes this switch alongside --config. |

@@ -16,7 +16,10 @@ from rax.json_io import write_private_json
 from rax.storage_root import PROJECT as PROJECT_ROOT
 
 from .digest import build_digest
-from .run import build_start_cmd, configure_session, default_exec, preflight_required_wrist_captures, session_command
+from .run import (
+    build_start_cmd, configure_session, default_exec, observation_report,
+    preflight_required_wrist_captures, session_command,
+)
 from .shipping import start_shipper
 
 
@@ -144,6 +147,27 @@ def _parse_mcp_result(raw: Any) -> dict[str, Any] | None:
     return None
 
 
+def _single_preview_capture(evidence: Path) -> str | None:
+    """A failed motion-free preview with exactly one capture is unambiguous."""
+    receipt = evidence / "result.json"
+    if not receipt.is_file() or receipt.is_symlink():
+        return None
+    try:
+        run = json.loads(receipt.read_text(encoding="utf-8"))
+        if (run["schema"] != "rax.policy-run/1" or run["task"] != "fold_towel"
+                or run["execute"] is not False or run["ok"] is not False):
+            return None
+        outcome, = run["outcomes"]
+        result = outcome["result"]
+        ids = result["observation_ids"]
+        if (result["measured"]["observe_preview_ok"] is True
+                and isinstance(ids, list) and len(ids) == 1 and isinstance(ids[0], str)):
+            return ids[0]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return None
+
+
 def _build_trial_snapshot(
     session_root: Path,
     evidence: Path,
@@ -166,11 +190,13 @@ def _build_trial_snapshot(
                     observe_obs_id = oid
                     break
 
+    if not observe_obs_id:
+        observe_obs_id = _single_preview_capture(evidence)
     chosen_dir = None
     chosen_meta = None
     for fdir in sorted(frame_dirs, key=lambda p: p.stat().st_mtime):
         mp = fdir / "meta.json"
-        if not mp.is_file():
+        if fdir.is_symlink() or mp.is_symlink() or not mp.is_file():
             continue
         try:
             meta = json.loads(mp.read_text(encoding="utf-8"))
@@ -178,7 +204,7 @@ def _build_trial_snapshot(
             continue
         if not (isinstance(meta, dict) and isinstance(meta.get("cameras"), dict)):
             continue
-        if observe_obs_id and observe_obs_id in (meta.get("observation_id"), meta.get("frame_id"), fdir.name):
+        if observe_obs_id and observe_obs_id == (meta.get("observation_id") or meta.get("frame_id") or fdir.name):
             chosen_dir, chosen_meta = fdir, meta
             break
     if chosen_dir is None or chosen_meta is None or not observe_obs_id:
@@ -475,6 +501,7 @@ def _trial_evidence(
     )
 
     return {
+        **(observation_report(outcome) if outcome.get("observe_only") else {}),
         "trial": k,
         "tracking_failure": tracking_failure,
         "ok": trial_ok,
@@ -513,7 +540,7 @@ def cmd_learn(
         return {
             "ok": True,
             "dry_run": True,
-            "mode": "revise-between",
+            "mode": "observe_only" if args.observe_only else "revise-between",
             "trials": args.trials,
             "always_revise": always_revise,
             "agent_limits": agent_limits,
@@ -522,9 +549,10 @@ def cmd_learn(
                 sample_cfg,
                 policy=args.policy,
                 policy_execute=args.policy_execute,
+                observe_only=args.observe_only,
                 project_root=project_root,
             ) + ["--defer-shipping"],
-            "revise_cmd_template": build_start_cmd(
+            "revise_cmd_template": None if args.observe_only else build_start_cmd(
                 sample_cfg,
                 resume=True,
                 non_interactive=True,
@@ -552,6 +580,7 @@ def cmd_learn(
             config_path,
             policy=policy,
             policy_execute=args.policy_execute,
+            observe_only=args.observe_only,
             resume=k > 1,
             project_root=project_root,
         ) + ["--defer-shipping"]
@@ -571,6 +600,10 @@ def cmd_learn(
         )
 
         trial_records.append(record)
+        if args.observe_only:
+            stop_reason = ("observation_failed" if not record["ok"] else
+                           "observation_complete" if record["snapshot"] else "no_aligned_snapshot")
+            break
         if args.policy_execute and sum(r["tracking_failure"] for r in trial_records) >= 2:
             stop_reason = "repeated_tracking_failure_requires_operator_review"
             break
@@ -635,6 +668,8 @@ def cmd_learn(
         "trials_goal_achieved": sum(1 for r in trial_records if r["goal_achieved"]),
         "trials": trial_records,
     }
+    if args.observe_only:
+        summary.update(mode="observe_only", observe_only=True, ok=stop_reason == "observation_complete", goal_achieved=False)
     write_private_json(session_root / "learn-summary.json", summary)
     start_shipper(session_root)
     return summary

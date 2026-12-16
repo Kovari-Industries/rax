@@ -35,6 +35,16 @@ def test_snapshot_joins_selected_frame_to_measured_fk_and_capture_state(tmp_path
     snap = learn._build_trial_snapshot(tmp_path, evidence, [frame])
     assert json.loads((snap / "status.json").read_text())["state"] == state
     assert json.loads((snap / "fk.json").read_text())["poses"]["left_palm"] == "matched"
+    # Older preview returns omitted the observe keyframe. Only a unique, explicit
+    # preview capture is admissible, with exactly the same timestamp checks.
+    (evidence / "trace.json").write_text("{}")
+    result = {"measured": {"observe_preview_ok": True}, "observation_ids": ["obs"]}
+    receipt = {"schema": "rax.policy-run/1", "task": "fold_towel", "execute": False, "ok": False,
+               "outcomes": [{"result": result}]}
+    for ids, expected in [(["obs", "other"], False), (["wrong"], False), (["obs"], True)]:
+        result["observation_ids"] = ids
+        (evidence / "result.json").write_text(json.dumps(receipt))
+        assert bool(learn._build_trial_snapshot(tmp_path, evidence, [frame])) == expected
     camera["capture_us"] += 500_000
     (frame / "meta.json").write_text(json.dumps({"observation_id": "obs", "cameras": {"base": camera}}))
     assert learn._build_trial_snapshot(tmp_path, evidence, [frame]) is None
@@ -95,3 +105,71 @@ def test_preview_and_missing_fold_verification_never_count_as_goals(tmp_path):
         trace.write_text(json.dumps({"measured": {"mode": "full_quarter_fold", "execute": executed}, "trace": []}))
         summary, _ = _summarize_trace(trace, [{"summary": {"ok": True, "execute": executed}}], [])
         assert summary["goal_achieved"] is False
+
+
+@pytest.mark.parametrize("command", ["run", "learn"])
+def test_observation_launch_selects_fresh_compiled_policy_only(command, capsys):
+    args = [command, "fold_towel", "--observe-only", "--dry-run"]
+    if command == "learn":
+        args.extend(["--trials", "1"])
+    assert cli.main(args) == 0
+    dry = json.loads(capsys.readouterr().out)
+    start = dry.get("start_cmd") or dry["trial_cmd_template"]
+    assert "--observe-only" in start and "--run-policy" in start and "--policy-execute" not in start
+    assert not dry.get("revise_cmd_template")
+    for forbidden in [["--policy-execute"], ["--observation-profile", "rgb-only"], ["--policy", "/tmp/other"],
+                      ["--trials", "2"] if command == "learn" else ["--policy-episodes", "2"]]:
+        with pytest.raises(SystemExit, match="2"):
+            cli.main(args + forbidden)
+
+
+def test_observation_dispatch_only_allows_ordered_previewed_arm_steps(tmp_path):
+    from rax.service.dispatch import ToolDispatcher
+    from rax.storage_root import PROJECT
+
+    config = SimpleNamespace(root=tmp_path, task="fold_towel", robot="evo-v3", task_plugin=None)
+    session = SimpleNamespace(config=config, audit=lambda row: None)
+    spec = json.loads((PROJECT / "tasks/fold_towel/policy/policy.json").read_text())["parameters"]["observe"]
+    step1, step2 = [{"targets": step, "speed_scale": spec["speed_scale"]} for step in spec["waypoints"]]
+    motions = []
+    blocked = ["evo_move_pair", "evo_set_grip", "evo_set_impedance", "evo_drive", "evo_hold"]
+    tools = ["evo_preview", "evo_move_body", "evo_action_status", *blocked]
+
+    def backend_call(name, args):
+        if name == "evo_preview":
+            return {"valid": True}, []
+        if name == "evo_action_status":
+            return {"state": "succeeded", "physical_stop_verified": stopped}, []
+        motions.append(args)
+        return {"action_id": "move"}, []
+
+    backend = SimpleNamespace(tools=lambda: [{"name": t} for t in tools], call=backend_call)
+    dispatcher = ToolDispatcher(session, backend, None, observe_only=True)
+
+    def preview(step):
+        assert not dispatcher.call("evo_preview", {"action": {"kind": "move_body", **step}}).get("isError")
+
+    def moved(step):
+        return not dispatcher.call("evo_move_body", step).get("isError")
+
+    for name in blocked:
+        assert dispatcher.call(name, {})["isError"]
+    assert not moved(step1)
+    preview(step2)
+    assert not moved(step2)
+    preview(step1)
+    assert not moved({**step1, "speed_scale": 1})
+    assert not moved({**step1, "targets": {**step1["targets"], "left_finger_joint1": 0}})
+    assert moved(step1)
+    stopped = False
+    dispatcher.call("evo_action_status", {"action_id": "move"})
+    preview(step2)
+    assert not moved(step2)
+    stopped = True
+    dispatcher.call("evo_action_status", {"action_id": "move"})
+    preview(step2)
+    assert moved(step2)
+    dispatcher.call("evo_action_status", {"action_id": "move"})
+    preview(step1)
+    assert not moved(step1)
+    assert motions == [step1, step2]

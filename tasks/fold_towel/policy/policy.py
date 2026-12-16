@@ -1,6 +1,6 @@
 """Slim, closed-loop OpenArm towel-fold Pixel-Code-Policy bundle for Evo v3.
 
-Supports ``"full_quarter_fold"``, ``"fold1_only"``, and ``"fold2_only"`` modes
+Supports ``"observe_only"``, ``"full_quarter_fold"``, ``"fold1_only"`` and ``"fold2_only"``
 controlled via ``parameters["mode"]`` strictly over the RAX MCP ``Context``.
 """
 from __future__ import annotations
@@ -91,6 +91,7 @@ class FoldRunner:
         self.frames_log: list[str] = []
         self.obs_ids: list[str] = []
         self.last_observation: dict[str, Any] = {}
+        self.observe_frame: dict[str, Any] = {}
         self.trace: list[dict[str, Any]] = []
         self.measured: dict[str, Any] = {"mode": self.mode, "execute": self.execute, "gripper_profile": self.profile_name}
         self._trace_written = False
@@ -134,7 +135,7 @@ class FoldRunner:
         if agreement is not None:
             data.setdefault("view_agreement", agreement)
         data["trace_events"] = len(self.trace)
-        data["goal_achieved"] = bool(ok and self.execute and not any(ev.get("event") == "gate_bypassed" for ev in self.trace))
+        data["goal_achieved"] = bool(ok and self.mode != "observe_only" and self.execute and not any(ev.get("event") == "gate_bypassed" for ev in self.trace))
         self.write_trace(data)
         return self.contract.PolicyStepResult(step=step, ok=bool(ok), measured=data, why=why, frames=tuple(self.frames_log), observation_ids=tuple(self.obs_ids))
 
@@ -197,6 +198,8 @@ class FoldRunner:
         self.frames_log.extend(c["path"] for c in cams.values() if isinstance(c.get("path"), str) and c["path"])
         if tag is not None:
             self.record_keyframe(tag, oid if isinstance(oid, str) else None, cams, **extra)
+            if tag == "observe":
+                self.observe_frame = self.trace[-1]
         return obs, cams
 
     def preview_action(
@@ -223,6 +226,8 @@ class FoldRunner:
     def run_or_preview(
         self, action: Mapping[str, Any], label: str, *, sag: bool = False, contact_stop: dict[str, Any] | None = None,
     ) -> tuple[bool, str, dict[str, Any]]:
+        if self.mode == "observe_only":
+            raise RuntimeError("Fold actions are disabled during wrist observation")
         if not self.execute:
             ok, reason = self.preview_action(action, label, sag=sag, contact_stop=contact_stop)
             return ok, reason, {}
@@ -252,6 +257,32 @@ class FoldRunner:
             self.params.get("observe"), fixed_sim_joints=self.fixed_sim_joints,
             execute=self.execute, stage=stage, final_only=final_only, trace=self.trace, **self._motion_kw(),
         )
+
+    def _position_wrists(self) -> str | None:
+        """Execute only the exact, individually previewed observation waypoints."""
+        cfg = self.params["observe"]
+        steps, speed, settle = self.evo_sdk.filter_observe_waypoints(cfg, self.fixed_sim_joints)
+        arms = {f"{side}_joint{i}" for side in ("left", "right") for i in range(1, 8)}
+        if not steps or any(set(step) != arms for step in steps):
+            return "invalid_observation_path"
+        for i, targets in enumerate(steps):
+            label = f"observe_waypoint_{i + 1}"
+            status = self.read_status(label)
+            error = self.evo_sdk.check_station_ready(status)
+            if error or status.get("retained_grips"):
+                return error or "retained_grip"
+            ok, why = self.evo.preview_safe(
+                {"kind": "move_body", "targets": targets, "speed_scale": speed},
+                backoff_s=self.backoff, label=label, trace=self.trace,
+            )
+            if not ok:
+                return why or "observation_preview_refused"
+            self.evo.move_body(targets, speed_scale=speed, wait_timeout_s=45)
+            time.sleep(settle)
+            status = self.read_status(label + "_settled")
+            if not self.evo_sdk.at_observe_pose(status, {**cfg, "waypoints": [targets]}):
+                return "observation_waypoint_not_reached"
+        return None
 
     def maybe_park(self, label: str) -> bool:
         park_cfg = self.params.get("park", {})
@@ -674,7 +705,7 @@ class FoldRunner:
             self.params["reach"].get("enable_pre_pull") or self.params["reach"].get("allow_laydown_clamp")
         ):
             return self.result("validate_parameters", False, "fixed_scene_requires_unmodified_reach")
-        if self.mode not in ("full_quarter_fold", "fold1_only", "fold2_only"):
+        if self.mode not in ("full_quarter_fold", "fold1_only", "fold2_only", "observe_only"):
             return self.result("validate_parameters", False, f"unsupported mode {self.mode!r}")
         try:
             self.profile = self.geom.load_gripper_profile(self.profile_name, params=self.params)
@@ -707,46 +738,31 @@ class FoldRunner:
         if dyn_err:
             return self.result("station_check", False, dyn_err, {"sag_compensation": self.use_sag, "use_contact_stop": self.use_contact_stop})
 
-        def _refresh() -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, tuple[float, float], dict[str, dict[str, Any]]]:
-            self.status = self.read_status("refresh_scene_status")
-            tl, tr, ql, qr = self.read_palms()
-            _, c = self.observe()
-            self.has_calibrated_base = bool(c.get("base") and c["base"].get("camera") is not None)
-            return tl, tr, ql, qr, self.profile.read_openings(self.status), c
-
-        t_l0, t_r0, q_l0, q_r0 = self.read_palms()
-        openings0 = self.profile.read_openings(self.status)
-        _, cams0 = self.observe()
-        self.has_calibrated_base = bool(cams0.get("base") and cams0["base"].get("camera") is not None)
-        # Historical wrist-only encoder corrections are useful for analysis,
-        # but Cartesian motion must use that same physical model throughout.
-        if self.execute:
-            rules = (self.caps.get("model") or {}).get("arm_joint_calibration") or {}
-            for name, camera in cams0.items():
-                expected = (camera.get("meta") or {}).get("fk_joint_map") or {}
-                if any(rules.get(joint) != rule for joint, rule in expected.items()):
-                    return self.result("station_check", False, f"wrist_arm_calibration_mismatch:{name}")
-        moved_obs = False
-        if self.mode != "fold2_only" and self.execute and not self.has_calibrated_base and not self.evo_sdk.at_observe_pose(self.status, self.params.get("observe"), self.fixed_sim_joints):
-            att, ok_o, _ = self.move_observe("initial_observe")
-            if att and ok_o:
-                moved_obs = True
-                t_l0, t_r0, q_l0, q_r0, openings0, cams0 = _refresh()
-
-        self.table_plane, plane_err = self.perc.calibrate_table_from_cams(cams0, self.params)
-        if self.table_plane is None and self.mode != "fold2_only" and not moved_obs:
-            att, ok_o, obs_why = self.move_observe("initial_observe")
-            if att and self.execute and ok_o:
-                moved_obs = True
-                t_l0, t_r0, q_l0, q_r0, openings0, cams0 = _refresh()
-                self.table_plane, plane_err = self.perc.calibrate_table_from_cams(cams0, self.params)
-            elif att and not self.execute:
-                return self.result("calibrate_table_plane", False, "observe_pose_preview_ok_requires_execute" if ok_o else obs_why, {"plane_error": plane_err, "observe_preview_ok": ok_o, "cameras_seen": sorted(cams0)})
+        t_l0, t_r0, q_l0, q_r0, openings0, cams0 = self.checks.capture_scene()
+        observe_only = self.mode == "observe_only"
+        if error := self.checks.camera_error(cams0):
+            return self.result("station_check", False, error)
+        self.table_plane, plane_err, can_position = self.checks.initial_plane(cams0)
+        if can_position and self.table_plane is None:
+            previous = self.last_observation
+            if observe_only and self.execute:
+                if error := self._position_wrists():
+                    return self.result("position_wrists", False, error)
+            else:
+                attempted, ok_o, obs_why = self.move_observe("initial_observe")
+                if not attempted or not self.execute or not ok_o:
+                    why = "observe_pose_preview_ok_requires_execute" if attempted and ok_o else obs_why or plane_err
+                    return self.result("calibrate_table_plane", False, why, {"plane_error": plane_err, "observe_preview_ok": ok_o, "cameras_seen": sorted(cams0)})
+            self.observe_frame["tag"] = "observe_start"
+            t_l0, t_r0, q_l0, q_r0, openings0, cams0 = self.checks.capture_scene()
+            if observe_only and (error := self.checks.settled_view_error(previous, cams0)):
+                return self.result("observe", False, error)
+            self.table_plane, plane_err = self.perc.calibrate_table_from_cams(cams0, self.params)
         if self.table_plane is None:
             return self.result("calibrate_table_plane", False, f"table_plane_calibration_failed:{plane_err}", {"plane_error": plane_err, "cameras_seen": sorted(cams0)})
         self.trace.append({"event": "table_plane_calibrated", **self.table_plane.to_dict()})
 
-        return self._run_fold2_only(t_l0, t_r0, q_l0, q_r0, openings0, cams0) if self.mode == "fold2_only" else self._run_from_flat(t_l0, t_r0, openings0, cams0, moved_obs, _refresh)
+        return self._run_fold2_only(t_l0, t_r0, q_l0, q_r0, openings0, cams0) if self.mode == "fold2_only" else self._run_from_flat(t_l0, t_r0, openings0, cams0)
 
     def _run_fold2_only(self, t_l0: np.ndarray, t_r0: np.ndarray, q_l0: np.ndarray, q_r0: np.ndarray, openings0: tuple[float, float], cams0: dict[str, dict[str, Any]]) -> Any:
         start_l, start_r = self.profile.nip_position_from_palm(t_l0[:3, 3], q_l0), self.profile.nip_position_from_palm(t_r0[:3, 3], q_r0)
@@ -819,29 +835,20 @@ class FoldRunner:
             plan1 = self.traj.choose_fold_plan(fp_init, 1, self.table_plane, self.params)
         return True, "", plan1, fp_init, True
 
-    def _run_from_flat(self, t_l0: np.ndarray, t_r0: np.ndarray, openings0: tuple[float, float], cams0: dict[str, dict[str, Any]], moved_obs: bool, refresh_fn: Callable[[], Any]) -> Any:
+    def _run_from_flat(self, t_l0: np.ndarray, t_r0: np.ndarray, openings0: tuple[float, float], cams0: dict[str, dict[str, Any]]) -> Any:
         fp_init = self.segment(cams0, (t_l0, t_r0), openings0)
-        if fp_init is None and not moved_obs and not self.has_calibrated_base and not self.evo_sdk.at_observe_pose(self.status, self.params.get("observe"), self.fixed_sim_joints):
-            att, ok_o, obs_why = self.move_observe("initial_localize_observe")
-            if att and self.execute and ok_o:
-                t_l0, t_r0, _, _, openings0, cams0 = refresh_fn()
-                if (refit := self.perc.calibrate_table_from_cams(cams0, self.params)[0]) is not None:
-                    self.table_plane = refit
-                    self.trace.append({"event": "table_plane_recalibrated", **refit.to_dict()})
-                fp_init = self.segment(cams0, (t_l0, t_r0), openings0)
-            elif att and not self.execute:
-                return self.result("localize_initial_towel", False, "observe_pose_preview_ok_requires_execute" if ok_o else obs_why, {"table_plane": self.table_plane.to_dict(), "observe_preview_ok": ok_o})
         if fp_init is None:
             evidence = self.trace[-1]
-            self.record_keyframe("observe", self.obs_ids[-1] if self.obs_ids else None, cams0)
             return self.result("localize_initial_towel", False, evidence.get("reason", "no_consistent_calibrated_towel_view"), {"table_plane": self.table_plane.to_dict(), "view_agreement": evidence})
 
         self.appearance = fp_init.appearance
         self.trace.append({"event": "initial_towel_localized", **fp_init.to_dict()})
+        self.observe_frame["corners_base"] = {k: v.tolist() for k, v in fp_init.corners_base.items()}
+        if self.mode == "observe_only":
+            return self.checks.observation_result(fp_init)
+
         plan1 = self.traj.choose_fold_plan(fp_init, 1, self.table_plane, self.params)
-        self.record_keyframe(
-            "observe", self.obs_ids[-1] if self.obs_ids else None, cams0,
-            corners_base={k: v.tolist() for k, v in fp_init.corners_base.items()},
+        self.observe_frame.update(
             planned_grasps={"left": plan1.left_grasp_base.tolist(), "right": plan1.right_grasp_base.tolist()},
             planned_receives={"left": plan1.left_receive_base.tolist(), "right": plan1.right_receive_base.tolist()},
         )

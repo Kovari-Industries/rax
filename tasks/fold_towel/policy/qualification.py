@@ -14,6 +14,67 @@ class ApproachChecks:
     def __init__(self, runner: Any) -> None:
         self.runner = runner
 
+    def capture_scene(self) -> tuple[Any, ...]:
+        # Snapshot alignment needs the measured status and FK next to this capture.
+        r = self.runner
+        r.status = r.read_status("refresh_scene_status")
+        poses = r.read_palms()
+        _, cams = r.observe("observe")
+        r.has_calibrated_base = bool(cams.get("base") and cams["base"].get("camera") is not None)
+        return *poses, r.profile.read_openings(r.status), cams
+
+    def camera_error(self, cams: Mapping[str, Any]) -> str | None:
+        r = self.runner
+        if r.mode == "observe_only":
+            if r.status.get("retained_grips"):
+                return "retained_grip"
+            for name in ("left_arm", "right_arm"):
+                camera = cams.get(name, {})
+                meta = camera.get("meta", {})
+                if (camera.get("camera") is None or camera.get("depth") is None
+                        or not meta.get("geometry_validated") or not isinstance(meta.get("capture_us"), int)):
+                    return f"calibrated_wrist_rgbd_required:{name}"
+        if r.execute:
+            # Arm motion and wrist transformations must use the same physical model.
+            rules = (r.caps.get("model") or {}).get("arm_joint_calibration") or {}
+            for name, camera in cams.items():
+                expected = (camera.get("meta") or {}).get("fk_joint_map") or {}
+                if any(rules.get(joint) != rule for joint, rule in expected.items()):
+                    return f"wrist_arm_calibration_mismatch:{name}"
+        return None
+
+    def initial_plane(self, cams: Mapping[str, Any]) -> tuple[Any, str, bool]:
+        """Return the fit, diagnostics, and whether setup motion is available."""
+        r = self.runner
+        cfg = r.params.get("observe") or {}
+        at_view = r.evo_sdk.at_observe_pose(r.status, cfg, r.fixed_sim_joints)
+        can_position = r.mode != "fold2_only" and not at_view and bool(cfg.get("enabled"))
+        # Never fit a strip of floor or furniture to decide if hanging wrists need to move.
+        if (r.mode == "observe_only" and not at_view) or (can_position and not r.has_calibrated_base):
+            return None, "observation_pose_required", can_position
+        plane, why = r.perc.calibrate_table_from_cams(cams, r.params)
+        return plane, why, can_position
+
+    def settled_view_error(self, previous: Mapping[str, Any], cams: Mapping[str, Any]) -> str | None:
+        r = self.runner
+        if not self.distinct_observations(previous, r.last_observation):
+            r.observe_frame["tag"] = "stale_observation"
+            return "independent_observations_required"
+        if error := self.camera_error(cams) or r.evo_sdk.check_station_ready(r.status):
+            return error
+        if not r.evo_sdk.at_observe_pose(r.status, r.params["observe"]):
+            return "observation_pose_not_reached"
+        return None
+
+    def observation_result(self, initial: Any) -> Any:
+        r = self.runner
+        details = {"table_plane": r.table_plane.to_dict(), "initial_footprint": initial.to_dict()}
+        if error := self.repeat_localization(initial, None, details=details):
+            return r.result("confirm_scene", False, error, details)
+        plan, _, reason = self.qualified_plan(initial, 1, None)
+        details["reach_preview"] = {"ok": plan is not None, "reason": reason}
+        return r.result("observation_complete", True, measured=details)
+
     @staticmethod
     def distinct_observations(first: Mapping[str, Any], second: Mapping[str, Any]) -> bool:
         if not first.get("observation_id") or not second.get("observation_id") or first["observation_id"] == second["observation_id"]:
@@ -27,7 +88,7 @@ class ApproachChecks:
             and other[k]["capture_us"] > cameras[k]["capture_us"] for k in calibrated
         )
 
-    def repeat_localization(self, initial: Any, plan: Any) -> str | None:
+    def repeat_localization(self, initial: Any, plan: Any, *, details: dict[str, Any] | None = None) -> str | None:
         r = self.runner
         previous = r.last_observation
         status = r.read_status("confirm_scene")
@@ -38,12 +99,16 @@ class ApproachChecks:
         current = r.segment(cams, palms, r.profile.read_openings(status))
         if current is None:
             return "unconfirmed_towel_view"
-        delta = max(float(np.linalg.norm(v - current.corners_base[k])) for k, v in initial.corners_base.items())
-        support = r.perc.plan_support(current, plan, r.table_plane, r.params)
-        r.trace.append({"event": "repeat_localization", "max_corner_shift_m": delta, **support})
-        if not delta <= r.params["perception"]["max_edge_error_m"]:
+        shifts = {k: float(np.linalg.norm(v - current.corners_base[k])) for k, v in initial.corners_base.items()}
+        tolerance = r.params["perception"]["max_edge_error_m"]
+        repeat = {"corner_shifts_m": shifts, "max_corner_shift_m": max(shifts.values()), "tolerance_m": tolerance}
+        if details is not None:
+            details["repeat_localization"] = repeat
+        support = r.perc.plan_support(current, plan, r.table_plane, r.params) if plan is not None else {}
+        r.trace.append({"event": "repeat_localization", **repeat, **support})
+        if not all(shift <= tolerance for shift in shifts.values()):
             return "unstable_towel_edges"
-        return None if support["ok"] else support["reason"]
+        return None if plan is None or support["ok"] else support["reason"]
 
     def _release_evidence(self, status: Mapping[str, Any], poses: tuple[Any, ...]) -> dict[str, Any]:
         r = self.runner
@@ -220,7 +285,7 @@ class ApproachChecks:
                 else:
                     path = self.runner.traj.nominal_fold_path(plan, self.runner.profile, self.runner.table_plane, overlay)
                     ok, last = self.runner.preview_action({"kind": "move_pair", "waypoints": path}, f"fold{index}_{direction}_full", sag=self.runner.use_sag)
-                    if ok and index == 1 and self.runner.mode == "full_quarter_fold":
+                    if ok and index == 1 and self.runner.mode in ("full_quarter_fold", "observe_only"):
                         half = dc_replace(fp, corners_base=self.runner.traj.predicted_half_corners(fp.corners_base, direction))
                         second, _, last = self.qualified_plan(half, 2, plan.travel_dir_base, predicted=True)
                         if second is None:
