@@ -7,17 +7,20 @@ Jetson Orin.
 
 ## Modes (`parameters.mode`)
 
-- **`full_quarter_fold`** (default): fits the live tabletop plane from RGB-D,
-  segments the flat towel without SAM 3.1 (guarding against dual-wrist
-  extrinsic bloat), optionally executes a near-hem pre-pull if the far edge
-  exceeds `reach.max_reachable_nip_x_m`, performs Fold 1 (edge pickup, proof
-  lift, scaled cloth-height hinge carry with C1 inward relief, compliant
-  laydown, synchronized dual release, outward withdrawal, ~50% half-fold
-  verification), then performs Fold 2 (symmetric `near_to_far` when
-  `fold2.avoid_cross_body_side_fold` is `true`, or perpendicular otherwise)
-  with rigid-wrist PBVS far-hem alignment, tensioned chord laydown,
-  synchronized dual partial release, slide-out, lift, and 2-frame settled
-  quarter-fold verification (~25% area).
+- **`full_quarter_fold`** (default) fits the table and towel from RGB-D.
+  RAX tries alternative hem locations and per-arm wrist angles, including
+  rotation through the carry. The X bounds rank candidates. Evo must
+  accept each complete motion path, including withdrawal. The fixed-scene
+  policy keeps pre-pull and laydown clamping disabled.
+  RAX prefers two feasible perpendicular folds. When
+  `reach.allow_first_fold_without_prediction` is enabled and the predicted
+  second fold has no feasible geometry, RAX can still make a separately
+  revalidated first fold. It verifies the release, measures the half again,
+  and requires a new supported path before the second pickup. A partial fold
+  never counts as a completed quarter fold.
+- **`observe_only`** allows only the configured arm viewing motion. It checks
+  both independent views and reports first-fold and predicted second-fold
+  feasibility separately. Neither fold is executed.
 - **`fold1_only`**: runs tabletop calibration, localization, optional pre-pull,
   Fold 1, and ~50% half-fold verification (plus optional park) without running
   Fold 2.
@@ -36,14 +39,9 @@ mounted profile explicitly in [policy.json](policy.json).
 
 Before motion, the policy queries both contact frames at closed and open
 angles with read-only `evo_fk` (using `verification.gripper_urdf_tol_m`,
-default 5 mm) and probes `evo_dynamics` for sag/contact estimates. In default
-bring-up mode (`verification.verify_gripper_urdf`, `enforce_proof_lift`,
-`enforce_laydown_gate`, `enforce_mid_fold_gate`, `enforce_fold2_handoff_gate`,
-and `dynamics.strict_dynamics_check` all `false`), every qualification check
-still runs and logs full diagnostics to `trace.json`, while missing sag/force
-estimates degrade cleanly and bypassed qualification gates allow end-to-end
-bring-up (without leaving the robot holding the towel on a sagged laydown). Set
-those flags to `true` for strict qualification gating.
+default 5 mm) and probes `evo_dynamics` for sag/contact estimates. The shipped policy requires gripper model, proof-lift,
+laydown, intermediate and terminal checks. Optional dynamics probes can
+degrade when the station lacks sag or force estimates.
 
 Real hardware safety checks are always enforced regardless of bring-up flags:
 `evo_preview` (joint limits, self-collision, workspace), live station readiness

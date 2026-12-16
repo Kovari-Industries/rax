@@ -544,11 +544,9 @@ class FoldRunner:
         cur_plan, cur_fp = plan, footprint
         for attempt in range(1, max_retries + 1):
             if self.params["reach"].get("require_full_preview"):
-                cur_plan, cpar, why = self.checks.qualified_plan(cur_fp, plan.fold_index, prev_dir)
+                cur_plan, cpar, why = self.checks.pickup_plan(cur_fp, plan.fold_index, prev_dir)
                 if cur_plan is None:
                     return False, f"fold_path_unqualified:{why}", plan
-                if self.execute and (why := self.checks.repeat_localization(cur_fp, cur_plan)):
-                    return False, why, cur_plan
                 legs, _ = _legs(cur_plan, cpar)
                 hj, reobs = None, False
             else:
@@ -642,7 +640,8 @@ class FoldRunner:
         s2d = self.table_plane.base_to_table_2d(np.vstack([start_l, start_r]))
         causal.seed_yaw(math.atan2(float(s2d[0, 0] - s2d[1, 0]), float(s2d[0, 1] - s2d[1, 1])))
 
-        s0_wps, apex_th = self.traj.second_fold_s0_carry_waypoints(start_l, start_r, q_l, q_r, crease_2d, self.profile, self.table_plane, self.params)
+        turn = plan.carry_yaw_deg if plan is not None else (0., 0.)
+        s0_wps, apex_th = self.traj.second_fold_s0_carry_waypoints(start_l, start_r, q_l, q_r, crease_2d, self.profile, self.table_plane, self.params, carry_yaw_deg=turn)
         contact = _contact_stop("left", self.table_plane.normal, self.params) if self.use_contact_stop else None
         self.set_impedance("carry_impedance_preset")
         ok_s0, _, _ = self._pair(s0_wps, "fold2_s0_carry", sag=self.use_sag)
@@ -667,7 +666,7 @@ class FoldRunner:
         else:
             nip_la, nip_ra, tgt_l, tgt_r = self.table_plane.table_2d_to_base(apex_th[0, :2], height_m=float(apex_th[0, 2])), self.table_plane.table_2d_to_base(apex_th[1, :2], height_m=float(apex_th[1, 2])), recv_l, recv_r
 
-        s1_wps = self.traj.second_fold_s1_laydown_waypoints(nip_la, nip_ra, tgt_l, tgt_r, q_l, q_r, self.profile, self.table_plane, self.params)
+        s1_wps = self.traj.second_fold_s1_laydown_waypoints(nip_la, nip_ra, tgt_l, tgt_r, q_l, q_r, self.profile, self.table_plane, self.params, carry_yaw_deg=turn)
         self.set_impedance("laydown_impedance_preset")
         ok_s1, _, s1_res = self._pair(s1_wps, "fold2_s1_laydown", sag=self.use_sag, contact_stop=contact)
         if self.execute and (err := self.check_laydown(s1_res, s1_wps[-1])):
@@ -681,6 +680,7 @@ class FoldRunner:
         else:
             eh = float(f2.get("end_height_m", 0.016)) + float(f2.get("lower_z_offset_m", 0.00225))
             rel_l, rel_r = self.table_plane.project_onto_plane(recv_l) + eh * self.table_plane.normal, self.table_plane.project_onto_plane(recv_r) + eh * self.table_plane.normal
+        q_l, q_r = np.asarray(s1_wps[-1]["left_quaternion_xyzw"]), np.asarray(s1_wps[-1]["right_quaternion_xyzw"])
         slide_wps, lift_wps = self.traj.fold2_withdraw_and_lift_waypoints(rel_l, rel_r, q_l, q_r, travel_dir, self.profile, self.table_plane, self.params)
         ok_s3, _, _ = self._pair(slide_wps, "fold2_s3_withdraw")
         ok_s4, _, _ = self._pair(lift_wps, "fold2_s4_lift")

@@ -1396,7 +1396,10 @@ def test_observation_runner_moves_only_arms_and_saves_settled_view(tmp_path):
     repeat = result["measured"]["repeat_localization"]
     assert repeat["max_corner_shift_m"] == max(repeat["corner_shifts_m"].values()) <= repeat["tolerance_m"]
     assert result["measured"]["table_plane"]["broad_support"]
-    assert result["measured"]["reach_preview"]["ok"] is False  # Simulated towel is beyond reach.
+    # The fake model accepts both paths even though this towel crosses the old X cutoff.
+    reach = result["measured"]["reach_preview"]
+    assert reach["ok"] and reach["first_fold_ok"] and reach["second_fold_predicted"]
+    assert sum(t == "evo_preview" and a["action"]["kind"] == "move_pair" for t, a in env.calls) == 2
     spec = PolicyBundle.load(BUNDLE_DIR).parameters["observe"]
     moves = [args for name, args in env.calls if name == "evo_move_body"]
     assert moves == [{"targets": step, "speed_scale": spec["speed_scale"]} for step in spec["waypoints"]]
@@ -2650,9 +2653,9 @@ def test_fixed_scene_previews_both_axes_and_verifies_independent_frames(tmp_path
 def test_fixed_scene_rejects_before_contact(tmp_path, failure):
     env, params, run = _reachable_station(tmp_path)
     orig = env.value
-    if failure == "unreachable":
-        params["reach"]["max_reachable_nip_x_m"] = 0.50
     def value(tool, **kw):
+        if tool == "evo_preview" and failure == "unreachable":
+            raise RuntimeError("IK target unreachable within tolerance and joint margin")
         if tool == "evo_preview" and failure == "second_fold_collision" and any(t == tool for t, _ in env.calls):
             raise RuntimeError("self collision")
         data = orig(tool, **kw)
@@ -2671,6 +2674,84 @@ def test_fixed_scene_rejects_before_contact(tmp_path, failure):
         assert not any(t == "evo_set_grip" and kw.get("retain") for t, kw in env.calls)
     else:
         assert not any(t in ("evo_move_pair", "evo_set_grip") for t, _ in env.calls)
+
+
+@pytest.mark.parametrize("second", ["remeasured", "collision", "backend_error", "strict"])
+def test_prediction_never_authorizes_the_second_pickup(tmp_path, second):
+    env, params, run = _reachable_station(tmp_path)
+    original = env.value
+    params["reach"]["allow_first_fold_without_prediction"] = second != "strict"
+    attempts = []
+
+    def value(tool, **kw):
+        reply = original(tool, **kw)
+        if tool == "evo_preview" and len(kw["action"].get("waypoints", ())) == 26:
+            attempts.append(env.fold_stage)
+            if second == "backend_error":
+                raise RuntimeError("station offline")
+            if env.fold_stage == 0:
+                raise RuntimeError("IK target unreachable within tolerance and joint margin")
+            if second == "collision":
+                raise RuntimeError("self collision")
+        return reply
+
+    env.value = value
+    result = run(env, params, execute=True, workspace=tmp_path, output_dir=tmp_path / "out")
+    trace = json.loads((tmp_path / "out" / "trace.json").read_text())["trace"]
+    assert attempts[0] == 0
+    grasps = sum(name == "evo_set_grip" and bool(args["retain"]) for name, args in env.calls)
+    if second in ("strict", "backend_error"):
+        assert not result.ok and grasps == 0
+        assert not any(t in ("evo_move_pair", "evo_set_grip") for t, _ in env.calls)
+        if second == "backend_error":
+            assert len(attempts) == 1
+        return
+    assert any(e.get("label") == "fold1_recheck" and e["valid"] for e in trace)
+    assert any(e.get("deferred_second_reason") for e in trace)
+    assert attempts[-1] == 1
+    if second == "collision":
+        assert not result.ok and not result.measured["goal_achieved"] and grasps == 1
+        assert result.step == "fold2_pickup"
+        assert any(e["event"] == "fold_replan" and e["fold"] == 2 for e in trace)
+    else:
+        assert result.ok and result.measured["goal_achieved"] and grasps == 2
+
+
+def test_observation_reports_first_only_and_never_dispatches_it(tmp_path):
+    env = FakeWristOnlyEvoEnv(tmp_path)
+    original = env.value
+
+    def value(tool, **kw):
+        reply = original(tool, **kw)
+        if tool == "evo_preview" and len(kw["action"].get("waypoints", ())) == 26:
+            return {"valid": False, "reason": "IK target unreachable"}
+        return reply
+
+    env.value = value
+    receipt = run_policy_bundle(BUNDLE_DIR, tmp_path, tmp_path / "out", observe_only=True, context_factory=lambda: env)
+    reach = receipt["outcomes"][0]["result"]["measured"]["reach_preview"]
+    assert not reach["ok"] and reach["first_fold_ok"] and not reach["second_fold_predicted"]
+    assert "IK target unreachable" in reach["reason"]
+    assert not any(t in ("evo_move_pair", "evo_set_grip", "evo_drive") for t, _ in env.calls)
+
+
+def test_candidate_horizon_refusal_tries_another_complete_path(tmp_path):
+    env, params, run = _reachable_station(tmp_path)
+    original = env.value
+    paths = []
+
+    def value(tool, **kw):
+        reply = original(tool, **kw)
+        if tool == "evo_preview" and len(kw["action"].get("waypoints", ())) == 21:
+            paths.append(kw["action"]["waypoints"])
+            if len(paths) == 1:
+                raise RuntimeError("trajectory exceeds preparation horizon")
+        return reply
+
+    env.value = value
+    result = run(env, params, execute=False, workspace=tmp_path)
+    assert result.ok and len(paths) == 2 and paths[0] != paths[1]
+    assert not any(t in ("evo_move_pair", "evo_set_grip") for t, _ in env.calls)
 
 
 def test_fold_verification_rejects_half_as_quarter_and_bad_first_frame():
@@ -2806,6 +2887,43 @@ def test_stationary_side_hems_share_a_crease_and_lateral_carry_keeps_nip_path():
                         palm = np.array(w["midpoint"]) + sign * np.array(w["separation"]) / 2
                         return profile.nip_position_from_palm(palm, w[side + "_quaternion_xyzw"])
                     assert np.allclose(nip(wp), nip(fixed[i]), atol=0.00003)
+
+
+@pytest.mark.parametrize("direction", ["left_to_right", "right_to_left"])
+def test_independent_wrist_search_and_second_fold_rotation(direction):
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    params = PolicyBundle.load(BUNDLE_DIR).parameters
+    traj, perc, geom = (_load_bundle_mod(k) for k in ("trajectories", "perception", "geometry"))
+    plane = perc.TablePlane(np.zeros(3), np.array([0., 0., 1.]), 0., 1., 1., 1., True, "test")
+    profile = geom.load_gripper_profile(params["gripper_profile"])
+    corners = {a + "_" + b: np.array([x, y, 0.]) for a, x in (("near", 0.61), ("far", 0.81))
+               for b, y in (("left", 0.12), ("right", -0.28))}
+    fp = SimpleNamespace(corners_base=corners)
+    choices = traj.stationary_candidates(fp, 2, direction, params)
+    seed = choices[0]
+    assert len(choices) <= params["pickup"]["max_pose_candidates"]
+    for side, other in (("left", "right"), ("right", "left")):
+        for angle in ("_pitch_deg", "_yaw_deg"):
+            assert any(c.get("hand_insets") == seed["hand_insets"] and c[side + angle] != seed[side + angle]
+                       and c[other + angle] == seed[other + angle] for c in choices)
+    plan, cfg = traj.build_candidate_plan(fp, 2, plane, params, dict(seed, direction=direction), apply_reach_clamp=False)
+    assert plan.left_grasp_base[0] == pytest.approx(plan.left_receive_base[0])
+    assert plan.right_grasp_base[0] == pytest.approx(plan.right_receive_base[0])
+    moving = traj.nominal_fold_path(plan, profile, plane, cfg)
+    fixed = traj.nominal_fold_path(replace(plan, carry_yaw_deg=(0., 0.)), profile, plane, cfg)
+    assert moving[:4] == fixed[:4]
+    for side, sign in (("left", 1), ("right", -1)):
+        key = side + "_quaternion_xyzw"
+        assert moving[-3][key] == moving[-2][key] == moving[-1][key]
+        for i in range(4, len(moving) - 2):
+            assert not np.allclose(moving[i][key], moving[i-1][key])
+        for a, b in zip(moving, fixed, strict=True):
+            def nip(w):
+                palm = np.asarray(w["midpoint"]) + sign * np.asarray(w["separation"]) / 2
+                return profile.nip_position_from_palm(palm, w[key])
+            assert np.allclose(nip(a), nip(b), atol=0.00003)
 
 
 def test_free_space_tracking_reference_is_bounded_and_rejects_unseen_approaches():

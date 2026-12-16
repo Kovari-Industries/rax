@@ -146,7 +146,6 @@
         0.22
       ],
       "jaw_axis_mode": "along_edge",
-      "left_pitch_down_deg": null,
       "left_yaw_offset_deg": 0.0,
       "lift_speed_scale": 1.0,
       "max_pose_candidates": 14,
@@ -161,24 +160,24 @@
         60.0
       ],
       "proof_lift_height_m": 0.055,
-      "right_pitch_down_deg": null,
       "right_yaw_offset_deg": 0.0,
       "touch_nip_height_m": 0.012,
       "touch_speed_scale": 0.55
     },
     "reach": {
+      "allow_first_fold_without_prediction": true,
       "allow_laydown_clamp": false,
       "enable_pre_pull": false,
       "lateral_pickup": {
         "carry_yaw_deg": [
-          -10,
+          -15,
           -30
         ],
-        "inset": 0.26,
+        "inset": 0.31,
         "pitch_deg": 22,
         "yaw_deg": [
           35,
-          130
+          135
         ]
       },
       "max_laydown_clamp_m": 0.045,
@@ -194,7 +193,8 @@
       "side_hem_yaw_deg": [
         -30,
         -10
-      ]
+      ],
+      "wrist_yaw_step_deg": 5
     },
     "verification": {
       "area_ratio_tolerance": 0.09,
@@ -234,7 +234,7 @@
     "self_mask_depth_margin_m": "Allow for registered depth noise and mount uncertainty beyond each projected CAD box. Missing depth retains the projected mask.",
     "source_bundle": "evo-sim@b4a6cc9 outputs/pixel-code-policy/candidates-r8-neon/neon-v4-apex",
     "station_gripper": "Operator-confirmed Anchorpoint fine tip (openarm_fine_tip).",
-    "stationary_reach": "Search mirrored side-hem grasps and an asymmetric lateral carry derived from offline dual-arm IK. Retain edge support, full previews and repeat localization.",
+    "stationary_reach": "Use X bounds only to suggest side hems. Lateral pitch, yaw, offsets and independent near/far insets derive from paired wrist replay and native Evo previews. Require a complete accepted path for each executed fold and retry from measured cloth after release.",
     "wrist_segmentation": "Resolve one surface per camera and table cell before comparing registered RGB-D. Reject ambiguous heights and mixed labels. Limit opening to the hem tolerance. Fit the paired heading from all four hems and locate each side by its own median."
   },
   "schema": "rax.policy-bundle/1",
@@ -242,9 +242,9 @@
     "geometry.py": "1cd634ac05f8373468a423c33723bc6b80efbfae4da57e8a8b906f031c8b7972",
     "gripper_profiles.json": "0c2bf2154552a91294acde6f14772c1b15346f967aa44e8544c8365dabdddc23",
     "perception.py": "8fd1ce6eb2a5bdf00c9f566be53438de19ac874648869fb5dd419ebea411fa75",
-    "policy.py": "12fa75b6b3044699b6496eb50f3879ac04cbad5ee529fb00455fe92f4852aa61",
-    "qualification.py": "5a0a9ea861ba67fec44c40e195470b8d3e4d152219931910922bab4ae989e5a5",
-    "trajectories.py": "c3f6344847fc6bd8658fd4d1c7e2f115792a1bae71169468b20107384a4cb77c"
+    "policy.py": "94e45eab837f8b29c9ff5de3e6454325690280c80f2378601dbd5846abb02788",
+    "qualification.py": "d3b9c33a6c99462ae0b826670cc93e63e36f8ac6dbe123ecb0103a733bda03fc",
+    "trajectories.py": "824df735e06f9bea36d4220dc7fadc5716a0d7d10c240b29e264fa5e3d73f751"
   },
   "status": "rehearsed",
   "structure": {
