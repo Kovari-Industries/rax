@@ -607,7 +607,10 @@ def stationary_candidates(footprint: Any, index: int, direction: str, params: Ma
             if far <= near:
                 return candidates
             fraction = max(fraction, (lo + margin - near) / (far - near), (far - hi + margin) / (far - near))
-        if 0 < fraction <= min(0.25, float(cfg["side_hem_max_fraction"])):
+        # The X estimate can suggest more inset than the hem permits. Still
+        # present the furthest allowed contact to the model in that case.
+        fraction = min(fraction, 0.25, float(cfg["side_hem_max_fraction"]))
+        if fraction > 0:
             extra = [dict(c, side_hem_fraction=fraction) for c in candidates if c["inset"] == candidates[0]["inset"]]
             if "side_hem_yaw_deg" in cfg:
                 left, right = cfg["side_hem_yaw_deg"]
@@ -630,7 +633,19 @@ def stationary_candidates(footprint: Any, index: int, direction: str, params: Ma
         lateral = dict(candidates[0], pitch_deg=pose["pitch_deg"], swap_hands=True,
                        left_pitch_deg=pose["pitch_deg"], right_pitch_deg=pose["pitch_deg"],
                        left_yaw_deg=yaw[0], right_yaw_deg=yaw[1], carry_yaw_deg=tuple(turn))
-        extra = [dict(lateral, hand_insets=insets), dict(lateral, inset=far)]
+        # A nick or occlusion can invalidate just one contact. Sample one
+        # tolerance-width along the hem for each hand independently, keeping
+        # its opposite receiving point on the corresponding material line.
+        edge = direction.split("_to_")[0]
+        c = footprint.corners_base
+        span = float(np.linalg.norm(c["far_" + edge] - c["near_" + edge]))
+        step = float(params["perception"]["max_edge_error_m"]) / max(span, 1e-8)
+        extra = [dict(lateral, hand_insets=insets)]
+        for hand in (0, 1):
+            adjusted = list(insets)
+            adjusted[hand] = max(0.05, adjusted[hand] - step)
+            extra.append(dict(lateral, hand_insets=tuple(adjusted)))
+        extra.append(dict(lateral, inset=far))
     seed: dict[str, Any] = (extra or candidates)[0]
     # Interleave single-arm changes with different contact/hover geometries.
     # Bound native previews per direction instead of multiplying two grids.

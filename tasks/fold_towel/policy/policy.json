@@ -170,10 +170,10 @@
       "enable_pre_pull": false,
       "lateral_pickup": {
         "carry_yaw_deg": [
-          -15,
+          -20,
           -30
         ],
-        "inset": 0.31,
+        "inset": 0.35,
         "pitch_deg": 22,
         "yaw_deg": [
           35,
@@ -244,7 +244,7 @@
     "perception.py": "8fd1ce6eb2a5bdf00c9f566be53438de19ac874648869fb5dd419ebea411fa75",
     "policy.py": "94e45eab837f8b29c9ff5de3e6454325690280c80f2378601dbd5846abb02788",
     "qualification.py": "d3b9c33a6c99462ae0b826670cc93e63e36f8ac6dbe123ecb0103a733bda03fc",
-    "trajectories.py": "824df735e06f9bea36d4220dc7fadc5716a0d7d10c240b29e264fa5e3d73f751"
+    "trajectories.py": "00ddcfc552b8719eab6e832a113985f36733878fa693ca291b5c206e119e0c54"
   },
   "status": "rehearsed",
   "structure": {

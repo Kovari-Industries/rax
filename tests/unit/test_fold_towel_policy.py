@@ -2904,6 +2904,11 @@ def test_independent_wrist_search_and_second_fold_rotation(direction):
     choices = traj.stationary_candidates(fp, 2, direction, params)
     seed = choices[0]
     assert len(choices) <= params["pickup"]["max_pose_candidates"]
+    assert params["perception"]["max_edge_error_m"] == 0.010
+    for hand in (0, 1):
+        assert any(c.get("hand_insets") and c["hand_insets"][1-hand] == seed["hand_insets"][1-hand]
+                   and (seed["hand_insets"][hand] - c["hand_insets"][hand]) * 0.20 == pytest.approx(0.010)
+                   for c in choices)
     for side, other in (("left", "right"), ("right", "left")):
         for angle in ("_pitch_deg", "_yaw_deg"):
             assert any(c.get("hand_insets") == seed["hand_insets"] and c[side + angle] != seed[side + angle]
@@ -2924,6 +2929,18 @@ def test_independent_wrist_search_and_second_fold_rotation(direction):
                 palm = np.asarray(w["midpoint"]) + sign * np.asarray(w["separation"]) / 2
                 return profile.nip_position_from_palm(palm, w[key])
             assert np.allclose(nip(a), nip(b), atol=0.00003)
+
+
+def test_side_hem_hint_saturates_without_discarding_model_candidates():
+    from types import SimpleNamespace
+
+    params = PolicyBundle.load(BUNDLE_DIR).parameters
+    traj = _load_bundle_mod("trajectories")
+    corners = {a + "_" + b: np.array([x, y, 0.]) for a, x in (("near", 0.47), ("far", 0.81))
+               for b, y in (("left", -0.08), ("right", -0.30))}
+    choices = traj.stationary_candidates(SimpleNamespace(corners_base=corners), 2, "near_to_far", params)
+    assert choices[0]["side_hem_fraction"] == params["reach"]["side_hem_max_fraction"]
+    assert any("side_hem_fraction" not in c for c in choices)
 
 
 def test_free_space_tracking_reference_is_bounded_and_rejects_unseen_approaches():
