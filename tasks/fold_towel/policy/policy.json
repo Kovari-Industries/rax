@@ -224,6 +224,7 @@
   },
   "provenance": {
     "embodiment_adapter": "evo@v3 OpenArm parallel-jaw (CAD profiles in sibling gripper_profiles.json)",
+    "hem_support": "Paired wrist replay showed that smoothing can remove a measured strip beside a raised object. Retain connected near-plane foreground for contact checks after registration and frame coverage pass.",
     "jetson_orin_segmentation": "Zero-SAM CPU RGB-D tabletop plane fit + CIE Lab tabletop contrast + hover wrist refinement",
     "method": "sim_to_real_policy_transfer",
     "observation_framing": "Keep the raised shoulder and elbow pose. Aim the wrists using measured tracking and serial-matched projections. Check combined coverage beyond the fitted hems by the edge tolerance.",
@@ -238,7 +239,7 @@
   "source_hashes": {
     "geometry.py": "1cd634ac05f8373468a423c33723bc6b80efbfae4da57e8a8b906f031c8b7972",
     "gripper_profiles.json": "0c2bf2154552a91294acde6f14772c1b15346f967aa44e8544c8365dabdddc23",
-    "perception.py": "89f362a51a65e315c6a76948d2fa46eef39920a5955f01f5ec084064f8e54a89",
+    "perception.py": "00235868f86d9494f76399fc4d27953f2f1f93215c59585681e382504cda1580",
     "policy.py": "fa6f8ed8ea94f2c5a72ac7b4821368a2ccb636dcc986d0ad4437daee21893a81",
     "qualification.py": "bfca711dfa1cee5e222d74b06c05d3f35931c81f7a5d80ea2a939bcda4325b86",
     "trajectories.py": "c3f6344847fc6bd8658fd4d1c7e2f115792a1bae71169468b20107384a4cb77c"

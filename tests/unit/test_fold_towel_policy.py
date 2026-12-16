@@ -2806,3 +2806,43 @@ def test_paired_hem_heading_uses_full_sides_despite_a_noisy_corner():
     box, consensus = perc._edge_rectangle(pts @ matrix, .01, trim=5, refine=True)
     assert consensus > .5
     assert np.max(np.linalg.norm(box - vertices @ matrix, axis=1)) < .003
+
+
+def test_observed_hem_survives_smoothing_without_filling_a_cutout():
+    from types import SimpleNamespace
+
+    perc = _load_bundle_mod("perception")
+    params = PolicyBundle.load(BUNDLE_DIR).parameters
+    cfg = params["perception"]
+    assert cfg["max_edge_error_m"] == 0.01
+    # A short strip beside an occluder is narrower than the opening kernel.
+    # The same intended contact must survive a change in visible strip width.
+    plane = SimpleNamespace(base_to_table_2d=lambda pts: pts[:, :2])
+    pt = [0.075, 0.05, 0.]
+    plan = SimpleNamespace(left_grasp_base=pt, right_grasp_base=pt, left_receive_base=pt, right_receive_base=pt)
+
+    def check(strip_width, height, *, gap=False):
+        raw = np.zeros((40, 40), np.uint8)
+        raw[14:34, 4:32] = 1
+        raw[10:14, 14:14 + strip_width] = 1
+        if gap:
+            raw[13] = 0
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+        opened = cv2.morphologyEx(raw, cv2.MORPH_OPEN, kernel) > 0
+        rows, cols = np.nonzero(raw)
+        support = perc._measured_hem_mask(
+            opened, rows, cols, np.where(rows < 14, height, 0.),
+            max_height_m=cfg["max_edge_error_m"], min_density=cfg["min_cloth_cell_density"],
+        )
+        assert not np.any(support & ~opened & (raw == 0))
+        contours, _ = cv2.findContours(support.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        fp = SimpleNamespace(contour_2d=contours[0].reshape(-1, 2).astype(np.float32) * .005, edge_consensus=.9)
+        return opened, perc.plan_support(fp, plan, plane, params)
+
+    assert check(6, .003)[1]["ok"]
+    opened, evidence = check(3, .003)
+    assert not opened[10, 15]
+    assert evidence["ok"]
+    for _, failed in (check(0, .003), check(3, .003, gap=True), check(3, .03), check(3, -.03)):
+        assert failed["reason"] == "unsupported_hem"
+        assert abs(failed["edge_distances_m"]["right_receive"]) > .01

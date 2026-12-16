@@ -12,7 +12,7 @@ Combines:
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import importlib
 import importlib.util
 import math
@@ -1174,6 +1174,33 @@ def _single_surface_samples(
     return consistent[cells]
 
 
+def _dense_cloth_cells(grid: np.ndarray, min_density: float) -> np.ndarray:
+    density = cv2.boxFilter((grid > 0).astype(np.float32), -1, (5, 5))
+    return (grid > 0) & (density >= min_density)
+
+
+def _measured_hem_mask(
+    component: np.ndarray, rows: np.ndarray, cols: np.ndarray, heights: np.ndarray,
+    *, max_height_m: float, min_density: float,
+) -> np.ndarray:
+    """Retain narrow runs of measured cloth lost to opening the fused mask.
+
+    Only resolved foreground samples enter here. A run must stay near the
+    table, pass the same density test as the outline and connect through
+    measured neighbours to the selected towel. Never span a missing cell.
+    """
+    grid = np.zeros_like(component, dtype=np.uint8)
+    near = np.abs(heights) < max_height_m
+    grid[rows[near], cols[near]] = 1
+    measured = _dense_cloth_cells(grid, min_density)
+    count, labels = cv2.connectedComponents(measured.astype(np.uint8), connectivity=4)
+    labels = np.asarray(labels, dtype=np.int32)
+    attached = np.zeros(count, dtype=bool)
+    attached[labels[component]] = True
+    attached[0] = False
+    return component | attached[labels]
+
+
 def _wrist_frame_coverage(
     fp: TowelFootprint, cameras: Sequence[CameraModel], margin_m: float, resolution_m: float,
 ) -> float:
@@ -1470,8 +1497,7 @@ def segment_towel_multi_camera(
         fg_grid[iv[sel_mask], iu[sel_mask]] = 255
         if p_cfg.get("require_view_agreement"):
             # Suppress isolated projections before they can bridge a seam.
-            density = cv2.boxFilter((fg_grid > 0).astype(np.float32), -1, (5, 5))
-            fg_grid[density < float(p_cfg["min_cloth_cell_density"])] = 0
+            fg_grid[~_dense_cloth_cells(fg_grid, float(p_cfg["min_cloth_cell_density"]))] = 0
         fg_grid = cv2.morphologyEx(fg_grid, cv2.MORPH_CLOSE, close_kernel)
         fg_grid = cv2.morphologyEx(fg_grid, cv2.MORPH_OPEN, open_kernel)
 
@@ -1513,8 +1539,8 @@ def segment_towel_multi_camera(
         return best_cand[1], best_cand[2]
 
     cam_label = "+".join(cam.name for cam in contributors)
-    fp_multi, _ = _extract_best(fg_mask, cam_label)
-    if fp_multi is None:
+    fp_multi, component = _extract_best(fg_mask, cam_label)
+    if fp_multi is None or component is None:
         return None
 
     # Guard against inter-camera extrinsic misregistration bloating overlapping views of the
@@ -1624,6 +1650,22 @@ def segment_towel_multi_camera(
             if diagnostics is not None:
                 diagnostics["reason"] = "wrist_frame_clips_hem"
             return None
+
+        # Keep the fitted pose and independent registration masks unchanged.
+        # Contact support needs the local hem, including measured strips the
+        # shape estimator removed while smoothing the overall rectangle.
+        support = _measured_hem_mask(
+            component, iv[fg_mask], iu[fg_mask], heights[fg_mask],
+            max_height_m=float(p_cfg["max_edge_error_m"]), min_density=float(p_cfg["min_cloth_cell_density"]),
+        )
+        restored = int(np.count_nonzero(support & ~component))
+        if diagnostics is not None:
+            diagnostics["restored_hem_cells"] = restored
+        if restored:
+            contours, _ = cv2.findContours(support.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+            pixels = max(contours, key=cv2.contourArea).reshape(-1, 2)
+            contour = (pixels * res_m + [u_min, v_min]).astype(np.float32)
+            fp_multi = replace(fp_multi, contour_2d=contour)
 
     return fp_multi
 
