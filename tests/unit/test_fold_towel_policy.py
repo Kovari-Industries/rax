@@ -2846,3 +2846,35 @@ def test_observed_hem_survives_smoothing_without_filling_a_cutout():
     for _, failed in (check(0, .003), check(3, .003, gap=True), check(3, .03), check(3, -.03)):
         assert failed["reason"] == "unsupported_hem"
         assert abs(failed["edge_distances_m"]["right_receive"]) > .01
+
+
+def test_paired_hem_offsets_are_stable_as_a_partial_protrusion_changes_width():
+    perc = _load_bundle_mod("perception")
+    # A projection covering more than 5% of the perimeter can take over a
+    # global percentile despite the majority of this side staying straight.
+    vertices = np.array([[0., 0.], [.4, 0.], [.4, .3], [0., .3]])
+    angle = .37
+    rotation = np.array([[math.cos(angle), -math.sin(angle)], [math.sin(angle), math.cos(angle)]])
+    for span in (.04, .12):
+        a, b = .2 - span / 2, .2 + span / 2
+        pts = np.vstack([vertices[:1], [[a, 0.], [a, -.024], [b, -.024], [b, 0.]], vertices[1:]])
+        box, _ = perc._edge_rectangle(pts @ rotation, .01, trim=5, refine=True)
+        assert np.max(np.linalg.norm(box - vertices @ rotation, axis=1)) < .003
+
+
+def test_flat_outline_excludes_sparse_height_outliers_without_filtering_registration_or_folded_cloth():
+    perc = _load_bundle_mod("perception")
+    cfg = PolicyBundle.load(BUNDLE_DIR).parameters["perception"]
+    tol = cfg["max_edge_error_m"]
+    fraction = cfg["min_flat_cloth_fraction"]
+    assert tol == cfg["multi_cam_max_registration_disagreement_m"] == .01
+    foreground = np.arange(32) < 20
+    heights = np.full(len(foreground), .003)
+    heights[:3] = [-.02, tol, tol - .0001]
+    outline = perc._outline_samples(foreground, heights, tol, fraction)
+    assert np.array_equal(outline, foreground & (np.arange(32) >= 2))
+    assert np.array_equal(foreground, np.arange(32) < 20)
+    # Real layers of raised fabric must survive. Background pixels cannot
+    # vote to classify this scene as a single flat sheet.
+    heights[:3] = .016
+    assert np.array_equal(perc._outline_samples(foreground, heights, tol, fraction), foreground)

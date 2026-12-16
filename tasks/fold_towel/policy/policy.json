@@ -103,6 +103,7 @@
       "max_edge_error_m": 0.01,
       "min_cloth_cell_density": 0.18,
       "min_edge_consensus": 0.5,
+      "min_flat_cloth_fraction": 0.9,
       "multi_cam_max_registration_disagreement_m": 0.01,
       "multi_cam_max_union_bloat_ratio": 1.05,
       "require_view_agreement": true,
@@ -227,19 +228,20 @@
     "hem_support": "Paired wrist replay showed that smoothing can remove a measured strip beside a raised object. Retain connected near-plane foreground for contact checks after registration and frame coverage pass.",
     "jetson_orin_segmentation": "Zero-SAM CPU RGB-D tabletop plane fit + CIE Lab tabletop contrast + hover wrist refinement",
     "method": "sim_to_real_policy_transfer",
+    "min_flat_cloth_fraction": "Stationary wrist replays showed sparse raised clutter shifting the outline. Require nine tenths of resolved foreground near the table before excluding height outliers from the paired fit. Preserve both independent registration masks.",
     "observation_framing": "Keep the raised shoulder and elbow pose. Aim the wrists using measured tracking and serial-matched projections. Check combined coverage beyond the fitted hems by the edge tolerance.",
     "qualification": "Offline fixed-scene RGB-D replay and simulated perpendicular folds. Physical tracking and camera alignment still require station qualification.",
     "self_mask_depth_margin_m": "Allow for registered depth noise and mount uncertainty beyond each projected CAD box. Missing depth retains the projected mask.",
     "source_bundle": "evo-sim@b4a6cc9 outputs/pixel-code-policy/candidates-r8-neon/neon-v4-apex",
     "station_gripper": "Operator-confirmed Anchorpoint fine tip (openarm_fine_tip).",
     "stationary_reach": "Search mirrored side-hem grasps and an asymmetric lateral carry derived from offline dual-arm IK. Retain edge support, full previews and repeat localization.",
-    "wrist_segmentation": "Resolve one surface per camera and table cell before comparing registered RGB-D. Reject ambiguous heights and mixed labels. Refine paired contour headings by robust line fitting on the four hems."
+    "wrist_segmentation": "Resolve one surface per camera and table cell before comparing registered RGB-D. Reject ambiguous heights and mixed labels. Limit opening to the hem tolerance. Fit the paired heading from all four hems and locate each side by its own median."
   },
   "schema": "rax.policy-bundle/1",
   "source_hashes": {
     "geometry.py": "1cd634ac05f8373468a423c33723bc6b80efbfae4da57e8a8b906f031c8b7972",
     "gripper_profiles.json": "0c2bf2154552a91294acde6f14772c1b15346f967aa44e8544c8365dabdddc23",
-    "perception.py": "00235868f86d9494f76399fc4d27953f2f1f93215c59585681e382504cda1580",
+    "perception.py": "3abf9ea056333d163a36f5e6019603315b38b996759524501f3a7ac378fbc186",
     "policy.py": "fa6f8ed8ea94f2c5a72ac7b4821368a2ccb636dcc986d0ad4437daee21893a81",
     "qualification.py": "bfca711dfa1cee5e222d74b06c05d3f35931c81f7a5d80ea2a939bcda4325b86",
     "trajectories.py": "c3f6344847fc6bd8658fd4d1c7e2f115792a1bae71169468b20107384a4cb77c"

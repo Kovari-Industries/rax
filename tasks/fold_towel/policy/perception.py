@@ -953,7 +953,7 @@ def _edge_rectangle(
 
     Four times the segment heading makes perpendicular edges vote together.
     Weight by length squared so a jagged occlusion has little leverage. Use
-    trimmed projection bounds to suppress isolated protrusions.
+    trimmed bounds for side assignment and robustly fit each paired hem.
     """
     poly = cv2.approxPolyDP(points.astype(np.float32), tolerance, True).reshape(-1, 2)
     edges = np.roll(poly, -1, axis=0) - poly
@@ -988,7 +988,13 @@ def _edge_rectangle(
             c, s = math.cos(offset), math.sin(offset)
             rotation = np.array([[c, -s], [s, c]])
             axes = axes @ rotation
-            (x0, y0), (x1, y1) = np.percentile(xy @ rotation, (trim, 100 - trim), axis=0)
+            # A partial occlusion changes how much of the perimeter belongs
+            # to each side. Estimate the four offsets separately so samples
+            # on one side cannot move the opposite edge.
+            refined = xy @ rotation
+            x0, x1, y0, y1 = [
+                float(np.median(refined[nearest == side, side // 2])) for side in range(4)
+            ]
     return np.array([[x0,y0],[x1,y0],[x1,y1],[x0,y1]]) @ axes.T, float(abs(vote))
 
 
@@ -1172,6 +1178,16 @@ def _single_surface_samples(
     np.maximum.at(high, cells, heights)
     consistent = ((foreground == 0) | (foreground == count)) & ((high - low) < limit_m)
     return consistent[cells]
+
+
+def _outline_samples(
+    foreground: np.ndarray, heights: np.ndarray, tolerance_m: float, min_flat_fraction: float,
+) -> np.ndarray:
+    """Reject isolated raised objects on a flat sheet without slicing through folded cloth."""
+    near = np.abs(heights) < tolerance_m
+    if np.count_nonzero(foreground & near) >= min_flat_fraction * np.count_nonzero(foreground):
+        return foreground & near
+    return foreground
 
 
 def _dense_cloth_cells(grid: np.ndarray, min_density: float) -> np.ndarray:
@@ -1488,7 +1504,20 @@ def segment_towel_multi_camera(
     if int(np.count_nonzero(fg_mask)) < 40:
         return None
 
-    open_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    outline = fg_mask
+    open_size = 5
+    if p_cfg.get("require_view_agreement"):
+        # Bound the span between the opening kernel's outer cell centres
+        # by the edge tolerance. A wider opening erases narrow visible hems
+        # differently in the two independent registration masks.
+        tolerance = float(p_cfg["max_edge_error_m"])
+        open_size = min(open_size, 2 * math.floor(tolerance / (2 * res_m)) + 1)
+        # Filter just the fused outline. The independent wrist checks must
+        # still see height disagreements, even on a flat sheet.
+        outline = _outline_samples(fg_mask, heights, tolerance, float(p_cfg["min_flat_cloth_fraction"]))
+        if diagnostics is not None:
+            diagnostics["off_plane_outline_samples_removed"] = int(np.count_nonzero(fg_mask & ~outline))
+    open_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (open_size, open_size))
 
     def _extract_best(sel_mask: np.ndarray, label: str) -> tuple[TowelFootprint | None, np.ndarray | None]:
         if int(np.count_nonzero(sel_mask)) < 40:
@@ -1539,7 +1568,7 @@ def segment_towel_multi_camera(
         return best_cand[1], best_cand[2]
 
     cam_label = "+".join(cam.name for cam in contributors)
-    fp_multi, component = _extract_best(fg_mask, cam_label)
+    fp_multi, component = _extract_best(outline, cam_label)
     if fp_multi is None or component is None:
         return None
 
