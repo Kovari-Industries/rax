@@ -232,13 +232,13 @@
     "source_bundle": "evo-sim@b4a6cc9 outputs/pixel-code-policy/candidates-r8-neon/neon-v4-apex",
     "station_gripper": "Operator-confirmed Anchorpoint fine tip (openarm_fine_tip).",
     "stationary_reach": "Search mirrored side-hem grasps and an asymmetric lateral carry derived from offline dual-arm IK. Retain edge support, full previews and repeat localization.",
-    "wrist_segmentation": "Dual-wrist RGB-D replay with different exposures, cloth shadows and adjacent tape. Reject discontinuous depths and isolated or chromatically distinct points before stitching."
+    "wrist_segmentation": "Resolve one surface per camera and table cell before comparing registered RGB-D. Reject ambiguous heights and mixed labels. Refine paired contour headings by robust line fitting on the four hems."
   },
   "schema": "rax.policy-bundle/1",
   "source_hashes": {
     "geometry.py": "1cd634ac05f8373468a423c33723bc6b80efbfae4da57e8a8b906f031c8b7972",
     "gripper_profiles.json": "0c2bf2154552a91294acde6f14772c1b15346f967aa44e8544c8365dabdddc23",
-    "perception.py": "14459aa80d5e8a3503e434fff876ba1675c7fb6fbf188378e758eee04ea0596c",
+    "perception.py": "89f362a51a65e315c6a76948d2fa46eef39920a5955f01f5ec084064f8e54a89",
     "policy.py": "fa6f8ed8ea94f2c5a72ac7b4821368a2ccb636dcc986d0ad4437daee21893a81",
     "qualification.py": "bfca711dfa1cee5e222d74b06c05d3f35931c81f7a5d80ea2a939bcda4325b86",
     "trajectories.py": "c3f6344847fc6bd8658fd4d1c7e2f115792a1bae71169468b20107384a4cb77c"

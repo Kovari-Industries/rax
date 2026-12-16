@@ -2781,3 +2781,28 @@ def test_registered_wrist_reduction_uses_the_same_source_pixel_for_depth_and_ray
     perc.segment_towel_multi_camera([dict(camera=cam, rgb=rgb, depth=depth)], plane, params,
                                    workspace_xy=((-1., 1.), (-1., 1.)))
     assert len(rays) == 1
+    assert len(rays[0]) == len(src_u) * len(src_v)
+
+
+def test_wrist_grid_rejects_mixed_surfaces_independently_of_other_camera():
+    perc = _load_bundle_mod("perception")
+    cells = np.array([0, 2, 6, 8, 0, 2, 6, 8, 10])
+    heights = np.array([0., 0., .002, .002, .002, .018, .003, .005, .006])
+    cloth = np.array([False, True, True, True, False, True, False, True, True])
+    # Cell 2 spans two heights and cell 6 has conflicting colour evidence.
+    keep = perc._single_surface_samples(cells, heights, cloth, .01)
+    assert keep.tolist() == [True, False, False, True, True, False, False, True, True]
+    # A calibration offset alone must remain visible to the registration gate.
+    assert np.array_equal(keep, perc._single_surface_samples(cells, heights + .02, cloth, .01))
+
+
+def test_paired_hem_heading_uses_full_sides_despite_a_noisy_corner():
+    perc = _load_bundle_mod("perception")
+    vertices = np.array([[0., 0.], [.4, 0.], [.4, .3], [0., .3]])
+    pts = np.vstack([np.linspace(a, b, 80, endpoint=False) for a, b in zip(vertices, np.roll(vertices, -1, axis=0))])
+    pts[78:83, 1] -= .018
+    angle = .37
+    matrix = np.array([[math.cos(angle), -math.sin(angle)], [math.sin(angle), math.cos(angle)]])
+    box, consensus = perc._edge_rectangle(pts @ matrix, .01, trim=5, refine=True)
+    assert consensus > .5
+    assert np.max(np.linalg.norm(box - vertices @ matrix, axis=1)) < .003

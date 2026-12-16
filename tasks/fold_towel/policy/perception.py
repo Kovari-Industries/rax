@@ -946,7 +946,9 @@ def _extract_camera_cloth_mask(
     }
 
 
-def _edge_rectangle(points: np.ndarray, tolerance: float, *, trim: int = 1) -> tuple[np.ndarray, float]:
+def _edge_rectangle(
+    points: np.ndarray, tolerance: float, *, trim: int = 1, refine: bool = False,
+) -> tuple[np.ndarray, float]:
     """Fit a rectangle using the long, straight parts of the hem.
 
     Four times the segment heading makes perpendicular edges vote together.
@@ -970,6 +972,23 @@ def _edge_rectangle(points: np.ndarray, tolerance: float, *, trim: int = 1) -> t
     alpha = 1 - (ends[idx] - samples) / lengths[idx]
     xy = (points[idx] + alpha[:, None] * segments[idx]) @ axes
     (x0, y0), (x1, y1) = np.percentile(xy, (trim, 100 - trim), axis=0)
+    if refine:
+        # Refine the heading from the full edges. Changes in a few polygon
+        # vertices should not rotate the estimated corners between frames.
+        nearest = np.argmin(np.abs([xy[:, 0] - x0, xy[:, 0] - x1, xy[:, 1] - y0, xy[:, 1] - y1]), axis=0)
+        votes: list[complex] = []
+        for side in range(4):
+            samples_side = xy[nearest == side]
+            if len(samples_side) < 2:
+                continue
+            dx, dy, _, _ = cv2.fitLine(samples_side.astype(np.float32), cv2.DIST_HUBER, tolerance, 0, 0).ravel()
+            votes.append(np.exp(4j * math.atan2(dy, dx)) * len(samples_side))
+        if len(votes) == 4:
+            offset = float(np.angle(sum(votes))) / 4
+            c, s = math.cos(offset), math.sin(offset)
+            rotation = np.array([[c, -s], [s, c]])
+            axes = axes @ rotation
+            (x0, y0), (x1, y1) = np.percentile(xy @ rotation, (trim, 100 - trim), axis=0)
     return np.array([[x0,y0],[x1,y0],[x1,y1],[x0,y1]]) @ axes.T, float(abs(vote))
 
 
@@ -1012,8 +1031,10 @@ def _footprint_from_table_2d_contour(
     if not (min_area_m2 <= mask_area_m2 <= max_area_m2):
         return None
 
-    trim = 5 if "+" in camera_label and p_cfg.get("require_view_agreement") else 1
-    box_2d, consensus = _edge_rectangle(pts_2d, float(p_cfg.get("max_edge_error_m", 0.01)), trim=trim)
+    paired = "+" in camera_label and bool(p_cfg.get("require_view_agreement"))
+    box_2d, consensus = _edge_rectangle(
+        pts_2d, float(p_cfg.get("max_edge_error_m", 0.01)), trim=5 if paired else 1, refine=paired,
+    )
     w_r, h_r = (float(np.linalg.norm(box_2d[i] - box_2d[i-1])) for i in (1, 2))
     length_m = max(w_r, h_r)
     width_m = min(w_r, h_r)
@@ -1136,6 +1157,23 @@ def _source_centres(source: int, reduced: int) -> np.ndarray:
     return ((2 * np.arange(reduced) + 1) * source) // (2 * reduced)
 
 
+def _single_surface_samples(
+    cells: np.ndarray, heights: np.ndarray, cloth: np.ndarray, limit_m: float,
+) -> np.ndarray:
+    """Keep cells resolving one surface in one camera, before comparing cameras."""
+    # Grazing depth rays can hit both a hem and the table at the same XY.
+    # Averaging across a depth step invents a surface. A cell with conflicting
+    # colour labels also cannot provide unambiguous support for either class.
+    count = np.bincount(cells)
+    foreground = np.bincount(cells, weights=cloth, minlength=len(count))
+    low = np.full(len(count), np.inf)
+    high = np.full(len(count), -np.inf)
+    np.minimum.at(low, cells, heights)
+    np.maximum.at(high, cells, heights)
+    consistent = ((foreground == 0) | (foreground == count)) & ((high - low) < limit_m)
+    return consistent[cells]
+
+
 def _wrist_frame_coverage(
     fp: TowelFootprint, cameras: Sequence[CameraModel], margin_m: float, resolution_m: float,
 ) -> float:
@@ -1239,8 +1277,11 @@ def segment_towel_multi_camera(
             vs, us = np.nonzero(valid_d)
             if len(vs) >= 150:
                 any_depth = True
-                step = max(1, int(math.ceil(len(vs) / 14000.0)))
-                vs, us = vs[::step], us[::step]
+                # Keep all samples on the reduced raster for the per-cell
+                # depth spread. Striding can hide one side of a depth step.
+                if not p_cfg.get("require_view_agreement"):
+                    step = max(1, int(math.ceil(len(vs) / 14000.0)))
+                    vs, us = vs[::step], us[::step]
                 uv_full = np.column_stack([u_src[us], v_src[vs]]).astype(np.float64)
                 rays_opt = cam.undistort_pixels(uv_full)
                 pts_opt = rays_opt * z_m[vs, us][:, None]
@@ -1405,6 +1446,18 @@ def segment_towel_multi_camera(
         center = np.median(chroma[fg_mask], axis=0)
         fg_mask &= np.linalg.norm(chroma - center, axis=1) < float(p_cfg["max_cloth_chroma_distance"])
 
+    heights = np.concatenate(heights_list)
+    resolved = np.ones_like(fg_mask)
+    if p_cfg.get("require_view_agreement"):
+        for start, end, _, _ in view_meta:
+            sl = slice(start, end)
+            resolved[sl] = _single_surface_samples(
+                iv[sl] * nu + iu[sl], heights[sl], fg_mask[sl], float(p_cfg["multi_cam_max_registration_disagreement_m"]),
+            )
+        fg_mask &= resolved
+        if diagnostics is not None:
+            diagnostics["ambiguous_wrist_samples"] = int(np.count_nonzero(~resolved))
+
     if int(np.count_nonzero(fg_mask)) < 40:
         return None
 
@@ -1476,7 +1529,6 @@ def segment_towel_multi_camera(
         # Keep directly observed cells separate from the stitched contour.
         # Closing seams is useful for the outline but fabricates common support
         # at occlusions and image boundaries if applied to registration.
-        heights = np.concatenate(heights_list)
         height_grids: list[np.ndarray] = []
         singles: list[tuple[TowelFootprint, np.ndarray, np.ndarray, bool]] = []
         for s_idx, e_idx, v_name, has_fk_map in view_meta:
@@ -1485,14 +1537,16 @@ def segment_towel_multi_camera(
             fp_v, grid_v = _extract_best(sel_v, v_name)
             if fp_v is not None and grid_v is not None:
                 tgrid_v = np.zeros((nv, nu), dtype=np.uint8)
-                tgrid_v[iv[s_idx:e_idx], iu[s_idx:e_idx]] = 255
+                keep_v = resolved[s_idx:e_idx]
+                v_idx, u_idx = iv[s_idx:e_idx][keep_v], iu[s_idx:e_idx][keep_v]
+                tgrid_v[v_idx, u_idx] = 255
                 if p_cfg.get("require_view_agreement"):
                     measured = np.zeros_like(tgrid_v)
                     measured[iv[sel_v], iu[sel_v]] = 1
                     grid_v = grid_v & (measured > 0)
-                    indices = iv[s_idx:e_idx] * nu + iu[s_idx:e_idx]
+                    indices = v_idx * nu + u_idx
                     count = np.bincount(indices, minlength=nv * nu)
-                    total = np.bincount(indices, weights=heights[s_idx:e_idx], minlength=nv * nu)
+                    total = np.bincount(indices, weights=heights[s_idx:e_idx][keep_v], minlength=nv * nu)
                     height_grids.append((total / np.maximum(1, count)).reshape(nv, nu))
                 else:
                     tgrid_v = cv2.morphologyEx(tgrid_v, cv2.MORPH_CLOSE, close_kernel)
