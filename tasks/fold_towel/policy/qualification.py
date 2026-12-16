@@ -93,7 +93,7 @@ class ApproachChecks:
             and other[k]["capture_us"] > cameras[k]["capture_us"] for k in calibrated
         )
 
-    def repeat_localization(self, initial: Any, *, details: dict[str, Any] | None = None) -> tuple[Any, str]:
+    def _confirm_view(self, references: tuple[Any, ...], details: dict[str, Any] | None) -> tuple[Any, str]:
         r = self.runner
         previous = r.last_observation
         status = r.read_status("confirm_scene")
@@ -103,12 +103,20 @@ class ApproachChecks:
         obs, cams = r.observe("confirm_scene")
         if not self.distinct_observations(previous, obs):
             return None, "independent_observations_required"
+        if error := self.camera_error(cams):
+            return None, error
         current = r.segment(cams, palms, r.profile.read_openings(status))
         if current is None:
             return None, "unconfirmed_towel_view"
-        shifts = {k: float(np.linalg.norm(v - current.corners_base[k])) for k, v in initial.corners_base.items()}
+        paired = not r.has_calibrated_base and r.params["perception"].get("require_view_agreement")
+        if paired and any(fp.rgb_corners_base is None for fp in (*references, current)):
+            return None, "missing_wrist_rgb_edges"
+        corners = [fp.rgb_corners_base if paired else fp.corners_base for fp in (*references, current)]
+        shifts = {key: max(float(np.linalg.norm(point - ref[key])) for ref in corners[:-1])
+                  for key, point in corners[-1].items()}
         tolerance = r.params["perception"]["max_edge_error_m"]
-        repeat = {"corner_shifts_m": shifts, "max_corner_shift_m": max(shifts.values()), "tolerance_m": tolerance}
+        repeat = {"source": "wrist_rgb" if paired else "footprint", "corner_shifts_m": shifts,
+                  "max_corner_shift_m": max(shifts.values()), "tolerance_m": tolerance}
         if details is not None:
             details["repeat_localization"] = repeat
         r.trace.append({"event": "repeat_localization", **repeat})
@@ -116,23 +124,38 @@ class ApproachChecks:
             return None, "unstable_towel_edges"
         return current, ""
 
+    def repeat_localization(self, initial: Any, *, details: dict[str, Any] | None = None) -> tuple[tuple[Any, ...], str]:
+        """After a noisy pair, require two new views consistent with the original and each other."""
+        current, error = self._confirm_view((initial,), details)
+        if error != "unstable_towel_edges":
+            return (() if error else (current,)), error
+        self.runner.trace.append({"event": "retry_localization", "reason": error})
+        first, error = self._confirm_view((initial,), details)
+        if error:
+            return (), error
+        second, error = self._confirm_view((initial, first), details)
+        return (() if error else (first, second)), error
+
     def pickup_plan(self, initial: Any, index: int, previous: np.ndarray | None) -> tuple[Any, dict[str, Any], str]:
         """Retry once from measured geometry, requiring support in both independent views."""
         r = self.runner
         plan, overlay, why = self.qualified_plan(initial, index, previous)
         if not r.execute or (plan is None and not self._retryable(why)):
             return plan, overlay, why
-        current, error = self.repeat_localization(initial)
+        views, error = self.repeat_localization(initial)
         if error:
             return None, {}, error
         if plan is not None:
-            support = r.perc.plan_support(current, plan, r.table_plane, r.params)
-            r.trace.append({"event": "confirmed_hem_support", "fold": index, **support})
-            if support["ok"]:
+            for view in views:
+                support = r.perc.plan_support(view, plan, r.table_plane, r.params)
+                r.trace.append({"event": "confirmed_hem_support", "fold": index, **support})
+                if not support["ok"]:
+                    why = support["reason"]
+                    break
+            else:
                 return plan, overlay, ""
-            why = support["reason"]
         r.trace.append({"event": "fold_replan", "fold": index, "reason": why})
-        return self.qualified_plan(current, index, previous, confirmed=initial)
+        return self.qualified_plan(views[-1], index, previous, confirmed=(initial, *views[:-1]))
 
     def _retryable(self, reason: str) -> bool:
         sdk = self.runner.evo_sdk
@@ -303,7 +326,7 @@ class ApproachChecks:
         return plan, overlay, deferred
 
     def qualified_plan(
-        self, fp: Any, index: int, previous: np.ndarray | None, *, predicted: bool = False, confirmed: Any = None,
+        self, fp: Any, index: int, previous: np.ndarray | None, *, predicted: bool = False, confirmed: tuple[Any, ...] = (),
     ) -> tuple[Any, dict[str, Any], str]:
         """Prefer two accepted paths. A prediction can never authorize a pickup."""
         r = self.runner
@@ -327,9 +350,7 @@ class ApproachChecks:
                     break
                 event: dict[str, Any] = {"fold": index, "direction": direction, "predicted": predicted, **cand}
                 if not predicted:
-                    for view in (fp, confirmed):
-                        if view is None:
-                            continue
+                    for view in (fp, *confirmed):
                         evidence = r.perc.plan_support(view, plan, r.table_plane, r.params)
                         event.update(evidence)
                         if not evidence["ok"]:

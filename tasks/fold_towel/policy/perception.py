@@ -541,6 +541,8 @@ class TowelFootprint:
     camera: str
     contour_2d: np.ndarray | None = None
     edge_consensus: float = 0.0
+    # Relative motion on a common projection plane only. Never use these as grasp targets.
+    rgb_corners_base: dict[str, np.ndarray] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -996,6 +998,73 @@ def _edge_rectangle(
                 float(np.median(refined[nearest == side, side // 2])) for side in range(4)
             ]
     return np.array([[x0,y0],[x1,y0],[x1,y1],[x0,y1]]) @ axes.T, float(abs(vote))
+
+
+def wrist_rgb_corners(
+    footprint: TowelFootprint, views: Sequence[Mapping[str, Any]], plane: TablePlane, params: Mapping[str, Any],
+) -> dict[str, np.ndarray] | None:
+    """Measure visual hem drift without back-projecting noisy depth samples.
+
+    Use the registered component to locate cloth and background colour samples.
+    Sample the original RGB images on a common metric grid. The table projection
+    has parallax on raised fabric, so use it only for comparisons at rest.
+    """
+    cfg = params["perception"]
+    points = footprint.contour_2d
+    if points is None or len(views) < 2:
+        return None
+    tolerance = float(cfg["max_edge_error_m"])
+    res = max(0.002, float(cfg.get("multi_cam_grid_resolution_m", 0.005))) / 2
+    band = float(cfg.get("cloth_max_height_m", 0.055))
+    origin = np.floor((points.min(axis=0) - 2 * band) / res) * res
+    nx, ny = np.ceil((points.max(axis=0) + 2 * band - origin) / res).astype(int)
+    if min(nx, ny) < 5 or max(nx, ny) > 1000:
+        return None
+    grid = np.zeros((ny, nx), np.uint8)
+    cv2.fillPoly(grid, [np.rint((points - origin) / res).astype(np.int32)], 1)
+    dist = res * (cv2.distanceTransform(grid, cv2.DIST_L2, 5) - cv2.distanceTransform(1 - grid, cv2.DIST_L2, 5))
+    xy = np.indices(grid.shape)[::-1].reshape(2, -1).T * res + origin
+    xyz = plane.table_2d_to_base(xy)
+    mask = np.zeros_like(grid)
+    for view in views:
+        camera = view["camera"]
+        uv, visible = camera.project_base_points(xyz)
+        valid = visible.reshape(grid.shape)
+        pixels = uv.reshape(ny, nx, 2).astype(np.float32)
+        rgb = cv2.remap(view["rgb"], pixels, None, cv2.INTER_LINEAR)
+        lab = _rgb_to_lab_float(rgb)
+        inside = valid & (dist > tolerance)
+        outside = valid & (dist < -tolerance) & (dist > -band)
+        if not inside.any() or not outside.any():
+            return None
+        cloth = np.median(lab[inside], axis=0)
+        table = np.median(lab[outside], axis=0)
+        contrast = cloth - table
+        if np.linalg.norm(contrast) < float(cfg.get("multi_cam_min_bimodal_lab_sep", 12.0)):
+            return None
+        # Permit shadows while requiring a third of the local cloth/table contrast.
+        similar = np.linalg.norm(lab[:, :, 1:] - cloth[1:], axis=2) < cfg["max_cloth_chroma_distance"]
+        mask[valid & similar & ((lab - table) @ contrast > (contrast @ contrast) / 3)] = 1
+    mask[dist < -2 * band] = 0
+    size = 2 * math.floor(tolerance / (2 * res)) + 1
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (size, size))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+    _, labels = cv2.connectedComponents(mask)
+    counts = np.bincount(np.asarray(labels[grid > 0], dtype=np.intp))
+    if len(counts) < 2:
+        return None
+    selected = labels == (1 + np.argmax(counts[1:]))
+    if np.count_nonzero(selected & (grid > 0)) < cfg["min_edge_consensus"] * np.count_nonzero(grid):
+        return None
+    contours, _ = cv2.findContours(selected.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    contour = max(contours, key=cv2.contourArea).reshape(-1, 2)
+    if len(contour) < 8:
+        return None
+    box, agreement = _edge_rectangle(contour * res + origin, tolerance, trim=5, refine=True)
+    if not agreement >= cfg["min_edge_consensus"]:
+        return None
+    return _order_rect_corners(box, plane.table_2d_to_base(box))
 
 
 def plan_support(fp: TowelFootprint, plan: Any, plane: TablePlane, params: Mapping[str, Any]) -> dict[str, Any]:
@@ -2903,7 +2972,7 @@ def segment_towel_from_cams(
                         diagnostics.update(reason="base_wrist_disagreement", max_corner_gap_m=delta)
                     return None
                 return base_fp
-            return fp_m
+            return replace(fp_m, rgb_corners_base=wrist_rgb_corners(fp_m, views, table_plane, params))
         if fp_m is not None:
             return fp_m
     if require_agreement:

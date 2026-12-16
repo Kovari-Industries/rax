@@ -1394,6 +1394,7 @@ def test_observation_runner_moves_only_arms_and_saves_settled_view(tmp_path):
     assert result["step"] == "observation_complete"
     assert not result["measured"]["goal_achieved"]
     repeat = result["measured"]["repeat_localization"]
+    assert repeat["source"] == "wrist_rgb"
     assert repeat["max_corner_shift_m"] == max(repeat["corner_shifts_m"].values()) <= repeat["tolerance_m"]
     assert result["measured"]["table_plane"]["broad_support"]
     # The fake model accepts both paths even though this towel crosses the old X cutoff.
@@ -3169,4 +3170,19 @@ def test_observation_rejects_a_real_shift_in_the_second_render(tmp_path, monkeyp
     assert not result.ok and result.why == "unstable_towel_edges", result
     repeat = result.measured["repeat_localization"]
     assert repeat["max_corner_shift_m"] > repeat["tolerance_m"] == .01
+    assert not any(name in ("evo_move_pair", "evo_set_grip", "evo_move_body") for name, _ in env.calls)
+
+
+def test_observation_rechecks_an_isolated_outlier_without_resetting_reference(tmp_path, monkeypatch):
+    bundle, run = load_policy(BUNDLE_DIR)
+    params = bundle.parameters
+    params["mode"] = "observe_only"
+    env = FakeWristOnlyEvoEnv(tmp_path, start_hanging=False)
+    env.arm_joints.update(params["observe"]["waypoints"][-1])
+    monkeypatch.setattr(env, "_current_towel_geom", lambda: ((.04, .03 if env._obs_seq == 2 else 0.), (.64, .42)))
+    result = run(env, params, execute=True, workspace=tmp_path, output_dir=tmp_path / "out")
+    assert result.ok, result
+    events = json.loads((tmp_path / "out" / "trace.json").read_text())["trace"]
+    shifts = [ev["max_corner_shift_m"] for ev in events if ev["event"] == "repeat_localization"]
+    assert len(shifts) == 3 and shifts[0] > 0.010 >= max(shifts[1:])
     assert not any(name in ("evo_move_pair", "evo_set_grip", "evo_move_body") for name, _ in env.calls)

@@ -235,15 +235,15 @@
     "source_bundle": "evo-sim@b4a6cc9 outputs/pixel-code-policy/candidates-r8-neon/neon-v4-apex",
     "station_gripper": "Operator-confirmed Anchorpoint fine tip (openarm_fine_tip).",
     "stationary_reach": "Use X bounds only to suggest side hems. Lateral pitch, yaw, offsets and independent near/far insets derive from paired wrist replay and native Evo previews. Require a complete accepted path for each executed fold and retry from measured cloth after release.",
-    "wrist_segmentation": "Resolve one surface per camera and table cell before comparing registered RGB-D. Reject ambiguous heights and mixed labels. Limit opening to the hem tolerance. Fit the paired heading from all four hems and locate each side by its own median."
+    "wrist_segmentation": "Compare repeat corners on a common RGB grid. A third of the local Lab contrast retained the shadowed hem on paired stationary frames. Reserve measured geometry for grasp support and registration. Resolve one surface per camera and table cell before comparing registered RGB-D. Reject ambiguous heights and mixed labels. Limit opening to the hem tolerance. Fit the paired heading from all four hems and locate each side by its own median."
   },
   "schema": "rax.policy-bundle/1",
   "source_hashes": {
     "geometry.py": "1cd634ac05f8373468a423c33723bc6b80efbfae4da57e8a8b906f031c8b7972",
     "gripper_profiles.json": "0c2bf2154552a91294acde6f14772c1b15346f967aa44e8544c8365dabdddc23",
-    "perception.py": "8fd1ce6eb2a5bdf00c9f566be53438de19ac874648869fb5dd419ebea411fa75",
+    "perception.py": "4520600fd7b47355621709ffef45edea1c9ba5ecfa718aecc72129de944fa7f8",
     "policy.py": "94e45eab837f8b29c9ff5de3e6454325690280c80f2378601dbd5846abb02788",
-    "qualification.py": "d3b9c33a6c99462ae0b826670cc93e63e36f8ac6dbe123ecb0103a733bda03fc",
+    "qualification.py": "8dcce0c16756d0a0ac4970641b8216507dce47d70d47914c713324c0e4929c4d",
     "trajectories.py": "00ddcfc552b8719eab6e832a113985f36733878fa693ca291b5c206e119e0c54"
   },
   "status": "rehearsed",
