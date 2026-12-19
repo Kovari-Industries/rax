@@ -443,37 +443,46 @@ def _downward_tip_workspace_mask(
     return mask
 
 
-def _estimate_exposure_model(
+def _fit_exposure_candidates(
     g0: np.ndarray,
     g1: np.ndarray,
     static_mask: np.ndarray,
-) -> tuple[float, float, float]:
-    """Fit a robust global exposure mapping ``g1 ~= clip(alpha * g0 + beta, 0, 255)`` on static pixels.
+) -> dict[str, Any]:
+    """Fit additive, multiplicative, and affine exposure models on unsaturated static pixels.
 
-    Evaluates pure additive bias, pure multiplicative auto-exposure gain (shutter/ISO),
-    and (when static background has sufficient contrast) affine gain+bias on unsaturated
-    pixels, selecting the lowest-MAD fit. Returns ``(alpha, beta, bg_residual_mad)``.
+    Returns ``best`` ``(alpha, beta, mad)``, all ``plausible`` models whose static-background MAD
+    lies within ``best_mad + 0.75`` (so low-contrast backgrounds where additive bias and
+    multiplicative gain are unidentifiable never extrapolate confidently to bright cloth),
+    plus ``reliable`` and ``unsaturated_pixels``.
     """
     f0 = g0.astype(np.float32)
     f1 = g1.astype(np.float32)
     unsat = static_mask & (f0 >= 25.0) & (f0 <= 230.0) & (f1 >= 25.0) & (f1 <= 230.0)
     if int(np.count_nonzero(unsat)) < 80:
         unsat = static_mask & (f0 >= 8.0) & (f0 <= 248.0) & (f1 >= 8.0) & (f1 <= 248.0)
-    if int(np.count_nonzero(unsat)) < 40:
-        return 1.0, 0.0, 0.0
+    n_unsat = int(np.count_nonzero(unsat))
+    if n_unsat < 40:
+        return {
+            "best": (1.0, 0.0, 0.0),
+            "plausible": [(1.0, 0.0, 0.0)],
+            "reliable": False,
+            "unsaturated_pixels": n_unsat,
+        }
 
     x = f0[unsat]
     y = f1[unsat]
     # Model 1: pure additive bias (exact for brightness shifts).
     beta_add = float(np.median(y - x))
     res_add = float(np.median(np.abs(y - np.clip(x + beta_add, 0.0, 255.0))))
-    best_alpha, best_beta, best_res = 1.0, beta_add, res_add
+    candidates: list[tuple[float, float, float]] = [(1.0, beta_add, res_add)]
+    best = candidates[0]
 
     # Model 2: pure multiplicative gain (exact for real camera shutter/ISO auto-exposure).
     alpha_mul = float(np.clip(np.median(y / np.maximum(x, 1.0)), 0.65, 1.50))
     res_mul = float(np.median(np.abs(y - np.clip(alpha_mul * x, 0.0, 255.0))))
-    if res_mul + 0.05 < best_res:
-        best_alpha, best_beta, best_res = alpha_mul, 0.0, res_mul
+    candidates.append((alpha_mul, 0.0, res_mul))
+    if res_mul + 0.05 < best[2]:
+        best = candidates[-1]
 
     # Model 3: affine gain + bias when static background spans enough contrast.
     x_span = float(np.percentile(x, 85) - np.percentile(x, 15))
@@ -482,10 +491,26 @@ def _estimate_exposure_model(
         alpha_lin = float(np.clip(y_span / x_span, 0.65, 1.50))
         beta_lin = float(np.median(y - alpha_lin * x))
         res_lin = float(np.median(np.abs(y - np.clip(alpha_lin * x + beta_lin, 0.0, 255.0))))
-        if res_lin + 0.25 < best_res:
-            best_alpha, best_beta, best_res = alpha_lin, beta_lin, res_lin
+        candidates.append((alpha_lin, beta_lin, res_lin))
+        if res_lin + 0.25 < best[2]:
+            best = candidates[-1]
 
-    return best_alpha, best_beta, best_res
+    plausible = [c for c in candidates if c[2] <= best[2] + 0.75]
+    return {
+        "best": best,
+        "plausible": plausible or [best],
+        "reliable": True,
+        "unsaturated_pixels": n_unsat,
+    }
+
+
+def _estimate_exposure_model(
+    g0: np.ndarray,
+    g1: np.ndarray,
+    static_mask: np.ndarray,
+) -> tuple[float, float, float]:
+    """Fit a robust global exposure mapping ``g1 ~= clip(alpha * g0 + beta, 0, 255)`` on static pixels."""
+    return _fit_exposure_candidates(g0, g1, static_mask)["best"]
 
 
 def _largest_component(mask_bool: np.ndarray, min_pixels: int) -> np.ndarray:
@@ -705,13 +730,17 @@ def measure_contact_adjacent_motion(
             }
 
         # Refine exposure model on static pixels strictly outside gripper and before/after object.
+        # Never reintroduce before-only foreground (t0) into static_bg during fallback.
         static_bg = (~excl_s) & (~obj_union) & ahead_s & valid_s
         if int(np.count_nonzero(static_bg)) < 200:
-            static_bg = (~excl_s) & (~eval_mask) & ahead_s & valid_s
-        if int(np.count_nonzero(static_bg)) >= 200:
-            exp_alpha, exp_beta, bg_res_mad = _estimate_exposure_model(g0, g1, static_bg)
+            static_bg = (~excl_s) & (~obj_union) & valid_s
+        exp_fit = _fit_exposure_candidates(g0, g1, static_bg if int(np.count_nonzero(static_bg)) >= 80 else static_bg_init)
+        exp_alpha, exp_beta, bg_res_mad = exp_fit["best"]
+        exp_reliable = bool(exp_fit["reliable"])
+        plausible_models: list[tuple[float, float, float]] = list(exp_fit["plausible"])
 
-        g0_pred = np.clip(exp_alpha * g0.astype(np.float32) + exp_beta, 0.0, 255.0).astype(np.uint8)
+        g0_f = g0.astype(np.float32)
+        g0_pred = np.clip(exp_alpha * g0_f + exp_beta, 0.0, 255.0).astype(np.uint8)
         diff = cv2.GaussianBlur(cv2.absdiff(g0_pred, g1).astype(np.float32), (5, 5), 1.0)
         bg_mask_noise = static_bg if int(np.count_nonzero(static_bg)) >= 200 else static_bg_init
         bg_diff_p75 = float(np.percentile(diff[bg_mask_noise], 75)) if int(np.count_nonzero(bg_mask_noise)) >= 100 else 0.0
@@ -725,6 +754,20 @@ def measure_contact_adjacent_motion(
             if int(np.count_nonzero(eval_near)) >= min(min_pixels, 100)
             else p95
         )
+
+        # Exposure-model identifiability check: when multiple exposure models fit the static
+        # background equally well (e.g., low-contrast dark table), require ALL plausible models
+        # to support retention before emitting verdict="retained".
+        fg_med = float(np.median(g0_f[eval_mask]))
+        fg_preds = [float(np.clip(a * fg_med + b, 0.0, 255.0)) for a, b, _ in plausible_models]
+        exposure_ambiguity_fg = float(max(fg_preds) - min(fg_preds)) if len(fg_preds) > 1 else 0.0
+        min_plausible_p95 = p95
+        for a_alt, b_alt, _ in plausible_models:
+            if abs(a_alt - exp_alpha) < 1e-4 and abs(b_alt - exp_beta) < 1e-3:
+                continue
+            g0_alt = np.clip(a_alt * g0_f + b_alt, 0.0, 255.0).astype(np.uint8)
+            diff_alt = cv2.GaussianBlur(cv2.absdiff(g0_alt, g1).astype(np.float32), (5, 5), 1.0)
+            min_plausible_p95 = min(min_plausible_p95, float(np.percentile(diff_alt[eval_mask], 95)))
 
         directed_flow_p90 = None
         if np.isfinite(uv_pt[1]).all() and np.isfinite(uv_pt[3]).all():
@@ -741,7 +784,7 @@ def measure_contact_adjacent_motion(
         if not observer_stationary:
             verdict = "observer_moved"
             retained = False
-        elif p95 >= eff_change_threshold:
+        elif p95 >= eff_change_threshold and min_plausible_p95 >= eff_change_threshold and exp_reliable:
             verdict = "retained"
             retained = True
         elif p95 >= eff_uncertain_threshold or near_edge_p95 >= eff_uncertain_threshold:
@@ -790,6 +833,10 @@ def measure_contact_adjacent_motion(
             "uncertain_threshold": round(eff_uncertain_threshold, 2),
             "exposure_gain": round(exp_alpha, 4),
             "exposure_bias": round(exp_beta, 2),
+            "exposure_reliable": exp_reliable,
+            "exposure_unsaturated_pixels": int(exp_fit["unsaturated_pixels"]),
+            "exposure_ambiguity_fg": round(exposure_ambiguity_fg, 2),
+            "min_plausible_diff_p95": round(min_plausible_p95, 2),
             "bg_diff_p75": round(bg_diff_p75, 2),
             "bg_residual_mad": round(bg_res_mad, 2),
             "eval_pixels": eval_pixels,

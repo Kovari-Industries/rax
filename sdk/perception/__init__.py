@@ -25,7 +25,12 @@ from .change import (
     merge_per_hand_evidence,
     register_static_background,
 )
-from .contour import fit_robust_rectangle_2d
+from .contour import (
+    compute_hem_reanchor,
+    detect_bimanual_receiving_hem,
+    fit_robust_rectangle_2d,
+    huber_line_fit_2d,
+)
 from .cli import (
     build_cli_parser,
     cli_diff,
@@ -64,10 +69,13 @@ __all__ = [
     "cli_sam",
     "cli_table_overlay",
     "cli_triangulate",
+    "compute_hem_reanchor",
+    "detect_bimanual_receiving_hem",
     "fit_dominant_plane",
     "fit_dominant_plane_multi",
     "fit_robust_rectangle_2d",
     "height_above_plane",
+    "huber_line_fit_2d",
     "intersect_pixels_with_plane",
     "main",
     "measure_background_compensated_change",

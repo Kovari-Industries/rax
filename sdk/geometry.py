@@ -508,16 +508,20 @@ def material_hinge_arc_points(
     (``u_end=0.5``) that pause at the crease apex.
     """
     n_pts = int(num_points)
-    if n_pts < 2:
-        raise ValueError("num_points must be >= 2")
-    u_lim = float(u_end)
-    if not is_finite_number(u_lim) or u_lim <= 0.0 or u_lim > 1.0:
+    if isinstance(num_points, bool) or n_pts < 2:
+        raise ValueError("num_points must be an integer >= 2")
+    if not is_finite_number(u_end) or float(u_end) <= 0.0 or float(u_end) > 1.0:
         raise ValueError("u_end must lie in (0, 1]")
+    u_lim = float(u_end)
     a_scale = positive_number(apex_scale, "apex_scale")
-    if max_apex_dz_m is not None:
-        max_apex = positive_number(max_apex_dz_m, "max_apex_dz_m")
-    else:
-        max_apex = None
+    max_apex = positive_number(max_apex_dz_m, "max_apex_dz_m") if max_apex_dz_m is not None else None
+    for name, val in (
+        ("apex_inward_relief_m", apex_inward_relief_m),
+        ("lateral_tension_m", lateral_tension_m),
+        ("final_draw_m", final_draw_m),
+    ):
+        if not is_finite_number(val):
+            raise ValueError(f"{name} must be a finite number")
 
     n_hat = unit_vector(plane_normal, 3)
     s_l = as_vector(left_start_xyz, 3)
@@ -552,9 +556,17 @@ def material_hinge_arc_points(
     h_s_r = float(np.dot(s_r, n_hat))
     h_t_l = float(np.dot(t_l, n_hat))
     h_t_r = float(np.dot(t_r, n_hat))
-    h_cloth = float(cloth_plane_height_m) if cloth_plane_height_m is not None else min(h_s_l, h_s_r, h_t_l, h_t_r)
-    if not is_finite_number(h_cloth):
-        raise ValueError("cloth_plane_height_m must be finite")
+    min_h = min(h_s_l, h_s_r, h_t_l, h_t_r)
+    if cloth_plane_height_m is not None:
+        if not is_finite_number(cloth_plane_height_m):
+            raise ValueError("cloth_plane_height_m must be finite")
+        h_cloth = float(cloth_plane_height_m)
+        if h_cloth > min_h + 1e-6:
+            raise ValueError(
+                f"cloth_plane_height_m ({h_cloth:.4f} m) cannot exceed start/target height ({min_h:.4f} m)"
+            )
+    else:
+        h_cloth = min_h
 
     s_l_plane = _project_onto_plane_vec(s_l, n_hat)
     s_r_plane = _project_onto_plane_vec(s_r, n_hat)
@@ -593,6 +605,7 @@ def material_hinge_arc_points(
         - draw_shift[:, None] * travel_r[None, :]
         + z_r[:, None] * n_hat[None, :]
     )
+    spans = np.linalg.norm(left_pts - right_pts, axis=1)
     return {
         "left_points": left_pts,
         "right_points": right_pts,
@@ -600,7 +613,9 @@ def material_hinge_arc_points(
         "fold_direction": fold_hat,
         "lateral_direction": lat_hat,
         "hinge_radii_m": (r_l, r_r),
+        "effective_apex_amp_m": (amp_l, amp_r),
         "peak_dz_m": (float(np.max(z_l) - h_s_l), float(np.max(z_r) - h_s_r)),
+        "contact_span_range_m": (float(np.min(spans)), float(np.max(spans))),
     }
 
 
@@ -621,12 +636,23 @@ def tensioned_chord_descent_points(
 
     Shapes the descent with power exponent ``descent_power`` plus smooth forward and vertical bows
     (``sin(pi * d)``) that keep double-layer fabric taut and clear of the resting panel until
-    touchdown, landing at ``target - final_draw_m * travel_dir``.
+    touchdown, landing at ``target - final_draw_m * travel_dir``. Bounds each hand's effective
+    forward bow independently by ``0.95 * descent_power * remaining_travel / pi`` so short
+    post-PBVS descents never overshoot and reverse near touchdown.
     """
     n_pts = int(num_points)
-    if n_pts < 2:
-        raise ValueError("num_points must be >= 2")
+    if isinstance(num_points, bool) or n_pts < 2:
+        raise ValueError("num_points must be an integer >= 2")
     p_exp = positive_number(descent_power, "descent_power")
+    for name, val in (
+        ("forward_bow_m", forward_bow_m),
+        ("vertical_bow_m", vertical_bow_m),
+        ("final_draw_m", final_draw_m),
+    ):
+        if not is_finite_number(val):
+            raise ValueError(f"{name} must be a finite number")
+    if float(forward_bow_m) < 0.0 or float(vertical_bow_m) < 0.0:
+        raise ValueError("forward_bow_m and vertical_bow_m must be non-negative")
 
     n_hat = unit_vector(plane_normal, 3)
     a_l = as_vector(left_apex_xyz, 3)
@@ -648,6 +674,11 @@ def tensioned_chord_descent_points(
 
     end_l = t_l - float(final_draw_m) * travel_l
     end_r = t_r - float(final_draw_m) * travel_r
+    rem_l = max(0.0, float(np.dot(_project_onto_plane_vec(end_l - a_l, n_hat), travel_l)))
+    rem_r = max(0.0, float(np.dot(_project_onto_plane_vec(end_r - a_r, n_hat), travel_r)))
+    # Monotonic-progress bound: d/du [rem * d^p + bow * sin(pi*d)] >= 0 near d=1 => bow <= p * rem / pi.
+    eff_bow_l = min(float(forward_bow_m), 0.95 * p_exp * rem_l / math.pi)
+    eff_bow_r = min(float(forward_bow_m), 0.95 * p_exp * rem_r / math.pi)
 
     d_raw = np.linspace(0.0, 1.0, n_pts + 1, dtype=np.float64)[1:]
     d = d_raw * d_raw * (3.0 - 2.0 * d_raw)
@@ -657,20 +688,23 @@ def tensioned_chord_descent_points(
     left_pts = (
         a_l[None, :]
         + d_shaped[:, None] * (end_l - a_l)[None, :]
-        + (float(forward_bow_m) * bow)[:, None] * travel_l[None, :]
+        + (eff_bow_l * bow)[:, None] * travel_l[None, :]
         + (float(vertical_bow_m) * bow)[:, None] * n_hat[None, :]
     )
     right_pts = (
         a_r[None, :]
         + d_shaped[:, None] * (end_r - a_r)[None, :]
-        + (float(forward_bow_m) * bow)[:, None] * travel_r[None, :]
+        + (eff_bow_r * bow)[:, None] * travel_r[None, :]
         + (float(vertical_bow_m) * bow)[:, None] * n_hat[None, :]
     )
+    spans = np.linalg.norm(left_pts - right_pts, axis=1)
     return {
         "left_points": left_pts,
         "right_points": right_pts,
         "progress": d,
         "fold_direction": fold_hat,
+        "effective_forward_bow_m": (eff_bow_l, eff_bow_r),
+        "contact_span_range_m": (float(np.min(spans)), float(np.max(spans))),
     }
 
 
@@ -689,6 +723,11 @@ def outward_withdraw_targets(
     Slides each hand outward along the hem (``±outward_m``) and slightly past the receiving edge
     (``+forward_m`` along ``fold_direction_xyz``), then lifts straight along ``plane_normal``.
     """
+    for name, val in (("outward_m", outward_m), ("forward_m", forward_m), ("lift_dz_m", lift_dz_m)):
+        if not is_finite_number(val):
+            raise ValueError(f"{name} must be a finite number")
+    if float(outward_m) < 0.0 or float(lift_dz_m) < 0.0:
+        raise ValueError("outward_m and lift_dz_m must be non-negative")
     n_hat = unit_vector(plane_normal, 3)
     l_pos = as_vector(left_pos_xyz, 3)
     r_pos = as_vector(right_pos_xyz, 3)

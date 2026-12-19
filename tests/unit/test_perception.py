@@ -647,6 +647,30 @@ def test_contact_adjacent_motion_separates_retained_empty_and_drifting_observer(
     )
     assert res_moved["retained"] is False and res_moved["verdict"] == "observer_moved"
 
+    # Low-contrast uniform dark background with gain-only empty grasp must NEVER falsely return retained
+    rng = np.random.default_rng(11)
+    for noise in (0, 3, 6):
+        flat_bg = (
+            np.clip(60 + rng.integers(-noise, noise + 1, size=(h, w, 3)), 0, 255).astype(np.uint8)
+            if noise
+            else np.full((h, w, 3), 60, dtype=np.uint8)
+        )
+        b0_low = flat_bg.copy()
+        cv2.fillConvexPoly(b0_low, uv_c0, (230, 230, 230))
+        cv2.circle(b0_low, tuple(uv_g0), 14, (40, 180, 230), -1)
+        b1_low = flat_bg.copy()
+        cv2.fillConvexPoly(b1_low, uv_c0, (230, 230, 230))
+        cv2.circle(b1_low, tuple(uv_g1), 14, (40, 180, 230), -1)
+        b1_low_gain = np.clip(b1_low.astype(np.float32) * 0.85, 0, 255).astype(np.uint8)
+        res_ambig = measure_contact_adjacent_motion(
+            b0_low, b1_low_gain,
+            k=k, camera_to_base=t_bc, camera_to_base_after=t_bc,
+            working_palm_before=tp0, working_palm_after=tp1,
+            foreground_hsv_bounds=hsv_bounds, stride=1, min_pixels=80,
+        )
+        assert res_ambig["retained"] is False
+        assert res_ambig["exposure_ambiguity_fg"] > 10.0
+
 
 def test_material_hinge_tensioned_descent_and_outward_withdraw():
     from sdk import geometry as geom
@@ -699,6 +723,18 @@ def test_material_hinge_tensioned_descent_and_outward_withdraw():
     assert mid_pt[2] > chord_mid[2] + 0.005
     np.testing.assert_allclose(s1["left_points"][-1], l1 - np.array([0.001, 0.0, 0.0]), atol=1e-4)
 
+    # Short S1 descent (30 mm remaining travel) caps forward bow so X stays monotonic (zero reversal)
+    s1_short = geom.tensioned_chord_descent_points(
+        [0.50, 0.20, 0.90], [0.50, -0.20, 0.90], [0.53, 0.20, 0.76], [0.53, -0.20, 0.76],
+        num_points=20, forward_bow_m=0.020,
+    )
+    assert np.all(np.diff(s1_short["left_points"][:, 0]) >= -1e-9)
+    assert s1_short["effective_forward_bow_m"][0] < 0.010
+
+    # Explicit cloth_plane_height_m above start/target height is rejected
+    with pytest.raises(ValueError, match="cloth_plane_height_m"):
+        geom.material_hinge_arc_points(l0, r0, l1, r1, cloth_plane_height_m=0.80)
+
     # 5) Outward-lateral withdrawal peels hands outward along hem + forward past crease, then lifts straight up
     w = geom.outward_withdraw_targets(l1, r1, [1.0, 0.0], outward_m=0.022, forward_m=0.014, lift_dz_m=0.060)
     assert w["slide_left"] == pytest.approx([0.714, 0.222, 0.74], abs=1e-9)
@@ -742,3 +778,149 @@ def test_fit_robust_rectangle_2d_resists_curled_corner_and_tail():
     mb = cv2.minAreaRect(contour)
     assert max(mb[1]) > 270.0
     assert fit["area"] < float(mb[1][0] * mb[1][1]) - 5000.0
+    assert -0.5 * np.pi < fit["long_axis_angle_rad"] <= 0.5 * np.pi
+
+
+def test_huber_line_wrist_hem_detection_and_pbvs_reanchor():
+    from sdk.perception import (
+        compute_hem_reanchor,
+        detect_bimanual_receiving_hem,
+        huber_line_fit_2d,
+    )
+
+    # 1) RANSAC-initialized Huber-IRLS resists high-leverage outliers at extreme lat coordinates
+    lats = np.linspace(-0.20, 0.20, 20)
+    fwds = 0.78 - 0.15 * lats
+    pts_clean = np.column_stack((fwds, lats))
+    pts_noisy = np.vstack((pts_clean, [[0.55, -0.24], [0.54, -0.25], [0.56, -0.23]]))
+    fit = huber_line_fit_2d(pts_noisy, delta=0.003, ransac_init=True)
+    assert fit["f0"] == pytest.approx(0.78, abs=0.003)
+    assert fit["slope"] == pytest.approx(-0.15, abs=0.01)
+
+    # 2) Calibrated dual-wrist RGB hem detection over a dark table with a bright white background wall
+    h, w = 240, 320
+    k = _synthetic_intrinsics(w, h, f=220.0)
+    table_z = 0.72
+    layer_z = table_z + 0.004
+
+    def _look_cam(pos, target):
+        pos = np.asarray(pos, dtype=float)
+        z_ax = (np.asarray(target, dtype=float) - pos)
+        z_ax /= np.linalg.norm(z_ax)
+        x_ax = np.cross(z_ax, [0.0, 0.0, 1.0])
+        x_ax /= np.linalg.norm(x_ax)
+        y_ax = np.cross(z_ax, x_ax)
+        t = np.eye(4, dtype=float)
+        t[:3, 0], t[:3, 1], t[:3, 2], t[:3, 3] = x_ax, y_ax, z_ax, pos
+        return t
+
+    t_bc_l = _look_cam([0.36, 0.22, 0.98], [0.76, 0.14, layer_z])
+    t_bc_r = _look_cam([0.36, -0.22, 0.98], [0.76, -0.14, layer_z])
+
+    # Towel rotated slightly (-0.08 slope -> ~-4.6 deg) with width 0.44 m centered at y=+0.01 m
+    # Far hem: x = 0.80 - 0.08 * y  => left corner (0.7816, +0.23), right corner (0.8168, -0.21)
+    true_f0, true_slope = 0.80, -0.08
+    y_l, y_r = 0.23, -0.21
+    towel_poly = np.array([
+        [0.52, y_l, layer_z],
+        [true_f0 + true_slope * y_l, y_l, layer_z],
+        [true_f0 + true_slope * y_r, y_r, layer_z],
+        [0.52, y_r, layer_z],
+    ])
+    table_poly = np.array([
+        [0.45, 0.45, table_z], [0.90, 0.45, table_z], [0.90, -0.45, table_z], [0.45, -0.45, table_z],
+    ])
+
+    def _render(t_bc, poly):
+        # Bright white wall background (235) with matte dark black tabletop (35) and bright cloth (235)
+        img = np.full((h, w, 3), 235, dtype=np.uint8)
+        t_cb = np.linalg.inv(t_bc)
+        uv_tab = project_points(table_poly, k, t_cam_from_world=t_cb)["uv_px"]
+        assert np.all(np.isfinite(uv_tab))
+        cv2.fillConvexPoly(img, np.round(uv_tab).astype(np.int32), (35, 35, 35))
+        uv_cl = project_points(poly, k, t_cam_from_world=t_cb)["uv_px"]
+        assert np.all(np.isfinite(uv_cl))
+        cv2.fillConvexPoly(img, np.round(uv_cl).astype(np.int32), (235, 235, 235))
+        return {"bgr": img, "k": k, "camera_to_base": t_bc}
+
+    lv = _render(t_bc_l, towel_poly)
+    rv = _render(t_bc_r, towel_poly)
+    det = detect_bimanual_receiving_hem(
+        left_view=lv, right_view=rv,
+        table_origin=[0.0, 0.0, table_z], fold_direction=[1.0, 0.0],
+        receiving_layer_height_m=0.004, layer_height_uncertainty_m=0.006,
+        table_xy_bounds=(0.45, 0.90, -0.45, 0.45),
+        stride=1, observation_id="apex-1",
+    )
+    assert det["valid"] is True and det["mode"] == "dual_wrist"
+    assert det["f0_hem_m"] == pytest.approx(true_f0, abs=0.008)
+    assert det["slope_hem"] == pytest.approx(true_slope, abs=0.02)
+    assert det["wrist_disagreement_m"] < 0.008
+    assert det["width_m"] == pytest.approx(0.44, abs=0.015)
+    assert det["plane_height_uncertainty_m"] > 0.005
+
+    # 3) Coherent wrong edge in ONE wrist (+50 mm shifted) must flag disagreement and block re-anchor
+    wrong_poly = towel_poly.copy()
+    wrong_poly[1:3, 0] += 0.050
+    det_wrong = detect_bimanual_receiving_hem(
+        left_view=_render(t_bc_l, wrong_poly), right_view=rv,
+        table_origin=[0.0, 0.0, table_z], fold_direction=[1.0, 0.0],
+        receiving_layer_height_m=0.004, table_xy_bounds=(0.45, 0.90, -0.45, 0.45),
+        stride=1, observation_id="apex-wrong",
+    )
+    assert det_wrong["wrist_disagreement_m"] is not None and det_wrong["wrist_disagreement_m"] > 0.020
+    nom_l = [0.785, 0.22, 0.728]
+    nom_r = [0.785, -0.22, 0.728]
+    re_wrong = compute_hem_reanchor(
+        nom_l, nom_r, [det_wrong, det_wrong], table_origin=[0.0, 0.0, table_z], fold_direction=[1.0, 0.0],
+    )
+    assert re_wrong["applied"] is False
+
+    # 4) Stale ID rejection, 1-frame large-correction confirmation gate, 2-frame confirmed Z-preserving re-anchor,
+    #    and single-wrist forward-only fallback (no yaw/lateral change)
+    re_stale = compute_hem_reanchor(
+        nom_l, nom_r, det, table_origin=[0.0, 0.0, table_z], fold_direction=[1.0, 0.0],
+        stale_observation_ids=["apex-1"],
+    )
+    assert re_stale["applied"] is False and re_stale["reason"] == "stale_observation_id"
+
+    re_unconf = compute_hem_reanchor(
+        [0.775, 0.22, 0.728], [0.775, -0.22, 0.728], det,
+        table_origin=[0.0, 0.0, table_z], fold_direction=[1.0, 0.0],
+        confirm_threshold_m=0.015, require_confirm_above_threshold=True,
+    )
+    assert re_unconf["applied"] is False and re_unconf["reason"] == "large_correction_requires_confirmation_frame"
+
+    re_dup = compute_hem_reanchor(
+        [0.775, 0.22, 0.728], [0.775, -0.22, 0.728], [det, det],
+        table_origin=[0.0, 0.0, table_z], fold_direction=[1.0, 0.0],
+        confirm_threshold_m=0.015, require_confirm_above_threshold=True,
+    )
+    assert re_dup["applied"] is False and re_dup["reason"] == "large_correction_requires_confirmation_frame"
+
+    det2 = dict(det, observation_id="apex-2")
+    re_ok = compute_hem_reanchor(
+        [0.775, 0.22, 0.728], [0.775, -0.22, 0.728], [det, det2],
+        table_origin=[0.0, 0.0, table_z], fold_direction=[1.0, 0.0],
+        max_innovation_fwd_m=0.055, max_correction_m=0.045,
+    )
+    assert re_ok["applied"] is True
+    assert re_ok["left_target_base"][2] == pytest.approx(0.728, abs=1e-6)
+    assert re_ok["right_target_base"][2] == pytest.approx(0.728, abs=1e-6)
+    assert re_ok["right_target_base"][0] > re_ok["left_target_base"][0] + 0.025  # captures negative yaw skew!
+
+    det_single = detect_bimanual_receiving_hem(
+        left_view=None, right_view=rv,
+        table_origin=[0.0, 0.0, table_z], fold_direction=[1.0, 0.0],
+        receiving_layer_height_m=0.004, table_xy_bounds=(0.45, 0.90, -0.45, 0.45),
+        stride=1, observation_id="apex-single-1",
+    )
+    assert det_single["valid"] is True and det_single["mode"] == "single_right"
+    det_single2 = dict(det_single, observation_id="apex-single-2")
+    re_single = compute_hem_reanchor(
+        [0.80, 0.22, 0.728], [0.80, -0.22, 0.728], [det_single, det_single2],
+        table_origin=[0.0, 0.0, table_z], fold_direction=[1.0, 0.0],
+    )
+    assert re_single["applied"] is True
+    assert re_single["applied_dlat_m"] == 0.0
+    assert re_single["applied_dfwd_left_m"] == pytest.approx(re_single["applied_dfwd_right_m"], abs=1e-6)
