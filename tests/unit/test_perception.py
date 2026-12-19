@@ -376,12 +376,69 @@ def test_sdk_geometry_numpy_primitives_and_validators():
     # Contact-point pivot keeps a held fingertip/cloth contact point fixed under arbitrary palm rotations
     palm0 = {"position": [0.45, 0.18, 0.78], "quaternion_xyzw": [0.0, 0.0, 0.0, 1.0]}
     contact0 = np.array([0.432, 0.18, 0.826])
-    local_offset = geom.quat_to_rotation_matrix(palm0["quaternion_xyzw"]).T @ (contact0 - np.array(palm0["position"]))
+    local_offset = geom.contact_offset_in_palm(palm0, contact0)
+    assert local_offset == pytest.approx(
+        geom.quat_to_rotation_matrix(palm0["quaternion_xyzw"]).T @ (contact0 - np.array(palm0["position"])),
+        abs=1e-9,
+    )
     for frac in (0.0, 0.25, 0.5, 0.75, 1.0):
         q_step = geom.slerp_quaternion(palm0["quaternion_xyzw"], q_z90, frac)
         pivoted = geom.pivot_pose_about_point(palm0, contact0, q_step)
         reconstructed = np.array(pivoted["position"]) + geom.quat_to_rotation_matrix(pivoted["quaternion_xyzw"]) @ local_offset
         assert reconstructed == pytest.approx(contact0, abs=1e-9)
+
+    # Cloth-corner landing target -> palm position accounts for arbitrary laydown rotation
+    cloth_target = np.array([0.62, 0.21, 0.76])
+    q_laydown = geom.slerp_quaternion(palm0["quaternion_xyzw"], q_z90, 0.3)
+    palm_tgt = geom.palm_position_from_contact_target(cloth_target, q_laydown, local_offset)
+    assert palm_tgt + geom.quat_to_rotation_matrix(q_laydown) @ local_offset == pytest.approx(cloth_target, abs=1e-9)
+
+    # Signed hem-to-hem corner alignment (overfold > 0, underfold < 0, plus uncertainty margin)
+    hem_dir = [0.0, -1.0]
+    fold_dir = [1.0, 0.0]
+    overfolded = geom.measure_hem_corner_alignment(
+        [0.705, 0.20, 0.74], [0.60, 0.20, 0.74], hem_dir,
+        fold_travel_direction_xy=fold_dir, max_error_m=0.015,
+    )
+    assert overfolded["ok"] is False
+    assert overfolded["perpendicular_error_m"] == pytest.approx(0.105, abs=1e-9)
+    assert overfolded["overfold_m"] == pytest.approx(0.105, abs=1e-9)
+    assert overfolded["along_hem_error_m"] == pytest.approx(0.0, abs=1e-9)
+
+    underfolded = geom.measure_hem_corner_alignment(
+        [0.580, 0.20, 0.74], [0.60, 0.20, 0.74], hem_dir,
+        fold_travel_direction_xy=fold_dir, max_error_m=0.015,
+    )
+    assert underfolded["ok"] is False
+    assert underfolded["perpendicular_error_m"] == pytest.approx(-0.020, abs=1e-9)
+    assert underfolded["overfold_m"] == pytest.approx(0.0, abs=1e-9)
+
+    uncertain_fail = geom.measure_hem_corner_alignment(
+        [0.608, 0.20, 0.74], [0.60, 0.20, 0.74], hem_dir,
+        fold_travel_direction_xy=fold_dir, max_error_m=0.015, uncertainty_m=0.010,
+    )
+    assert uncertain_fail["ok"] is False
+    assert uncertain_fail["perpendicular_error_m"] == pytest.approx(0.008, abs=1e-9)
+    assert uncertain_fail["uncertainty_m"] == pytest.approx(0.010, abs=1e-9)
+
+    bimanual_bad = geom.check_bimanual_hem_alignment(
+        [0.705, 0.20, 0.74], [0.612, -0.20, 0.74],
+        [0.60, 0.20, 0.74], [0.60, -0.20, 0.74],
+        fold_travel_direction_xy=fold_dir, max_error_m=0.015,
+    )
+    assert bimanual_bad["ok"] is False
+    assert bimanual_bad["max_abs_perpendicular_error_m"] == pytest.approx(0.105, abs=1e-9)
+    assert bimanual_bad["left"]["overfold_m"] == pytest.approx(0.105, abs=1e-9)
+    assert bimanual_bad["right"]["overfold_m"] == pytest.approx(0.012, abs=1e-9)
+
+    bimanual_ok = geom.check_bimanual_hem_alignment(
+        [0.606, 0.203, 0.74], [0.596, -0.197, 0.74],
+        [0.60, 0.20, 0.74], [0.60, -0.20, 0.74],
+        fold_travel_direction_xy=fold_dir, max_error_m=0.015,
+    )
+    assert bimanual_ok["ok"] is True
+    assert bimanual_ok["max_abs_perpendicular_error_m"] <= 0.015
+    assert bimanual_ok["max_abs_along_hem_error_m"] <= 0.015
 
 
 def test_rgb_ray_plane_triangulate_and_near_plane_box_mask(tmp_path, capsys):
@@ -557,6 +614,27 @@ def test_contact_adjacent_motion_separates_retained_empty_and_drifting_observer(
         foreground_hsv_bounds=hsv_bounds, stride=1, min_pixels=80,
     )
     assert res_empty["valid"] is True and res_empty["retained"] is False and res_empty["verdict"] == "empty"
+
+    # Exposure invariance: global brightness bias (+/-24) and auto-exposure gain (1.15x) must never
+    # turn an empty grasp into a false retention, nor erase a genuinely retained grasp.
+    for gain, bias in ((1.0, 24.0), (1.0, -24.0), (1.15, 0.0), (0.85, 0.0)):
+        pert_empty = np.clip(after_empty.astype(np.float32) * gain + bias, 0, 255).astype(np.uint8)
+        r_pe = measure_contact_adjacent_motion(
+            before_bgr, pert_empty,
+            k=k, camera_to_base=t_bc, camera_to_base_after=t_bc,
+            working_palm_before=tp0, working_palm_after=tp1,
+            foreground_hsv_bounds=hsv_bounds, stride=1, min_pixels=80,
+        )
+        assert r_pe["valid"] is True and r_pe["retained"] is False and r_pe["verdict"] == "empty"
+
+        pert_ok = np.clip(after_retained.astype(np.float32) * gain + bias, 0, 255).astype(np.uint8)
+        r_po = measure_contact_adjacent_motion(
+            before_bgr, pert_ok,
+            k=k, camera_to_base=t_bc, camera_to_base_after=t_bc,
+            working_palm_before=tp0, working_palm_after=tp1,
+            foreground_hsv_bounds=hsv_bounds, stride=1, min_pixels=80,
+        )
+        assert r_po["valid"] is True and r_po["retained"] is True and r_po["verdict"] == "retained"
 
     # Drifting observer (> 4 mm) must never pass as retained
     t_bc_moved = t_bc.copy()

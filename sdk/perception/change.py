@@ -381,6 +381,22 @@ def align_frames_ransac(
         return fallback
     warped = cv2.warpPerspective(after_bgr, homography, (w, h), flags=cv2.INTER_LINEAR)
     valid = cv2.warpPerspective(np.ones((h, w), dtype=np.float32), homography, (w, h), flags=cv2.INTER_LINEAR) > 0.99
+    unexcl = mask_u8 > 0
+    check_mask = unexcl & valid
+    n_unexcl = int(np.count_nonzero(unexcl))
+    n_check = int(np.count_nonzero(check_mask))
+    if n_unexcl >= 100 and n_check < int(0.65 * n_unexcl):
+        fallback["median_shift_px"] = shift
+        fallback["inliers"] = n_inliers
+        return fallback
+    if n_check >= 40:
+        g1_warp = cv2.cvtColor(warped, cv2.COLOR_BGR2GRAY)
+        _, _, raw_mad = _estimate_exposure_model(g0, g1, check_mask)
+        _, _, warp_mad = _estimate_exposure_model(g0, g1_warp, check_mask)
+        if warp_mad > raw_mad + 1.0:
+            fallback["median_shift_px"] = shift
+            fallback["inliers"] = n_inliers
+            return fallback
     return {
         "aligned": True,
         "aligned_bgr": warped,
@@ -425,6 +441,51 @@ def _downward_tip_workspace_mask(
         dist_xy = np.hypot(hit_x - tip_base[0], hit_y - tip_base[1])
         mask &= down & (t_hit > 0.08) & (t_hit < 1.15) & (dist_xy < float(max_plane_distance_m))
     return mask
+
+
+def _estimate_exposure_model(
+    g0: np.ndarray,
+    g1: np.ndarray,
+    static_mask: np.ndarray,
+) -> tuple[float, float, float]:
+    """Fit a robust global exposure mapping ``g1 ~= clip(alpha * g0 + beta, 0, 255)`` on static pixels.
+
+    Evaluates pure additive bias, pure multiplicative auto-exposure gain (shutter/ISO),
+    and (when static background has sufficient contrast) affine gain+bias on unsaturated
+    pixels, selecting the lowest-MAD fit. Returns ``(alpha, beta, bg_residual_mad)``.
+    """
+    f0 = g0.astype(np.float32)
+    f1 = g1.astype(np.float32)
+    unsat = static_mask & (f0 >= 25.0) & (f0 <= 230.0) & (f1 >= 25.0) & (f1 <= 230.0)
+    if int(np.count_nonzero(unsat)) < 80:
+        unsat = static_mask & (f0 >= 8.0) & (f0 <= 248.0) & (f1 >= 8.0) & (f1 <= 248.0)
+    if int(np.count_nonzero(unsat)) < 40:
+        return 1.0, 0.0, 0.0
+
+    x = f0[unsat]
+    y = f1[unsat]
+    # Model 1: pure additive bias (exact for brightness shifts).
+    beta_add = float(np.median(y - x))
+    res_add = float(np.median(np.abs(y - np.clip(x + beta_add, 0.0, 255.0))))
+    best_alpha, best_beta, best_res = 1.0, beta_add, res_add
+
+    # Model 2: pure multiplicative gain (exact for real camera shutter/ISO auto-exposure).
+    alpha_mul = float(np.clip(np.median(y / np.maximum(x, 1.0)), 0.65, 1.50))
+    res_mul = float(np.median(np.abs(y - np.clip(alpha_mul * x, 0.0, 255.0))))
+    if res_mul + 0.05 < best_res:
+        best_alpha, best_beta, best_res = alpha_mul, 0.0, res_mul
+
+    # Model 3: affine gain + bias when static background spans enough contrast.
+    x_span = float(np.percentile(x, 85) - np.percentile(x, 15))
+    y_span = float(np.percentile(y, 85) - np.percentile(y, 15))
+    if x_span >= 20.0:
+        alpha_lin = float(np.clip(y_span / x_span, 0.65, 1.50))
+        beta_lin = float(np.median(y - alpha_lin * x))
+        res_lin = float(np.median(np.abs(y - np.clip(alpha_lin * x + beta_lin, 0.0, 255.0))))
+        if res_lin + 0.25 < best_res:
+            best_alpha, best_beta, best_res = alpha_lin, beta_lin, res_lin
+
+    return best_alpha, best_beta, best_res
 
 
 def _largest_component(mask_bool: np.ndarray, min_pixels: int) -> np.ndarray:
@@ -545,6 +606,9 @@ def measure_contact_adjacent_motion(
         i1w = reg["aligned_bgr"]
         valid_s = reg["valid_mask"]
 
+        g0 = cv2.cvtColor(i0s, cv2.COLOR_BGR2GRAY)
+        g1 = cv2.cvtColor(i1w, cv2.COLOR_BGR2GRAY)
+
         tip_mid = 0.5 * (tip0 + tip1)
         ws_wide = _downward_tip_workspace_mask(
             (work_h, work_w),
@@ -570,12 +634,21 @@ def measure_contact_adjacent_motion(
         )
         adj_s = ws_wide & (~excl_s) & ahead_s & valid_s
 
+        # Fit global exposure gain/bias on static background outside the working hand/ROI first,
+        # so both after-frame foreground segmentation and grayscale diff are exposure-invariant.
+        static_bg_init = (~excl_s) & (~ws_near) & ahead_s & valid_s
+        if int(np.count_nonzero(static_bg_init)) < 200:
+            static_bg_init = (~excl_s) & valid_s
+        exp_alpha, exp_beta, bg_res_mad = _estimate_exposure_model(g0, g1, static_bg_init)
+
+        obj_union = np.zeros((work_h, work_w), dtype=bool)
         if after_object_mask is not None:
             if after_object_mask.shape != (h, w):
                 raise ValueError("after_object_mask shape must match image shape")
             obj1 = np.asarray(after_object_mask[::stride, ::stride], dtype=bool) & adj_s
             eval_mask = _largest_component(obj1, min_pixels=min_pixels)
             eval_near = eval_mask & ws_near
+            obj_union = eval_mask
         elif foreground_hsv_bounds is not None:
             hsv0 = cv2.cvtColor(i0s, cv2.COLOR_BGR2HSV)
             hsv1 = cv2.cvtColor(i1w, cv2.COLOR_BGR2HSV)
@@ -583,6 +656,7 @@ def measure_contact_adjacent_motion(
             v_max = float(foreground_hsv_bounds.get("v_max", 255.0))
             s_min = float(foreground_hsv_bounds.get("s_min", 0.0))
             s_max = float(foreground_hsv_bounds.get("s_max", 80.0))
+            v_min_after = float(np.clip(exp_alpha * v_min + exp_beta, 20.0, 240.0))
             ker = np.ones((7, 7), dtype=np.uint8)
             raw0 = (
                 (hsv0[..., 2] >= v_min)
@@ -592,7 +666,7 @@ def measure_contact_adjacent_motion(
                 & adj_s
             )
             raw1 = (
-                (hsv1[..., 2] >= v_min)
+                (hsv1[..., 2] >= v_min_after)
                 & (hsv1[..., 2] <= v_max)
                 & (hsv1[..., 1] >= s_min)
                 & (hsv1[..., 1] <= s_max)
@@ -602,6 +676,7 @@ def measure_contact_adjacent_motion(
             c1 = cv2.morphologyEx(raw1.astype(np.uint8), cv2.MORPH_OPEN, ker) > 0
             t0 = _largest_component(c0, min_pixels=min_pixels)
             eval_mask = _largest_component(c1, min_pixels=min_pixels)
+            obj_union = t0 | eval_mask
             t1_near = eval_mask & ws_near
             if int(np.count_nonzero(t1_near)) < min_pixels:
                 t1_near = eval_mask
@@ -609,11 +684,12 @@ def measure_contact_adjacent_motion(
                 (cv2.dilate(t1_near.astype(np.uint8), np.ones((11, 11), dtype=np.uint8)) > 0)
                 & (~excl_s)
                 & valid_s
-                & ((t0 | eval_mask) & ws_near)
+                & (obj_union & ws_near)
             )
         else:
             eval_mask = adj_s
             eval_near = adj_s & ws_near
+            obj_union = eval_mask
 
         eval_pixels = int(np.count_nonzero(eval_mask))
         if eval_pixels < int(min_pixels):
@@ -628,9 +704,20 @@ def measure_contact_adjacent_motion(
                 "lift_m": round(lift_m, 4),
             }
 
-        g0 = cv2.cvtColor(i0s, cv2.COLOR_BGR2GRAY)
-        g1 = cv2.cvtColor(i1w, cv2.COLOR_BGR2GRAY)
-        diff = cv2.GaussianBlur(cv2.absdiff(g0, g1).astype(np.float32), (5, 5), 1.0)
+        # Refine exposure model on static pixels strictly outside gripper and before/after object.
+        static_bg = (~excl_s) & (~obj_union) & ahead_s & valid_s
+        if int(np.count_nonzero(static_bg)) < 200:
+            static_bg = (~excl_s) & (~eval_mask) & ahead_s & valid_s
+        if int(np.count_nonzero(static_bg)) >= 200:
+            exp_alpha, exp_beta, bg_res_mad = _estimate_exposure_model(g0, g1, static_bg)
+
+        g0_pred = np.clip(exp_alpha * g0.astype(np.float32) + exp_beta, 0.0, 255.0).astype(np.uint8)
+        diff = cv2.GaussianBlur(cv2.absdiff(g0_pred, g1).astype(np.float32), (5, 5), 1.0)
+        bg_mask_noise = static_bg if int(np.count_nonzero(static_bg)) >= 200 else static_bg_init
+        bg_diff_p75 = float(np.percentile(diff[bg_mask_noise], 75)) if int(np.count_nonzero(bg_mask_noise)) >= 100 else 0.0
+        eff_change_threshold = max(float(change_threshold), 3.0 * bg_diff_p75)
+        eff_uncertain_threshold = max(float(uncertain_threshold), 2.0 * bg_diff_p75)
+
         p95 = float(np.percentile(diff[eval_mask], 95))
         p98 = float(np.percentile(diff[eval_mask], 98))
         near_edge_p95 = (
@@ -646,7 +733,7 @@ def measure_contact_adjacent_motion(
             if duv_norm > 2.0:
                 u_lift = duv / duv_norm
                 flow = float(stride) * cv2.calcOpticalFlowFarneback(
-                    g0, g1, None, 0.5, 3, 15, 3, 5, 1.2, 0
+                    g0_pred, g1, None, 0.5, 3, 15, 3, 5, 1.2, 0
                 )
                 ef = flow[eval_mask]
                 directed_flow_p90 = float(np.percentile(ef[:, 0] * u_lift[0] + ef[:, 1] * u_lift[1], 90))
@@ -654,10 +741,10 @@ def measure_contact_adjacent_motion(
         if not observer_stationary:
             verdict = "observer_moved"
             retained = False
-        elif p95 >= float(change_threshold):
+        elif p95 >= eff_change_threshold:
             verdict = "retained"
             retained = True
-        elif p95 >= float(uncertain_threshold) or near_edge_p95 >= float(uncertain_threshold):
+        elif p95 >= eff_uncertain_threshold or near_edge_p95 >= eff_uncertain_threshold:
             verdict = "uncertain"
             retained = False
         else:
@@ -699,8 +786,12 @@ def measure_contact_adjacent_motion(
             "adjacent_diff_p95": round(p95, 2),
             "adjacent_diff_p98": round(p98, 2),
             "near_edge_diff_p95": round(near_edge_p95, 2),
-            "change_threshold": float(change_threshold),
-            "uncertain_threshold": float(uncertain_threshold),
+            "change_threshold": round(eff_change_threshold, 2),
+            "uncertain_threshold": round(eff_uncertain_threshold, 2),
+            "exposure_gain": round(exp_alpha, 4),
+            "exposure_bias": round(exp_beta, 2),
+            "bg_diff_p75": round(bg_diff_p75, 2),
+            "bg_residual_mad": round(bg_res_mad, 2),
             "eval_pixels": eval_pixels,
             "lift_m": round(lift_m, 4),
             "lift_dz_m": round(float(lift_vec_m[2]), 4),
