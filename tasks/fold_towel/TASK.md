@@ -4,9 +4,10 @@
 
 Starting from a flat rectangular towel on the table within reach, fold it into a
 neat **quarter-fold** (folded once along the long axis and once perpendicularly
-into four aligned layers) and leave both hands open and clear. Compare against
-`references/goal_ideal.jpg` (approx. `40 cm × 22 cm`, ~740 cm² ≈ 1/4 of the flat
-~3,090 cm² footprint, rectangular and flat within tabletop bounds).
+into four aligned layers) and leave both hands open and clear. Use
+`references/goal_ideal.jpg` as a visual reference for compact rectangular shape
+and edge alignment, and judge the final footprint relative to this towel's
+initial unfolded area (~1/4 of the starting area, flat within tabletop bounds).
 
 The end state is specified, not a prescribed motion script — choose the grasp,
 folding sequence, and primitives that work reliably from live observations.

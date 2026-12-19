@@ -85,7 +85,9 @@ Each cell shows whether the option takes a value, acts as a flag, or is unavaila
 |---|---|---|---|---|---|
 | `--preset` | value | value | value | — | Select a harness preset (default sol). |
 | `--policy` | value | value | — | — | Supply a bundle directory or policy.json for a run or revision series. |
+| `--seed-policy` | value | — | — | value | Copy a starting PolicyBundle into `agent-workspace/code/<task>_policy/` for live in-episode agent handoff. |
 | `--policy-execute` | flag | flag | — | flag | Permit policy motion after normal authorization. Default is preview. |
+| `--observe-only` | flag | flag | — | flag | Permit only the installed wrist viewing path for one fold_towel episode, then capture RGB-D and preview reach. |
 | `--policy-episodes` | value | — | — | value | Set the episode count (default 1). |
 | `--allow-network` | flag | flag | flag | — | Allow network access for harnesses that support it. |
 | `--resume` | value | — | — | flag | Run takes the saved configuration path. Start takes this switch alongside --config. |
@@ -110,10 +112,11 @@ Each cell shows whether the option takes a value, acts as a flag, or is unavaila
 | `--thermal-trip-c` | — | value | — | — | Set a temperature threshold in Celsius for a custom monitored task plugin. |
 | `--rest-targets` | — | value | — | — | Supply a JSON joint pose for parking between trials. |
 | `--stop-on-success` | — | flag | — | — | End the series on success. |
+| `--always-revise` | — | flag | — | — | Run between-trial revision after every trial (< `--trials`), even when `ok=True`. |
 | `--task` | — | — | value | — | Required task ID. Run and learn take it positionally. |
 | `--cli` | — | — | value | value | Select the agent executable when configuring or launching. |
 | `--agent-python` | — | — | value | — | Choose the base interpreter for the workspace environment. |
-| `--agent-effort` | — | — | value | — | Save a reasoning effort override. |
+| `--agent-effort` | value | value | value | — | Save a reasoning effort override. |
 | `--agent-model` | value | value | value | — | Save a model override. |
 | `--local-model-port` | value | value | value | — | Select the local OpenCode inference server port. |
 | `--agent-limits` | — | — | value | — | Supply budget settings as JSON or a file. |
@@ -127,6 +130,20 @@ Each cell shows whether the option takes a value, acts as a flag, or is unavaila
 | `--effort` | — | — | — | value | Override the saved reasoning effort at launch. |
 | `--revision` | — | — | — | flag | Start a fresh read-only revision. |
 | `--run-policy` | — | — | — | value | Launch a compiled bundle from a path with the saved configuration. |
+
+### Offline revision checks
+
+After an Evo policy revision, the host pairs the trial's observe frame with capture-time joints and measured FK. It checks the bundle and runs the revised code in a read-only Bubblewrap sandbox with no robot socket. A failed or inconclusive check ends the series. The learn summary reports the stop reason separately from trial completion and verified task success.
+
+For physical revisions, set RAX_SHADOW_MODEL_CONFIG to an operator-owned JSON file. Supply absolute paths for agent_model_lib (the native Evo model library) and urdf. The optional packages and library_dirs arrays name robot package roots and shared-library directories. The optional allowed_collisions path points to the station's JSON list of link pairs. Use resources from the same robot configuration as the recording.
+
+Replay a closed series without moving hardware by running the following command from the checkout.
+
+```bash
+.venv/bin/python scripts/tools/replay_learn_series.py /path/to/session tasks/fold_towel/policy
+```
+
+The command returns a nonzero exit status if any trial lacks aligned evidence, needs physical observation, or fails qualification. The replay assesses nominal feasibility. Actual pickup, hand clearance, and settled cloth require fresh observations during execution.
 
 ### Resume examples
 

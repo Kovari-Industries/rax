@@ -205,6 +205,174 @@ def rotate_vector(vector_xyz: Any, quaternion_xyzw: Any) -> np.ndarray:
     return quat_to_rotation_matrix(quaternion_xyzw) @ as_vector(vector_xyz, 3)
 
 
+def slerp_quaternion(q0_xyzw: Any, q1_xyzw: Any, fraction: float) -> list[float]:
+    """Spherical linear interpolation between two unit XYZW quaternions."""
+    t = float(fraction)
+    if not math.isfinite(t) or t < 0.0 or t > 1.0:
+        raise ValueError("fraction must lie in [0, 1]")
+    a = unit_vector(q0_xyzw, 4)
+    b = unit_vector(q1_xyzw, 4)
+    dot = float(np.dot(a, b))
+    if dot < 0.0:
+        b = -b
+        dot = -dot
+    dot = min(1.0, max(-1.0, dot))
+    if dot > 0.9995:
+        out = unit_vector(a + t * (b - a), 4)
+    else:
+        theta = math.acos(dot)
+        sin_theta = math.sin(theta)
+        out = (math.sin((1.0 - t) * theta) * a + math.sin(t * theta) * b) / sin_theta
+        out = unit_vector(out, 4)
+    return [float(x) for x in out.tolist()]
+
+
+def pivot_pose_about_point(
+    pose: Mapping[str, Any],
+    pivot_point: Any,
+    target_quaternion_xyzw: Any,
+) -> dict[str, list[float]]:
+    """Rotate a rigid pose to ``target_quaternion_xyzw`` while holding ``pivot_point`` fixed.
+
+    ``pivot_point`` is given in the same world frame as ``pose`` (e.g. a held fingertip or
+    cloth contact midpoint from ``evo_fk``) and treated as rigidly attached to ``pose``.
+    """
+    p0 = as_vector(pose["position"], 3)
+    r0 = quat_to_rotation_matrix(pose["quaternion_xyzw"])
+    q1 = unit_vector(target_quaternion_xyzw, 4)
+    r1 = quat_to_rotation_matrix(q1)
+    c = as_vector(pivot_point, 3)
+    local_offset = r0.T @ (c - p0)
+    p1 = c - r1 @ local_offset
+    return {
+        "position": [float(x) for x in p1.tolist()],
+        "quaternion_xyzw": [float(x) for x in q1.tolist()],
+    }
+
+
+def contact_offset_in_palm(
+    palm_pose: Mapping[str, Any],
+    contact_point_base: Any,
+) -> list[float]:
+    """Express a measured world-frame cloth/fingertip contact point in ``palm_pose`` local coordinates."""
+    p0 = as_vector(palm_pose["position"], 3)
+    r0 = quat_to_rotation_matrix(palm_pose["quaternion_xyzw"])
+    c = as_vector(contact_point_base, 3)
+    return [float(x) for x in (r0.T @ (c - p0)).tolist()]
+
+
+def palm_position_from_contact_target(
+    contact_target_base: Any,
+    target_palm_quaternion_xyzw: Any,
+    contact_in_palm_m: Any,
+) -> list[float]:
+    """Compute the ``base_link`` palm origin that lands ``contact_in_palm_m`` at ``contact_target_base``.
+
+    Accounts for the exact planned laydown palm orientation so pitched laydowns land the
+    held cloth corner (not merely the palm origin) on the target receiving corner.
+    """
+    target = as_vector(contact_target_base, 3)
+    rot = quat_to_rotation_matrix(target_palm_quaternion_xyzw)
+    offset = as_vector(contact_in_palm_m, 3)
+    return [float(x) for x in (target - rot @ offset).tolist()]
+
+
+def measure_hem_corner_alignment(
+    moving_corner_base: Any,
+    receiving_corner_base: Any,
+    receiving_hem_direction_xy: Any,
+    *,
+    fold_travel_direction_xy: Any = None,
+    max_error_m: float = 0.015,
+    uncertainty_m: float = 0.0,
+) -> dict[str, Any]:
+    """Measure signed perpendicular (overfold > 0) and along-hem corner alignment error.
+
+    Args:
+        moving_corner_base: Measured 2-D or 3-D position of the moving cloth corner in ``base_link``.
+        receiving_corner_base: Measured 2-D or 3-D position of the target receiving corner.
+        receiving_hem_direction_xy: 2-D vector along the receiving hem (e.g. left->right receiving corners).
+        fold_travel_direction_xy: Optional 2-D fold travel vector used to orient the perpendicular
+            normal so positive ``perpendicular_error_m`` means overfold past the receiving hem.
+        max_error_m: Maximum allowed absolute error per axis (including ``uncertainty_m``).
+        uncertainty_m: Non-negative measurement uncertainty margin added to each axis error.
+    """
+    m_xy = np.asarray(moving_corner_base, dtype=np.float64).reshape(-1)[:2]
+    r_xy = np.asarray(receiving_corner_base, dtype=np.float64).reshape(-1)[:2]
+    if m_xy.size != 2 or r_xy.size != 2 or not (np.isfinite(m_xy).all() and np.isfinite(r_xy).all()):
+        raise ValueError("moving_corner_base and receiving_corner_base must have finite XY coordinates")
+    hem_hat = unit_vector(np.asarray(receiving_hem_direction_xy, dtype=np.float64).reshape(-1)[:2], 2)
+    perp_hat = np.array([-hem_hat[1], hem_hat[0]], dtype=np.float64)
+    if fold_travel_direction_xy is not None:
+        travel = unit_vector(np.asarray(fold_travel_direction_xy, dtype=np.float64).reshape(-1)[:2], 2)
+        if float(np.dot(perp_hat, travel)) < 0.0:
+            perp_hat = -perp_hat
+    tol = positive_number(max_error_m, "max_error_m")
+    unc = float(uncertainty_m)
+    if not is_finite_number(unc) or unc < 0.0:
+        raise ValueError("uncertainty_m must be finite and non-negative")
+
+    diff = m_xy - r_xy
+    perp_err = float(np.dot(diff, perp_hat))
+    along_err = float(np.dot(diff, hem_hat))
+    dist_xy = float(np.linalg.norm(diff))
+    within = (abs(perp_err) + unc <= tol) and (abs(along_err) + unc <= tol)
+    return {
+        "ok": bool(within),
+        "perpendicular_error_m": round(perp_err, 5),
+        "along_hem_error_m": round(along_err, 5),
+        "euclidean_xy_error_m": round(dist_xy, 5),
+        "uncertainty_m": round(unc, 5),
+        "max_error_m": round(tol, 5),
+        "overfold_m": round(max(0.0, perp_err), 5),
+    }
+
+
+def check_bimanual_hem_alignment(
+    left_moving_base: Any,
+    right_moving_base: Any,
+    left_receiving_base: Any,
+    right_receiving_base: Any,
+    *,
+    fold_travel_direction_xy: Any = None,
+    max_error_m: float = 0.015,
+    left_uncertainty_m: float = 0.0,
+    right_uncertainty_m: float = 0.0,
+) -> dict[str, Any]:
+    """Evaluate bilateral corner-to-corner alignment along and perpendicular to the receiving hem."""
+    l_recv = np.asarray(left_receiving_base, dtype=np.float64).reshape(-1)[:2]
+    r_recv = np.asarray(right_receiving_base, dtype=np.float64).reshape(-1)[:2]
+    hem_vec = r_recv - l_recv
+    left = measure_hem_corner_alignment(
+        left_moving_base,
+        left_receiving_base,
+        hem_vec,
+        fold_travel_direction_xy=fold_travel_direction_xy,
+        max_error_m=max_error_m,
+        uncertainty_m=left_uncertainty_m,
+    )
+    right = measure_hem_corner_alignment(
+        right_moving_base,
+        right_receiving_base,
+        hem_vec,
+        fold_travel_direction_xy=fold_travel_direction_xy,
+        max_error_m=max_error_m,
+        uncertainty_m=right_uncertainty_m,
+    )
+    return {
+        "ok": bool(left["ok"] and right["ok"]),
+        "left": left,
+        "right": right,
+        "max_error_m": float(max_error_m),
+        "max_abs_perpendicular_error_m": round(
+            max(abs(left["perpendicular_error_m"]), abs(right["perpendicular_error_m"])), 5
+        ),
+        "max_abs_along_hem_error_m": round(
+            max(abs(left["along_hem_error_m"]), abs(right["along_hem_error_m"])), 5
+        ),
+    }
+
+
 def pose_to_se3(pose: Mapping[str, Any] | np.ndarray | Sequence[Any]) -> np.ndarray:
     """Convert a 4x4 SE(3) matrix or Evo pose dict ``{position, quaternion_xyzw}`` to a 4x4 float64 array."""
     if isinstance(pose, Mapping):

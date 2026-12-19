@@ -181,10 +181,6 @@ def test_wrist_captures_clears_stale_errors_and_publishes_calibrated_extrinsics(
         "left": {
             "file": str(left_file),
             "serial": "SN-L",
-            "fk_joint_map": {
-                "left_joint5": {"scale": -1.0, "offset": 0.0},
-                "left_joint7": {"scale": -1.0, "offset": 0.205116},
-            },
             "geometry_validated": True,
             "camera_in_palm": {
                 "position": [0.04, 0.0, -0.02],
@@ -256,10 +252,7 @@ def test_wrist_captures_clears_stale_errors_and_publishes_calibrated_extrinsics(
     assert obs["ok"] is True
     assert obs["depth_available"] is True
     assert obs["errors"] == {}
-    assert len(fk_calls) == 1
-    assert fk_calls[0]["left_joint5"] == pytest.approx(-0.25)
-    assert fk_calls[0]["left_joint7"] == pytest.approx(0.205116 - 0.1)
-    assert fk_calls[0]["right_joint5"] == pytest.approx(-0.3)
+    assert fk_calls == [positions]
 
     left_cam = obs["cameras"]["left_arm"]
     assert left_cam["depth_available"] is True
@@ -269,7 +262,9 @@ def test_wrist_captures_clears_stale_errors_and_publishes_calibrated_extrinsics(
     extrinsic = camera_to_base(None, obs, "left_arm")
     assert "SN-L" in extrinsic["provenance"]
     assert np.allclose(extrinsic["t_base_from_optical"], T_exp)
-    assert "fk_joint_map" in left_cam
+    assert "fk_joint_map" not in left_cam
+    with pytest.raises(ValueError, match="Legacy wrist"):
+        camera_to_base(None, {"cameras": {"left_arm": left_cam | {"fk_joint_map": {}}}}, "left_arm")
 
     # Verify api.perception local calibrated projection and base-frame plane-fit work out of the box.
     ws = session_root / "agent-workspace"
@@ -296,10 +291,9 @@ def test_validate_wrist_captures_rejects_bad_extrinsics(tmp_path):
         validate_wrist_captures({
             "left": {**base, "camera_in_palm": {"position": [0, 0, 0], "quaternion_xyzw": [1, 1, 1, 1]}},
         })
-    with pytest.raises(ValueError, match="nonzero"):
-        validate_wrist_captures({
-            "left": {**base, "fk_joint_map": {"left_joint5": {"scale": 0.0, "offset": 0.0}}},
-        })
+    for legacy in (None, {}, {"left_joint5": {"scale": -1.0, "offset": 0.0}}, {"left_joint7": {"offset": 0.2}}):
+        with pytest.raises(ValueError, match="fk_joint_map"):
+            validate_wrist_captures({"left": {**base, "fk_joint_map": legacy}})
 
 
 def test_each_wrist_uses_feedback_at_its_exposure(tmp_path, monkeypatch):
@@ -358,6 +352,11 @@ def test_saved_wrist_requires_matching_depth_and_validated_geometry(tmp_path):
     with pytest.raises(ValueError, match="does not match"):
         cli_project(None, obs_id="first", **args)
     saved = json.loads(metadata.read_text())
+    saved["cameras"]["left_arm"]["fk_joint_map"] = {}
+    metadata.write_text(json.dumps(saved))
+    with pytest.raises(ValueError, match="Legacy wrist"):
+        cli_project(None, obs_id="second", **args)
+    del saved["cameras"]["left_arm"]["fk_joint_map"]
     saved["cameras"]["left_arm"]["geometry_validated"] = False
     metadata.write_text(json.dumps(saved))
     with pytest.raises((ValueError, RuntimeError)):
@@ -454,3 +453,89 @@ def test_check_wrist_captures_reports_healthy_missing_stale_and_wrong_serial(tmp
     assert rep["ok"] is False
     assert "stale" in rep["devices"]["left"]["error"]
     assert "serial mismatch" in rep["devices"]["right"]["error"]
+
+
+def test_backend_serves_pixel_to_position_camera_ray_and_depth_caps_for_evr1_wrists(tmp_path, monkeypatch):
+    import cv2
+    import numpy as np
+
+    from rax.robots.evo_v3.backend import EvoV3Backend
+    from rax.robots.evo_v3.client import EvoRefused
+
+    pose = {"position": [1.0, 2.0, 3.0], "quaternion_xyzw": [0.0, 0.0, 0.0, 1.0]}
+    backend = EvoV3Backend(SimpleNamespace(
+        root=tmp_path,
+        backend_options={
+            "control_socket": str(tmp_path / "agent.sock"),
+            "wrist_captures": {
+                "left": {"file": str(tmp_path / "left.evr"), "serial": "SN-L", "camera_in_palm": {"position": [0, 0, 0], "quaternion_xyzw": [0, 0, 0, 1]}, "geometry_validated": True},
+                "include_depth_png": True,
+                "required": True,
+            },
+        },
+    ))
+    ws = tmp_path / "agent-workspace"
+    frame_dir = ws / "runtime" / "frames" / "frame-abc"
+    frame_dir.mkdir(parents=True)
+    depth = np.full((24, 32), 500, dtype=np.uint16)
+    depth[0:6, 0:6] = 0
+    ok_png, png_buf = cv2.imencode(".png", depth)
+    assert ok_png
+    depth_rel = "runtime/frames/frame-abc/left_arm_depth.png"
+    (ws / depth_rel).write_bytes(bytes(png_buf))
+    meta = {
+        "ok": True, "observation_id": "obs-evr-1", "frame_id": "frame-abc", "depth_available": True,
+        "cameras": {"left_arm": {
+            "width": 32, "height": 24, "capture_us": 456, "registered": True, "depth_available": True,
+            "depth_path": depth_rel, "depth_scale_m": 0.001, "geometry_validated": True,
+            "k": [100.0, 0.0, 16.0, 0.0, 100.0, 12.0, 0.0, 0.0, 1.0], "distortion": [0.0] * 5, "camera_to_base": pose,
+        }},
+    }
+    (frame_dir / "meta.json").write_text(json.dumps(meta))
+
+    rpc_calls = []
+
+    def fake_rpc(method, params, **kw):
+        rpc_calls.append((method, params))
+        if method == "capabilities":
+            return {"robot": "evo-v3", "depth": False, "depth_cameras": [], "model": {}}
+        if method == "pixel_to_position":
+            return {"observation_id": params["observation_id"], "camera": params["camera"], "frame": "base_link", "points": []}
+        raise AssertionError(f"unexpected RPC {method}")
+
+    monkeypatch.setattr(backend.lease, "rpc", fake_rpc)
+
+    caps, _ = backend.call("evo_capabilities", {})
+    assert caps["depth"] is True and caps["depth_cameras"] == ["left_arm"]
+
+    rpc_calls.clear()
+    res, images = backend.call("evo_pixel_to_position", {"observation_id": "obs-evr-1", "camera": "left_arm", "pixels": [[26.0, 12.0], [2.0, 2.0]], "radius": 1})
+    assert images == [] and rpc_calls == [] and res["frame"] == "base_link" and res["capture_us"] == 456
+    p0, p1 = res["points"]
+    assert p0["position"] == pytest.approx([1.05, 2.0, 3.5], abs=1e-6) and p0["depth_m"] == pytest.approx(0.5) and p0["valid_fraction"] == pytest.approx(1.0) and p0["spread_m"] == pytest.approx(0.0)
+    assert p1["error"] == "no valid depth" and p1["valid_fraction"] == 0.0
+
+    backend.artifacts._observations.clear()
+    res_fid, _ = backend.call("evo_pixel_to_position", {"observation_id": "frame-abc", "camera": "left_arm", "pixels": [[16.0, 12.0]], "radius": 0})
+    assert res_fid["observation_id"] == "obs-evr-1" and res_fid["points"][0]["position"] == pytest.approx([1.0, 2.0, 3.5], abs=1e-6)
+
+    ray, _ = backend.call("evo_camera_ray", {"observation_id": "obs-evr-1", "camera": "left_arm", "pixel": [26.0, 12.0]})
+    norm = (0.1**2 + 1.0**2) ** 0.5
+    assert rpc_calls == [] and ray["origin"] == [1.0, 2.0, 3.0] and ray["depth_available"] is True and ray["direction"] == pytest.approx([0.1 / norm, 0.0, 1.0 / norm], abs=1e-6)
+
+    backend.call("evo_pixel_to_position", {"observation_id": "obs-evr-1", "camera": "base", "pixels": [[1.0, 1.0]]})
+    assert rpc_calls[-1][0] == "pixel_to_position"
+
+    with pytest.raises(EvoRefused, match="unknown or expired observation"):
+        backend.call("evo_pixel_to_position", {"observation_id": "missing", "camera": "left_arm", "pixels": [[1.0, 1.0]]})
+    with pytest.raises(EvoRefused, match="out of image bounds"):
+        backend.call("evo_pixel_to_position", {"observation_id": "obs-evr-1", "camera": "left_arm", "pixels": [[99.0, 1.0]]})
+    meta["cameras"]["left_arm"]["fk_joint_map"] = {}
+    (frame_dir / "meta.json").write_text(json.dumps(meta))
+    with pytest.raises(EvoRefused, match="Legacy wrist"):
+        backend.call("evo_camera_ray", {"observation_id": "obs-evr-1", "camera": "left_arm", "pixel": [26.0, 12.0]})
+    del meta["cameras"]["left_arm"]["fk_joint_map"]
+    meta["cameras"]["left_arm"]["geometry_validated"] = False
+    (frame_dir / "meta.json").write_text(json.dumps(meta))
+    with pytest.raises(EvoRefused, match="metric camera geometry unavailable"):
+        backend.call("evo_pixel_to_position", {"observation_id": "obs-evr-1", "camera": "left_arm", "pixels": [[16.0, 12.0]]})

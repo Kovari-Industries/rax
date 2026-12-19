@@ -5,40 +5,42 @@ uses: [grasping, visual-servoing, object-localization, camera-inspection]
 ---
 # Towels and other cloth
 
-Inspect head and wrist frames (`evo_observe`), use [the camera overlay check](../camera-inspection/SKILL.md#check-the-overlay) before tight contact ([object-localization](../object-localization/SKILL.md)), and use `plane-fit` / `diff` only when registered depth is available.
+Prioritize **fold quality** (flat layers, square edges, aligned hems) over speed. Keep contact approaches conservative, preserve full acceptance criteria, and check [the camera overlay](../camera-inspection/SKILL.md#check-the-overlay) before tight contact ([object-localization](../object-localization/SKILL.md)).
 
-## Set up the view and reach
+## Observation, clearance, and retention
 
-Check the active profile allows both arm motion and the required grip actions. Choose carriage height before pickup. After a neck or carriage move, reacquire the table and hem: the head view or palm-to-table geometry has changed. Use the free wrist as a side view when the working jaw hides an edge. With RGB alone, verify the same hem in both views. Use the capture-time calibration and measured joints for metric estimates.
+- Localize edges from `evo_observe` using registered depth (`plane-fit`, `diff`) when available or calibrated RGB (`api.perception` `ray-plane` / `triangulate`) when RGB-only. If left and right base-frame table planes disagree, localize each wrist in its own frame and verify finger clearance visually before contact.
+- Reacquire the table and cloth after any carriage or neck move, and use the free wrist as a side observer when the working jaw hides an edge.
+- Cartesian targets command the palms; check the fixed toe and moving pad at the working aperture against the table and opposite hand.
+- **Verify grasp retention visually via a proof lift**, never from Evo's gripper obstruction flag alone (thin fabric routinely misses obstruction detection). Check cloth co-motion adjacent to the fingertips while excluding the moving gripper (`api.perception.measure_contact_adjacent_motion` or the `cloth-proof-lift-check` skill).
 
-Cartesian targets refer to the palms. Check the fixed toe and moving pad at the working aperture against the table and the opposite hand. A retained grip can report success while the finger is blocked. Use visible cloth motion during the proof lift as retention evidence.
+## Flat-cloth pickup
 
-## Flat-cloth pickup with bulky OpenArm jaws
+Match pickup to cloth location ([grasping](../grasping/SKILL.md)):
 
-Each Evo v3 hand has one actuated finger and one fixed finger with a wide jaw housing ([grasping](../grasping/SKILL.md)). Choose the strategy matching cloth position:
+1. **Edge-overhang pinch (near a clear table lip):** Draw just enough hem past the lip with a closed toe for a hanging flap, stage the open jaw clear of the lip below it, and close (`retain=True`).
+2. **Shallow ridge gather (away from a lip):** Aim the opposite wrist at the contact zone ([visual-servoing](../visual-servoing/SKILL.md)) and run a bounded inward sweep to raise a ridge against the pad.
+3. **Close under partial occlusion + proof lift:** Once clearance and cloth seating against the visible pad are verified, **do not abort closure merely because the jaw housing occludes the far pad**. Close gently (`retain=True`), run a small **proof lift**, and confirm adjacent fabric rises; if empty, retry only the empty hand.
+4. **Pivot around the held contact point:** When rotating a holding wrist (e.g. to observe the other hand), pivot around the held contact point (`api.geometry.pivot_pose_about_point`) rather than the palm origin so the cloth is not pulled out of square, then re-measure both edges before transferring.
 
-1. **Edge-overhang draw + front/under-lip pinch (when a hem can reach a verified clear table lip):** Seat the rubber pad on the cloth near the hem, draw just enough material past the lip so the hem hangs free, approach from the front/below with housing clear of the table, and close with `evo_set_grip(side=..., position_rad=..., retain=True)`.
-2. **Shallow ridge gather (away from a table lip):** Aim the opposite empty wrist at the contact zone ([visual-servoing](../visual-servoing/SKILL.md)), verify pad height with the overlay and a second view, then make a bounded inward sweep along `evo_follow_path` to raise a ridge against the pad.
-3. **Close under partial occlusion + proof lift:** Once tabletop clearance is verified and cloth is seated against the visible pad, **do not abort closure merely because the jaw housing occludes the far pad**. Close gently (`retain=True`) and run a small **proof lift** within verified clearance; confirm the hem rises in fresh views (or positive `api.perception diff` when depth is present) before carrying. If empty, open, switch strategy (overhang draw, different corner/edge, wrist roll), and retry.
+## Bimanual folding and release
 
-## Bimanual folding and clean release
+- **Independent landing targets:** Locate both receiving corners from fresh views and compute independent left/right landing positions rather than applying one rigid shift that preserves skew. Maintain controlled hand separation during carry and check alignment before release.
+- **Clean release:** Support the folded cloth on the table, partially open to unload without pressing the lower jaw into the tabletop, withdraw clear away from the cloth, then open fully. Confirm the cloth stays flat and stationary across two consecutive views.
+- **Multi-layer folds:** Establish a flat, straight, accessible double-layer edge with both grasp locations verified before either pickup. Strongly prefer bimanual control over single-handed transfers (which rotate free corners): explore alternative wrist orientations (`orientation_tolerance_rad`), grasp points, and intermediate poses, and record the exact IK/reach constraint if bimanual transfer is infeasible.
+- **Slip recovery:** Evo clears retained grips after force/sensor stops or timeouts; support slipped fabric and verify each edge in fresh views before re-grasping.
 
-- Grasp both near corners (or anchor one edge while moving the opposite corner) and confirm both sides lift on a small proof lift before transferring. If only one side lifts, support the cloth and recover the missed corner before the bimanual move. Move synchronously with `evo_move_pair` or one `evo_move_body` endpoint. End path actions and verify the stop before grasp, proof lift, lay-down, or release.
-- **Slip recovery:** Evo clears retained grips after force/sensor stops or timeouts; support slipped fabric and check each held edge in fresh wrist views before re-grasping.
-- **Asymmetric-jaw release:** With folded cloth supported on the table, open the moving finger, keep the fixed toe clear of the tabletop and withdraw away from the cloth, and confirm the cloth stays settled across two consecutive observations.
-- For multi-fold targets (e.g. quarter-fold), verify fold #1 lies flat (~50% area) and cleanly released before fold #2 (~25% area); locate the new corners on the folded stack and verify the intended layers move together.
+## Bounded autonomous recovery
 
-## Autonomous self-recovery
+Do not call `request_operator` for routine resets or hints; recover autonomously on the table or finish cleanly and report:
 
-Do not default to `request_operator` after a crooked or partial fold; raised double-layer flaps are easier to grasp than flat single layers:
-
-| Observed cloth state | Recovery strategy |
+| Observed state | Strategy |
 |---|---|
-| Minor corner overhang | Anchor aligned half; adjust only the misaligned corner. |
-| Partial half-fold / dog-ear | Grasp raised top corner/flap, lift clear, re-lay onto uncovered quadrant, support the flap and withdraw the open toe clear. |
-| Ripples / bunched hem | Pin stable side and sweep bunched edge outward, or pinch two adjacent corners and pull taut with `evo_move_pair`. |
-| Twisted / crumpled heap | Grasp two separated edges, lift clear, spread with `evo_move_pair`, lower bottom hem at far side, and draw backward to drape-flatten. |
+| Corner overhang | Anchor aligned half; adjust only the misaligned corner. |
+| Partial fold / curled hem | Lift the raised flap clear, re-lay onto the uncovered quadrant, support and withdraw clear. |
+| Ripples / bunched hem | Pin the stable side and sweep outward, or pinch two corners and draw taut together. |
+| Crumpled heap | Grasp two separated edges, lift clear, spread, lower far hem, and drape-flatten. |
 
-Bound recovery to 2–3 cycles; flatten until ~90%+ rectangular unfolded footprint inside reach. Call `request_operator` only if cloth leaves the table, moves out of reach, or stays tangled after bounded recovery.
+Measure footprint, rectangularity, and alignment after each correction. After **two consecutive corrections without measurable improvement**, switch strategy (re-flatten for a fresh attempt rather than repeatedly nudging curls, or finish and report if recovery options are exhausted).
 
 See [visual-servoing](../visual-servoing/SKILL.md), [grasping](../grasping/SKILL.md), [whole-body-control](../whole-body-control/SKILL.md), and [object-localization](../object-localization/SKILL.md).

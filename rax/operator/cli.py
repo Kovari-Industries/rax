@@ -25,6 +25,7 @@ from rax.harness.cli_args import add_session_launcher_arguments
 from rax.robots.evo_v3.contract import CAMERAS
 from rax.robots.evo_v3.options import DEFAULTS
 from rax.service.harnesses import (
+    AGENT_EFFORTS,
     AGENT_HARNESS_PRESETS,
     DEFAULT_AGENT_PRESET,
     PROFILES,
@@ -33,7 +34,9 @@ from rax.service.harnesses import (
 from rax.storage_root import PROJECT as PROJECT_ROOT
 
 from . import configure, task as task_cli
+from .configure import non_empty_path
 from .run import cmd_run, default_exec
+from .station_defaults import apply_station_defaults
 
 OPERATOR_PASSTHROUGH = ("arm", "disarm", "status", "requests", "reply", "ship")
 
@@ -79,17 +82,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_run = sub.add_parser("run", help="Run a single task (interactive AMP mode or compiled --policy mode).")
     p_run.add_argument("task", help="Task ID (e.g., fold_towel)")
     p_run.add_argument("--preset", choices=tuple(AGENT_HARNESS_PRESETS), default=DEFAULT_AGENT_PRESET)
-    p_run.add_argument("--policy", type=Path, help="Compiled PolicyBundle directory or policy.json (0 LLM latency)")
+    p_run.add_argument("--policy", type=non_empty_path, help="Compiled PolicyBundle directory or policy.json (0 LLM latency)")
+    p_run.add_argument("--seed-policy", type=non_empty_path, help="Seed a PolicyBundle into workspace code/<task>_policy/ for live agent handoff")
     p_run.add_argument("--policy-execute", action="store_true", help="Allow --policy to dispatch live motions")
     p_run.add_argument("--policy-episodes", type=int, default=1)
     p_run.add_argument("--allow-network", action="store_true")
-    p_run.add_argument("--resume", type=Path, help="Existing operator-input.json to resume")
-    p_run.add_argument("--task-file", type=Path)
+    p_run.add_argument("--resume", type=non_empty_path, help="Existing operator-input.json to resume")
+    p_run.add_argument("--task-file", type=non_empty_path)
     p_run.add_argument("--task-text")
     p_run.add_argument("--goal", help="Mission goal prepended to the task's base TASK.md (e.g. for 'navigate')")
     p_run.add_argument("--robot", default="evo-v3")
-    p_run.add_argument("--control-socket", type=Path)
-    p_run.add_argument("--backend-options", type=Path)
+    p_run.add_argument("--control-socket", type=non_empty_path)
+    p_run.add_argument("--backend-options", type=non_empty_path)
     p_run.add_argument("--task-plugin")
     p_run.add_argument("--observation-profile", choices=PROFILES, help="Evo v3 defaults to rgbd")
     p_run.add_argument("--session-hours", type=float)
@@ -108,16 +112,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_learn.add_argument("--allow-network", action="store_true")
     p_learn.add_argument("--max-trial-min", type=float, help="Active time limit per trial (minutes)")
     p_learn.add_argument("--thermal-trip-c", type=float, help="Motor thermal trip threshold (deg C)")
-    p_learn.add_argument("--policy", type=Path, help="Compiled PolicyBundle (required for --mode revise-between)")
+    p_learn.add_argument("--policy", type=non_empty_path, help="Compiled PolicyBundle (required for --mode revise-between)")
     p_learn.add_argument("--policy-execute", action="store_true")
-    p_learn.add_argument("--rest-targets", type=Path, help="Optional JSON joint pose map for between-trial safe-park")
+    p_learn.add_argument("--rest-targets", type=non_empty_path, help="Optional JSON joint pose map for between-trial safe-park")
     p_learn.add_argument("--stop-on-success", action="store_true")
-    p_learn.add_argument("--task-file", type=Path)
+    p_learn.add_argument(
+        "--always-revise",
+        action="store_true",
+        help="Run between-trial LLM revision after every trial (< --trials), even when ok=True",
+    )
+    p_learn.add_argument("--task-file", type=non_empty_path)
     p_learn.add_argument("--task-text")
     p_learn.add_argument("--goal", help="Mission goal prepended to the task's base TASK.md")
     p_learn.add_argument("--robot", default="evo-v3")
-    p_learn.add_argument("--control-socket", type=Path)
-    p_learn.add_argument("--backend-options", type=Path)
+    p_learn.add_argument("--control-socket", type=non_empty_path)
+    p_learn.add_argument("--backend-options", type=non_empty_path)
     p_learn.add_argument("--task-plugin")
     p_learn.add_argument("--observation-profile", choices=PROFILES, help="Evo v3 defaults to rgbd")
     p_learn.add_argument("--session-hours", type=float)
@@ -125,7 +134,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_learn.add_argument("--dry-run", action="store_true")
 
     for command in (p_run, p_learn):
+        command.add_argument(
+            "--observe-only", action="store_true",
+            help="Move only to the built-in fold_towel wrist viewing pose, capture RGB-D and preview reach",
+        )
         command.add_argument("--agent-model", help="Model ID for the selected harness")
+        command.add_argument(
+            "--agent-effort",
+            choices=AGENT_EFFORTS,
+            default=None,
+            help="Reasoning effort override for the selected harness",
+        )
         command.add_argument("--local-model-port", type=int, help="OpenCode model server port on 127.0.0.1")
         command.add_argument(
             "--codex-auto-compact-tokens",
@@ -156,14 +175,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_cap.add_argument("--cameras", nargs="+", choices=CAMERAS, default=["base"])
     p_cap.add_argument("--socket", default=DEFAULTS["control_socket"], help="Read-only Evo agent.sock path")
     p_cap.add_argument("--timeout", type=float, default=5.0)
-    p_cap.add_argument("--wrist-captures", type=Path, help="Optional JSON config for host EVR1 wrist captures")
-    p_cap.add_argument("--output-dir", type=Path, help="Override output directory (default tasks/<task>/references)")
+    p_cap.add_argument("--wrist-captures", type=non_empty_path, help="Optional JSON config for host EVR1 wrist captures")
+    p_cap.add_argument("--output-dir", type=non_empty_path, help="Override output directory (default tasks/<task>/references)")
 
     # 5. digest
     p_dig = sub.add_parser("digest", help="Build unified multimodal review/failure digest from a trial or session.")
-    p_dig.add_argument("target", type=Path, help="Trial, policy-run, or session directory")
-    p_dig.add_argument("--mcap", type=Path, help="Closed MCAP to audit (defaults to a recording under target)")
-    p_dig.add_argument("--output", type=Path, help="Output directory (default <target>/digest)")
+    p_dig.add_argument("target", type=non_empty_path, help="Trial, policy-run, or session directory")
+    p_dig.add_argument("--mcap", type=non_empty_path, help="Closed MCAP to audit (defaults to a recording under target)")
+    p_dig.add_argument("--output", type=non_empty_path, help="Output directory (default <target>/digest)")
     p_dig.add_argument("--camera", choices=CAMERAS, help="Preferred camera for ECC diff")
     p_dig.add_argument("--json", action="store_true", help="Print full digest JSON")
 
@@ -171,16 +190,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_health = sub.add_parser("health", help="Show multimodal stream & calibration table via rax.operator.health.")
     p_health.add_argument("--socket", default=DEFAULTS["control_socket"])
     p_health.add_argument("--timeout", type=float, default=5.0)
-    p_health.add_argument("--save-dir", type=Path)
-    p_health.add_argument("--backend-options", type=Path, help="Optional backend-options JSON containing wrist_captures")
-    p_health.add_argument("--wrist-captures", type=Path, help="Optional JSON config for host EVR1 wrist captures")
+    p_health.add_argument("--save-dir", type=non_empty_path)
+    p_health.add_argument("--snapshot", action="store_true", help="Also save a full rax.station-snapshot/1 into --save-dir")
+    p_health.add_argument("--snapshot-dir", type=non_empty_path, help="Shorthand for --save-dir <dir> --snapshot")
+    p_health.add_argument("--urdf", type=non_empty_path, help="Optional robot URDF to copy into the saved station snapshot")
+    p_health.add_argument("--backend-options", type=non_empty_path, help="Optional backend-options JSON containing wrist_captures")
+    p_health.add_argument("--wrist-captures", type=non_empty_path, help="Optional JSON config for host EVR1 wrist captures")
     p_health.add_argument("--json", action="store_true")
     p_health.add_argument("--supervised-motion", action="store_true")
 
     # 7. check & task
     p_check = sub.add_parser(
         "check",
-        help="Run fast ground-truth-free pre-flight validator (syntax, lint/types, policy hashes, geometry, joint limits).",
+        help="Run fast ground-truth-free pre-flight validator (syntax, lint/types, policy hashes, geometry, joint limits) and optional --shadow station replay.",
     )
     p_check.add_argument("check_args", nargs=argparse.REMAINDER)
 
@@ -204,11 +226,109 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _cmd_check_with_shadow(check_args: list[str]) -> int:
+    """Run static ``sdk.check`` plus offline ``rax.harness.shadow_check`` against a station snapshot."""
+    from rax.harness import shadow_check
+    from sdk import check as preflight_check
+
+    shadow_parser = argparse.ArgumentParser(add_help=False)
+    shadow_parser.add_argument("--shadow", type=Path, required=True)
+    shadow_parser.add_argument("--agent-model-lib", type=Path)
+    shadow_parser.add_argument("--urdf", type=Path)
+    shadow_parser.add_argument("--packages", type=Path, nargs="*", default=())
+    shadow_parser.add_argument("--allowed-collisions", type=Path)
+    shadow_parser.add_argument("--shadow-execute", action="store_true")
+    shadow_parser.add_argument("--shadow-output-dir", type=Path)
+    shadow_args, rest = shadow_parser.parse_known_args(check_args)
+
+    static_parser = preflight_check.build_cli_parser(prog="scripts/rax check")
+    parsed_static = static_parser.parse_args(rest)
+    bundle_target: Path | None = parsed_static.bundle
+    if bundle_target is None:
+        for raw_target in parsed_static.targets:
+            cand = Path(raw_target)
+            if (cand.is_dir() and (cand / "policy.json").is_file()) or (
+                cand.is_file() and cand.name == "policy.json"
+            ):
+                bundle_target = cand
+                break
+    if bundle_target is None:
+        msg = "--shadow requires a PolicyBundle target directory or --bundle <path>"
+        if parsed_static.json:
+            print(json.dumps({"ok": False, "error": msg}, indent=2, sort_keys=True))
+        else:
+            print(f"RAX PRE-FLIGHT CHECK: FAIL\nError: {msg}", file=sys.stderr)
+        return 1
+
+    static_report = preflight_check.run_preflight_checks(
+        parsed_static.targets,
+        bundle=parsed_static.bundle,
+        limits_path=parsed_static.limits,
+        live_limits=parsed_static.live_limits,
+        arm_margin_rad=parsed_static.arm_margin,
+        wrist_margin_rad=parsed_static.wrist_margin_rad,
+        fixed_sim_joints=parsed_static.fixed_sim_joints,
+        skip_lint=parsed_static.skip_lint,
+        skip_types=parsed_static.skip_types,
+    )
+    allowed_pairs: list[list[str]] = []
+    if shadow_args.allowed_collisions is not None:
+        raw_pairs = json.loads(shadow_args.allowed_collisions.read_text(encoding="utf-8"))
+        if isinstance(raw_pairs, list):
+            allowed_pairs = [list(p) for p in raw_pairs if isinstance(p, (list, tuple)) and len(p) == 2]
+
+    shadow_report = shadow_check.run_station_shadow_check(
+        bundle_target,
+        shadow_args.shadow,
+        agent_model_lib=shadow_args.agent_model_lib,
+        urdf_path=shadow_args.urdf,
+        packages=shadow_args.packages,
+        allowed_collision_pairs=allowed_pairs,
+        execute=shadow_args.shadow_execute,
+        output_dir=shadow_args.shadow_output_dir,
+    )
+    ok = bool(static_report.get("ok") and shadow_report.get("ok"))
+    if parsed_static.json:
+        print(
+            json.dumps(
+                {"ok": ok, "preflight": static_report, "shadow_check": shadow_report},
+                indent=2,
+                sort_keys=True,
+                allow_nan=False,
+            )
+        )
+    else:
+        print(preflight_check.format_report(static_report))
+        print()
+        print(shadow_check.format_shadow_report(shadow_report))
+    return 0 if ok else 1
+
+
 def main(argv: list[str] | None = None, *, runner=default_exec, project_root: Path = PROJECT_ROOT) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     parser = build_parser()
     args = parser.parse_args(raw_argv)
     cmd = args.command
+    if cmd in ("run", "learn") and args.observe_only:
+        policy = project_root / "tasks" / "fold_towel" / "policy"
+        if args.task != "fold_towel" or args.robot != "evo-v3" or args.task_plugin:
+            parser.error("--observe-only requires fold_towel on Evo v3 without a task plugin")
+        if args.policy and args.policy.resolve() not in (policy, policy / "policy.json"):
+            parser.error("--observe-only uses the installed fold_towel policy")
+        if args.policy_execute or args.observation_profile == "rgb-only":
+            parser.error("--observe-only requires RGB-D and cannot be combined with --policy-execute")
+        if cmd == "run" and (args.resume or args.policy_episodes != 1 or args.prepare_only or args.exec_prompt):
+            parser.error("--observe-only runs one fresh compiled episode")
+        if cmd == "learn":
+            if args.trials != 1 or args.rest_targets or args.always_revise:
+                parser.error("--observe-only requires --trials 1 without parking or agent revisions")
+            args.mode = "revise-between"
+        args.policy = policy
+        args.observation_profile = "rgbd"
+    try:
+        apply_station_defaults(args)
+    except (OSError, ValueError) as exc:
+        parser.error(f"Station calibration: {exc}")
 
     if cmd == "run":
         result = cmd_run(args, runner=runner, project_root=project_root)
@@ -269,6 +389,12 @@ def main(argv: list[str] | None = None, *, runner=default_exec, project_root: Pa
         ]
         if args.save_dir:
             health_cmd.extend(["--save-dir", str(args.save_dir)])
+        if args.snapshot:
+            health_cmd.append("--snapshot")
+        if args.snapshot_dir:
+            health_cmd.extend(["--snapshot-dir", str(args.snapshot_dir)])
+        if args.urdf:
+            health_cmd.extend(["--urdf", str(args.urdf)])
         if args.backend_options:
             health_cmd.extend(["--backend-options", str(args.backend_options)])
         if args.wrist_captures:
@@ -285,6 +411,8 @@ def main(argv: list[str] | None = None, *, runner=default_exec, project_root: Pa
         try:
             report = json.loads(proc.stdout)
             print(format_health_table(report))
+            if report.get("snapshot_path"):
+                print(f"Snapshot: {report['snapshot_path']}")
         except ValueError:
             print(proc.stdout, end="")
         if proc.stderr:
@@ -292,9 +420,12 @@ def main(argv: list[str] | None = None, *, runner=default_exec, project_root: Pa
         return proc.returncode
 
     if cmd == "check":
+        check_args = list(args.check_args or [])
+        if "--shadow" in check_args or any(a.startswith("--shadow=") for a in check_args):
+            return _cmd_check_with_shadow(check_args)
         from sdk import check as preflight_check
 
-        return preflight_check.main(args.check_args or [], prog="scripts/rax check")
+        return preflight_check.main(check_args, prog="scripts/rax check")
 
     if cmd == "task":
         report, rc = task_cli.cmd_task(args, project_root=project_root)

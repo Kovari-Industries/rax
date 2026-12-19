@@ -26,6 +26,11 @@ def add_launcher_arguments(parser: argparse.ArgumentParser) -> argparse.Argument
     parser.add_argument('--effort', help='CLI reasoning effort override')
     parser.add_argument('--defer-shipping', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--revision', action='store_true', help='Start a fresh read-only revision in this session')
+    parser.add_argument(
+        '--seed-policy',
+        type=Path,
+        help='Seed a compiled PolicyBundle into agent-workspace/code/<task>_policy/ for live in-episode agent handoff',
+    )
     return parser
 
 
@@ -37,6 +42,7 @@ def add_session_launcher_arguments(parser: argparse.ArgumentParser) -> argparse.
         type=Path,
         help='Run a compiled PolicyBundle (policy.json or directory) directly over RAX MCP',
     )
+    parser.add_argument('--observe-only', action='store_true', help='Permit only the installed wrist observation path')
     parser.add_argument(
         '--policy-execute',
         action='store_true',

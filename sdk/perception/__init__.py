@@ -12,10 +12,19 @@ and inside generated agent workspaces (``api.perception``):
 from .camera import (
     backproject_depth,
     camera_to_base,
+    intersect_pixels_with_plane,
+    pixel_ray_in_base,
+    project_box_mask,
     project_optical_points as project_points_to_image,
     project_points_to_image as project_points,
 )
-from .change import measure_background_compensated_change, register_static_background
+from .change import (
+    align_frames_ransac,
+    measure_background_compensated_change,
+    measure_contact_adjacent_motion,
+    merge_per_hand_evidence,
+    register_static_background,
+)
 from .cli import (
     build_cli_parser,
     cli_diff,
@@ -23,16 +32,24 @@ from .cli import (
     cli_observe,
     cli_plane_fit,
     cli_project,
+    cli_ray_plane,
     cli_sam,
     cli_table_overlay,
+    cli_triangulate,
     main,
 )
 from .overlay import render_geometry_overlay, render_table_geometry_overlay
-from .plane import fit_dominant_plane, height_above_plane, plane_tangent_basis
+from .plane import (
+    fit_dominant_plane,
+    fit_dominant_plane_multi,
+    height_above_plane,
+    plane_tangent_basis,
+)
 
 cli_overlay = cli_table_overlay
 
 __all__ = [
+    "align_frames_ransac",
     "backproject_depth",
     "build_cli_parser",
     "camera_to_base",
@@ -42,13 +59,21 @@ __all__ = [
     "cli_overlay",
     "cli_plane_fit",
     "cli_project",
+    "cli_ray_plane",
     "cli_sam",
     "cli_table_overlay",
+    "cli_triangulate",
     "fit_dominant_plane",
+    "fit_dominant_plane_multi",
     "height_above_plane",
+    "intersect_pixels_with_plane",
     "main",
     "measure_background_compensated_change",
+    "measure_contact_adjacent_motion",
+    "merge_per_hand_evidence",
+    "pixel_ray_in_base",
     "plane_tangent_basis",
+    "project_box_mask",
     "project_points",
     "project_points_to_image",
     "register_static_background",

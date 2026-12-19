@@ -372,3 +372,277 @@ def test_sdk_geometry_numpy_primitives_and_validators():
     )
     assert hit["position"] == pytest.approx([0.0, 0.0, 0.25], abs=1e-9)
     assert hit["geometry_source"] == "measured_surface"
+
+    # Contact-point pivot keeps a held fingertip/cloth contact point fixed under arbitrary palm rotations
+    palm0 = {"position": [0.45, 0.18, 0.78], "quaternion_xyzw": [0.0, 0.0, 0.0, 1.0]}
+    contact0 = np.array([0.432, 0.18, 0.826])
+    local_offset = geom.contact_offset_in_palm(palm0, contact0)
+    assert local_offset == pytest.approx(
+        geom.quat_to_rotation_matrix(palm0["quaternion_xyzw"]).T @ (contact0 - np.array(palm0["position"])),
+        abs=1e-9,
+    )
+    for frac in (0.0, 0.25, 0.5, 0.75, 1.0):
+        q_step = geom.slerp_quaternion(palm0["quaternion_xyzw"], q_z90, frac)
+        pivoted = geom.pivot_pose_about_point(palm0, contact0, q_step)
+        reconstructed = np.array(pivoted["position"]) + geom.quat_to_rotation_matrix(pivoted["quaternion_xyzw"]) @ local_offset
+        assert reconstructed == pytest.approx(contact0, abs=1e-9)
+
+    # Cloth-corner landing target -> palm position accounts for arbitrary laydown rotation
+    cloth_target = np.array([0.62, 0.21, 0.76])
+    q_laydown = geom.slerp_quaternion(palm0["quaternion_xyzw"], q_z90, 0.3)
+    palm_tgt = geom.palm_position_from_contact_target(cloth_target, q_laydown, local_offset)
+    assert palm_tgt + geom.quat_to_rotation_matrix(q_laydown) @ local_offset == pytest.approx(cloth_target, abs=1e-9)
+
+    # Signed hem-to-hem corner alignment (overfold > 0, underfold < 0, plus uncertainty margin)
+    hem_dir = [0.0, -1.0]
+    fold_dir = [1.0, 0.0]
+    overfolded = geom.measure_hem_corner_alignment(
+        [0.705, 0.20, 0.74], [0.60, 0.20, 0.74], hem_dir,
+        fold_travel_direction_xy=fold_dir, max_error_m=0.015,
+    )
+    assert overfolded["ok"] is False
+    assert overfolded["perpendicular_error_m"] == pytest.approx(0.105, abs=1e-9)
+    assert overfolded["overfold_m"] == pytest.approx(0.105, abs=1e-9)
+    assert overfolded["along_hem_error_m"] == pytest.approx(0.0, abs=1e-9)
+
+    underfolded = geom.measure_hem_corner_alignment(
+        [0.580, 0.20, 0.74], [0.60, 0.20, 0.74], hem_dir,
+        fold_travel_direction_xy=fold_dir, max_error_m=0.015,
+    )
+    assert underfolded["ok"] is False
+    assert underfolded["perpendicular_error_m"] == pytest.approx(-0.020, abs=1e-9)
+    assert underfolded["overfold_m"] == pytest.approx(0.0, abs=1e-9)
+
+    uncertain_fail = geom.measure_hem_corner_alignment(
+        [0.608, 0.20, 0.74], [0.60, 0.20, 0.74], hem_dir,
+        fold_travel_direction_xy=fold_dir, max_error_m=0.015, uncertainty_m=0.010,
+    )
+    assert uncertain_fail["ok"] is False
+    assert uncertain_fail["perpendicular_error_m"] == pytest.approx(0.008, abs=1e-9)
+    assert uncertain_fail["uncertainty_m"] == pytest.approx(0.010, abs=1e-9)
+
+    bimanual_bad = geom.check_bimanual_hem_alignment(
+        [0.705, 0.20, 0.74], [0.612, -0.20, 0.74],
+        [0.60, 0.20, 0.74], [0.60, -0.20, 0.74],
+        fold_travel_direction_xy=fold_dir, max_error_m=0.015,
+    )
+    assert bimanual_bad["ok"] is False
+    assert bimanual_bad["max_abs_perpendicular_error_m"] == pytest.approx(0.105, abs=1e-9)
+    assert bimanual_bad["left"]["overfold_m"] == pytest.approx(0.105, abs=1e-9)
+    assert bimanual_bad["right"]["overfold_m"] == pytest.approx(0.012, abs=1e-9)
+
+    bimanual_ok = geom.check_bimanual_hem_alignment(
+        [0.606, 0.203, 0.74], [0.596, -0.197, 0.74],
+        [0.60, 0.20, 0.74], [0.60, -0.20, 0.74],
+        fold_travel_direction_xy=fold_dir, max_error_m=0.015,
+    )
+    assert bimanual_ok["ok"] is True
+    assert bimanual_ok["max_abs_perpendicular_error_m"] <= 0.015
+    assert bimanual_ok["max_abs_along_hem_error_m"] <= 0.015
+
+
+def test_rgb_ray_plane_triangulate_and_near_plane_box_mask(tmp_path, capsys):
+    from sdk.perception import (
+        intersect_pixels_with_plane,
+        pixel_ray_in_base,
+        project_box_mask,
+    )
+
+    # Camera at (0.5, 0.0, 1.2) looking straight down (-Z):
+    # optical +Z -> base -Z, optical +X -> base +X, optical +Y -> base -Y
+    t_bc = np.array(
+        [
+            [1.0, 0.0, 0.0, 0.5],
+            [0.0, -1.0, 0.0, 0.0],
+            [0.0, 0.0, -1.0, 1.2],
+            [0.0, 0.0, 0.0, 1.0],
+        ],
+        dtype=float,
+    )
+    k = _synthetic_intrinsics(160, 120, f=200.0)
+    ray = pixel_ray_in_base([80.0, 60.0], k, t_bc, capture_us=1_000_000)
+    assert ray["origin"] == pytest.approx([0.5, 0.0, 1.2], abs=1e-9)
+    assert ray["direction"] == pytest.approx([0.0, 0.0, -1.0], abs=1e-9)
+
+    hits = intersect_pixels_with_plane(
+        {"center": [80.0, 60.0], "offset_x": [120.0, 60.0]},
+        k,
+        t_bc,
+        [0.0, 0.0, 0.7],
+        [0.0, 0.0, 1.0],
+    )
+    assert all(h["ok"] for h in hits)
+    assert hits[0]["position"] == pytest.approx([0.5, 0.0, 0.7], abs=1e-6)
+    # 40 px / 200 f * 0.5 m depth = +0.10 m in X
+    assert hits[1]["position"] == pytest.approx([0.6, 0.0, 0.7], abs=1e-6)
+
+    # Box extending behind the camera plane must be clipped cleanly (never fill whole image)
+    t_cb = np.linalg.inv(t_bc)
+    mask = project_box_mask(
+        (120, 160),
+        [-0.03, -0.03, -0.50],
+        [0.03, 0.03, 0.10],
+        np.array([[1, 0, 0, 0.5], [0, 1, 0, 0.0], [0, 0, 1, 0.9], [0, 0, 0, 1]], dtype=float),
+        k,
+        t_cb,
+        near_z_m=0.08,
+    )
+    assert mask.shape == (120, 160)
+    assert mask[60, 80]
+    assert not mask[0, 0] and not mask[119, 159]
+
+    # Offline CLI ray-plane (--plane-z and --plane-point/--plane-normal) + triangulate (no socket!)
+    frames_dir = tmp_path / "runtime" / "frames"
+    for fid, cam_x, u_px in (("obs1", 0.3, 120.0), ("obs2", 0.7, 40.0)):
+        d = frames_dir / fid
+        d.mkdir(parents=True, exist_ok=True)
+        cv2.imwrite(str(d / "left_arm.jpg"), _textured_image(120, 160))
+        cam_pose = t_bc.copy()
+        cam_pose[0, 3] = cam_x
+        meta = {
+            "observation_id": fid,
+            "frame_id": fid,
+            "cameras": {
+                "left_arm": {
+                    "width": 160,
+                    "height": 120,
+                    "capture_us": 2_000_000,
+                    "path": f"runtime/frames/{fid}/left_arm.jpg",
+                    "k": k.reshape(-1).tolist(),
+                    "distortion": [0.0, 0.0, 0.0, 0.0, 0.0],
+                    "camera_to_base": cam_pose.tolist(),
+                    "geometry_validated": True,
+                }
+            },
+        }
+        (d / "meta.json").write_text(json.dumps(meta))
+
+    fail_ctx = lambda: pytest.fail("cached RGB observation should not open a live socket")
+    rc = main(
+        ["ray-plane", "--workspace", str(tmp_path), "--obs", "obs1", "--camera", "left_arm",
+         "--pixels", "p0:80,60", "p1:120,60", "--plane-z", "0.7"],
+        context_factory=fail_ctx,
+    )
+    assert rc == 0
+    out_rp = json.loads(capsys.readouterr().out)
+    assert out_rp["ok"] is True
+    assert out_rp["points"][0]["position"] == pytest.approx([0.3, 0.0, 0.7], abs=1e-6)
+    assert out_rp["points"][1]["position"] == pytest.approx([0.4, 0.0, 0.7], abs=1e-6)
+
+    # Two-view RGB triangulation: obs1 at x=0.3 (+40px => slope +0.2) and obs2 at x=0.7 (-40px => slope -0.2)
+    # Rays intersect at x = 0.5, y = 0.0, z = 1.2 - 0.2 / 0.2 = 0.2!
+    rc2 = main(
+        ["triangulate", "--workspace", str(tmp_path),
+         "--obs1", "obs1", "--camera1", "left_arm", "--pixel1", "120,60",
+         "--obs2", "obs2", "--camera2", "left_arm", "--pixel2", "40,60"],
+        context_factory=fail_ctx,
+    )
+    assert rc2 == 0
+    out_tri = json.loads(capsys.readouterr().out)
+    assert out_tri["ok"] is True
+    assert out_tri["position"] == pytest.approx([0.5, 0.0, 0.2], abs=1e-6)
+    assert out_tri["residual_m"] < 1e-6
+
+
+def test_contact_adjacent_motion_separates_retained_empty_and_drifting_observer(tmp_path):
+    from sdk.perception import measure_contact_adjacent_motion
+
+    h, w = 240, 320
+    k = _synthetic_intrinsics(w, h, f=280.0)
+    # Observer at (0.35, -0.35, 0.90) looking toward (0.45, 0.15, 0.74)
+    cam_pos = np.array([0.35, -0.35, 0.90])
+    target = np.array([0.45, 0.15, 0.74])
+    z_axis = (target - cam_pos) / np.linalg.norm(target - cam_pos)
+    x_axis = np.cross(z_axis, np.array([0.0, 0.0, 1.0]))
+    x_axis /= np.linalg.norm(x_axis)
+    y_axis = np.cross(z_axis, x_axis)
+    t_bc = np.eye(4, dtype=float)
+    t_bc[:3, 0], t_bc[:3, 1], t_bc[:3, 2], t_bc[:3, 3] = x_axis, y_axis, z_axis, cam_pos
+    t_cb = np.linalg.inv(t_bc)
+
+    # Working palm pointing +X (toward cloth along +X) at (0.40, 0.15, 0.73) -> lifted +0.05 m in Z
+    tp0 = np.eye(4, dtype=float)
+    tp0[:3, :3] = np.array([[0, 0, 1], [0, 1, 0], [-1, 0, 0]], dtype=float)  # palm +Z -> base +X
+    tp0[:3, 3] = [0.40, 0.15, 0.73]
+    tp1 = tp0.copy()
+    tp1[:3, 3] = [0.40, 0.15, 0.78]
+
+    # Build synthetic scene: textured dark room + bright white cloth patch adjacent to fingertip (+X)
+    bg = (_textured_image(h, w, seed=19).astype(np.float32) * 0.25 + 15.0).astype(np.uint8)
+    cloth_pts_base = np.array(
+        [[0.46, 0.05, 0.73], [0.64, 0.05, 0.73], [0.64, 0.24, 0.73], [0.46, 0.24, 0.73]],
+        dtype=float,
+    )
+    cloth_pts_lifted = np.array(
+        [[0.46, 0.05, 0.78], [0.64, 0.05, 0.74], [0.64, 0.24, 0.74], [0.46, 0.24, 0.78]],
+        dtype=float,
+    )
+    uv_c0 = project_points(cloth_pts_base, k, t_cam_from_world=t_cb)["uv_px"].astype(np.int32)
+    uv_c1 = project_points(cloth_pts_lifted, k, t_cam_from_world=t_cb)["uv_px"].astype(np.int32)
+
+    # Draw gripper blob inside palm pose for before/after
+    uv_g0 = project_points(tp0[:3, 3][None, :], k, t_cam_from_world=t_cb)["uv_px"][0].astype(int)
+    uv_g1 = project_points(tp1[:3, 3][None, :], k, t_cam_from_world=t_cb)["uv_px"][0].astype(int)
+
+    before_bgr = bg.copy()
+    cv2.fillConvexPoly(before_bgr, uv_c0, (230, 230, 230))
+    cv2.circle(before_bgr, tuple(uv_g0), 14, (40, 180, 230), -1)
+
+    after_empty = bg.copy()
+    cv2.fillConvexPoly(after_empty, uv_c0, (230, 230, 230))
+    cv2.circle(after_empty, tuple(uv_g1), 14, (40, 180, 230), -1)
+
+    after_retained = bg.copy()
+    cv2.fillConvexPoly(after_retained, uv_c1, (230, 230, 230))
+    cv2.circle(after_retained, tuple(uv_g1), 14, (40, 180, 230), -1)
+
+    hsv_bounds = {"v_min": 100.0, "v_max": 255.0, "s_min": 0.0, "s_max": 80.0}
+    ov_path = tmp_path / "proof.jpg"
+    res_ok = measure_contact_adjacent_motion(
+        before_bgr, after_retained,
+        k=k, camera_to_base=t_bc, camera_to_base_after=t_bc,
+        working_palm_before=tp0, working_palm_after=tp1,
+        foreground_hsv_bounds=hsv_bounds, stride=1, min_pixels=80, overlay_path=ov_path,
+    )
+    assert res_ok["valid"] is True and res_ok["retained"] is True and res_ok["verdict"] == "retained"
+    assert ov_path.is_file()
+
+    res_empty = measure_contact_adjacent_motion(
+        before_bgr, after_empty,
+        k=k, camera_to_base=t_bc, camera_to_base_after=t_bc,
+        working_palm_before=tp0, working_palm_after=tp1,
+        foreground_hsv_bounds=hsv_bounds, stride=1, min_pixels=80,
+    )
+    assert res_empty["valid"] is True and res_empty["retained"] is False and res_empty["verdict"] == "empty"
+
+    # Exposure invariance: global brightness bias (+/-24) and auto-exposure gain (1.15x) must never
+    # turn an empty grasp into a false retention, nor erase a genuinely retained grasp.
+    for gain, bias in ((1.0, 24.0), (1.0, -24.0), (1.15, 0.0), (0.85, 0.0)):
+        pert_empty = np.clip(after_empty.astype(np.float32) * gain + bias, 0, 255).astype(np.uint8)
+        r_pe = measure_contact_adjacent_motion(
+            before_bgr, pert_empty,
+            k=k, camera_to_base=t_bc, camera_to_base_after=t_bc,
+            working_palm_before=tp0, working_palm_after=tp1,
+            foreground_hsv_bounds=hsv_bounds, stride=1, min_pixels=80,
+        )
+        assert r_pe["valid"] is True and r_pe["retained"] is False and r_pe["verdict"] == "empty"
+
+        pert_ok = np.clip(after_retained.astype(np.float32) * gain + bias, 0, 255).astype(np.uint8)
+        r_po = measure_contact_adjacent_motion(
+            before_bgr, pert_ok,
+            k=k, camera_to_base=t_bc, camera_to_base_after=t_bc,
+            working_palm_before=tp0, working_palm_after=tp1,
+            foreground_hsv_bounds=hsv_bounds, stride=1, min_pixels=80,
+        )
+        assert r_po["valid"] is True and r_po["retained"] is True and r_po["verdict"] == "retained"
+
+    # Drifting observer (> 4 mm) must never pass as retained
+    t_bc_moved = t_bc.copy()
+    t_bc_moved[2, 3] += 0.008
+    res_moved = measure_contact_adjacent_motion(
+        before_bgr, after_retained,
+        k=k, camera_to_base=t_bc, camera_to_base_after=t_bc_moved,
+        working_palm_before=tp0, working_palm_after=tp1,
+        foreground_hsv_bounds=hsv_bounds, stride=1, min_pixels=80,
+    )
+    assert res_moved["retained"] is False and res_moved["verdict"] == "observer_moved"

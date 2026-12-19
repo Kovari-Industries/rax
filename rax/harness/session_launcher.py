@@ -259,6 +259,8 @@ def prepare(config, args, *, reattach=False):
         workspace.mkdir(mode=0o700)
         manifest = launcher.populate_workspace(config, workspace, gemini=bool(key))
         write_private_json(root/'workspace-manifest.json', manifest)
+    if getattr(args, 'seed_policy', None) is not None:
+        launcher.install_seed_policy(workspace, args.seed_policy, config.task)
     if config.agent_cli in ('codex', 'agy'):
         write_mcp_configs(workspace, launcher.socket_path(root),
                           allow_network=config.allow_network, auto_compact_tokens=config.model_auto_compact_token_limit)
@@ -375,6 +377,15 @@ def main(argv=None):
     if args.park_after_policy and not args.policy_execute:
         parser.error('--park-after-policy requires --policy-execute')
     config = Configuration.load(args.config)
+    if args.observe_only:
+        if (not args.run_policy or args.policy_execute or args.park_after_policy or args.policy_episodes != 1
+                or args.revision or args.resume or args.prepare_only or config.robot != "evo-v3"
+                or config.task != "fold_towel" or config.task_plugin or config.observation_profile != "rgbd"):
+            parser.error("--observe-only requires a fresh, single fold_towel RGB-D policy on Evo v3")
+        from sdk.policy_contract import PolicyBundle
+        installed = PolicyBundle.load(launcher.PROJECT / "tasks" / "fold_towel" / "policy")
+        if PolicyBundle.load(args.run_policy).content_hash() != installed.content_hash():
+            parser.error("--observe-only requires the installed fold_towel policy")
     # Older lifecycle files belong to the original Claude launcher. A CLI override
     # used for preparation also selects the correct implementation on reattachment.
     record = config.root/'agent-lifecycle.json'
@@ -385,6 +396,8 @@ def main(argv=None):
                          agent_model=None)
     if (args.policy_execute or args.policy_episodes != 1) and not args.run_policy:
         parser.error('--policy-execute and --policy-episodes require --run-policy')
+    if getattr(args, 'seed_policy', None) is not None and args.run_policy:
+        parser.error('--seed-policy cannot be combined with --run-policy')
     if args.policy_episodes < 1:
         parser.error('--policy-episodes must be >= 1')
     if cli == 'claude' and not args.run_policy:
@@ -406,7 +419,7 @@ def main(argv=None):
         interactive = not args.non_interactive and args.exec_prompt is None
         if args.run_policy:
             bundle_path = args.run_policy.resolve(strict=True)
-            runtime.update(policy_bundle=str(bundle_path), policy_execute=args.policy_execute)
+            runtime.update(policy_bundle=str(bundle_path), policy_execute=args.policy_execute, observe_only=args.observe_only)
             out_dir = config.root/'policy-runs'/f'run-{time.time_ns()}'
             if args.park_after_policy:
                 from rax.robots.evo_v3.safe_park import normalize_rest_targets
@@ -414,7 +427,7 @@ def main(argv=None):
                 runtime['policy_output'] = out_dir
                 runtime['park_receipt'] = out_dir.with_suffix('.park.json')
             command = policy_sandbox.command(config.root, launcher.socket_path(config.root), bundle_path,
-                                             out_dir, args.policy_episodes, args.policy_execute)
+                                             out_dir, args.policy_episodes, args.policy_execute, observe_only=args.observe_only)
         else:
             command = cli_command(config, runtime, prompt, interactive=interactive, resume=resume_chat)
         lifecycle['status'] = 'running'

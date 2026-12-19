@@ -138,6 +138,32 @@ def test_auto_compact_limit_from_operator_cli_to_codex(tmp_path, command, limit)
         assert values == ([f'{key}={toml[key]}'] if key in toml else [])
 
 
+@pytest.mark.parametrize('command', ['run', 'learn'])
+def test_agent_effort_override_from_operator_cli_to_codex(tmp_path, command):
+    from rax.service.config import Configuration
+    from rax.operator.cli import build_parser
+    from rax.operator.learn import cmd_learn
+    from rax.operator.run import cmd_run
+
+    flags = ['--trials', '2'] if command == 'learn' else []
+    args = build_parser().parse_args([
+        command, 'inspect', '--robot', 'mock', '--preset', 'sol', '--agent-effort', 'medium', '--dry-run', *flags,
+    ])
+    commands = (cmd_learn if command == 'learn' else cmd_run)(args)
+    env = {**os.environ, 'RAX_ARTIFACT_ROOT': str(tmp_path)}
+    proc = subprocess.run(commands['configure_cmd'], check=True, text=True, capture_output=True, env=env)
+    config = Configuration.load(proc.stdout.strip())
+    assert (config.agent_cli, config.agent_model, config.agent_effort) == (
+        'codex', 'gpt-6.2-sol', 'medium',
+    )
+    session.main(['--config', proc.stdout.strip(), '--no-gemini', '--prepare-only'])
+    runtime = json.loads((config.root/'session-runtime.json').read_text())
+    assert runtime['service_tier'] == 'ultrafast'
+    argv = session.cli_command(config, runtime, 'inspect', interactive=False, resume=False)
+    assert 'model_reasoning_effort="medium"' in argv
+    assert 'service_tier="ultrafast"' in argv
+
+
 @pytest.mark.parametrize('value', [True, -1, 1.5, '100', None, 2**63])
 def test_invalid_codex_auto_compact_limit(tmp_path, value):
     with pytest.raises(ValueError, match='model_auto_compact_token_limit'):

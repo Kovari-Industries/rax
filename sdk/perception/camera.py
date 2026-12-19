@@ -10,11 +10,19 @@ import numpy as np
 
 from ..geometry import (
     as_intrinsics,
+    as_vector,
     invert_se3,
+    on_measured_plane,
     pose_to_se3,
+    unit_vector,
 )
 
 NEAR_M = 1e-6
+_BOX_EDGES = (
+    (0, 1), (2, 3), (4, 5), (6, 7),
+    (0, 2), (1, 3), (4, 6), (5, 7),
+    (0, 4), (1, 5), (2, 6), (3, 7),
+)
 
 def camera_points(points_3d: Any, t_cam_from_world: Any) -> np.ndarray:
     """Validate (N, 3) finite points and optionally transform them into the camera optical frame."""
@@ -195,8 +203,15 @@ def backproject_pixel_window(
     return np.array([float(ray[0]) * z_m, float(ray[1]) * z_m, z_m], dtype=np.float64)
 
 
+def check_camera_model(frame: Mapping[str, Any]) -> None:
+    """Refuse archived poses computed with a second arm model."""
+    if "fk_joint_map" in frame:
+        raise ValueError("Legacy wrist joint maps are unsupported")
+
+
 def calibration_fields(data: Mapping[str, Any]) -> dict[str, Any]:
     """Normalize saved intrinsics and the pinhole fields supplied by ``camera_geometry``."""
+    check_camera_model(data)
     out = dict(data)
     intrinsics = out.get("intrinsics")
     if isinstance(intrinsics, dict):
@@ -212,6 +227,7 @@ def calibration_fields(data: Mapping[str, Any]) -> dict[str, Any]:
 
 def camera_transform(calibration: Mapping[str, Any]) -> Any:
     """Return ``t_cam_from_world`` from calibration dict, inverting ``camera_to_base`` if present."""
+    check_camera_model(calibration)
     if calibration.get("t_cam_from_world") is not None:
         return calibration["t_cam_from_world"]
     pose = calibration.get("camera_to_base")
@@ -224,6 +240,7 @@ def camera_transform(calibration: Mapping[str, Any]) -> Any:
 def camera_to_base(ctx: Any, observation: Mapping[str, Any], camera: str, *, source: str = "calibrated") -> dict[str, Any]:
     """Return the validated optical-to-base transform saved for this exposure."""
     frame = observation["cameras"][camera]
+    check_camera_model(frame)
     if source == "calibrated":
         if (
             frame.get("geometry_validated") is not True
@@ -242,3 +259,178 @@ def camera_to_base(ctx: Any, observation: Mapping[str, Any], camera: str, *, sou
         "provenance": provenance,
         "t_base_from_optical": transform.tolist(),
     }
+
+
+def pixel_ray_in_base(
+    pixel_uv: Any,
+    k: Any,
+    camera_to_base: Any,
+    *,
+    distortion: Any = (),
+    distortion_model: str | None = None,
+    capture_us: int = 1,
+) -> dict[str, Any]:
+    """Compute a calibrated ``base_link`` ray from one full-resolution captured pixel ``(u, v)``.
+
+    Works offline and on RGB-only cameras without depth or an active RPC session. The returned
+    dict matches ``sdk.geometry.triangulate`` and ``sdk.geometry.on_measured_plane``.
+    """
+    uv = as_vector(pixel_uv, 2)
+    k_mat = as_intrinsics(k)
+    dist = np.asarray(distortion, dtype=np.float64).reshape(-1)
+    if not np.isfinite(dist).all():
+        raise ValueError("Invalid distortion coefficients")
+    pts = uv.reshape(1, 1, 2)
+    if distortion_model == "equidistant":
+        if dist.size != 4:
+            raise ValueError("Equidistant distortion requires 4 coefficients")
+        und = cv2.fisheye.undistortPoints(pts, k_mat, dist)[0, 0]
+    else:
+        und = cv2.undistortPoints(pts, k_mat, dist)[0, 0]
+    ray_cam = unit_vector([float(und[0]), float(und[1]), 1.0], 3)
+    t_base_cam = pose_to_se3(camera_to_base)
+    origin = t_base_cam[:3, 3]
+    direction = unit_vector(t_base_cam[:3, :3] @ ray_cam, 3)
+    stamp = int(capture_us)
+    if stamp <= 0:
+        raise ValueError("capture_us must be positive")
+    return {
+        "frame": "base_link",
+        "origin": [float(x) for x in origin.tolist()],
+        "direction": [float(x) for x in direction.tolist()],
+        "capture_us": stamp,
+    }
+
+
+def intersect_pixels_with_plane(
+    pixels: Any,
+    k: Any,
+    camera_to_base: Any,
+    plane_point: Any,
+    plane_normal: Any,
+    *,
+    distortion: Any = (),
+    distortion_model: str | None = None,
+    capture_us: int = 1,
+    verified_on_surface: bool = True,
+) -> list[dict[str, Any]]:
+    """Intersect calibrated camera pixel rays with a measured 3-D plane in ``base_link``.
+
+    ``pixels`` may be a mapping ``{label: (u, v)}`` or a sequence of ``(label, (u, v))``
+    or ``(u, v)`` items. Works identically for RGB-only and RGB-D cameras.
+    """
+    point_arr = as_vector(plane_point, 3)
+    normal_arr = unit_vector(plane_normal, 3)
+    items: list[tuple[str, Any]] = []
+    if isinstance(pixels, Mapping):
+        items = [(str(label), uv) for label, uv in pixels.items()]
+    else:
+        for idx, entry in enumerate(pixels):
+            if (
+                isinstance(entry, (list, tuple))
+                and len(entry) == 2
+                and isinstance(entry[0], str)
+            ):
+                items.append((entry[0], entry[1]))
+            else:
+                items.append((f"px{idx}", entry))
+
+    results: list[dict[str, Any]] = []
+    for label, raw_uv in items:
+        uv = as_vector(raw_uv, 2)
+        try:
+            ray = pixel_ray_in_base(
+                uv,
+                k,
+                camera_to_base,
+                distortion=distortion,
+                distortion_model=distortion_model,
+                capture_us=capture_us,
+            )
+            hit = on_measured_plane(
+                ray,
+                point_arr,
+                normal_arr,
+                verified_on_surface=verified_on_surface,
+            )
+            results.append(
+                {
+                    "label": label,
+                    "pixel": [float(uv[0]), float(uv[1])],
+                    "position": [float(x) for x in hit["position"]],
+                    "geometry_source": hit["geometry_source"],
+                    "ok": True,
+                }
+            )
+        except ValueError as exc:
+            results.append(
+                {
+                    "label": label,
+                    "pixel": [float(uv[0]), float(uv[1])],
+                    "ok": False,
+                    "error": str(exc),
+                }
+            )
+    return results
+
+
+def project_box_mask(
+    image_hw: tuple[int, int],
+    box_min: Any,
+    box_max: Any,
+    box_to_world: Any,
+    k: Any,
+    t_cam_from_world: Any,
+    *,
+    distortion: Any = (),
+    distortion_model: str | None = None,
+    near_z_m: float = 0.08,
+    dilate_px: int = 0,
+) -> np.ndarray:
+    """Project an oriented 3-D box into a 2-D boolean image mask with near-plane clipping."""
+    h, w = int(image_hw[0]), int(image_hw[1])
+    if h <= 0 or w <= 0:
+        raise ValueError("image_hw must contain positive dimensions")
+    bmin = as_vector(box_min, 3)
+    bmax = as_vector(box_max, 3)
+    t_wb = pose_to_se3(box_to_world)
+    t_cw = pose_to_se3(t_cam_from_world)
+    t_cb = t_cw @ t_wb
+    corners_local = np.array(
+        [
+            [x, y, z]
+            for x in (bmin[0], bmax[0])
+            for y in (bmin[1], bmax[1])
+            for z in (bmin[2], bmax[2])
+        ],
+        dtype=np.float64,
+    )
+    pts_cam = corners_local @ t_cb[:3, :3].T + t_cb[:3, 3]
+    z_near = max(1e-3, float(near_z_m))
+    clipped = [p for p in pts_cam if p[2] >= z_near]
+    for i, j in _BOX_EDGES:
+        a, b = pts_cam[i], pts_cam[j]
+        if (a[2] >= z_near) != (b[2] >= z_near):
+            frac = (z_near - a[2]) / (b[2] - a[2])
+            clipped.append(a + frac * (b - a))
+    mask = np.zeros((h, w), dtype=np.uint8)
+    if len(clipped) < 3:
+        return mask > 0
+    proj = project_points_to_image(
+        np.asarray(clipped, dtype=np.float64),
+        k,
+        distortion=distortion,
+        distortion_model=distortion_model,
+        image_hw=(h, w),
+    )
+    uv = proj["uv_px"][proj["in_front"]]
+    if len(uv) >= 3:
+        bound = float(4 * max(w, h))
+        uv_c = np.clip(uv, -bound, bound).astype(np.float32)
+        hull = cv2.convexHull(uv_c).reshape(-1, 2)
+        cv2.fillConvexPoly(mask, np.round(hull).astype(np.int32), (255,))
+    if int(dilate_px) > 0:
+        rad = int(dilate_px)
+        ker = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * rad + 1, 2 * rad + 1))
+        mask = cv2.dilate(mask, ker)
+    return mask > 0

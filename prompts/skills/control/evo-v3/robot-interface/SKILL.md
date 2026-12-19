@@ -13,7 +13,7 @@ under exclusive Evo control. Inspect tools outside the core MCP list with `pytho
 |---|---|
 | `base_link` | +X forward, +Y left, +Z up. Moves with the base; re-observe after base motion. |
 | `carriage_link` | Rotated `rpy="π 0 π/2"` from `base_link`: **+X left, +Y forward, +Z down**. |
-| `left_palm`, `right_palm` | Cartesian target frames; account for palm-to-pad offset near contact. |
+| `left_palm`, `right_palm` | Cartesian target frames; pad FK links are `left_left_finger_pad`, `left_right_finger_pad`, `right_left_finger_pad`, `right_right_finger_pad` ([grasping](../grasping/SKILL.md)). |
 | Cameras (`base`, `left_arm`, `right_arm`) | Head (`base`) and wrists (`left_arm`, `right_arm`). `evo_observe` saves RGB JPEGs and, where configured, registered `<camera>_depth.png`. Use `evo_pixel_to_position` / `evo_camera_ray` ([object-localization](../object-localization/SKILL.md)). |
 | Units | SI: angles in radians (`position_rad`), carriage in metres (`position_m`), unit quaternions `[x, y, z, w]`. |
 
@@ -22,7 +22,7 @@ under exclusive Evo control. Inspect tools outside the core MCP list with `pytho
 | Purpose | Tool(s) | Arming | Notes |
 |---|---|---|---|
 | Sense & history | `evo_capabilities`, `evo_status`, `evo_action_status`, `rax_wait_action`, `evo_observe`, `evo_history`, `evo_camera_ray`, `evo_pixel_to_position`, `evo_camera_geometry` | No | Read live limits (`model.limits`, `joint_limits`, `workspace`, `base_velocity_limits`, `fixed_sim_joints`, `joint_bounds`). |
-| Kinematics & dry run | `evo_fk`, `evo_ik`, `evo_preview` | No | `evo_preview` runs the same robot-model checks as dispatch (does not check scene obstacles). Dense trajectories return endpoints and a count. Set `include_trajectory: true` for per-sample checks. |
+| Kinematics & dry run | `evo_fk`, `evo_ik`, `evo_preview` | No | `evo_ik` accepts optional `seed_joints`, `max_candidates` (returns distinct collision-free branches with `min_limit_margin_rad` and `gravity_torque_norm_nm`), `joint_bounds`, and per-axis `orientation_tolerance_rad: [rx, ry, rz]` (`[0, π]` in target palm frame; also accepted on `Pose`/`PairWaypoint` in `evo_follow_path`, `evo_move_eef`, `evo_move_pair`, and `evo_preview` to relax non-critical wrist attitude near reach/joint limits). `evo_preview` runs the same robot-model checks as dispatch (does not check scene obstacles); omit `include_trajectory` unless inspecting per-sample checks, and do not re-call `evo_preview` right before dispatch. |
 | Straight palm path | `evo_follow_path` | Yes | Linear translation + shortest quaternion; interior waypoints blend. Optional ridge-calibrated `contact_stop`. |
 | Open-space endpoint | `evo_move_eef` | Yes | Endpoint IK + joint-space trajectory (palm path can curve). |
 | Coordinated two-hand path | `evo_move_pair` | Yes | Interpolates `midpoint` and nonzero `separation` (`left - right`); add an intermediate waypoint for 180° flips. |
@@ -35,8 +35,9 @@ under exclusive Evo control. Inspect tools outside the core MCP list with `pytho
 ## Execution, concurrency lanes, and recovery
 
 1. **Check status first:** Call `evo_status` (`armed`, `feedback_fresh`, `active_action`, measured joints). The agent cannot arm itself.
-2. **Wait cleanly (avoid tight polling):**
-   - In Python, use `Evo(ctx).execute(tool, ...)` (waits until `succeeded` and `physical_stop_verified: true`; pass `preview=True` for an explicit dry run).
+2. **Batch steps & wait cleanly (avoid single-action wrappers and tight polling):**
+   - In Python or shell, use `Evo(ctx).run_sequence(steps)` or `python -m api.evo run <spec.json>` (accepts one action or a list of `follow_path`/`move_body`/`set_grip`/`observe`/`sleep` steps; `--dry-run` runs lightweight previews) to execute multi-step maneuvers in one call without redundant pre-dispatch previews.
+   - For single Python calls, use `Evo(ctx).execute(tool, ...)` (uses `rax_wait_action` and requires `physical_stop_verified: true`; pass `preview=True` only when you need an explicit dry run).
    - For direct MCP motion calls, wait with `rax_wait_action(action_id=..., wait_s=5.0)` (up to `10.0 s`; never cancels on timeout). Use `evo_action_status` only for instant non-blocking checks.
 3. **Concurrency lanes:** `evo_cancel` / `evo_hold` use dedicated stop slots; `evo_sam_cancel` uses perception-cancel slots; `evo_status` / `evo_action_status` use the priority lane; `rax_wait_action` sleeps outside locks; ordinary calls (`evo_observe`, motions, `status`) share a single slot and return `"Frontend workers busy"` rather than queuing. Open a second `Context` in Python to cancel while another call is pending.
 4. **Refusals vs stops:** On model/limit/workspace refusals, read the error, re-observe, and adjust. If `physical_stop_verified: false`, `motion_blocked` is latched, a hardware fault occurs, or the lease drops after an ambiguous motion RPC, stop and notify the operator.

@@ -197,6 +197,13 @@ def test_zero_duration_drive_sends_no_socket_request(tmp_path):
             {"timeout": 20.0},
         ),
         (
+            "evo_preview",
+            {"action": {"kind": "follow_path", "frame": "base_link", "waypoints": [
+                {"left": {"position": [x, 0.1, 0.6], "quaternion_xyzw": [0, 0, 0, 1]}} for x in (0.4, 0.45)
+            ]}},
+            {"timeout": 60.0},
+        ),
+        (
             "evo_move_body",
             {"targets": {"left_joint1": 0}, "duration_s": 10},
             {"timeout": 20.0},
@@ -205,6 +212,8 @@ def test_zero_duration_drive_sends_no_socket_request(tmp_path):
         ("evo_hold", {}, {"timeout": 0.2}),
         ("evo_cancel", {"action_id": "action-a"}, {"timeout": 0.2}),
         ("evo_status", {}, {}),
+        ("evo_fk", {"links": ["left_palm"]}, {"timeout": 20.0}),
+        ("evo_ik", {"frame": "base_link", "left": {"position": [0.4, 0.1, 0.6], "quaternion_xyzw": [0, 0, 0, 1]}}, {"timeout": 20.0}),
     ],
 )
 def test_tool_rpc_timeout(tmp_path, monkeypatch, name, args, rpc_kwargs):
@@ -1633,3 +1642,202 @@ def test_lease_expired_refusal_preserves_lost_session_for_recovery(monkeypatch, 
     backend.close()
     assert res == {"action_id": "left-ok", "state": "accepted"}
     assert backend.lease.last_action_id == "left-ok"
+
+
+def test_ik_merges_station_joint_bounds_and_validates_orientation_tolerance(monkeypatch, tmp_path):
+    backend = EvoV3Backend(
+        SimpleNamespace(
+            root=tmp_path,
+            backend_options={
+                "control_socket": str(tmp_path / "evo.sock"),
+                "joint_bounds": {"left_joint6": [-0.8, 0.75], "right_joint7": [-1.57, 1.12]},
+            },
+        )
+    )
+    seen = []
+
+    def rpc(method, params=None, **kwargs):
+        seen.append((method, params))
+        if method == "capabilities":
+            return {
+                "tools": [],
+                "model": {
+                    "joint_bounds": {"left_joint6": [-0.7, 0.8], "left_joint4": [0.1, 2.0]},
+                },
+            }
+        return {"joints": {"left_joint6": 0.0}}
+
+    monkeypatch.setattr(backend.lease, "rpc", rpc)
+    caps, _ = backend.call("evo_capabilities", {})
+    # Native Evo model.joint_bounds intersects tighter with RAX station joint_bounds.
+    assert caps["joint_bounds"] == {
+        "left_joint4": [0.1, 2.0],
+        "left_joint6": [-0.7, 0.75],
+        "right_joint7": [-1.57, 1.12],
+    }
+
+    pose = {
+        "position": [0.5, 0.2, 0.8],
+        "quaternion_xyzw": [0.0, 0.0, 0.0, 1.0],
+        "orientation_tolerance_rad": [0.05, 0.55, 0.05],
+    }
+    backend.call("evo_ik", {"frame": "base_link", "left": pose, "joint_bounds": {"left_joint6": [-0.9, 0.5]}})
+    method, ik_params = seen[-1]
+    assert method == "ik"
+    assert ik_params["left"]["orientation_tolerance_rad"] == [0.05, 0.55, 0.05]
+    assert ik_params["joint_bounds"] == {
+        "left_joint4": [0.1, 2.0],
+        "left_joint6": [-0.7, 0.5],
+        "right_joint7": [-1.57, 1.12],
+    }
+    # Disjoint caller joint_bounds vs station bounds is refused before RPC.
+    with pytest.raises(EvoRefused, match="intersection"):
+        backend.call("evo_ik", {"frame": "base_link", "left": pose, "joint_bounds": {"left_joint6": [0.8, 1.2]}})
+    # Schema rejects out-of-range orientation_tolerance_rad.
+    with pytest.raises(ValueError):
+        backend.call(
+            "evo_ik",
+            {
+                "frame": "base_link",
+                "left": {**pose, "orientation_tolerance_rad": [-0.1, 0.2, 0.0]},
+            },
+        )
+    # move_pair schema accepts left/right orientation_tolerance_rad.
+    backend.validate(
+        "evo_move_pair",
+        {
+            "frame": "base_link",
+            "waypoints": [
+                {
+                    "midpoint": [0.55, 0.0, 0.8],
+                    "separation": [0.0, 0.3, 0.0],
+                    "left_quaternion_xyzw": [0.0, 0.0, 0.0, 1.0],
+                    "right_quaternion_xyzw": [0.0, 0.0, 0.0, 1.0],
+                    "left_orientation_tolerance_rad": [0.05, 0.5, 0.05],
+                    "right_orientation_tolerance_rad": [0.05, 0.5, 0.05],
+                }
+            ],
+        },
+    )
+
+
+def test_evo_wait_prefers_rax_wait_action_and_falls_back_cleanly():
+    from sdk.evo import Evo
+
+    class WaitCtx:
+        supports_wait_action = True
+
+        def __init__(self, fail_wait_tool=False):
+            self.calls = []
+            self.fail_wait_tool = fail_wait_tool
+            self._polls = 0
+
+        def value(self, name, **args):
+            self.calls.append((name, args))
+            if name == "rax_wait_action":
+                if self.fail_wait_tool:
+                    raise RuntimeError("unknown tool: rax_wait_action")
+                self._polls += 1
+                return {
+                    "state": "running" if self._polls == 1 else "succeeded",
+                    "physical_stop_verified": True,
+                }
+            if name == "evo_action_status":
+                return {"state": "succeeded", "physical_stop_verified": True}
+            raise AssertionError(f"unexpected tool {name}")
+
+    ctx = WaitCtx()
+    res = Evo(ctx).wait({"action_id": "a1"}, timeout_s=15)
+    assert res["state"] == "succeeded"
+    assert [name for name, _ in ctx.calls] == ["rax_wait_action", "rax_wait_action"]
+    assert all(0.1 <= args["wait_s"] <= 10.0 for _, args in ctx.calls)
+
+    # Falls back to evo_action_status if rax_wait_action is unavailable.
+    ctx_fb = WaitCtx(fail_wait_tool=True)
+    res_fb = Evo(ctx_fb).wait({"action_id": "a2"}, timeout_s=5)
+    assert res_fb["state"] == "succeeded"
+    assert [name for name, _ in ctx_fb.calls] == ["rax_wait_action", "evo_action_status"]
+
+
+def test_evo_run_sequence_batches_without_double_preview_and_supports_cli(tmp_path, monkeypatch, capsys):
+    import sdk.evo as evo_mod
+    from sdk.evo import Evo
+
+    class SeqCtx:
+        supports_wait_action = True
+
+        def __init__(self, *, fail_step_tool=None):
+            self.calls = []
+            self.fail_step_tool = fail_step_tool
+            self._seq = 0
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def close(self):
+            pass
+
+        def value(self, name, **args):
+            self.calls.append((name, args))
+            if name == "evo_status":
+                return {"armed": True, "feedback_fresh": True, "motion_blocked": False, "active_action": None, "state": {}}
+            if name == "evo_preview":
+                return {"valid": True, "duration_s": 2.1, "min_limit_margin_rad": 0.2, "tightest_joint": "left_joint4"}
+            if name == "evo_observe":
+                return {"ok": True, "observation_id": "obs-1", "cameras": {"base": {"path": "runtime/frames/1/base.jpg"}}}
+            if name in ("evo_set_grip", "evo_follow_path", "evo_move_body"):
+                self._seq += 1
+                return {"action_id": f"act-{self._seq}"}
+            if name == "rax_wait_action":
+                if self.fail_step_tool and args["action_id"] == self.fail_step_tool:
+                    return {"action_id": args["action_id"], "state": "failed", "reason": "target tracking stalled", "physical_stop_verified": True}
+                return {"action_id": args["action_id"], "state": "succeeded", "reason": "completed", "physical_stop_verified": True}
+            raise AssertionError(f"unexpected tool {name}")
+
+    steps = [
+        {"kind": "set_grip", "side": "left", "position_rad": -0.52, "retain": False},
+        {"kind": "move_body", "targets": {"left_joint1": -0.3}, "speed_scale": 0.52},
+        {"kind": "observe", "label": "seated"},
+        {"kind": "set_grip", "side": "left", "position_rad": 0.0, "retain": True},
+        {"kind": "follow_path", "frame": "base_link", "waypoints": [{"left": {"position": [0.45, 0.18, 0.80], "quaternion_xyzw": [0, 0, 0, 1]}, "speed_scale": 0.45}]},
+    ]
+
+    # 1. Batched execution: zero evo_preview calls, one evo_status, rax_wait_action waiting, one final observe.
+    ctx = SeqCtx()
+    out = Evo(ctx).run_sequence(steps)
+    assert out["ok"] is True and out["completed"] == 5
+    names = [n for n, _ in ctx.calls]
+    assert "evo_preview" not in names
+    assert "evo_action_status" not in names
+    assert names.count("evo_status") == 1
+    assert names.count("rax_wait_action") == 4
+    assert names.count("evo_observe") == 2  # mid-sequence 'seated' + final
+    assert out["observation"]["label"] == "final"
+
+    # 2. Dry-run: lightweight evo_preview (no include_trajectory by default), no motion dispatched.
+    ctx_dry = SeqCtx()
+    dry = Evo(ctx_dry).run_sequence(steps, dry_run=True)
+    assert dry["ok"] is True and dry["dry_run"] is True
+    preview_calls = [args for n, args in ctx_dry.calls if n == "evo_preview"]
+    assert len(preview_calls) == 2
+    assert all("include_trajectory" not in args for args in preview_calls)
+    assert not any(n in ("evo_move_body", "evo_follow_path", "evo_set_grip") for n, _ in ctx_dry.calls)
+
+    # 3. Mid-sequence failure halts immediately and captures post-failure observation.
+    ctx_fail = SeqCtx(fail_step_tool="act-2")
+    failed = Evo(ctx_fail).run_sequence(steps)
+    assert failed["ok"] is False and failed["failed_step"] == 1 and failed["failed_kind"] == "move_body"
+    assert failed["failure_result"]["reason"] == "target tracking stalled"
+    assert failed["observation"]["label"] == "post_failure"
+
+    # 4. CLI `python -m api.evo run <file> --dry-run` works cleanly.
+    spec_file = tmp_path / "steps.json"
+    spec_file.write_text(json.dumps(steps))
+    monkeypatch.setattr(evo_mod, "Context", lambda: SeqCtx())
+    rc = evo_mod.main(["run", str(spec_file), "--dry-run"])
+    assert rc == 0
+    cli_out = json.loads(capsys.readouterr().out)
+    assert cli_out["ok"] is True and cli_out["dry_run"] is True
