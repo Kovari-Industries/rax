@@ -231,6 +231,39 @@ def test_agent_perception_cli_sam_and_dynamics(capsys):
     assert dyn_out["ok"] is True and dyn_out["source"] == "evo_dynamics"
     assert dyn_out["normal_force_n"] == pytest.approx(3.5)
     assert len(dyn_out["stiffness_n_m"]) == 3 and len(dyn_out["sag_mm"]) == 3
+    assert dyn_out["stiffness_source"] == "offline_estimate:jetson105_live_gains"
+    assert dyn_out["sag_source"] == "offline_estimate:jetson105_live_gains"
+
+    # When Evo provides native gravity_sag, stiffness, wrench, and gain provenance,
+    # cli_dynamics passes them through directly without overwriting with hardcoded gains.
+    live_ctx = _FakeCtx({
+        "evo_capabilities": {"tools": [{"name": "evo_dynamics", "inputSchema": {"properties": {"side": {}}}}]},
+        "evo_dynamics": {
+            "frame": "base_link",
+            "gain_source": "actuator_config",
+            "geometry_gain_source": "last_transmitted_mit_frame",
+            "telemetry_stamp_us": 1797540269900302,
+            "control_modes": ["POS_FORCE", "POS_FORCE", "MIT", "MIT", "MIT", "MIT", "MIT"],
+            "mit_kp": [None, None, 45.0, 80.0, 25.0, 200.0, 25.0],
+            "mit_kd": [None, None, 4.0, 5.0, 1.2, 2.5, 0.9],
+            "tau_ff_scale": [None, None, 0.43, 0.43, 0.5, 0.0, 0.62],
+            "jacobian_6x7": jac.tolist(),
+            "gravity_nm": [8.86, 0.05, -0.01, 3.05, 0.02, -0.10, -0.22],
+            "gravity_sag": {"cartesian_mm": [-10.3346, -0.1121, -2.1402]},
+            "translational_stiffness_diagonal": [26355.05, 3750.64, 647425.78],
+            "external_wrench": {"wrench_base": [-51.46, 0.37, 203.18, -0.18, -2.29, -0.01]},
+        },
+    })
+    rc = perception.main(["dynamics", "--side", "left"], context_factory=lambda: live_ctx)
+    assert rc == 0
+    live_out = json.loads(capsys.readouterr().out)
+    assert live_out["sag_mm"] == [-10.335, -0.112, -2.14]
+    assert live_out["stiffness_n_m"] == [26355.05, 3750.64, 647425.78]
+    assert live_out["sag_source"] == "last_transmitted_mit_frame"
+    assert live_out["stiffness_source"] == "last_transmitted_mit_frame"
+    assert live_out["gain_source"] == "actuator_config"
+    assert live_out["telemetry_stamp_us"] == 1797540269900302
+    assert live_out["wrench_base"][:3] == [-51.46, 0.37, 203.18]
 
 
 # ---------------------------------------------------------------------------
@@ -758,3 +791,30 @@ def test_digest_keyframe_overlays_and_learn_triggers_on_gate_bypassed_and_always
     summary2 = cmd_learn(args_always, runner=always_runner)
     assert summary2["trials_completed"] == 2 and always_revs["n"] == 1
     assert summary2["always_revise"] is True
+
+
+def test_cli_rejects_empty_and_directory_backend_options(tmp_path, capsys):
+    from rax.operator import configure as operator_configure
+    from rax.operator.learn import cmd_learn
+
+    # Empty string (e.g. unset $BACKEND_OPTS) fails at parse time instead of becoming Path('.').
+    with pytest.raises(SystemExit) as exc:
+        operator_cli.build_parser().parse_args([
+            "learn", "fold_towel", "--trials", "1", "--backend-options", "",
+        ])
+    assert exc.value.code == 2
+    assert "cannot be empty" in capsys.readouterr().err
+
+    # Passing a directory fails with a clear message instead of IsADirectoryError.
+    with pytest.raises(SystemExit) as exc2:
+        operator_configure.main([
+            "--task", "fold_towel", "--backend-options", str(tmp_path),
+        ])
+    assert exc2.value.code == 2
+    assert "expected a JSON file, got directory" in capsys.readouterr().err
+
+    args_dir = operator_cli.build_parser().parse_args([
+        "learn", "fold_towel", "--trials", "1", "--backend-options", str(tmp_path),
+    ])
+    with pytest.raises(ValueError, match="expected a JSON file, got directory"):
+        cmd_learn(args_dir)

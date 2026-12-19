@@ -35,14 +35,6 @@ def replay_series(session: Path, bundle: Path, registration: dict | None = None)
                 obs = snapshot / "observation.json"
                 updated = replay_registration(json.loads(obs.read_text()), registration)
                 obs.write_text(json.dumps(updated, allow_nan=False))
-                caps = snapshot / "capabilities.json"
-                value = json.loads(caps.read_text())
-                model = value.setdefault("model", {})
-                rules = registration["arm_joint_calibration"]
-                if model.get("arm_joint_calibration") and model["arm_joint_calibration"] != rules:
-                    raise ValueError("Replay arm calibration conflicts with recorded model")
-                model["arm_joint_calibration"] = rules
-                caps.write_text(json.dumps(value, allow_nan=False))
             validation = _validate_revised_policy(bundle, snapshot, physical=True)
             if registration is not None:
                 validation["calibration_scope"] = "relative_replay_only"

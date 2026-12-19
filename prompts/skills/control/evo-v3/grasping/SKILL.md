@@ -5,16 +5,16 @@ uses: [robot-interface, object-localization, visual-servoing]
 ---
 # Grasping, carrying, and placing
 
-## Hand mechanism and grip tools
+## Hand mechanism, FK links, and grip tools
 
-Each Yubi hand has one actuated revolute finger (`left_finger_joint1` or `right_finger_joint1`, URDF range `-0.9016` to `0.0 rad`) and one fixed opposing finger (`left_finger_joint2` / `right_finger_joint2`, fixed in URDF — not a controllable hardware joint). Neither `evo_gripper` nor `evo_set_grip` controls grip force, and Evo has no wrist force-torque sensor.
+Each gripper is driven by one actuated revolute joint (`left_finger_joint1` or `right_finger_joint1`, URDF range `-0.9016` to `0.0 rad`). Neither `evo_gripper` nor `evo_set_grip` controls grip force, and Evo has no wrist force-torque sensor.
 
 | Hardware mode | Behavior |
 |---|---|
-| `openarm` (default) | Host-side MIT impedance (backdrivable); does not home on activation. |
-| `yubi` | Motor POS_VEL servo; homes into the hard stop on activation. |
+| `openarm` (default) | Host-side MIT impedance (backdrivable); does not home on activation. On OpenArm hands, **`-0.90 rad` ≈ fully open (`~95 mm` aperture) and `0.0 rad` = closed** (verify visually if an unfamiliar gripper is mounted). |
+| `yubi` | Motor POS_VEL servo; homes into the hard stop on activation (one moving finger + one fixed opposing jaw). |
 
-`evo_capabilities` does not report which mode is active, and open/close direction should not be assumed from angle sign alone — check the fingers in a fresh image at session start to confirm open and closed angles.
+**Exact URDF FK link names (`evo_fk`):** `left_palm`, `right_palm`, `left_left_finger_pad`, `left_right_finger_pad`, `right_left_finger_pad`, `right_right_finger_pad` (do not guess `finger_link1`/`finger1`). Note that the URDF models symmetric sliding pads (`~46 mm` forward along palm `+Z` and `-18 mm` in palm `X` when closed on fine-tip hands; `~39 mm` along `+Z` on stock hands), whereas physical jaw bulk or fixed-toe asymmetry can sit lower than the pad center — verify underside clearance in a wrist view near contact.
 
 **Use `evo_set_grip(..., retain=True)` to grasp objects:**
 - **`evo_set_grip(side=..., position_rad=..., retain=True)`**: keeps the finger command across subsequent arm/body moves while armed and leased, and **allows a stationary finger blocked by an object to succeed** (reporting `grip_result.position_reached: false` with `state: "succeeded"`).

@@ -205,6 +205,51 @@ def rotate_vector(vector_xyz: Any, quaternion_xyzw: Any) -> np.ndarray:
     return quat_to_rotation_matrix(quaternion_xyzw) @ as_vector(vector_xyz, 3)
 
 
+def slerp_quaternion(q0_xyzw: Any, q1_xyzw: Any, fraction: float) -> list[float]:
+    """Spherical linear interpolation between two unit XYZW quaternions."""
+    t = float(fraction)
+    if not math.isfinite(t) or t < 0.0 or t > 1.0:
+        raise ValueError("fraction must lie in [0, 1]")
+    a = unit_vector(q0_xyzw, 4)
+    b = unit_vector(q1_xyzw, 4)
+    dot = float(np.dot(a, b))
+    if dot < 0.0:
+        b = -b
+        dot = -dot
+    dot = min(1.0, max(-1.0, dot))
+    if dot > 0.9995:
+        out = unit_vector(a + t * (b - a), 4)
+    else:
+        theta = math.acos(dot)
+        sin_theta = math.sin(theta)
+        out = (math.sin((1.0 - t) * theta) * a + math.sin(t * theta) * b) / sin_theta
+        out = unit_vector(out, 4)
+    return [float(x) for x in out.tolist()]
+
+
+def pivot_pose_about_point(
+    pose: Mapping[str, Any],
+    pivot_point: Any,
+    target_quaternion_xyzw: Any,
+) -> dict[str, list[float]]:
+    """Rotate a rigid pose to ``target_quaternion_xyzw`` while holding ``pivot_point`` fixed.
+
+    ``pivot_point`` is given in the same world frame as ``pose`` (e.g. a held fingertip or
+    cloth contact midpoint from ``evo_fk``) and treated as rigidly attached to ``pose``.
+    """
+    p0 = as_vector(pose["position"], 3)
+    r0 = quat_to_rotation_matrix(pose["quaternion_xyzw"])
+    q1 = unit_vector(target_quaternion_xyzw, 4)
+    r1 = quat_to_rotation_matrix(q1)
+    c = as_vector(pivot_point, 3)
+    local_offset = r0.T @ (c - p0)
+    p1 = c - r1 @ local_offset
+    return {
+        "position": [float(x) for x in p1.tolist()],
+        "quaternion_xyzw": [float(x) for x in q1.tolist()],
+    }
+
+
 def pose_to_se3(pose: Mapping[str, Any] | np.ndarray | Sequence[Any]) -> np.ndarray:
     """Convert a 4x4 SE(3) matrix or Evo pose dict ``{position, quaternion_xyzw}`` to a 4x4 float64 array."""
     if isinstance(pose, Mapping):

@@ -26,7 +26,6 @@ def scene():
             "serial": f"fixture-{name}", "registered": True, "geometry_validated": True,
             "camera_to_base": IDENTITY | {"position": [0, sign * 0.21, 0]},
             "camera_in_palm": IDENTITY, "palm_link": name.replace("arm", "palm"),
-            "fk_joint_map": RULES if name == "left_arm" else {},
         }
         landmarks[name] = {"points_base_m": (points + [0, sign * 0.01, 0]).tolist(),
                            "normal": [0, 0, 1], "origin_m": [0, 0, 0.8]}
@@ -37,7 +36,8 @@ def test_registration_replays_once_without_modifying_observation():
     obs, marks = scene()
     original = deepcopy(obs)
     fit = fit_pair(obs, marks)
-    assert fit["arm_joint_calibration"] == RULES
+    assert "arm_joint_calibration" not in fit
+    assert all("fk_joint_map" not in dev for dev in fit["devices"].values())
     assert np.median(fit["raw_landmark_errors_after_m"]) < 0.002
     replay = replay_registration(obs, fit)
     assert original == obs
@@ -83,9 +83,36 @@ def test_registration_rejects_degenerate_depth():
         fit_pair(obs, marks)
 
 
-def test_mounted_wrist_uses_model_correction_once_and_fails_closed(tmp_path, monkeypatch):
+def test_registration_rejects_legacy_maps():
+    obs, marks = scene()
+    candidate = fit_pair(obs, marks) | {"arm_joint_calibration": RULES}
+    with pytest.raises(ValueError, match="override arm geometry"):
+        replay_registration(obs, candidate)
+    with pytest.raises(ValueError, match="override arm geometry"):
+        refine_pairs(candidate, [])
+    obs["cameras"]["left_arm"]["fk_joint_map"] = RULES
+    with pytest.raises(ValueError, match="Legacy joint map"):
+        fit_pair(obs, marks)
+
+
+def test_shadow_rejects_offsets_before_loading_native_library(tmp_path):
+    from rax.harness.shadow_check import NativeAgentModel, StationShadowContext
+
+    model = {"arm_joint_calibration": RULES}
+    with pytest.raises(ValueError, match="offset"):
+        NativeAgentModel("missing.so", "robot.urdf", recorded_model=model)
+    snapshot = {"root": tmp_path, "capabilities": {"model": model}, "status": {}, "observation": {}}
+    with pytest.raises(ValueError, match="offset"):
+        StationShadowContext(snapshot, workspace=tmp_path)
+    snapshot["capabilities"] = {}
+    snapshot["observation"] = {"cameras": {"left_arm": {"fk_joint_map": RULES}}}
+    with pytest.raises(ValueError, match="legacy wrist"):
+        StationShadowContext(snapshot, workspace=tmp_path)
+
+
+def test_mounted_wrist_passes_encoder_angles_unchanged(tmp_path, monkeypatch):
     cfg = {"left": {"file": str(tmp_path/"camera.evr"), "serial": "fixture",
-                    "camera_in_palm": IDENTITY, "fk_joint_map": RULES}}
+                    "camera_in_palm": IDENTITY}}
     backend = EvoV3Backend(SimpleNamespace(root=tmp_path, backend_options={"wrist_captures": cfg}))
     q = {f"left_joint{i}": 0 for i in range(1, 8)} | {"carriage_joint": 0.0, "left_joint7": 0.35}
     obs = {"cameras": {"base": {"capture_time_state": {"source_us": 5000, "positions": q}}}}
@@ -98,16 +125,43 @@ def test_mounted_wrist_uses_model_correction_once_and_fails_closed(tmp_path, mon
         return {"poses": {"left_palm": IDENTITY}}
 
     monkeypatch.setattr(backend.lease, "rpc", rpc)
-    backend._result("evo_capabilities", {}, {"model": {"arm_joint_calibration": RULES}})
+    backend._result("evo_capabilities", {}, {"model": {"arm_joint_calibration": {
+        "left_joint7": {"scale": -1, "offset": 0},
+    }}})
     backend.artifacts._resolve_wrist_camera_to_base(obs, devices, wrists)
     assert received == [0.35]
-    backend._apply_capabilities({"model": {"arm_joint_calibration": {"left_joint7": {"scale": -1, "offset": 0}}}})
-    with pytest.raises(ValueError, match="Conflicting wrist"):
-        backend.artifacts._resolve_wrist_camera_to_base(obs, devices, wrists)
+
+
+@pytest.mark.parametrize("rule", [RULES["left_joint7"], {"scale": 2}, {"offset": False}, {"offset": float("nan")}])
+def test_invalid_model_blocks_arm_geometry_and_commands_but_preserves_stop_tools(tmp_path, monkeypatch, rule):
+    backend = EvoV3Backend(SimpleNamespace(root=tmp_path, backend_options={}))
+    caps = {"model": {"arm_joint_calibration": {"left_joint7": rule}}}
+    monkeypatch.setattr(backend.lease, "rpc", lambda *a, **kw: caps)
+    assert backend.probe_capabilities()
+    calls = []
+    monkeypatch.setattr(backend, "_native_call", lambda name, args: calls.append(name) or {})
+    for name, args in [
+        ("evo_move_body", {"targets": {"left_joint7": 0.2}}),
+        ("evo_fk", {"links": ["left_palm"]}),
+        ("evo_observe", {}),
+        ("evo_camera_geometry", {"camera": "left_arm", "capture_us": 1, "width": 16, "height": 12}),
+    ]:
+        with pytest.raises(EvoRefused, match="offset"):
+            backend.call(name, args)
+    for name, args in [("evo_hold", {}), ("evo_cancel", {"action_id": "action-a"}), ("evo_status", {})]:
+        backend.call(name, args)
+    assert calls == ["evo_hold", "evo_cancel", "evo_status"]
     backend._apply_capabilities({"model": {}})
-    with pytest.raises(EvoRefused, match="Wrist calibration"):
+    backend.call("evo_fk", {"links": ["left_palm"]})
+    assert calls[-1] == "evo_fk"
+
+
+def test_probe_failure_requires_capabilities_before_motion(tmp_path, monkeypatch):
+    backend = EvoV3Backend(SimpleNamespace(root=tmp_path, backend_options={}))
+    monkeypatch.setattr(backend.lease, "rpc", lambda *a, **kw: None)
+    assert not backend.probe_capabilities()
+    with pytest.raises(EvoRefused, match="without Evo capabilities"):
         backend.call("evo_move_body", {"targets": {"left_joint7": 0.2}})
-    assert received == [0.35]
 
 
 def test_stationary_refinement_preserves_prior_and_checks_pose_diversity():

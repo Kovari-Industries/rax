@@ -4,12 +4,65 @@ import copy
 import hashlib
 import json
 import math
+from pathlib import Path
 import uuid
 
 from rax.workspace_files import new_output_directory, write_bytes
 
 from .camera_images import decode_camera_jpeg, inline_jpeg
+from .client import EvoRefused
 from .contract import CAMERAS
+
+
+def _rotate_quat(quat, vec):
+    qx, qy, qz, qw = (float(c) for c in quat)
+    norm = math.sqrt(qx * qx + qy * qy + qz * qz + qw * qw)
+    if not math.isfinite(norm) or abs(norm - 1.0) > 1e-2:
+        raise EvoRefused("invalid camera orientation")
+    qx, qy, qz, qw = qx / norm, qy / norm, qz / norm, qw / norm
+    vx, vy, vz = (float(c) for c in vec)
+    tx, ty, tz = 2.0 * (qy * vz - qz * vy), 2.0 * (qz * vx - qx * vz), 2.0 * (qx * vy - qy * vx)
+    return [vx + qw * tx + (qy * tz - qz * ty), vy + qw * ty + (qz * tx - qx * tz), vz + qw * tz + (qx * ty - qy * tx)]
+
+
+def _camera_pose(cam):
+    pose = cam.get("camera_to_base")
+    if not isinstance(pose, dict):
+        raise EvoRefused("metric camera geometry unavailable")
+    origin, quat = pose.get("position"), pose.get("quaternion_xyzw")
+    if any(not isinstance(seq, list) or len(seq) != n or not all(type(v) in (int, float) and math.isfinite(v) for v in seq) for seq, n in ((origin, 3), (quat, 4))):
+        raise EvoRefused("invalid camera pose")
+    return [float(v) for v in origin], [float(v) for v in quat]
+
+
+def _undistort_pixels(cam, pixels):
+    import cv2
+    import numpy as np
+
+    w, h = cam.get("width"), cam.get("height")
+    if type(w) is not int or type(h) is not int or w <= 0 or h <= 0:
+        raise EvoRefused("invalid image dimensions")
+    pts = []
+    for px in pixels:
+        if not isinstance(px, (list, tuple)) or len(px) != 2 or not all(type(c) in (int, float) and math.isfinite(c) for c in px):
+            raise EvoRefused("pixel must be a finite [u, v] pair")
+        u, v = float(px[0]), float(px[1])
+        if not (0.0 <= u < float(w) and 0.0 <= v < float(h)):
+            raise EvoRefused("pixel out of image bounds")
+        pts.append([u, v])
+    intr = cam.get("intrinsics") if isinstance(cam.get("intrinsics"), dict) else {}
+    try:
+        k_mat = np.asarray(cam.get("k", intr.get("k")), dtype=np.float64).reshape(3, 3)
+        raw_d = cam.get("distortion", intr.get("d"))
+        dist = np.asarray(raw_d if raw_d else [0.0, 0.0, 0.0, 0.0], dtype=np.float64).reshape(-1)
+    except (TypeError, ValueError) as exc:
+        raise EvoRefused("invalid camera intrinsics") from exc
+    if not (np.all(np.isfinite(k_mat)) and np.all(np.isfinite(dist))):
+        raise EvoRefused("invalid camera intrinsics")
+    rays = cv2.undistortPoints(np.asarray(pts, dtype=np.float64)[:, None, :], k_mat, dist)[:, 0, :]
+    if not np.all(np.isfinite(rays)):
+        raise EvoRefused("invalid camera ray")
+    return pts, rays, w, h
 
 
 class ObservationStore:
@@ -17,11 +70,112 @@ class ObservationStore:
         self.workspace = workspace
         self._wrist_captures = wrist_captures
         self.client = client
-        self.arm_joint_calibration = {}
+        self._observations = {}
+
+    def local_wrist_cameras(self, *, depth_only=False):
+        if not self._wrist_captures or (depth_only and not self._wrist_captures.get("include_depth_png", True)):
+            return []
+        return [f"{side}_arm" for side in sorted(self._wrist_captures.get("devices", {}))]
+
+    def _load_local_camera(self, observation_id, camera):
+        if not isinstance(observation_id, str) or not observation_id:
+            raise EvoRefused("unknown or expired observation")
+        meta = None
+        cached = self._observations.get(observation_id)
+        if cached is not None and (cached / "meta.json").is_file():
+            meta = json.loads((cached / "meta.json").read_text(encoding="utf-8"))
+        else:
+            frames_root = (self.workspace / "runtime" / "frames").resolve()
+            if frames_root.is_dir():
+                for cand in sorted((p for p in frames_root.iterdir() if p.is_dir()), key=lambda p: p.stat().st_mtime, reverse=True):
+                    mp = cand / "meta.json"
+                    if not mp.is_file():
+                        continue
+                    try:
+                        item = json.loads(mp.read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        continue
+                    for key in (item.get("observation_id"), item.get("frame_id")):
+                        if isinstance(key, str) and key:
+                            self._observations[key] = cand
+                    if observation_id in (item.get("observation_id"), item.get("frame_id")):
+                        meta = item
+                        break
+        if meta is None:
+            raise EvoRefused("unknown or expired observation")
+        cam = (meta.get("cameras") or {}).get(camera)
+        if not isinstance(cam, dict):
+            raise EvoRefused("camera unavailable")
+        if "fk_joint_map" in cam:
+            raise EvoRefused("Legacy wrist joint maps are unsupported")
+        if cam.get("geometry_validated") is not True:
+            raise EvoRefused("metric camera geometry unavailable")
+        return meta, cam
+
+    def camera_ray(self, observation_id, camera, pixel):
+        meta, cam = self._load_local_camera(observation_id, camera)
+        _, rays, _, _ = _undistort_pixels(cam, [pixel])
+        x, y = float(rays[0, 0]), float(rays[0, 1])
+        origin, quat = _camera_pose(cam)
+        inv = 1.0 / math.sqrt(x * x + y * y + 1.0)
+        direction = _rotate_quat(quat, [x * inv, y * inv, inv])
+        if not all(math.isfinite(v) for v in direction):
+            raise EvoRefused("invalid camera ray")
+        return {
+            "observation_id": str(meta.get("observation_id") or observation_id),
+            "camera": camera, "frame": "base_link", "origin": origin, "direction": direction,
+            "capture_us": cam.get("capture_us"), "depth_available": cam.get("depth_available") is True,
+        }
+
+    def pixel_to_position(self, observation_id, camera, pixels, radius=3):
+        import cv2
+        import numpy as np
+
+        if not isinstance(pixels, list) or not (1 <= len(pixels) <= 64):
+            raise EvoRefused("expected 1 to 64 pixels")
+        if type(radius) is not int or not (0 <= radius <= 15):
+            raise EvoRefused("radius must be at most 15 pixels")
+        meta, cam = self._load_local_camera(observation_id, camera)
+        if cam.get("depth_available") is not True or cam.get("registered") is not True or not isinstance(cam.get("depth_path"), str):
+            raise EvoRefused("registered depth unavailable for this camera")
+        ws_root = Path(self.workspace).resolve()
+        depth_file = (ws_root / cam["depth_path"]).resolve()
+        if not depth_file.is_relative_to(ws_root) or not depth_file.is_file():
+            raise EvoRefused("registered depth payload unavailable")
+        pts, rays, w, h = _undistort_pixels(cam, pixels)
+        depth = cv2.imread(str(depth_file), cv2.IMREAD_UNCHANGED)
+        if depth is None or depth.ndim != 2 or depth.dtype != np.uint16 or depth.shape != (h, w):
+            raise EvoRefused("depth image dimensions mismatch color frame")
+        scale = float(cam.get("depth_scale_m", 0.001))
+        if not math.isfinite(scale) or scale <= 0.0:
+            raise EvoRefused("invalid depth_scale_m")
+        origin, quat = _camera_pose(cam)
+        points = []
+        for (u, v), (x, y) in zip(pts, rays):
+            cu, cv = min(max(int(round(u)), 0), w - 1), min(max(int(round(v)), 0), h - 1)
+            patch = depth[max(0, cv - radius) : min(h, cv + radius + 1), max(0, cu - radius) : min(w, cu + radius + 1)]
+            valid = patch[patch > 0].astype(np.float64) * scale
+            if valid.size == 0:
+                points.append({"pixel": [u, v], "error": "no valid depth", "valid_fraction": 0.0})
+                continue
+            d_m = float(np.median(valid))
+            rot = _rotate_quat(quat, [float(x) * d_m, float(y) * d_m, d_m])
+            pos = [origin[i] + rot[i] for i in range(3)]
+            if not all(math.isfinite(c) for c in pos):
+                raise EvoRefused("invalid back-projected point")
+            points.append({
+                "pixel": [u, v], "position": pos, "depth_m": d_m,
+                "valid_fraction": float(valid.size) / float(patch.size), "spread_m": float(valid.max() - valid.min()),
+            })
+        return {
+            "observation_id": str(meta.get("observation_id") or observation_id),
+            "camera": camera, "frame": "base_link", "capture_us": cam.get("capture_us"),
+            "radius": radius, "points": points,
+        }
 
     def _resolve_wrist_camera_to_base(self, observation, devices, wrists):
         """Use measured feedback within Evo's 20 ms capture-state matching window."""
-        from .wrist_captures import apply_fk_joint_map, compose_pose
+        from .wrist_captures import compose_pose
 
         def match(state, stamp, side):
             if not isinstance(state, dict) or type(state.get("source_us")) is not int:
@@ -32,7 +186,7 @@ class ObservationStore:
             chain = {"carriage_joint", *(f"{side}_joint{i}" for i in range(1, 8))}
             return (abs(state["source_us"] - stamp) <= 20_000 and isinstance(positions, dict)
                     and all(type(positions.get(j)) in (float, int) and math.isfinite(positions[j])
-                            for j in chain | set(devices[side].get("fk_joint_map", {}))))
+                            for j in chain))
 
         base = observation["cameras"]["base"].get("capture_time_state")
         history = None
@@ -56,29 +210,16 @@ class ObservationStore:
                 if state is None:
                     continue
             link = dev["palm_link"]
-            # Evo's calibrated model already consumes encoder angles. Applying
-            # the same rule twice would silently flip the physical wrist back.
-            rules = {}
-            for joint, rule in dev.get("fk_joint_map", {}).items():
-                active = self.arm_joint_calibration.get(joint)
-                if active is None:
-                    rules[joint] = rule
-                elif active != rule:
-                    raise ValueError(f"Conflicting wrist and arm calibration for {joint}")
-            # Batch only the same measured state and disjoint arm corrections.
-            local = link == f"{side}_palm" and all(j.startswith(f"{side}_joint") for j in rules)
-            group = groups.setdefault((id(state), None if local else side),
-                                      (state["positions"], {}, {}))
-            group[1].update(rules)
-            group[2][name] = (link, dev["camera_in_palm"])
+            # Share FK only between cameras matched to the same measured sample.
+            _, mounted = groups.setdefault(id(state), (state["positions"], {}))
+            mounted[name] = (link, dev["camera_in_palm"])
 
         result = {}
-        for positions, rules, mounted in groups.values():
+        for positions, mounted in groups.values():
             links = sorted({link for link, _ in mounted.values()})
+            joints = {k: v for k, v in positions.items() if type(v) in (int, float) and math.isfinite(v)}
             try:
-                fk = self.client.rpc(
-                    "fk", {"joints": apply_fk_joint_map(positions, rules), "links": links}, timeout=1.0
-                )
+                fk = self.client.rpc("fk", {"joints": joints, "links": links}, timeout=1.0)
             except (OSError, ValueError):
                 continue
             if fk.get("frame", "base_link") != "base_link":
@@ -99,6 +240,8 @@ class ObservationStore:
             for camera, metadata in value.get("cameras", {}).items():
                 if camera not in CAMERAS or not isinstance(metadata, dict):
                     raise ValueError("invalid camera identity")
+                if "fk_joint_map" in metadata:
+                    raise EvoRefused("Legacy wrist joint maps are unsupported")
                 encoded = metadata.pop("jpeg")
                 jpeg = base64.b64decode(encoded, validate=True)
                 with decode_camera_jpeg(jpeg) as pixels:
@@ -172,6 +315,9 @@ class ObservationStore:
                             raise
                         value.setdefault("errors", {})["wrist_captures"] = str(exc)
             write_bytes(workspace, root / "meta.json", json.dumps(value, allow_nan=False, indent=2).encode())
+            for key in (value.get("observation_id"), value.get("frame_id")):
+                if isinstance(key, str) and key:
+                    self._observations[key] = root
             return value, images
 
     def save_sam(self, value):

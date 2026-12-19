@@ -85,6 +85,7 @@ Each cell shows whether the option takes a value, acts as a flag, or is unavaila
 |---|---|---|---|---|---|
 | `--preset` | value | value | value | — | Select a harness preset (default sol). |
 | `--policy` | value | value | — | — | Supply a bundle directory or policy.json for a run or revision series. |
+| `--seed-policy` | value | — | — | value | Copy a starting PolicyBundle into `agent-workspace/code/<task>_policy/` for live in-episode agent handoff. |
 | `--policy-execute` | flag | flag | — | flag | Permit policy motion after normal authorization. Default is preview. |
 | `--observe-only` | flag | flag | — | flag | Permit only the installed wrist viewing path for one fold_towel episode, then capture RGB-D and preview reach. |
 | `--policy-episodes` | value | — | — | value | Set the episode count (default 1). |
@@ -115,7 +116,7 @@ Each cell shows whether the option takes a value, acts as a flag, or is unavaila
 | `--task` | — | — | value | — | Required task ID. Run and learn take it positionally. |
 | `--cli` | — | — | value | value | Select the agent executable when configuring or launching. |
 | `--agent-python` | — | — | value | — | Choose the base interpreter for the workspace environment. |
-| `--agent-effort` | — | — | value | — | Save a reasoning effort override. |
+| `--agent-effort` | value | value | value | — | Save a reasoning effort override. |
 | `--agent-model` | value | value | value | — | Save a model override. |
 | `--local-model-port` | value | value | value | — | Select the local OpenCode inference server port. |
 | `--agent-limits` | — | — | value | — | Supply budget settings as JSON or a file. |

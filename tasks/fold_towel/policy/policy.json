@@ -6,7 +6,6 @@
       "impedance_valid_for_s": 30.0,
       "laydown_impedance_preset": "compliant_surface",
       "max_action_horizon_s": 22.0,
-      "min_effective_arm_velocity_rad_s": 0.12,
       "model_busy_backoff_s": [
         0.05,
         0.08,
@@ -19,7 +18,7 @@
       "rate_limit_speed_factor": 0.65,
       "sag_compensation": false,
       "strict_dynamics_check": false,
-      "use_contact_stop": true
+      "use_contact_stop": false
     },
     "fold1": {
       "apex_scale": 0.5,
@@ -240,10 +239,10 @@
   "source_hashes": {
     "geometry.py": "173c0137439cc6082355fdef66205bb562df9063f23ed95264a25fcdf2918510",
     "gripper_profiles.json": "0c2bf2154552a91294acde6f14772c1b15346f967aa44e8544c8365dabdddc23",
-    "perception.py": "c4795703f572ab76f2165272837c4745c183f16425e4aa0e26627bab0294882a",
-    "pickup.py": "c2f407a7b33fb1c4228d99f8d7488b8a00f40fa4bd22eae36351eb4e43c4dc4f",
-    "policy.py": "d3f25ee2e331cd64f71356bba25d190e2fcdfb40c2bbb48fe853fb43f3e42f14",
-    "qualification.py": "d89982bb2933caf8ee00dc05c8fb0f1c4f4e25fdce039fa90d7b7e4271d69bd1",
+    "perception.py": "be0531fe9eaa87bf4534d295a642cf92f31199b0803bf44ec3a962a63138484d",
+    "pickup.py": "78d3a8fb387e29f914c35a085b93313373f63526acd7d8c6e39e9e282cf2f1fd",
+    "policy.py": "623aeec04f8c4e2a6a8baeddcfd50c4f0eca694454c12accdfa9ef865722aeac",
+    "qualification.py": "3730c900e975ae69f81301401c13f29cf35cfca48286493f76a759dfa97fc549",
     "trajectories.py": "00ddcfc552b8719eab6e832a113985f36733878fa693ca291b5c206e119e0c54"
   },
   "status": "rehearsed",

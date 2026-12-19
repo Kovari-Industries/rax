@@ -34,13 +34,9 @@ class ApproachChecks:
                 if (camera.get("camera") is None or camera.get("depth") is None
                         or not meta.get("geometry_validated") or not isinstance(meta.get("capture_us"), int)):
                     return f"calibrated_wrist_rgbd_required:{name}"
-        if r.execute:
-            # Arm motion and wrist transformations must use the same physical model.
-            rules = (r.caps.get("model") or {}).get("arm_joint_calibration") or {}
-            for name, camera in cams.items():
-                expected = (camera.get("meta") or {}).get("fk_joint_map") or {}
-                if any(rules.get(joint) != rule for joint, rule in expected.items()):
-                    return f"wrist_arm_calibration_mismatch:{name}"
+        for name, camera in cams.items():
+            if "fk_joint_map" in (camera.get("meta") or {}):
+                return f"unsupported_wrist_joint_map:{name}"
         return None
 
     def initial_plane(self, cams: Mapping[str, Any]) -> tuple[Any, str, bool]:
@@ -417,7 +413,7 @@ class ApproachChecks:
                     if not self._retryable(last):
                         return None, {}, last or "preview_refused"
                     continue
-                if index == 1 and r.mode in ("full_quarter_fold", "observe_only") and cfg.get("preview_predicted_second_fold", True):
+                if index == 1 and r.mode in ("full_quarter_fold", "observe_only") and cfg.get("preview_predicted_second_fold", r.mode == "observe_only"):
                     half = dc_replace(fp, corners_base=r.traj.predicted_half_corners(c, direction))
                     second, _, last = self.qualified_plan(half, 2, plan.travel_dir_base, predicted=True)
                     if second is None:

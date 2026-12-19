@@ -30,9 +30,9 @@ from typing import Any
 import numpy as np
 
 from rax.robots.evo_v3.client import EvoRefused
-from rax.robots.evo_v3.options import EvoOptions
+from rax.robots.evo_v3.options import EvoOptions, arm_directions
 from rax.robots.evo_v3.station import StationProfile
-from sdk.policy_contract import load_policy
+from sdk.policy_contract import load_policy, reject_joint_overrides
 
 SHADOW_CHECK_SCHEMA = "rax.shadow-check/1"
 MAX_HORIZON_S = 29.9
@@ -76,8 +76,9 @@ class NativeAgentModel:
         *,
         packages: Sequence[str | Path] = (),
         allowed_collision_pairs: Sequence[Sequence[str]] = (),
-        arm_joint_calibration: Mapping[str, Any] | None = None,
+        recorded_model: Mapping[str, Any] | None = None,
     ) -> None:
+        directions = arm_directions({} if recorded_model is None else recorded_model)
         lib_path = Path(library_path).expanduser().resolve()
         urdf_file = Path(urdf_path).expanduser().resolve()
         if not lib_path.is_file():
@@ -104,7 +105,8 @@ class NativeAgentModel:
 
         config = {
             "urdf": urdf_file.read_text(encoding="utf-8"),
-            "arm_joint_calibration": dict(arm_joint_calibration or {}),
+            # Native model ABI uses a rule per joint. Only reproduce Evo's direction signs.
+            "arm_joint_calibration": {k: {"scale": v, "offset": 0.0} for k, v in directions.items()},
             "packages": [str(Path(p).expanduser().resolve()) for p in packages],
             "allowed_collision_pairs": [list(pair) for pair in allowed_collision_pairs],
         }
@@ -113,9 +115,12 @@ class NativeAgentModel:
             raise RuntimeError("Native evo_agent_model_create returned null handle")
         self._handle: int | None = int(handle)
         self.description = self.call("description", {})
-        if arm_joint_calibration and self.description.get("arm_joint_calibration") != arm_joint_calibration:
+        try:
+            if arm_directions(self.description) != directions:
+                raise ValueError("Native arm directions differ from the recorded model")
+        except ValueError:
             self.close()
-            raise ValueError("Native model did not apply requested arm joint calibration")
+            raise
 
     def call(self, method: str, params: Mapping[str, Any]) -> dict[str, Any]:
         if self._handle is None:
@@ -231,11 +236,16 @@ class StationShadowContext:
         self.overshoot_tolerance_rad = float(overshoot_tolerance_rad)
 
         self.capabilities = copy.deepcopy(snapshot["capabilities"])
+        arm_directions(self.capabilities.get("model", {}))
         self.status = copy.deepcopy(snapshot["status"])
         self.observation = copy.deepcopy(snapshot["observation"])
         self.fk_snapshot = copy.deepcopy(snapshot.get("fk") or {})
         self.dynamics_snapshot = copy.deepcopy(snapshot.get("dynamics") or {})
         self.backend_options = copy.deepcopy(snapshot.get("backend_options") or {})
+
+        cameras = self.observation.get("cameras", {})
+        if any(isinstance(cam, dict) and "fk_joint_map" in cam for cam in cameras.values()):
+            raise ValueError("Station replay does not support legacy wrist joint maps")
 
         # Merge fixed_sim_joints & joint_bounds from capabilities + backend_options into StationProfile.
         fixed_joints = sorted(
@@ -253,6 +263,7 @@ class StationShadowContext:
 
         opts = EvoOptions(
             {
+                **self.backend_options,
                 **({"fixed_sim_joints": list(fixed_joints)} if fixed_joints else {}),
                 **(
                     {"joint_bounds": {k: [float(v[0]), float(v[1])] for k, v in joint_bounds.items()}}
@@ -473,30 +484,56 @@ class StationShadowContext:
         joints = dict(self.positions)
         if isinstance(kwargs.get("joints"), Mapping):
             joints.update({str(k): float(v) for k, v in kwargs["joints"].items()})
+        max_candidates = int(kwargs.get("max_candidates", 1) or 1)
+        joint_margin = float(kwargs.get("joint_margin_rad", self.arm_soft_margin_rad))
+        seed_joints = kwargs.get("seed_joints") if isinstance(kwargs.get("seed_joints"), Mapping) else None
+        joint_bounds = kwargs.get("joint_bounds") if isinstance(kwargs.get("joint_bounds"), Mapping) else None
         try:
             if self.native_model is not None:
-                reply = self.native_model.call(
-                    "ik",
-                    {
-                        "joints": joints,
-                        "recovery_start": self.positions,
-                        "frame": frame,
-                        "left": left,
-                        "right": right,
-                        "precise": bool(kwargs.get("precise", False)),
-                        "overshoot_tolerance_rad": self.overshoot_tolerance_rad,
-                        "joint_margin_rad": self.arm_soft_margin_rad,
-                    },
-                )
+                payload: dict[str, Any] = {
+                    "joints": joints,
+                    "recovery_start": self.positions,
+                    "frame": frame,
+                    "left": left,
+                    "right": right,
+                    "precise": bool(kwargs.get("precise", False)),
+                    "overshoot_tolerance_rad": self.overshoot_tolerance_rad,
+                    "joint_margin_rad": joint_margin,
+                }
+                if max_candidates > 1:
+                    payload["max_candidates"] = max_candidates
+                if seed_joints:
+                    payload["seed_joints"] = {str(k): float(v) for k, v in seed_joints.items()}
+                if joint_bounds:
+                    payload["joint_bounds"] = {
+                        str(k): [float(b[0]), float(b[1])] for k, b in joint_bounds.items()
+                    }
+                reply = self.native_model.call("ik", payload)
             else:
+                arm_q = {k: v for k, v in joints.items() if k.startswith(("left_joint", "right_joint"))}
+                if seed_joints:
+                    for k, v in seed_joints.items():
+                        if k in arm_q:
+                            arm_q[k] = float(v)
                 reply = {
-                    "joints": {
-                        k: v for k, v in joints.items() if k.startswith(("left_joint", "right_joint"))
-                    },
+                    "joints": arm_q,
                     "min_limit_margin_rad": 0.15,
                     "tightest_joint": "left_joint4",
+                    "distance_from_current_rad": 0.0,
+                    "gravity_torque_norm_nm": 0.0,
+                    "max_gravity_torque_nm": 0.0,
                     "shadow_kinematic_approximation": True,
                 }
+                if max_candidates > 1:
+                    reply["candidates"] = [{
+                        "joints": dict(arm_q),
+                        "min_limit_margin_rad": 0.15,
+                        "tightest_joint": "left_joint4",
+                        "distance_from_current_rad": 0.0,
+                        "gravity_torque_norm_nm": 0.0,
+                        "max_gravity_torque_nm": 0.0,
+                        "seed_label": "primary",
+                    }]
             self.ik_checks.append({"ok": True, "frame": frame})
             return reply
         except RuntimeError as exc:
@@ -819,7 +856,7 @@ def run_station_shadow_check(
             resolved_urdf,
             packages=packages,
             allowed_collision_pairs=allowed_collision_pairs,
-            arm_joint_calibration=(snapshot["capabilities"].get("model") or {}).get("arm_joint_calibration"),
+            recorded_model=snapshot["capabilities"].get("model", {}),
         )
 
     params = copy.deepcopy(bundle.parameters)
@@ -827,6 +864,7 @@ def run_station_shadow_check(
         params.update(copy.deepcopy(dict(parameters_override)))
 
     try:
+        reject_joint_overrides(params)
         with tempfile.TemporaryDirectory(prefix="rax-shadow-") as tmp:
             ws = Path(tmp) / "agent-workspace"
             ws.mkdir(parents=True, exist_ok=True)

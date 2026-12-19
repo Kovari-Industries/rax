@@ -188,10 +188,30 @@ def _summarize_trace(
         if ev.get("event") == "gate_bypassed"
     ]
 
+    def _delta_mm(actual: Any, planned: Any) -> list[float] | None:
+        if not (isinstance(actual, (list, tuple)) and isinstance(planned, (list, tuple))
+                and len(actual) == 3 and len(planned) == 3):
+            return None
+        try:
+            vals = [(float(a) - float(p)) * 1000.0 for a, p in zip(actual, planned)]
+        except (TypeError, ValueError):
+            return None
+        return [round(v, 2) for v in vals] if all(math.isfinite(v) for v in vals) else None
+
     planned_vs_actual_palms: list[dict[str, Any]] = []
+    tracking_endpoints: list[dict[str, Any]] = []
+    tracking_failures: list[dict[str, Any]] = []
+    side_deltas: dict[str, list[list[float]]] = {"left": [], "right": []}
+    max_palm_err_mm = 0.0
+    max_nip_err_mm = 0.0
+    max_joint_err_rad = 0.0
+    worst_joint: str | None = None
+    stalls_or_timeouts = 0
+
     for ev in raw_trace:
-        if ev.get("event") in ("laydown_check", "approach_fk", "approach_hover_fk", "approach_stopped_fk"):
-            entry: dict[str, Any] = {"event": ev["event"], "stage": ev.get("stage"), "reason": ev.get("reason")}
+        etype = ev.get("event")
+        if etype in ("laydown_check", "approach_fk", "approach_hover_fk", "approach_stopped_fk"):
+            entry: dict[str, Any] = {"event": etype, "stage": ev.get("stage"), "reason": ev.get("reason")}
             for k in (
                 "left_error_m", "right_error_m",
                 "left_planned_palm", "left_actual_palm",
@@ -199,7 +219,90 @@ def _summarize_trace(
             ):
                 if k in ev:
                     entry[k] = ev[k]
+            for s in ("left", "right"):
+                d_mm = _delta_mm(ev.get(f"{s}_actual_palm"), ev.get(f"{s}_planned_palm"))
+                if d_mm is not None:
+                    entry[f"{s}_delta_xyz_mm"] = d_mm
+                    side_deltas[s].append(d_mm)
+                err_m = ev.get(f"{s}_error_m")
+                if isinstance(err_m, (int, float)) and math.isfinite(float(err_m)):
+                    max_palm_err_mm = max(max_palm_err_mm, float(err_m) * 1000.0)
             planned_vs_actual_palms.append(entry)
+            tracking_endpoints.append(entry)
+        elif etype == "pickup_endpoint":
+            side = str(ev.get("side", ""))
+            tgt = ev.get("target") if isinstance(ev.get("target"), Mapping) else {}
+            planned = tgt.get("position") if isinstance(tgt, Mapping) else None
+            actual = ev.get("actual_palm")
+            d_mm = ev.get("delta_xyz_mm") if isinstance(ev.get("delta_xyz_mm"), list) else _delta_mm(actual, planned)
+            palm_err_m = ev.get("palm_error_m")
+            nip_err_m = ev.get("nip_error_m")
+            clear_m = ev.get("hand_clearance_m")
+            entry = {
+                "event": etype,
+                "stage": ev.get("stage"),
+                "side": side,
+                "phase": ev.get("phase"),
+                "planned_palm": planned,
+                "actual_palm": actual,
+                "delta_xyz_mm": d_mm,
+                "palm_error_mm": round(float(palm_err_m) * 1000.0, 2) if isinstance(palm_err_m, (int, float)) and math.isfinite(float(palm_err_m)) else None,
+                "nip_error_mm": round(float(nip_err_m) * 1000.0, 2) if isinstance(nip_err_m, (int, float)) and math.isfinite(float(nip_err_m)) else None,
+                "hand_clearance_mm": round(float(clear_m) * 1000.0, 2) if isinstance(clear_m, (int, float)) and math.isfinite(float(clear_m)) else None,
+            }
+            if isinstance(ev.get("joint_errors_rad"), Mapping):
+                entry["joint_errors_rad"] = dict(ev["joint_errors_rad"])
+            for k in ("tracking_rms_rad", "peak_effort_nm", "max_joint_error_rad", "worst_joint"):
+                if ev.get(k) is not None:
+                    entry[k] = ev[k]
+            if d_mm is not None and side in side_deltas:
+                side_deltas[side].append(d_mm)
+            if entry["palm_error_mm"] is not None:
+                max_palm_err_mm = max(max_palm_err_mm, float(entry["palm_error_mm"]))
+            if entry["nip_error_mm"] is not None:
+                max_nip_err_mm = max(max_nip_err_mm, float(entry["nip_error_mm"]))
+            if isinstance(entry.get("max_joint_error_rad"), (int, float)) and float(entry["max_joint_error_rad"]) > max_joint_err_rad:
+                max_joint_err_rad = float(entry["max_joint_error_rad"])
+                worst_joint = str(entry.get("worst_joint") or "") or worst_joint
+            planned_vs_actual_palms.append(entry)
+            tracking_endpoints.append(entry)
+        elif etype in ("pickup_action_failed", "approach_action_failed", "pickup_interrupted"):
+            receipt = ev.get("receipt") if isinstance(ev.get("receipt"), Mapping) else {}
+            reason = str(ev.get("reason") or receipt.get("reason") or "")
+            if any(tok in reason.lower() for tok in ("stall", "timeout", "tracking")):
+                stalls_or_timeouts += 1
+            dyn = receipt.get("dynamics") if isinstance(receipt.get("dynamics"), Mapping) else {}
+            rec: dict[str, Any] = {
+                "event": etype,
+                "stage": ev.get("stage"),
+                "reason": reason,
+                "state": receipt.get("state"),
+                "physical_stop_verified": receipt.get("physical_stop_verified"),
+            }
+            if dyn.get("tracking_rms_rad") is not None:
+                rec["tracking_rms_rad"] = dyn.get("tracking_rms_rad")
+            if dyn.get("peak_effort_nm") is not None:
+                rec["peak_effort_nm"] = dyn.get("peak_effort_nm")
+            if isinstance(ev.get("joint_errors_rad"), Mapping):
+                rec["joint_errors_rad"] = dict(ev["joint_errors_rad"])
+            tracking_failures.append(rec)
+
+    mean_delta_xyz_mm = {
+        s: [round(sum(v[axis] for v in rows) / len(rows), 2) for axis in range(3)]
+        for s, rows in side_deltas.items()
+        if rows
+    }
+    tracking_summary: dict[str, Any] = {
+        "endpoint_count": len(tracking_endpoints),
+        "max_palm_error_mm": round(max_palm_err_mm, 2) if tracking_endpoints else None,
+        "max_nip_error_mm": round(max_nip_err_mm, 2) if max_nip_err_mm > 0.0 else None,
+        "mean_delta_xyz_mm": mean_delta_xyz_mm,
+        "max_joint_error_rad": round(max_joint_err_rad, 4) if max_joint_err_rad > 0.0 else None,
+        "worst_joint": worst_joint,
+        "stalls_or_timeouts": stalls_or_timeouts,
+        "failures": tracking_failures,
+        "endpoints": tracking_endpoints,
+    }
 
     hover_refinements = [
         {k: ev[k] for k in ("stage", "applied", "sides") if k in ev}
@@ -218,8 +321,9 @@ def _summarize_trace(
         if etype == "view_agreement" and ev.get("ok") is False and ev.get("reason"):
             first_divergence = {"source": etype, "stage": "localize", "reason": ev["reason"]}
             break
-        if etype == "approach_action_failed":
-            first_divergence = {"source": etype, "stage": ev.get("stage"), "reason": ev.get("reason")}
+        if etype in ("approach_action_failed", "pickup_action_failed", "pickup_interrupted"):
+            receipt = ev.get("receipt") if isinstance(ev.get("receipt"), Mapping) else {}
+            first_divergence = {"source": etype, "stage": ev.get("stage"), "reason": ev.get("reason") or receipt.get("reason", "")}
             break
         if etype == "gate_bypassed":
             first_divergence = {"source": "gate_bypassed", "stage": ev.get("stage") or ev.get("gate"), "reason": ev.get("reason", "")}
@@ -268,6 +372,7 @@ def _summarize_trace(
         "goal_achieved": goal_achieved,
         "first_divergence": first_divergence,
         "planned_vs_actual_palms": planned_vs_actual_palms,
+        "tracking_summary": tracking_summary,
         "view_agreement": [ev for ev in raw_trace if ev.get("event") == "view_agreement"],
         "qualified_paths": [ev for ev in raw_trace if ev.get("event") == "fold_path_qualified"],
         "hover_refinements": hover_refinements,

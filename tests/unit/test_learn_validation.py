@@ -173,3 +173,61 @@ def test_observation_dispatch_only_allows_ordered_previewed_arm_steps(tmp_path):
     preview(step1)
     assert not moved(step1)
     assert motions == [step1, step2]
+
+
+def test_digest_surfaces_pickup_endpoint_signed_tracking_summary_and_stalls(tmp_path):
+    from rax.operator.digest import build_digest
+
+    trace_dir = tmp_path / "policy-runs" / "run-1" / "episode-001"
+    trace_dir.mkdir(parents=True)
+    trace_payload = {
+        "measured": {"mode": "fold1_only", "execute": True, "goal_achieved": False},
+        "trace": [
+            {
+                "event": "pickup_endpoint",
+                "stage": "fold1_pickup_left_hover",
+                "side": "left",
+                "phase": "hover",
+                "palm_error_m": 0.0085,
+                "nip_error_m": 0.0092,
+                "hand_clearance_m": 0.095,
+                "target": {"position": [0.550, 0.150, 0.800], "quaternion_xyzw": [0, 0, 0, 1]},
+                "actual_palm": [0.549, 0.151, 0.792],
+                "tracking_rms_rad": 0.014,
+            },
+            {
+                "event": "pickup_endpoint",
+                "stage": "fold1_pickup_left_descend",
+                "side": "left",
+                "phase": "descend",
+                "palm_error_m": 0.012,
+                "nip_error_m": 0.013,
+                "hand_clearance_m": 0.0045,
+                "target": {"position": [0.550, 0.150, 0.710], "quaternion_xyzw": [0, 0, 0, 1]},
+                "actual_palm": [0.548, 0.152, 0.698],
+            },
+            {
+                "event": "pickup_action_failed",
+                "stage": "fold1_pickup_right_descend",
+                "receipt": {
+                    "state": "failed",
+                    "reason": "target tracking stalled",
+                    "physical_stop_verified": True,
+                    "dynamics": {"tracking_rms_rad": 0.062, "peak_effort_nm": 9.8},
+                },
+            },
+        ],
+    }
+    (trace_dir / "trace.json").write_text(json.dumps(trace_payload))
+    digest = build_digest(tmp_path)
+    ts = digest["trace_summary"]
+    trk = ts["tracking_summary"]
+    assert trk["endpoint_count"] == 2
+    assert trk["max_palm_error_mm"] == 12.0
+    assert trk["max_nip_error_mm"] == 13.0
+    assert trk["mean_delta_xyz_mm"]["left"] == [-1.5, 1.5, -10.0]
+    assert trk["stalls_or_timeouts"] == 1
+    assert trk["failures"][0]["reason"] == "target tracking stalled"
+    assert trk["failures"][0]["tracking_rms_rad"] == 0.062
+    assert ts["first_divergence"]["source"] == "pickup_action_failed"
+    assert ts["first_divergence"]["reason"] == "target tracking stalled"

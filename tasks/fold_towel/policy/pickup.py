@@ -17,7 +17,7 @@ def palm_target(wp: Mapping[str, Any], side: str) -> tuple[np.ndarray, np.ndarra
             np.asarray(wp[f"{side}_quaternion_xyzw"]))
 
 
-def contact_error(receipt: Mapping[str, Any], guard: Mapping[str, Any], phase: str) -> str:
+def contact_error(receipt: Mapping[str, Any], guard: Mapping[str, Any] | None, phase: str) -> str:
     """A verified physical stop is necessary, even for an expected touchdown."""
     if receipt.get("state") != "succeeded" or receipt.get("physical_stop_verified") is not True:
         return "unverified_pickup_stop"
@@ -25,7 +25,7 @@ def contact_error(receipt: Mapping[str, Any], guard: Mapping[str, Any], phase: s
     reason = receipt.get("reason")
     if reason == "completed" and sample is None:
         return ""
-    if reason != "contact_detected" or phase != "descend":
+    if guard is None or reason != "contact_detected" or phase != "descend":
         return f"unexpected_pickup_stop:{phase}:{reason}"
     if not isinstance(sample, Mapping) or sample.get("side") != guard["side"] or sample.get("ridge_adapted") is not True:
         return "unverified_contact_sample"
@@ -50,12 +50,14 @@ class StationPickup:
         r = self.r
         if not r.has_impedance or not r.dyn.get("pickup_impedance_preset"):
             return "pickup_impedance_required"
-        if not r.evo_sdk.station_supports_tool(r.caps, "evo_follow_path") or not r.dyn.get("use_contact_stop"):
+        if not r.evo_sdk.station_supports_tool(r.caps, "evo_follow_path"):
             return "guarded_pickup_path_required"
         return ""
 
     def force_error(self) -> str:
         r = self.r
+        if not r.dyn.get("use_contact_stop"):
+            return ""
         _, enabled, why = r.evo.probe_dynamics(
             r.caps, sag=False, contact=True, strict=True, require_calibrated_contact=True,
             backoff_s=r.backoff, trace=r.trace,
@@ -89,7 +91,7 @@ class StationPickup:
     def _move(self, waypoint: dict[str, Any], side: str, phase: str, stage: str) -> tuple[str, float]:
         r = self.r
         label = f"{stage}_{side}_{phase}"
-        guard = self.contact_stop(side, r.table_plane.normal, r.params)
+        guard = self.contact_stop(side, r.table_plane.normal, r.params) if r.dyn.get("use_contact_stop") else None
         if why := self._preview([waypoint], label, guard):
             return why, 0.0
         status = r.read_status(label)
@@ -116,9 +118,18 @@ class StationPickup:
         nip_error = float(np.linalg.norm(r.profile.nip_position_from_palm(pos, quat)
                                          - r.profile.nip_position_from_palm(target["position"], target["quaternion_xyzw"])))
         height = self._clearance(pos, quat)
-        r.trace.append({"event": "pickup_endpoint", "stage": label, "side": side, "phase": phase,
-                        "contact": receipt.get("contact_stop"), "palm_error_m": error, "nip_error_m": nip_error,
-                        "hand_clearance_m": height, "target": target, "actual_palm": pos.tolist()})
+        delta_mm = [round(float(a - p) * 1000.0, 2) for a, p in zip(pos, target["position"])]
+        dyn_rec = receipt.get("dynamics") if isinstance(receipt.get("dynamics"), Mapping) else {}
+        ep_ev: dict[str, Any] = {
+            "event": "pickup_endpoint", "stage": label, "side": side, "phase": phase,
+            "contact": receipt.get("contact_stop"), "palm_error_m": error, "nip_error_m": nip_error,
+            "delta_xyz_mm": delta_mm, "hand_clearance_m": height, "target": target, "actual_palm": pos.tolist(),
+        }
+        if dyn_rec.get("tracking_rms_rad") is not None:
+            ep_ev["tracking_rms_rad"] = dyn_rec.get("tracking_rms_rad")
+        if dyn_rec.get("peak_effort_nm") is not None:
+            ep_ev["peak_effort_nm"] = dyn_rec.get("peak_effort_nm")
+        r.trace.append(ep_ev)
         limit = float(r.params["verification"]["max_palm_error_m"])
         if not (error <= limit and nip_error <= limit):
             return f"{label}_endpoint_missed:{side}", height

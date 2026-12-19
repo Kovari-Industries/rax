@@ -466,6 +466,18 @@ def policy_result_value(outcome: Any) -> Any:
     return to_dict() if callable(to_dict) else outcome
 
 
+def reject_joint_overrides(value: Any) -> None:
+    """Reject retired encoder and tracking overrides anywhere in policy parameters."""
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if key in {"fk_joint_map", "wrist_model_map", "arm_joint_calibration", "tracking_references"}:
+                raise ValueError(f"Unsupported joint override {key!r} in policy parameters")
+            reject_joint_overrides(child)
+    elif isinstance(value, (list, tuple)):
+        for child in value:
+            reject_joint_overrides(child)
+
+
 @dataclass(frozen=True)
 class PolicyBundle:
     """Immutable manifest for a compiled pure-code policy bundle."""
@@ -492,6 +504,7 @@ class PolicyBundle:
             raise ValueError(f"Invalid PolicyBundle.entrypoint: {self.entrypoint!r}")
         if not isinstance(self.parameters, dict):
             raise ValueError("PolicyBundle.parameters must be a JSON object")
+        reject_joint_overrides(self.parameters)
         if not isinstance(self.provenance, dict):
             raise ValueError("PolicyBundle.provenance must be a JSON object")
         if not isinstance(self.structure, dict):
@@ -1082,6 +1095,261 @@ def rehash_bundle(
     }
 
 
+def _parse_param_value(raw: str) -> Any:
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return raw
+
+
+def apply_param_overrides(parameters: dict[str, Any], overrides: Sequence[str]) -> dict[str, Any]:
+    """Apply dot-path ``key=value`` overrides onto a deep copy of ``parameters``."""
+    out = json.loads(json.dumps(parameters))
+    for item in overrides:
+        if "=" not in item:
+            raise ValueError(f"--param must be KEY=VALUE (got {item!r})")
+        path_str, raw_val = item.split("=", 1)
+        keys = [part.strip() for part in path_str.split(".") if part.strip()]
+        if not keys:
+            raise ValueError(f"Empty --param key in {item!r}")
+        node = out
+        for key in keys[:-1]:
+            child = node.get(key)
+            if not isinstance(child, dict):
+                child = {}
+                node[key] = child
+            node = child
+        node[keys[-1]] = _parse_param_value(raw_val)
+    reject_joint_overrides(out)
+    return out
+
+
+def summarize_policy_trace(trace_path: Path | None) -> dict[str, Any]:
+    """Summarize ``trace.json`` for live agent handoff (tracking residuals, gates, keyframes)."""
+    raw_trace: list[dict[str, Any]] = []
+    measured: dict[str, Any] = {}
+    if trace_path is not None and Path(trace_path).is_file():
+        try:
+            payload = json.loads(Path(trace_path).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            payload = {}
+        if isinstance(payload, dict):
+            if isinstance(payload.get("trace"), list):
+                raw_trace = [ev for ev in payload["trace"] if isinstance(ev, dict)]
+            if isinstance(payload.get("measured"), dict):
+                measured = dict(payload["measured"])
+
+    def _delta_mm(actual: Any, planned: Any) -> list[float] | None:
+        if not (isinstance(actual, (list, tuple)) and isinstance(planned, (list, tuple))
+                and len(actual) == 3 and len(planned) == 3):
+            return None
+        try:
+            vals = [(float(a) - float(p)) * 1000.0 for a, p in zip(actual, planned)]
+        except (TypeError, ValueError):
+            return None
+        return [round(v, 2) for v in vals] if all(math.isfinite(v) for v in vals) else None
+
+    endpoints: list[dict[str, Any]] = []
+    failures: list[dict[str, Any]] = []
+    gate_bypassed: list[dict[str, Any]] = []
+    keyframes: list[dict[str, Any]] = []
+    side_deltas: dict[str, list[list[float]]] = {"left": [], "right": []}
+    max_palm_err_mm = 0.0
+    max_nip_err_mm = 0.0
+    stalls_or_timeouts = 0
+
+    for ev in raw_trace:
+        etype = ev.get("event")
+        if etype == "gate_bypassed":
+            gate_bypassed.append({"gate": ev.get("gate", ""), "stage": ev.get("stage", ""), "reason": ev.get("reason", "")})
+        elif etype == "keyframe":
+            keyframes.append({"tag": ev.get("tag"), "stage": ev.get("stage"), "cameras": ev.get("cameras")})
+        elif etype == "pickup_endpoint":
+            side = str(ev.get("side", ""))
+            raw_tgt = ev.get("target")
+            tgt: dict[str, Any] = raw_tgt if isinstance(raw_tgt, dict) else {}
+            planned = tgt.get("position")
+            actual = ev.get("actual_palm")
+            d_mm = ev.get("delta_xyz_mm") if isinstance(ev.get("delta_xyz_mm"), list) else _delta_mm(actual, planned)
+            palm_err_m = ev.get("palm_error_m")
+            nip_err_m = ev.get("nip_error_m")
+            clear_m = ev.get("hand_clearance_m")
+            rec: dict[str, Any] = {
+                "stage": ev.get("stage"),
+                "side": side,
+                "phase": ev.get("phase"),
+                "delta_xyz_mm": d_mm,
+                "palm_error_mm": round(float(palm_err_m) * 1000.0, 2) if isinstance(palm_err_m, (int, float)) and math.isfinite(float(palm_err_m)) else None,
+                "nip_error_mm": round(float(nip_err_m) * 1000.0, 2) if isinstance(nip_err_m, (int, float)) and math.isfinite(float(nip_err_m)) else None,
+                "hand_clearance_mm": round(float(clear_m) * 1000.0, 2) if isinstance(clear_m, (int, float)) and math.isfinite(float(clear_m)) else None,
+            }
+            for k in ("tracking_rms_rad", "peak_effort_nm"):
+                if ev.get(k) is not None:
+                    rec[k] = ev[k]
+            if d_mm is not None and side in side_deltas:
+                side_deltas[side].append(d_mm)
+            if rec["palm_error_mm"] is not None:
+                max_palm_err_mm = max(max_palm_err_mm, float(rec["palm_error_mm"]))
+            if rec["nip_error_mm"] is not None:
+                max_nip_err_mm = max(max_nip_err_mm, float(rec["nip_error_mm"]))
+            endpoints.append(rec)
+        elif etype in ("laydown_check", "approach_fk", "approach_hover_fk", "approach_stopped_fk"):
+            rec = {"event": etype, "stage": ev.get("stage"), "reason": ev.get("reason")}
+            for s in ("left", "right"):
+                d_mm = _delta_mm(ev.get(f"{s}_actual_palm"), ev.get(f"{s}_planned_palm"))
+                if d_mm is not None:
+                    rec[f"{s}_delta_xyz_mm"] = d_mm
+                    side_deltas[s].append(d_mm)
+                err_m = ev.get(f"{s}_error_m")
+                if isinstance(err_m, (int, float)) and math.isfinite(float(err_m)):
+                    rec[f"{s}_error_mm"] = round(float(err_m) * 1000.0, 2)
+                    max_palm_err_mm = max(max_palm_err_mm, float(err_m) * 1000.0)
+            endpoints.append(rec)
+        elif etype in ("pickup_action_failed", "approach_action_failed", "pickup_interrupted"):
+            raw_receipt = ev.get("receipt")
+            receipt: dict[str, Any] = raw_receipt if isinstance(raw_receipt, dict) else {}
+            reason = str(ev.get("reason") or receipt.get("reason") or "")
+            if any(tok in reason.lower() for tok in ("stall", "timeout", "tracking")):
+                stalls_or_timeouts += 1
+            raw_dyn = receipt.get("dynamics")
+            dyn: dict[str, Any] = raw_dyn if isinstance(raw_dyn, dict) else {}
+            fail_rec: dict[str, Any] = {
+                "event": etype,
+                "stage": ev.get("stage"),
+                "reason": reason,
+                "state": receipt.get("state"),
+                "physical_stop_verified": receipt.get("physical_stop_verified"),
+            }
+            if dyn.get("tracking_rms_rad") is not None:
+                fail_rec["tracking_rms_rad"] = dyn.get("tracking_rms_rad")
+            if dyn.get("peak_effort_nm") is not None:
+                fail_rec["peak_effort_nm"] = dyn.get("peak_effort_nm")
+            failures.append(fail_rec)
+
+    mean_delta_xyz_mm = {
+        s: [round(sum(v[axis] for v in rows) / len(rows), 2) for axis in range(3)]
+        for s, rows in side_deltas.items()
+        if rows
+    }
+    return {
+        "tracking_summary": {
+            "endpoint_count": len(endpoints),
+            "max_palm_error_mm": round(max_palm_err_mm, 2) if endpoints else None,
+            "max_nip_error_mm": round(max_nip_err_mm, 2) if max_nip_err_mm > 0.0 else None,
+            "mean_delta_xyz_mm": mean_delta_xyz_mm,
+            "stalls_or_timeouts": stalls_or_timeouts,
+            "failures": failures,
+            "endpoints": endpoints,
+        },
+        "gate_bypassed": gate_bypassed,
+        "keyframes": keyframes,
+        "measured": measured,
+    }
+
+
+def run_policy_bundle(
+    bundle_dir: str | Path,
+    *,
+    execute: bool = False,
+    output_dir: str | Path | None = None,
+    workspace: str | Path | None = None,
+    param_overrides: Sequence[str] = (),
+    verify_hashes: bool = True,
+    ctx: Any = None,
+) -> dict[str, Any]:
+    """Execute a compiled policy bundle in-process and emit a structured handoff report.
+
+    Designed for live agents wrapping a compiled policy: runs at 0 LLM latency until
+    completion or any task/qualification gate, then writes ``handoff.json`` with
+    signed tracking residuals, keyframes, and exact stop reason so the live agent
+    can step in, recover, and patch the bundle.
+    """
+    ws = Path(workspace).resolve() if workspace is not None else Path.cwd().resolve()
+    out_dir = Path(output_dir) if output_dir is not None else (ws / "output" / f"policy-run-{int(time.time())}")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    bundle, entrypoint = load_policy(bundle_dir, verify_hashes=verify_hashes)
+    params = apply_param_overrides(bundle.parameters, param_overrides)
+
+    own_ctx = ctx is None
+    if own_ctx:
+        from .runtime import Context
+        ctx_obj = Context()
+    else:
+        ctx_obj = ctx
+
+    step = "exception"
+    ok = False
+    why = ""
+    frames: list[str] = []
+    measured: dict[str, Any] = {}
+    error_detail: dict[str, Any] | None = None
+
+    def _invoke(active_ctx: Any) -> None:
+        nonlocal step, ok, why, frames, measured, error_detail
+        try:
+            res = entrypoint(
+                active_ctx,
+                params,
+                execute=bool(execute),
+                workspace=ws,
+                output_dir=out_dir,
+                bundle=bundle,
+            )
+            step = str(getattr(res, "step", "complete"))
+            ok = bool(getattr(res, "ok", False))
+            why = str(getattr(res, "why", "") or "")
+            frames = [str(f) for f in (getattr(res, "frames", ()) or ())]
+            res_measured = getattr(res, "measured", None)
+            if isinstance(res_measured, dict):
+                measured = dict(res_measured)
+        except Exception as exc:
+            step = "exception"
+            ok = False
+            why = f"{type(exc).__name__}: {exc}"
+            error_detail = {"type": type(exc).__name__, "message": str(exc)}
+            receipt = getattr(exc, "result", None)
+            if isinstance(receipt, dict):
+                error_detail["receipt"] = receipt
+
+    if own_ctx:
+        with ctx_obj as active_ctx:
+            _invoke(active_ctx)
+    else:
+        _invoke(ctx_obj)
+
+    trace_path = out_dir / "trace.json"
+    summary = summarize_policy_trace(trace_path if trace_path.is_file() else None)
+    goal_achieved = bool(measured.get("goal_achieved", summary["measured"].get("goal_achieved", False)))
+    handoff_required = (not ok) or (bool(execute) and not goal_achieved)
+    handoff_path = out_dir / "handoff.json"
+    report: dict[str, Any] = {
+        "ok": ok,
+        "goal_achieved": goal_achieved,
+        "handoff_required": handoff_required,
+        "execute": bool(execute),
+        "step": step,
+        "why": why,
+        "bundle_dir": str(Path(bundle_dir)),
+        "output_dir": str(out_dir),
+        "trace_path": str(trace_path) if trace_path.is_file() else None,
+        "handoff_path": str(handoff_path),
+        "tracking_summary": summary["tracking_summary"],
+        "gate_bypassed": summary["gate_bypassed"],
+        "keyframes": summary["keyframes"],
+        "frames": frames[-6:],
+        "measured": {
+            k: v
+            for k, v in (measured or summary["measured"]).items()
+            if k in ("mode", "execute", "goal_achieved", "fold1_direction", "fold2_direction",
+                     "fold1_verification", "terminal_verification", "view_agreement")
+        },
+    }
+    if error_detail is not None:
+        report["error"] = error_detail
+    handoff_path.write_text(json.dumps(report, indent=2, sort_keys=True, default=str) + "\n", encoding="utf-8")
+    return report
+
+
 def build_cli_parser():
     parser = argparse.ArgumentParser(prog="python -m api.policy_contract")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1097,6 +1365,13 @@ def build_cli_parser():
     rehash.add_argument("bundle_dir", type=Path)
     rehash.add_argument("--files", nargs="*", default=(), help="Optional extra relative files to include in source_hashes")
     rehash.add_argument("--tracked-only", action="store_true", help="Only rehash files already listed in source_hashes (plus entrypoint)")
+
+    run = sub.add_parser("run", help="Run a workspace policy bundle over RAX_MCP_SOCKET and emit handoff.json on completion or gate stop.")
+    run.add_argument("bundle_dir", type=Path)
+    run.add_argument("--execute", action="store_true", help="Allow live robot motions (default is read-only preview)")
+    run.add_argument("--output-dir", type=Path, help="Directory for trace.json and handoff.json")
+    run.add_argument("--param", action="append", default=[], metavar="KEY=VALUE", help="Dot-path parameter override (repeatable)")
+    run.add_argument("--no-verify-hashes", action="store_true", help="Skip SHA-256 verification during rapid local iteration")
     return parser
 
 
@@ -1112,6 +1387,20 @@ def main(argv=None) -> int:
         except (OSError, RuntimeError, ValueError) as exc:
             report = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
         print(json.dumps(report, separators=(",", ":"), allow_nan=False))
+        return int(not report["ok"])
+
+    if args.command == "run":
+        try:
+            report = run_policy_bundle(
+                args.bundle_dir,
+                execute=args.execute,
+                output_dir=args.output_dir,
+                param_overrides=args.param,
+                verify_hashes=not args.no_verify_hashes,
+            )
+        except (OSError, RuntimeError, ValueError) as exc:
+            report = {"ok": False, "handoff_required": True, "error": f"{type(exc).__name__}: {exc}"}
+        print(json.dumps(report, separators=(",", ":"), default=str))
         return int(not report["ok"])
 
     try:

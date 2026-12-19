@@ -221,6 +221,17 @@
               },
               "minItems": 4,
               "maxItems": 4
+            },
+            "orientation_tolerance_rad": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 3.15
+              },
+              "minItems": 3,
+              "maxItems": 3,
+              "description": "Optional per-axis orientation tolerance [rx, ry, rz] in target palm local frame (radians, [0, pi])."
             }
           },
           "required": [
@@ -247,6 +258,17 @@
               },
               "minItems": 4,
               "maxItems": 4
+            },
+            "orientation_tolerance_rad": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 3.15
+              },
+              "minItems": 3,
+              "maxItems": 3,
+              "description": "Optional per-axis orientation tolerance [rx, ry, rz] in target palm local frame (radians, [0, pi])."
             }
           },
           "required": [
@@ -260,6 +282,31 @@
           "minimum": 0,
           "maximum": 0.25,
           "description": "Optional inward joint-limit safety margin in radians (defaults to the configured arm soft margin; may not be smaller than it)."
+        },
+        "seed_joints": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number"
+          },
+          "description": "Optional arm joint-angle seed overrides in radians (merged on top of live measured joints without altering the live carriage frame)."
+        },
+        "max_candidates": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 12,
+          "description": "Optional number of distinct collision-free IK branches to sample (default 1). When > 1, returns a 'candidates' array ranked by distance from current joints with min_limit_margin_rad and gravity_torque_norm_nm."
+        },
+        "joint_bounds": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "description": "Optional per-joint [lo, hi] radian bounds intersected with URDF limits during IK solving."
         }
       },
       "required": [
@@ -350,11 +397,6 @@
     "inputSchema": {
       "type": "object",
       "properties": {
-        "include_trajectory": {
-          "type": "boolean",
-          "default": false,
-          "description": "Return all trajectory samples. By default, dense sample lists contain the first and last samples and have an adjacent count."
-        },
         "action": {
           "oneOf": [
             {
@@ -408,6 +450,17 @@
                       },
                       "minItems": 4,
                       "maxItems": 4
+                    },
+                    "orientation_tolerance_rad": {
+                      "type": "array",
+                      "items": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 3.15
+                      },
+                      "minItems": 3,
+                      "maxItems": 3,
+                      "description": "Optional per-axis orientation tolerance [rx, ry, rz] in target palm local frame (radians, [0, pi])."
                     }
                   },
                   "required": [
@@ -434,6 +487,17 @@
                       },
                       "minItems": 4,
                       "maxItems": 4
+                    },
+                    "orientation_tolerance_rad": {
+                      "type": "array",
+                      "items": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 3.15
+                      },
+                      "minItems": 3,
+                      "maxItems": 3,
+                      "description": "Optional per-axis orientation tolerance [rx, ry, rz] in target palm local frame (radians, [0, pi])."
                     }
                   },
                   "required": [
@@ -619,6 +683,17 @@
                             },
                             "minItems": 4,
                             "maxItems": 4
+                          },
+                          "orientation_tolerance_rad": {
+                            "type": "array",
+                            "items": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 3.15
+                            },
+                            "minItems": 3,
+                            "maxItems": 3,
+                            "description": "Optional per-axis orientation tolerance [rx, ry, rz] in target palm local frame (radians, [0, pi])."
                           }
                         },
                         "required": [
@@ -645,6 +720,17 @@
                             },
                             "minItems": 4,
                             "maxItems": 4
+                          },
+                          "orientation_tolerance_rad": {
+                            "type": "array",
+                            "items": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 3.15
+                            },
+                            "minItems": 3,
+                            "maxItems": 3,
+                            "description": "Optional per-axis orientation tolerance [rx, ry, rz] in target palm local frame (radians, [0, pi])."
                           }
                         },
                         "required": [
@@ -801,6 +887,28 @@
                         },
                         "minItems": 2,
                         "maxItems": 2
+                      },
+                      "left_orientation_tolerance_rad": {
+                        "type": "array",
+                        "items": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 3.15
+                        },
+                        "minItems": 3,
+                        "maxItems": 3,
+                        "description": "Optional per-axis orientation tolerance [rx, ry, rz] in target palm local frame (radians, [0, pi])."
+                      },
+                      "right_orientation_tolerance_rad": {
+                        "type": "array",
+                        "items": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 3.15
+                        },
+                        "minItems": 3,
+                        "maxItems": 3,
+                        "description": "Optional per-axis orientation tolerance [rx, ry, rz] in target palm local frame (radians, [0, pi])."
                       }
                     },
                     "required": [
@@ -1005,6 +1113,11 @@
               "additionalProperties": false
             }
           ]
+        },
+        "include_trajectory": {
+          "type": "boolean",
+          "default": false,
+          "description": "Return all trajectory samples. By default, dense sample lists contain the first and last samples and have an adjacent count."
         }
       },
       "required": [
@@ -1064,6 +1177,17 @@
               },
               "minItems": 4,
               "maxItems": 4
+            },
+            "orientation_tolerance_rad": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 3.15
+              },
+              "minItems": 3,
+              "maxItems": 3,
+              "description": "Optional per-axis orientation tolerance [rx, ry, rz] in target palm local frame (radians, [0, pi])."
             }
           },
           "required": [
@@ -1090,6 +1214,17 @@
               },
               "minItems": 4,
               "maxItems": 4
+            },
+            "orientation_tolerance_rad": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 3.15
+              },
+              "minItems": 3,
+              "maxItems": 3,
+              "description": "Optional per-axis orientation tolerance [rx, ry, rz] in target palm local frame (radians, [0, pi])."
             }
           },
           "required": [
@@ -1320,6 +1455,17 @@
                     },
                     "minItems": 4,
                     "maxItems": 4
+                  },
+                  "orientation_tolerance_rad": {
+                    "type": "array",
+                    "items": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 3.15
+                    },
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "description": "Optional per-axis orientation tolerance [rx, ry, rz] in target palm local frame (radians, [0, pi])."
                   }
                 },
                 "required": [
@@ -1346,6 +1492,17 @@
                     },
                     "minItems": 4,
                     "maxItems": 4
+                  },
+                  "orientation_tolerance_rad": {
+                    "type": "array",
+                    "items": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 3.15
+                    },
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "description": "Optional per-axis orientation tolerance [rx, ry, rz] in target palm local frame (radians, [0, pi])."
                   }
                 },
                 "required": [
@@ -1502,6 +1659,28 @@
                 },
                 "minItems": 2,
                 "maxItems": 2
+              },
+              "left_orientation_tolerance_rad": {
+                "type": "array",
+                "items": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 3.15
+                },
+                "minItems": 3,
+                "maxItems": 3,
+                "description": "Optional per-axis orientation tolerance [rx, ry, rz] in target palm local frame (radians, [0, pi])."
+              },
+              "right_orientation_tolerance_rad": {
+                "type": "array",
+                "items": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 3.15
+                },
+                "minItems": 3,
+                "maxItems": 3,
+                "description": "Optional per-axis orientation tolerance [rx, ry, rz] in target palm local frame (radians, [0, pi])."
               }
             },
             "required": [

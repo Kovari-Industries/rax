@@ -25,6 +25,7 @@ from rax.harness.cli_args import add_session_launcher_arguments
 from rax.robots.evo_v3.contract import CAMERAS
 from rax.robots.evo_v3.options import DEFAULTS
 from rax.service.harnesses import (
+    AGENT_EFFORTS,
     AGENT_HARNESS_PRESETS,
     DEFAULT_AGENT_PRESET,
     PROFILES,
@@ -33,6 +34,7 @@ from rax.service.harnesses import (
 from rax.storage_root import PROJECT as PROJECT_ROOT
 
 from . import configure, task as task_cli
+from .configure import non_empty_path
 from .run import cmd_run, default_exec
 from .station_defaults import apply_station_defaults
 
@@ -80,17 +82,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_run = sub.add_parser("run", help="Run a single task (interactive AMP mode or compiled --policy mode).")
     p_run.add_argument("task", help="Task ID (e.g., fold_towel)")
     p_run.add_argument("--preset", choices=tuple(AGENT_HARNESS_PRESETS), default=DEFAULT_AGENT_PRESET)
-    p_run.add_argument("--policy", type=Path, help="Compiled PolicyBundle directory or policy.json (0 LLM latency)")
+    p_run.add_argument("--policy", type=non_empty_path, help="Compiled PolicyBundle directory or policy.json (0 LLM latency)")
+    p_run.add_argument("--seed-policy", type=non_empty_path, help="Seed a PolicyBundle into workspace code/<task>_policy/ for live agent handoff")
     p_run.add_argument("--policy-execute", action="store_true", help="Allow --policy to dispatch live motions")
     p_run.add_argument("--policy-episodes", type=int, default=1)
     p_run.add_argument("--allow-network", action="store_true")
-    p_run.add_argument("--resume", type=Path, help="Existing operator-input.json to resume")
-    p_run.add_argument("--task-file", type=Path)
+    p_run.add_argument("--resume", type=non_empty_path, help="Existing operator-input.json to resume")
+    p_run.add_argument("--task-file", type=non_empty_path)
     p_run.add_argument("--task-text")
     p_run.add_argument("--goal", help="Mission goal prepended to the task's base TASK.md (e.g. for 'navigate')")
     p_run.add_argument("--robot", default="evo-v3")
-    p_run.add_argument("--control-socket", type=Path)
-    p_run.add_argument("--backend-options", type=Path)
+    p_run.add_argument("--control-socket", type=non_empty_path)
+    p_run.add_argument("--backend-options", type=non_empty_path)
     p_run.add_argument("--task-plugin")
     p_run.add_argument("--observation-profile", choices=PROFILES, help="Evo v3 defaults to rgbd")
     p_run.add_argument("--session-hours", type=float)
@@ -109,21 +112,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_learn.add_argument("--allow-network", action="store_true")
     p_learn.add_argument("--max-trial-min", type=float, help="Active time limit per trial (minutes)")
     p_learn.add_argument("--thermal-trip-c", type=float, help="Motor thermal trip threshold (deg C)")
-    p_learn.add_argument("--policy", type=Path, help="Compiled PolicyBundle (required for --mode revise-between)")
+    p_learn.add_argument("--policy", type=non_empty_path, help="Compiled PolicyBundle (required for --mode revise-between)")
     p_learn.add_argument("--policy-execute", action="store_true")
-    p_learn.add_argument("--rest-targets", type=Path, help="Optional JSON joint pose map for between-trial safe-park")
+    p_learn.add_argument("--rest-targets", type=non_empty_path, help="Optional JSON joint pose map for between-trial safe-park")
     p_learn.add_argument("--stop-on-success", action="store_true")
     p_learn.add_argument(
         "--always-revise",
         action="store_true",
         help="Run between-trial LLM revision after every trial (< --trials), even when ok=True",
     )
-    p_learn.add_argument("--task-file", type=Path)
+    p_learn.add_argument("--task-file", type=non_empty_path)
     p_learn.add_argument("--task-text")
     p_learn.add_argument("--goal", help="Mission goal prepended to the task's base TASK.md")
     p_learn.add_argument("--robot", default="evo-v3")
-    p_learn.add_argument("--control-socket", type=Path)
-    p_learn.add_argument("--backend-options", type=Path)
+    p_learn.add_argument("--control-socket", type=non_empty_path)
+    p_learn.add_argument("--backend-options", type=non_empty_path)
     p_learn.add_argument("--task-plugin")
     p_learn.add_argument("--observation-profile", choices=PROFILES, help="Evo v3 defaults to rgbd")
     p_learn.add_argument("--session-hours", type=float)
@@ -136,6 +139,12 @@ def build_parser() -> argparse.ArgumentParser:
             help="Move only to the built-in fold_towel wrist viewing pose, capture RGB-D and preview reach",
         )
         command.add_argument("--agent-model", help="Model ID for the selected harness")
+        command.add_argument(
+            "--agent-effort",
+            choices=AGENT_EFFORTS,
+            default=None,
+            help="Reasoning effort override for the selected harness",
+        )
         command.add_argument("--local-model-port", type=int, help="OpenCode model server port on 127.0.0.1")
         command.add_argument(
             "--codex-auto-compact-tokens",
@@ -166,14 +175,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_cap.add_argument("--cameras", nargs="+", choices=CAMERAS, default=["base"])
     p_cap.add_argument("--socket", default=DEFAULTS["control_socket"], help="Read-only Evo agent.sock path")
     p_cap.add_argument("--timeout", type=float, default=5.0)
-    p_cap.add_argument("--wrist-captures", type=Path, help="Optional JSON config for host EVR1 wrist captures")
-    p_cap.add_argument("--output-dir", type=Path, help="Override output directory (default tasks/<task>/references)")
+    p_cap.add_argument("--wrist-captures", type=non_empty_path, help="Optional JSON config for host EVR1 wrist captures")
+    p_cap.add_argument("--output-dir", type=non_empty_path, help="Override output directory (default tasks/<task>/references)")
 
     # 5. digest
     p_dig = sub.add_parser("digest", help="Build unified multimodal review/failure digest from a trial or session.")
-    p_dig.add_argument("target", type=Path, help="Trial, policy-run, or session directory")
-    p_dig.add_argument("--mcap", type=Path, help="Closed MCAP to audit (defaults to a recording under target)")
-    p_dig.add_argument("--output", type=Path, help="Output directory (default <target>/digest)")
+    p_dig.add_argument("target", type=non_empty_path, help="Trial, policy-run, or session directory")
+    p_dig.add_argument("--mcap", type=non_empty_path, help="Closed MCAP to audit (defaults to a recording under target)")
+    p_dig.add_argument("--output", type=non_empty_path, help="Output directory (default <target>/digest)")
     p_dig.add_argument("--camera", choices=CAMERAS, help="Preferred camera for ECC diff")
     p_dig.add_argument("--json", action="store_true", help="Print full digest JSON")
 
@@ -181,12 +190,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_health = sub.add_parser("health", help="Show multimodal stream & calibration table via rax.operator.health.")
     p_health.add_argument("--socket", default=DEFAULTS["control_socket"])
     p_health.add_argument("--timeout", type=float, default=5.0)
-    p_health.add_argument("--save-dir", type=Path)
+    p_health.add_argument("--save-dir", type=non_empty_path)
     p_health.add_argument("--snapshot", action="store_true", help="Also save a full rax.station-snapshot/1 into --save-dir")
-    p_health.add_argument("--snapshot-dir", type=Path, help="Shorthand for --save-dir <dir> --snapshot")
-    p_health.add_argument("--urdf", type=Path, help="Optional robot URDF to copy into the saved station snapshot")
-    p_health.add_argument("--backend-options", type=Path, help="Optional backend-options JSON containing wrist_captures")
-    p_health.add_argument("--wrist-captures", type=Path, help="Optional JSON config for host EVR1 wrist captures")
+    p_health.add_argument("--snapshot-dir", type=non_empty_path, help="Shorthand for --save-dir <dir> --snapshot")
+    p_health.add_argument("--urdf", type=non_empty_path, help="Optional robot URDF to copy into the saved station snapshot")
+    p_health.add_argument("--backend-options", type=non_empty_path, help="Optional backend-options JSON containing wrist_captures")
+    p_health.add_argument("--wrist-captures", type=non_empty_path, help="Optional JSON config for host EVR1 wrist captures")
     p_health.add_argument("--json", action="store_true")
     p_health.add_argument("--supervised-motion", action="store_true")
 

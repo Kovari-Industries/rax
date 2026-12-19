@@ -1,9 +1,12 @@
 """Evo action helpers and arm kinematics. All calls use the same MCP tools as interactive control."""
 from __future__ import annotations
 
+import argparse
 from collections.abc import Callable, Mapping, Sequence
 import json
 import math
+from pathlib import Path
+import sys
 import time
 from typing import Any
 
@@ -52,54 +55,13 @@ def check_station_ready(status: Mapping[str, Any]) -> str | None:
     return None
 
 
-def compensated_arm_targets(
-    current: Mapping[str, float],
-    nominal: Mapping[str, float],
-    reference: Mapping[str, Any],
-) -> dict[str, float]:
-    """Apply a bounded, approach-specific correction to a calibrated free-space move.
-
-    The reference is a prior verified stop at the same approach and target.
-    Use only the residual on the load-bearing impedance joints. Never add
-    increments to previous commands or extrapolate to another arm posture.
-    """
-    arms = {f"{side}_joint{i}" for side in ("left", "right") for i in range(1, 8)}
-    if set(nominal) != arms or reference.get("physical_stop_verified") is not True:
-        raise ValueError("Expected a verified two-arm tracking reference")
-    tolerance = float(reference["match_tolerance_rad"])
-    bound = float(reference["max_correction_rad"])
-    if not 0 < tolerance <= 0.1 or not 0 < bound <= 0.05:
-        raise ValueError("Invalid tracking limits")
-    command = dict(nominal)
-    for name, target in nominal.items():
-        start = current.get(name)
-        source = reference["start"].get(name)
-        goal = reference["requested"].get(name)
-        actual = reference["settled"].get(name)
-        sent = reference.get("commanded", reference["requested"]).get(name)
-        if start is None or not all(is_finite_number(v) for v in (start, source, goal, actual, target, sent)):
-            raise ValueError(f"Missing tracking data for {name}")
-        if abs(float(start) - source) > tolerance or abs(target - goal) > tolerance:
-            raise ValueError(f"Uncalibrated approach for {name}")
-        if max(abs(goal - actual), abs(sent - actual)) > tolerance or abs(goal - sent) > bound + 1e-9:
-            raise ValueError(f"Unreliable tracking reference for {name}")
-        if name.endswith(("joint3", "joint4")):
-            # Measure lag against the actual setpoint, even if the reference
-            # move was already compensated. A stationary hold has no approach.
-            if abs(target - start) < 1e-6:
-                continue
-            error = float(sent - actual)
-            if (target - float(start)) * (goal - source) < 0 and abs(target - float(start)) > tolerance:
-                raise ValueError(f"Reversed approach for {name}")
-            command[name] += max(-bound, min(bound, error))
-    return command
-
-
 def filter_observe_waypoints(
     observe_cfg: Mapping[str, Any] | None,
     fixed_sim_joints: set[str] | Sequence[str] = (),
 ) -> tuple[list[dict[str, float]], float, float]:
     """Read configured table-viewing joint waypoints, omitting any fixed/simulated joints."""
+    if isinstance(observe_cfg, Mapping) and "tracking_references" in observe_cfg:
+        raise ValueError("tracking_references are unsupported. Specify unmodified joint waypoints.")
     if not isinstance(observe_cfg, Mapping) or not bool(observe_cfg.get("enabled", False)):
         return [], 0.75, 0.25
     raw_wps = observe_cfg.get("waypoints")
@@ -173,41 +135,31 @@ def extract_joint_velocity_limits(caps: Mapping[str, Any]) -> dict[str, float]:
 
 def effective_speed_scale(
     requested_scale: float,
-    joint_vel_limits: Mapping[str, float],
-    *,
-    min_effective_arm_velocity_rad_s: float = 0.12,
+    joint_vel_limits: Mapping[str, float] | None = None,
 ) -> float:
-    """Avoid over-throttling moves on stations already capped in supervised mode."""
-    scale = float(np.clip(requested_scale, 0.05, 1.0))
-    arm_vels = [
-        v for k, v in joint_vel_limits.items()
-        if k.startswith(("left_joint", "right_joint")) and v > 0.0
-    ]
-    if not arm_vels:
-        return scale
-    min_arm_vel = min(arm_vels)
-    if min_effective_arm_velocity_rad_s > 0.0:
-        scale = max(scale, min(1.0, float(min_effective_arm_velocity_rad_s) / min_arm_vel))
-    return float(np.clip(scale, 0.05, 1.0))
+    """Return a valid ``speed_scale`` bounded above by ``requested_scale``.
+
+    Station velocity limits are enforced by Evo; RAX never raises a caller's
+    requested speed ceiling to compensate for slower station caps.
+    """
+    _ = joint_vel_limits
+    scale = float(requested_scale)
+    if not math.isfinite(scale) or scale <= 0.0:
+        raise ValueError("requested_scale must be finite and > 0")
+    return min(1.0, scale)
 
 
 def scale_pair_waypoints(
     waypoints: Sequence[Mapping[str, Any]],
-    joint_vel_limits: Mapping[str, float],
-    *,
-    min_effective_arm_velocity_rad_s: float = 0.12,
+    joint_vel_limits: Mapping[str, float] | None = None,
 ) -> list[dict[str, Any]]:
-    """Adjust waypoint ``speed_scale`` entries for live station velocity limits."""
+    """Normalize waypoint ``speed_scale`` entries without exceeding requested speeds."""
     scaled: list[dict[str, Any]] = []
     for wp in waypoints:
         item = dict(wp)
         if "speed_scale" in item and item["speed_scale"] is not None:
             item["speed_scale"] = round(
-                effective_speed_scale(
-                    float(item["speed_scale"]),
-                    joint_vel_limits,
-                    min_effective_arm_velocity_rad_s=min_effective_arm_velocity_rad_s,
-                ),
+                effective_speed_scale(float(item["speed_scale"]), joint_vel_limits),
                 3,
             )
         scaled.append(item)
@@ -232,7 +184,7 @@ def slow_down_pair_waypoints(
             item["duration_s"] = round(min(max_dur, float(item["duration_s"]) / factor), 3)
         else:
             cur_s = float(item.get("speed_scale", 1.0))
-            item["speed_scale"] = round(max(min_scale, cur_s * factor), 3)
+            item["speed_scale"] = round(min(cur_s, max(min_scale, cur_s * factor)), 3)
         slower.append(item)
     return slower
 
@@ -258,7 +210,7 @@ def split_body_move_segments(
         cur = cur_positions.get(joint)
         vel = joint_vel_limits.get(joint, 0.0)
         if isinstance(cur, (int, float)) and math.isfinite(float(cur)) and vel > 0.0:
-            max_dur = max(max_dur, abs(float(goal) - float(cur)) / (vel * max(speed_scale, 0.05)))
+            max_dur = max(max_dur, abs(float(goal) - float(cur)) / (vel * max(speed_scale, 1e-3)))
     ramp_margin_s = 1.5
     if max_dur + ramp_margin_s <= max_horizon_s:
         return [dict(targets)]
@@ -411,27 +363,12 @@ def arm_joints(side: str) -> tuple[str, ...]:
     return tuple(f"{side}_joint{i}" for i in range(1, 8))
 
 
-def apply_wrist_model_map(positions: dict[str, float], model_map: dict | None) -> dict[str, float]:
-    """Convert encoder coordinates to model coordinates without changing the input."""
-    result = dict(positions)
-    for joint, rule in (model_map or {}).items():
-        if joint not in result:
-            continue
-        scale, offset = float(rule.get("scale", 1)), float(rule.get("offset", 0))
-        if not np.isfinite([scale, offset, result[joint]]).all() or scale == 0:
-            raise ValueError(f"Invalid model map for {joint}")
-        result[joint] = scale * result[joint] + offset
-    return result
-
-
 def finite_difference_jacobian(
     fk_fn,
     positions: dict[str, float],
     side: str,
     link: str | None = None,
     eps: float = 1e-4,
-    *,
-    wrist_model_map: dict | None = None,
 ) -> np.ndarray:
     """Differentiate FK about measured joints. Twists use linear then angular base-frame axes."""
     from scipy.spatial.transform import Rotation
@@ -442,7 +379,7 @@ def finite_difference_jacobian(
 
     def pose(joint: str, increment: float):
         q = {**positions, joint: positions[joint] + increment}
-        p = fk_fn(apply_wrist_model_map(q, wrist_model_map))[target_link]
+        p = fk_fn(q)[target_link]
         return np.asarray(p["position"], dtype=np.float64), Rotation.from_quat(p["quaternion_xyzw"])
 
     columns = []
@@ -500,10 +437,72 @@ def _add_sag(params, enabled):
         params["sag_compensation"] = True
 
 
+def select_ik_candidate(
+    candidates: Sequence[Mapping[str, Any]],
+    *,
+    preference: str = "balanced",
+    joint_bounds: Mapping[str, Sequence[float]] | None = None,
+) -> dict[str, Any] | None:
+    """Pick one IK candidate from ``Evo.sample_ik`` results.
+
+    ``preference`` selects the ranking criterion:
+    - ``"closest"``: smallest ``distance_from_current_rad``
+    - ``"margin"``: largest ``min_limit_margin_rad``
+    - ``"low_torque"``: smallest ``gravity_torque_norm_nm``
+    - ``"balanced"`` (default): penalizes tight joint margins (< 0.15 rad),
+      gravity torque, and large joint jumps together.
+    """
+    bounds = {
+        str(k): (float(v[0]), float(v[1]))
+        for k, v in (joint_bounds or {}).items()
+        if isinstance(v, Sequence) and len(v) == 2
+    }
+    feasible: list[dict[str, Any]] = []
+    for raw in candidates:
+        if not isinstance(raw, Mapping) or not isinstance(raw.get("joints"), Mapping):
+            continue
+        joints = raw["joints"]
+        ok = True
+        for jname, (lo, hi) in bounds.items():
+            val = joints.get(jname)
+            if val is not None and (not is_finite_number(val) or float(val) < lo or float(val) > hi):
+                ok = False
+                break
+        if ok:
+            feasible.append(dict(raw))
+    if not feasible:
+        return None
+
+    def _num(c: Mapping[str, Any], key: str, default: float) -> float:
+        v = c.get(key)
+        return float(v) if isinstance(v, (int, float)) and math.isfinite(float(v)) else default
+
+    if preference == "closest":
+        return min(feasible, key=lambda c: _num(c, "distance_from_current_rad", 0.0))
+    if preference == "margin":
+        return max(feasible, key=lambda c: _num(c, "min_limit_margin_rad", -1.0))
+    if preference == "low_torque":
+        return min(feasible, key=lambda c: (_num(c, "gravity_torque_norm_nm", 0.0), _num(c, "distance_from_current_rad", 0.0)))
+    # "balanced": avoid tight joint limits, prefer lower gravity torque & moderate travel.
+    return min(
+        feasible,
+        key=lambda c: (
+            max(0.0, 0.15 - _num(c, "min_limit_margin_rad", 0.15)) * 10.0
+            + 0.08 * _num(c, "gravity_torque_norm_nm", 0.0)
+            + 0.35 * _num(c, "distance_from_current_rad", 0.0)
+        ),
+    )
+
+
 class Evo:
     def __init__(self, context=None):
         self.context = context or Context()
         self._owns_context = context is None
+        raw_wait_flag = getattr(self.context, "supports_wait_action", None)
+        if isinstance(raw_wait_flag, bool):
+            self._use_wait_action = raw_wait_flag
+        else:
+            self._use_wait_action = isinstance(Context, type) and isinstance(self.context, Context)
 
     def wait(self, action, timeout_s=40, cancelled=None, *, poll_s=0.2):
         _validate_timeout(timeout_s)
@@ -514,6 +513,27 @@ class Evo:
             if cancelled is not None and cancelled():
                 result = self._stop_and_wait(action_id)
                 raise EvoActionFailed({**result, "state": "cancelled", "reason": "caller cancelled"})
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            if self._use_wait_action and remaining >= 0.1:
+                wait_s = (
+                    min(10.0, remaining)
+                    if cancelled is None
+                    else min(max(0.2, float(poll_s)), 1.0, remaining)
+                )
+                wait_s = max(0.1, min(10.0, round(wait_s, 3)))
+                try:
+                    result = self.context.value("rax_wait_action", action_id=action_id, wait_s=wait_s)
+                except RuntimeError as exc:
+                    msg = str(exc).lower()
+                    if any(tok in msg for tok in ("unknown tool", "not available", "not permitted", "unsupported")):
+                        self._use_wait_action = False
+                        continue
+                    raise
+                if result["state"] in ("succeeded", "cancelled", "failed"):
+                    return result
+                continue
             result = self.context.value("evo_action_status", action_id=action_id)
             if result["state"] in ("succeeded", "cancelled", "failed"):
                 return result
@@ -841,12 +861,64 @@ class Evo:
             trace=trace,
         )
 
+    def sample_ik(
+        self,
+        *,
+        frame: str = "base_link",
+        left: Mapping[str, Any] | None = None,
+        right: Mapping[str, Any] | None = None,
+        seed_joints: Mapping[str, float] | None = None,
+        max_candidates: int = 6,
+        joint_margin_rad: float | None = None,
+        joint_bounds: Mapping[str, Sequence[float]] | None = None,
+        backoff_s: Sequence[float] = DEFAULT_BUSY_BACKOFF_S,
+        label: str = "sample_ik",
+        trace: list[dict[str, Any]] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Sample up to ``max_candidates`` collision-free IK branches via ``evo_ik``."""
+        if left is None and right is None:
+            raise ValueError("sample_ik requires left and/or right pose target")
+        req: dict[str, Any] = {"frame": frame}
+        if left is not None:
+            req["left"] = dict(left)
+        if right is not None:
+            req["right"] = dict(right)
+        if seed_joints:
+            req["seed_joints"] = {str(k): float(v) for k, v in seed_joints.items()}
+        if max_candidates is not None and int(max_candidates) > 1:
+            req["max_candidates"] = int(max_candidates)
+        if joint_margin_rad is not None:
+            req["joint_margin_rad"] = float(joint_margin_rad)
+        if joint_bounds:
+            req["joint_bounds"] = {
+                str(k): [float(b[0]), float(b[1])] for k, b in joint_bounds.items()
+            }
+        resp = call_with_busy_retry(
+            lambda: self.context.value("evo_ik", **req),
+            backoff_s=backoff_s,
+            label=label,
+            trace=trace,
+        )
+        if not isinstance(resp, Mapping):
+            return []
+        raw_cands = resp.get("candidates")
+        if isinstance(raw_cands, list) and raw_cands:
+            return [dict(c) for c in raw_cands if isinstance(c, Mapping) and isinstance(c.get("joints"), Mapping)]
+        if isinstance(resp.get("joints"), Mapping):
+            return [dict(resp)]
+        return []
+
     def solve_pair_ik(
         self,
         waypoint: Mapping[str, Any],
         *,
         fixed_sim_joints: set[str] | Sequence[str] = (),
         frame: str = "base_link",
+        seed_joints: Mapping[str, float] | None = None,
+        max_candidates: int = 1,
+        joint_margin_rad: float | None = None,
+        joint_bounds: Mapping[str, Sequence[float]] | None = None,
+        preference: str = "balanced",
         backoff_s: Sequence[float] = DEFAULT_BUSY_BACKOFF_S,
         label: str = "pair_ik",
         trace: list[dict[str, Any]] | None = None,
@@ -855,23 +927,36 @@ class Evo:
         fixed = set(fixed_sim_joints)
         mid = np.asarray(waypoint["midpoint"], dtype=np.float64).reshape(3)
         sep = np.asarray(waypoint["separation"], dtype=np.float64).reshape(3)
-        left_pose = {
+        left_pose: dict[str, Any] = {
             "position": [round(float(v), 5) for v in (mid + 0.5 * sep)],
             "quaternion_xyzw": [float(v) for v in waypoint["left_quaternion_xyzw"]],
         }
-        right_pose = {
+        right_pose: dict[str, Any] = {
             "position": [round(float(v), 5) for v in (mid - 0.5 * sep)],
             "quaternion_xyzw": [float(v) for v in waypoint["right_quaternion_xyzw"]],
         }
+        if waypoint.get("left_orientation_tolerance_rad") is not None:
+            left_pose["orientation_tolerance_rad"] = [float(v) for v in waypoint["left_orientation_tolerance_rad"]]
+        if waypoint.get("right_orientation_tolerance_rad") is not None:
+            right_pose["orientation_tolerance_rad"] = [float(v) for v in waypoint["right_orientation_tolerance_rad"]]
         try:
-            resp = call_with_busy_retry(
-                lambda: self.context.value("evo_ik", frame=frame, left=left_pose, right=right_pose),
+            candidates = self.sample_ik(
+                frame=frame,
+                left=left_pose,
+                right=right_pose,
+                seed_joints=seed_joints,
+                max_candidates=max_candidates,
+                joint_margin_rad=joint_margin_rad,
+                joint_bounds=joint_bounds,
                 backoff_s=backoff_s,
                 label=label,
                 trace=trace,
             )
         except RuntimeError as exc:
             return None, str(exc), {}
+        resp = select_ik_candidate(candidates, preference=preference, joint_bounds=joint_bounds)
+        if resp is None:
+            return None, "ik_no_feasible_candidate" if candidates else "ik_missing_joints", {}
         joints = resp.get("joints") if isinstance(resp, Mapping) else None
         if not isinstance(joints, Mapping):
             return None, "ik_missing_joints", {}
@@ -892,6 +977,11 @@ class Evo:
         meta = {
             "min_limit_margin_rad": resp.get("min_limit_margin_rad"),
             "tightest_joint": resp.get("tightest_joint"),
+            "distance_from_current_rad": resp.get("distance_from_current_rad"),
+            "gravity_torque_norm_nm": resp.get("gravity_torque_norm_nm"),
+            "max_gravity_torque_nm": resp.get("max_gravity_torque_nm"),
+            "seed_label": resp.get("seed_label"),
+            "candidates_evaluated": len(candidates),
         }
         return arm_targets, "", meta
 
@@ -902,7 +992,6 @@ class Evo:
         speed_scale: float = 1.0,
         joint_vel_limits: Mapping[str, float] | None = None,
         max_horizon_s: float = 22.0,
-        min_effective_arm_velocity_rad_s: float = 0.12,
         rate_limit_max_retries: int = 4,
         rate_limit_speed_factor: float = 0.65,
         rate_limit_min_speed_scale: float = 0.15,
@@ -917,15 +1006,7 @@ class Evo:
         Never retries an already-dispatched ``EvoActionFailed`` error.
         """
         vel_limits = joint_vel_limits or {}
-        eff_scale = (
-            effective_speed_scale(
-                speed_scale,
-                vel_limits,
-                min_effective_arm_velocity_rad_s=min_effective_arm_velocity_rad_s,
-            )
-            if _depth == 0
-            else float(np.clip(speed_scale, 0.05, 1.0))
-        )
+        eff_scale = effective_speed_scale(speed_scale, vel_limits)
         max_retries = int(np.clip(rate_limit_max_retries, 1, 6))
         status = self.status_safe(backoff_s=backoff_s, label=f"{label}_status", trace=trace)
         cur_pos = (status.get("state") or {}).get("positions") or {}
@@ -954,7 +1035,7 @@ class Evo:
                 if is_rate_limit_refusal(reason) and _depth < max_retries:
                     factor = float(np.clip(rate_limit_speed_factor, 0.25, 0.9))
                     min_scale = float(np.clip(rate_limit_min_speed_scale, 0.05, 0.5))
-                    slower_scale = round(max(min_scale, eff_scale * factor), 3)
+                    slower_scale = round(min(eff_scale, max(min_scale, eff_scale * factor)), 3)
                     if slower_scale < eff_scale - 1e-4:
                         if trace is not None:
                             trace.append(
@@ -971,7 +1052,6 @@ class Evo:
                             speed_scale=slower_scale,
                             joint_vel_limits=vel_limits,
                             max_horizon_s=max_horizon_s,
-                            min_effective_arm_velocity_rad_s=min_effective_arm_velocity_rad_s,
                             rate_limit_max_retries=rate_limit_max_retries,
                             rate_limit_speed_factor=rate_limit_speed_factor,
                             rate_limit_min_speed_scale=rate_limit_min_speed_scale,
@@ -1000,7 +1080,6 @@ class Evo:
                         speed_scale=eff_scale,
                         joint_vel_limits=vel_limits,
                         max_horizon_s=max_horizon_s,
-                        min_effective_arm_velocity_rad_s=min_effective_arm_velocity_rad_s,
                         rate_limit_max_retries=rate_limit_max_retries,
                         rate_limit_speed_factor=rate_limit_speed_factor,
                         rate_limit_min_speed_scale=rate_limit_min_speed_scale,
@@ -1015,7 +1094,6 @@ class Evo:
                         speed_scale=eff_scale,
                         joint_vel_limits=vel_limits,
                         max_horizon_s=max_horizon_s,
-                        min_effective_arm_velocity_rad_s=min_effective_arm_velocity_rad_s,
                         rate_limit_max_retries=rate_limit_max_retries,
                         rate_limit_speed_factor=rate_limit_speed_factor,
                         rate_limit_min_speed_scale=rate_limit_min_speed_scale,
@@ -1037,7 +1115,6 @@ class Evo:
         joint_vel_limits: Mapping[str, float] | None = None,
         sag_compensation: bool = False,
         contact_stop: dict[str, Any] | None = None,
-        min_effective_arm_velocity_rad_s: float = 0.12,
         max_action_horizon_s: float = 22.0,
         rate_limit_max_retries: int = 4,
         rate_limit_speed_factor: float = 0.65,
@@ -1052,11 +1129,7 @@ class Evo:
         """Execute ``evo_move_pair`` with busy retry, sag fallback, rate-limit backoff/splitting, and horizon splitting."""
         vel_limits = joint_vel_limits or {}
         wps = (
-            scale_pair_waypoints(
-                waypoints,
-                vel_limits,
-                min_effective_arm_velocity_rad_s=min_effective_arm_velocity_rad_s,
-            )
+            scale_pair_waypoints(waypoints, vel_limits)
             if _depth == 0
             else [dict(wp) for wp in waypoints]
         )
@@ -1097,7 +1170,6 @@ class Evo:
                     joint_vel_limits=vel_limits,
                     sag_compensation=False,
                     contact_stop=contact_stop,
-                    min_effective_arm_velocity_rad_s=min_effective_arm_velocity_rad_s,
                     max_action_horizon_s=max_action_horizon_s,
                     rate_limit_max_retries=rate_limit_max_retries,
                     rate_limit_speed_factor=rate_limit_speed_factor,
@@ -1128,7 +1200,6 @@ class Evo:
                         joint_vel_limits=vel_limits,
                         sag_compensation=sag_compensation,
                         contact_stop=None,
-                        min_effective_arm_velocity_rad_s=min_effective_arm_velocity_rad_s,
                         max_action_horizon_s=max_action_horizon_s,
                         rate_limit_max_retries=rate_limit_max_retries,
                         rate_limit_speed_factor=rate_limit_speed_factor,
@@ -1146,7 +1217,6 @@ class Evo:
                         joint_vel_limits=vel_limits,
                         sag_compensation=sag_compensation,
                         contact_stop=contact_stop,
-                        min_effective_arm_velocity_rad_s=min_effective_arm_velocity_rad_s,
                         max_action_horizon_s=max_action_horizon_s,
                         rate_limit_max_retries=rate_limit_max_retries,
                         rate_limit_speed_factor=rate_limit_speed_factor,
@@ -1182,7 +1252,6 @@ class Evo:
                         joint_vel_limits=vel_limits,
                         sag_compensation=sag_compensation,
                         contact_stop=contact_stop,
-                        min_effective_arm_velocity_rad_s=min_effective_arm_velocity_rad_s,
                         max_action_horizon_s=max_action_horizon_s,
                         rate_limit_max_retries=rate_limit_max_retries,
                         rate_limit_speed_factor=rate_limit_speed_factor,
@@ -1213,7 +1282,6 @@ class Evo:
                         joint_vel_limits=vel_limits,
                         sag_compensation=sag_compensation,
                         contact_stop=None,
-                        min_effective_arm_velocity_rad_s=min_effective_arm_velocity_rad_s,
                         max_action_horizon_s=max_action_horizon_s,
                         rate_limit_max_retries=rate_limit_max_retries,
                         rate_limit_speed_factor=rate_limit_speed_factor,
@@ -1231,7 +1299,6 @@ class Evo:
                         joint_vel_limits=vel_limits,
                         sag_compensation=sag_compensation,
                         contact_stop=contact_stop,
-                        min_effective_arm_velocity_rad_s=min_effective_arm_velocity_rad_s,
                         max_action_horizon_s=max_action_horizon_s,
                         rate_limit_max_retries=rate_limit_max_retries,
                         rate_limit_speed_factor=rate_limit_speed_factor,
@@ -1289,7 +1356,6 @@ class Evo:
                         joint_vel_limits=vel_limits,
                         sag_compensation=sag_compensation,
                         contact_stop=None,
-                        min_effective_arm_velocity_rad_s=min_effective_arm_velocity_rad_s,
                         max_action_horizon_s=max_action_horizon_s,
                         rate_limit_max_retries=rate_limit_max_retries,
                         rate_limit_speed_factor=rate_limit_speed_factor,
@@ -1307,7 +1373,6 @@ class Evo:
                         joint_vel_limits=vel_limits,
                         sag_compensation=sag_compensation,
                         contact_stop=contact_stop,
-                        min_effective_arm_velocity_rad_s=min_effective_arm_velocity_rad_s,
                         max_action_horizon_s=max_action_horizon_s,
                         rate_limit_max_retries=rate_limit_max_retries,
                         rate_limit_speed_factor=rate_limit_speed_factor,
@@ -1458,10 +1523,15 @@ class Evo:
         required: bool = False,
         sides: Sequence[str] = ("left", "right"),
         valid_for_s: float = 12.0,
+        kp_scale: Mapping[str, float] | None = None,
+        kd_scale: Mapping[str, float] | None = None,
+        target_stiffness_xyz_n_m: Sequence[float] | None = None,
+        gripper_kp_scale: float | None = None,
+        gripper_kd_scale: float | None = None,
         backoff_s: Sequence[float] = DEFAULT_BUSY_BACKOFF_S,
         trace: list[dict[str, Any]] | None = None,
     ) -> None:
-        """Apply a preset to selected arms and optionally require per-arm acknowledgement."""
+        """Apply an impedance preset (and optional gain/stiffness overrides) to selected arms."""
         if not execute:
             return
         if not preset or not enabled:
@@ -1469,11 +1539,26 @@ class Evo:
                 raise RuntimeError("impedance_unavailable")
             return
         for side in sides:
+            call_kw: dict[str, Any] = {"side": side, "preset": preset, "valid_for_s": float(valid_for_s)}
+            if isinstance(kp_scale, Mapping):
+                side_kp = {str(k): float(v) for k, v in kp_scale.items() if str(k).startswith(f"{side}_joint")}
+                if side_kp:
+                    call_kw["kp_scale"] = side_kp
+            if isinstance(kd_scale, Mapping):
+                side_kd = {str(k): float(v) for k, v in kd_scale.items() if str(k).startswith(f"{side}_joint")}
+                if side_kd:
+                    call_kw["kd_scale"] = side_kd
+            if target_stiffness_xyz_n_m is not None:
+                vals = [float(v) for v in target_stiffness_xyz_n_m]
+                if len(vals) == 3 and all(math.isfinite(v) and v > 0.0 for v in vals):
+                    call_kw["target_stiffness_xyz_n_m"] = vals
+            if gripper_kp_scale is not None:
+                call_kw["gripper_kp_scale"] = float(gripper_kp_scale)
+            if gripper_kd_scale is not None:
+                call_kw["gripper_kd_scale"] = float(gripper_kd_scale)
             try:
                 reply = call_with_busy_retry(
-                    lambda s=side: self.context.value(
-                        "evo_set_impedance", side=s, preset=preset, valid_for_s=float(valid_for_s)
-                    ),
+                    lambda kw=call_kw: self.context.value("evo_set_impedance", **kw),
                     backoff_s=backoff_s,
                     label=f"set_impedance_{side}",
                     trace=trace,
@@ -1482,43 +1567,16 @@ class Evo:
                                  or reply.get("side") != side or reply.get("valid_for_s") != valid_for_s):
                     raise RuntimeError(f"impedance_unconfirmed:{side}")
                 if trace is not None:
-                    trace.append({"event": "set_impedance", "side": side, "preset": preset})
+                    ev = {"event": "set_impedance", "side": side, "preset": preset}
+                    for opt in ("kp_scale", "kd_scale", "target_stiffness_xyz_n_m"):
+                        if opt in call_kw:
+                            ev[opt] = call_kw[opt]
+                    trace.append(ev)
             except Exception as exc:
                 if trace is not None:
                     trace.append({"event": "set_impedance_skipped", "side": side, "preset": preset, "reason": str(exc)})
                 if required:
                     raise
-
-    def move_calibrated_arms(
-        self, nominal: Mapping[str, float], reference: Mapping[str, Any], *,
-        speed_scale: float, settle_s: float,
-    ) -> dict[str, Any]:
-        """Preview one corrected free-space move and measure its settled nominal FK error."""
-        if not 0 < settle_s <= 1 or speed_scale != reference["speed_scale"]:
-            raise ValueError("Uncalibrated timing")
-
-        def positions() -> dict[str, float]:
-            status = self.status_safe()
-            error = check_station_ready(status)
-            if error or status.get("retained_grips") or not status.get("recording"):
-                raise RuntimeError(error or "Expected recording and unloaded arms")
-            return status["state"]["positions"]
-
-        current = positions()
-        command = compensated_arm_targets(current, nominal, reference)
-        links = ["left_palm", "right_palm"]
-        desired = self.fk_safe(links, joints={**current, **nominal})["poses"]
-        receipt = self.move_body(command, speed_scale=speed_scale, preview=True)
-        time.sleep(settle_s)
-        settled = positions()
-        actual = self.fk_safe(links, joints=settled)["poses"]
-        errors = {link: math.dist(desired[link]["position"], actual[link]["position"]) for link in links}
-        if not all(math.isfinite(error) for error in errors.values()):
-            raise RuntimeError("Invalid settled FK")
-        return dict(action_id=receipt["action_id"], physical_stop_verified=receipt["physical_stop_verified"],
-                    requested=dict(nominal), commanded=command, settled=settled, desired=desired,
-                    actual=actual, palm_error_m=errors,
-                    peak_endpoint_error_rad=max(abs(settled[k] - v) for k, v in nominal.items()))
 
     def move_to_observe_pose(
         self,
@@ -1527,7 +1585,6 @@ class Evo:
         fixed_sim_joints: set[str] | Sequence[str] = (),
         joint_vel_limits: Mapping[str, float] | None = None,
         max_horizon_s: float = 22.0,
-        min_effective_arm_velocity_rad_s: float = 0.12,
         rate_limit_max_retries: int = 4,
         rate_limit_speed_factor: float = 0.65,
         rate_limit_min_speed_scale: float = 0.15,
@@ -1543,29 +1600,7 @@ class Evo:
             return False, False, "observe_pose_not_configured"
         vel_limits = joint_vel_limits or {}
         steps = waypoints[-1:] if final_only else waypoints
-        eff_scale = effective_speed_scale(
-            speed_scale, vel_limits, min_effective_arm_velocity_rad_s=min_effective_arm_velocity_rad_s
-        )
-        tracking = (observe_cfg or {}).get("tracking_references")
-        if tracking is not None:
-            if len(tracking) != len(waypoints):
-                raise ValueError("Each observe waypoint needs a tracking reference")
-            refs = tracking[-1:] if final_only else tracking
-            limit = float((observe_cfg or {})["max_palm_error_m"])
-            if not 0 < limit <= 0.01:
-                raise ValueError("Invalid observe tracking threshold")
-            if not execute:
-                status = self.status_safe(backoff_s=backoff_s, trace=trace)
-                target = compensated_arm_targets(status["state"]["positions"], steps[0], refs[0])
-                ok, reason = self.preview_safe({"kind": "move_body", "targets": target, "speed_scale": eff_scale})
-                return True, ok, reason
-            for idx, (target, ref) in enumerate(zip(steps, refs)):
-                row = self.move_calibrated_arms(target, ref, speed_scale=eff_scale, settle_s=settle_s)
-                if trace is not None:
-                    trace.append({"event": "observe_tracking", "stage": stage, "waypoint": idx, **row})
-                if max(row["palm_error_m"].values()) > limit:
-                    raise RuntimeError("observe_palm_tracking_out_of_tolerance")
-            return True, True, ""
+        eff_scale = effective_speed_scale(speed_scale, vel_limits)
         if execute:
             for idx, targets in enumerate(steps):
                 self.move_body_safe(
@@ -1573,7 +1608,6 @@ class Evo:
                     speed_scale=eff_scale,
                     joint_vel_limits=vel_limits,
                     max_horizon_s=max_horizon_s,
-                    min_effective_arm_velocity_rad_s=min_effective_arm_velocity_rad_s,
                     rate_limit_max_retries=rate_limit_max_retries,
                     rate_limit_speed_factor=rate_limit_speed_factor,
                     rate_limit_min_speed_scale=rate_limit_min_speed_scale,
@@ -1606,6 +1640,219 @@ class Evo:
             all_ok &= ok_p
         return True, all_ok, "" if all_ok else "observe_pose_preview_refused"
 
+    def run_sequence(
+        self,
+        steps: Mapping[str, Any] | Sequence[Mapping[str, Any]],
+        *,
+        preview: bool = False,
+        dry_run: bool = False,
+        include_trajectory: bool = False,
+        observe_at_end: bool = True,
+        observe_images: bool = False,
+        check_ready: bool = True,
+        wait_timeout_s: float = 40.0,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> dict[str, Any]:
+        """Run (or dry-preview) a batched sequence of Evo actions, observes, and short settles.
+
+        Avoids per-action LLM round-trips and redundant ``evo_preview(include_trajectory=True)``
+        re-planning before dispatch (Evo runs identical robot-model checks on dispatch).
+        """
+        action_kinds = frozenset({
+            "move_joints",
+            "move_eef",
+            "gripper",
+            "set_grip",
+            "normal_slide",
+            "move_body",
+            "follow_path",
+            "move_pair",
+            "move_carriage",
+            "move_neck",
+            "drive",
+        })
+        previewable_kinds = frozenset({
+            "move_joints",
+            "move_eef",
+            "move_body",
+            "follow_path",
+            "move_pair",
+            "move_carriage",
+            "move_neck",
+        })
+        _validate_timeout(wait_timeout_s)
+        raw_steps = [steps] if isinstance(steps, Mapping) else list(steps)
+        if not raw_steps:
+            raise ValueError("steps must contain at least one action")
+
+        normalized: list[tuple[str, dict[str, Any]]] = []
+        for idx, raw in enumerate(raw_steps):
+            if not isinstance(raw, Mapping):
+                raise ValueError(f"step {idx} must be a mapping")
+            kind = str(raw.get("kind") or "").strip().removeprefix("evo_")
+            if kind not in action_kinds and kind not in ("observe", "sleep"):
+                raise ValueError(f"step {idx} has unsupported kind {raw.get('kind')!r}")
+            args = {k: v for k, v in raw.items() if k != "kind"}
+            if kind == "sleep":
+                sec = args.get("seconds")
+                if sec is None or not is_finite_number(sec) or not 0.0 < float(sec) <= 30.0:
+                    raise ValueError(f"step {idx} sleep requires finite seconds in (0, 30]")
+            normalized.append((kind, args))
+
+        def _compact_obs(obs: Mapping[str, Any], label: str | None = None) -> dict[str, Any]:
+            cams = obs.get("cameras") or {}
+            paths = {
+                k: v.get("path")
+                for k, v in cams.items()
+                if isinstance(v, Mapping) and v.get("path")
+            }
+            out: dict[str, Any] = {
+                "ok": bool(obs.get("ok")),
+                "observation_id": obs.get("observation_id"),
+                "cameras": paths,
+            }
+            if label:
+                out["label"] = label
+            if obs.get("errors"):
+                out["errors"] = obs.get("errors")
+            return out
+
+        def _compact_preview(resp: Mapping[str, Any]) -> dict[str, Any]:
+            keys = (
+                "valid",
+                "reason",
+                "duration_s",
+                "min_duration_s",
+                "min_limit_margin_rad",
+                "tightest_joint",
+                "scene_collision_checked",
+            )
+            out = {k: resp[k] for k in keys if k in resp}
+            if include_trajectory and "plan" in resp:
+                out["plan"] = resp["plan"]
+            return out
+
+        if dry_run:
+            results: list[dict[str, Any]] = []
+            all_ok = True
+            motion_count = sum(1 for kind, _ in normalized if kind in previewable_kinds)
+            for idx, (kind, args) in enumerate(normalized):
+                if kind not in previewable_kinds:
+                    results.append({"step": idx, "kind": kind, "skipped": True})
+                    continue
+                action_payload = {"kind": kind, **{k: v for k, v in args.items() if k != "wait_timeout_s"}}
+                kw: dict[str, Any] = {"action": action_payload}
+                if include_trajectory:
+                    kw["include_trajectory"] = True
+                resp = self.context.value("evo_preview", **kw)
+                entry = {"step": idx, "kind": kind, **_compact_preview(resp)}
+                if motion_count > 1 and idx > 0:
+                    entry["previewed_from_current_state"] = True
+                results.append(entry)
+                if resp.get("valid") is not True:
+                    all_ok = False
+                    break
+            return {"ok": all_ok, "dry_run": True, "results": results}
+
+        if check_ready:
+            status = self.context.value("evo_status")
+            issue = check_station_ready(status)
+            if issue:
+                return {"ok": False, "completed": 0, "error": f"station_not_ready:{issue}", "results": []}
+
+        results = []
+        last_obs: dict[str, Any] | None = None
+        for idx, (kind, args) in enumerate(normalized):
+            if cancelled is not None and cancelled():
+                return {
+                    "ok": False,
+                    "completed": idx,
+                    "failed_step": idx,
+                    "failed_kind": kind,
+                    "error": "cancelled",
+                    "results": results,
+                    **({"observation": last_obs} if last_obs is not None else {}),
+                }
+            if kind == "observe":
+                obs = self.context.value("evo_observe", include_images=bool(args.get("include_images", observe_images)))
+                last_obs = _compact_obs(obs, label=args.get("label"))
+                results.append({"step": idx, "kind": "observe", **last_obs})
+                if not obs.get("ok"):
+                    return {
+                        "ok": False,
+                        "completed": idx,
+                        "failed_step": idx,
+                        "failed_kind": "observe",
+                        "error": str(obs.get("errors") or "observe_failed"),
+                        "results": results,
+                        "observation": last_obs,
+                    }
+                continue
+            if kind == "sleep":
+                sec = float(args["seconds"])
+                end_t = time.monotonic() + sec
+                while time.monotonic() < end_t:
+                    if cancelled is not None and cancelled():
+                        break
+                    time.sleep(min(0.1, max(0.0, end_t - time.monotonic())))
+                results.append({"step": idx, "kind": "sleep", "seconds": sec})
+                continue
+
+            step_timeout = float(args.get("wait_timeout_s", wait_timeout_s))
+            step_args = {k: v for k, v in args.items() if k != "wait_timeout_s"}
+            step_preview = bool(preview and kind in previewable_kinds)
+            try:
+                res = self.execute(
+                    f"evo_{kind}",
+                    wait_timeout_s=step_timeout,
+                    cancelled=cancelled,
+                    preview=step_preview,
+                    **step_args,
+                )
+            except (EvoActionFailed, TimeoutError, RuntimeError, ValueError) as exc:
+                failure: dict[str, Any] = {
+                    "ok": False,
+                    "completed": idx,
+                    "failed_step": idx,
+                    "failed_kind": kind,
+                    "error": str(exc),
+                    "results": results,
+                }
+                if isinstance(exc, EvoActionFailed):
+                    failure["failure_result"] = {
+                        k: exc.result.get(k)
+                        for k in ("action_id", "state", "reason", "physical_stop_verified", "stop_error")
+                        if k in exc.result
+                    }
+                if observe_at_end:
+                    try:
+                        obs = self.context.value("evo_observe", include_images=observe_images)
+                        failure["observation"] = _compact_obs(obs, label="post_failure")
+                    except Exception:
+                        pass
+                return failure
+
+            results.append(
+                {
+                    "step": idx,
+                    "kind": kind,
+                    "action_id": res.get("action_id"),
+                    "state": res.get("state"),
+                    "reason": res.get("reason"),
+                    "physical_stop_verified": res.get("physical_stop_verified"),
+                }
+            )
+
+        if observe_at_end and normalized[-1][0] != "observe":
+            obs = self.context.value("evo_observe", include_images=observe_images)
+            last_obs = _compact_obs(obs, label="final")
+        return {
+            "ok": True,
+            "completed": len(results),
+            "results": results,
+            **({"observation": last_obs} if last_obs is not None else {}),
+        }
+
     def close(self):
         if self._owns_context:
             self.context.close()
@@ -1623,3 +1870,55 @@ class EvoActionFailed(RuntimeError):
         super().__init__(
             f"Evo action did not succeed: {result.get('reason', result.get('state'))}"
         )
+
+
+def build_cli_parser(prog: str = "python -m api.evo") -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog=prog,
+        description="Run or dry-preview a batched sequence of Evo actions over RAX_MCP_SOCKET.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+    run_p = sub.add_parser(
+        "run",
+        help="Execute (or --dry-run preview) a single action dict or list of steps from JSON file, inline JSON, or stdin ('-').",
+    )
+    run_p.add_argument("spec", help="Path to JSON file, inline JSON object/array, or '-' for stdin")
+    run_p.add_argument("--dry-run", action="store_true", help="Run lightweight evo_preview without dispatching motion")
+    run_p.add_argument("--preview", action="store_true", help="Also run explicit evo_preview before each motion step")
+    run_p.add_argument("--include-trajectory", action="store_true", help="Include full plan trajectory in --dry-run output")
+    run_p.add_argument("--no-observe", action="store_true", help="Skip the final evo_observe capture")
+    run_p.add_argument("--timeout", type=float, default=40.0, help="Per-step action wait timeout in seconds")
+    return parser
+
+
+def _load_step_spec(spec: str) -> Any:
+    raw = spec.strip()
+    if raw == "-":
+        text = sys.stdin.read()
+    elif raw.startswith("{") or raw.startswith("["):
+        text = raw
+    else:
+        text = Path(raw).read_text(encoding="utf-8")
+    return json.loads(text)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_cli_parser().parse_args(argv)
+    if args.command == "run":
+        steps = _load_step_spec(args.spec)
+        with Context() as ctx:
+            result = Evo(ctx).run_sequence(
+                steps,
+                preview=args.preview,
+                dry_run=args.dry_run,
+                include_trajectory=args.include_trajectory,
+                observe_at_end=not args.no_observe,
+                wait_timeout_s=args.timeout,
+            )
+        print(json.dumps(result, allow_nan=False))
+        return 0 if result.get("ok") else 1
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

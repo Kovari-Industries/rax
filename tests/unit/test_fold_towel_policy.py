@@ -671,7 +671,7 @@ class FakeEvoTowelEnv:
         if tool == "evo_follow_path":
             self._action_seq += 1
             wp = kwargs["waypoints"][-1]
-            side = kwargs["contact_stop"]["side"]
+            side = kwargs["contact_stop"]["side"] if "contact_stop" in kwargs else ("left" if "left" in wp else "right")
             assert set(wp) == {side, "speed_scale"}
             setattr(self, side + "_palm", copy.deepcopy(wp[side]))
             return {"state": "accepted", "action_id": f"act-{self._action_seq}"}
@@ -1605,12 +1605,14 @@ def test_supervised_horizon_chunking_for_move_body_and_move_pair(tmp_path, monke
     previews = [args["action"] for t, args in env.calls if t == "evo_preview"]
     assert previews and all(a["kind"] == "move_pair" for a in previews)
     move_bodies = [args for t, args in env.calls if t == "evo_move_body"]
-    # Hanging -> wp0 (delta J4 ~ 1.73 rad at 0.075 rad/s -> > 22 s) splits into >= 2 segments.
+    # Hanging -> wp0 splits into multiple segments under 0.075 rad/s while respecting observe speed_scale.
     assert len(move_bodies) >= 5
-    assert all(args["speed_scale"] == pytest.approx(1.0) for args in move_bodies)
-    # Every move_pair waypoint under supervised 0.075 rad/s was boosted to speed_scale == 1.0.
+    observe_scale = float(params["observe"]["speed_scale"])
+    assert all(args["speed_scale"] <= observe_scale + 1e-9 for args in move_bodies)
+    # Requested move_pair speed_scales are respected as an upper bound (never boosted to 1.0).
     pair_wps = [wp for t, args in env.calls if t == "evo_move_pair" for wp in args["waypoints"]]
-    assert pair_wps and all(wp.get("speed_scale", 1.0) == pytest.approx(1.0) for wp in pair_wps)
+    assert pair_wps and any(wp.get("speed_scale", 1.0) < 0.9 for wp in pair_wps)
+    assert all(0.0 < wp.get("speed_scale", 1.0) <= 1.0 for wp in pair_wps)
 
 
 def test_bringup_gates_degrade_gracefully_and_log_telemetry(tmp_path, monkeypatch):
@@ -1696,7 +1698,7 @@ def test_bringup_gates_degrade_gracefully_and_log_telemetry(tmp_path, monkeypatc
     assert out_unarmed.ok is False and out_unarmed.why == "robot_not_armed"
 
 
-def test_multi_wrist_registration_bloat_prefers_unremapped_camera():
+def test_multi_wrist_registration_bloat_requires_agreement_or_one_independent_mask():
     bundle, _ = load_policy(BUNDLE_DIR)
     perc = _load_bundle_mod("perception")
 
@@ -1756,7 +1758,7 @@ def test_multi_wrist_registration_bloat_prefers_unremapped_camera():
         towel_rgb=(235, 235, 235),
         table_rgb=(38, 40, 44),
     )
-    # Perturb reported left camera_to_base by (+5 cm X, -7 cm Y) to mimic fk_joint_map misregistration.
+    # Perturb reported left camera_to_base by (+5 cm X, -7 cm Y) to mimic extrinsic misregistration.
     shifted_c2b = cam_l_true.camera_to_base.copy()
     shifted_c2b[:3, 3] += np.array([0.05, -0.07, 0.0])
     cam_l_bad = perc.CameraModel(
@@ -1770,15 +1772,16 @@ def test_multi_wrist_registration_bloat_prefers_unremapped_camera():
         depth_scale_m=cam_l_true.depth_scale_m,
     )
     views = [
-        {"camera": cam_l_bad, "rgb": rgb_l, "depth": dep_l, "has_fk_joint_map": True},
-        {"camera": cam_r, "rgb": rgb_r, "depth": dep_r, "has_fk_joint_map": False},
+        {"camera": cam_l_bad, "rgb": rgb_l, "depth": dep_l},
+        {"camera": cam_r, "rgb": rgb_r, "depth": dep_r},
     ]
     assert perc.segment_towel_multi_camera(views, plane, bundle.parameters) is None
     fp = perc.segment_towel_multi_camera(views, plane, _bringup_params(bundle.parameters))
     assert fp is not None
-    assert fp.camera == "right_arm"
+    assert fp.camera in {"left_arm", "right_arm"}
     assert abs(fp.area_m2 - (0.34 * 0.42)) < 0.025
-    assert max(float(p[0]) for p in fp.corners_base.values()) < 0.87
+    expected_max = 0.84 if fp.camera == "right_arm" else 0.89
+    assert max(float(p[0]) for p in fp.corners_base.values()) == pytest.approx(expected_max, abs=0.03)
 
 
 def test_fold1_apex_scale_pre_pull_reach_clamp_and_fold1_only_mode(tmp_path):
@@ -2636,6 +2639,7 @@ def test_fixed_scene_previews_both_axes_and_verifies_independent_frames(tmp_path
     import json
 
     env, params, run = _reachable_station(tmp_path)
+    params["reach"]["preview_predicted_second_fold"] = True
     assert not params["reach"]["enable_pre_pull"] and not params["reach"]["allow_laydown_clamp"]
     assert all(v for k, v in params["verification"].items() if k.startswith("enforce_"))
     preview = run(env, params, execute=False, workspace=tmp_path)
@@ -2663,6 +2667,7 @@ def test_fixed_scene_previews_both_axes_and_verifies_independent_frames(tmp_path
 @pytest.mark.parametrize("failure", ["unreachable", "second_fold_collision", "palm_error", "stale_observation"])
 def test_fixed_scene_rejects_before_contact(tmp_path, failure):
     env, params, run = _reachable_station(tmp_path)
+    params["reach"]["preview_predicted_second_fold"] = True
     orig = env.value
     def value(tool, **kw):
         if tool == "evo_preview" and failure == "unreachable":
@@ -2691,6 +2696,7 @@ def test_fixed_scene_rejects_before_contact(tmp_path, failure):
 def test_prediction_never_authorizes_the_second_pickup(tmp_path, second):
     env, params, run = _reachable_station(tmp_path)
     original = env.value
+    params["reach"]["preview_predicted_second_fold"] = True
     params["reach"]["allow_first_fold_without_prediction"] = second != "strict"
     attempts = []
 
@@ -2957,33 +2963,15 @@ def test_side_hem_hint_saturates_without_discarding_model_candidates():
     assert any("side_hem_fraction" not in c for c in choices)
 
 
-def test_free_space_tracking_reference_is_bounded_and_rejects_unseen_approaches():
-    from sdk.evo import compensated_arm_targets
-
-    q = {f"{side}_joint{i}": 0.0 for side in ("left", "right") for i in range(1, 8)}
-    target = dict(q, left_joint4=1., right_joint3=-0.2)
-    ref = dict(start=q, requested=target, settled=dict(target, left_joint4=0.94, right_joint3=-0.18, left_joint1=0.01),
-               physical_stop_verified=True, match_tolerance_rad=0.08, max_correction_rad=0.04, speed_scale=0.5)
-    command = compensated_arm_targets(q, target, ref)
-    assert command == pytest.approx(dict(target, left_joint4=1.04, right_joint3=-0.22))
-    compensated = dict(ref, commanded=command, settled=target)
-    assert compensated_arm_targets(q, target, compensated) == pytest.approx(command)
-    with pytest.raises(ValueError, match="Uncalibrated"):
-        compensated_arm_targets(target, target, ref)
-    with pytest.raises(ValueError, match="verified"):
-        compensated_arm_targets(q, target, dict(ref, physical_stop_verified=False))
-    with pytest.raises(ValueError, match="Missing"):
-        compensated_arm_targets(dict(q, right_joint4=float("nan")), target, ref)
-
-    evo = Evo(Mock())
-    status = dict(armed=True, feedback_fresh=True, recording=True, motion_blocked=False)
-    evo.status_safe = Mock(side_effect=[dict(status, state=dict(positions=pos)) for pos in (q, target)])
-    evo.move_body = Mock(return_value=dict(action_id="verified", physical_stop_verified=True))
-    evo.fk_safe = Mock(return_value={"poses": {side + "_palm": {"position": [0., 0., 0.]} for side in ("left", "right")}})
-    out = evo.move_calibrated_arms(target, ref, speed_scale=0.5, settle_s=0.001)
-    evo.move_body.assert_called_once_with(command, speed_scale=0.5, preview=True)
-    assert evo.fk_safe.call_args_list[0].kwargs["joints"] == target
-    assert max(out["palm_error_m"].values()) == 0.0
+@pytest.mark.parametrize("execute", [True, False])
+def test_observe_rejects_tracking_references_before_motion(execute):
+    ctx = Mock()
+    evo = Evo(ctx)
+    target = {"left_joint4": 1.0, "right_joint3": -0.2}
+    cfg = {"enabled": True, "waypoints": [target], "tracking_references": [{}]}
+    with pytest.raises(ValueError, match="tracking_references"):
+        evo.move_to_observe_pose(cfg, execute=execute)
+    assert not ctx.mock_calls
 
 
 @pytest.mark.parametrize("width,height", [(1280, 800), (641, 479), (480, 320)])
@@ -3254,7 +3242,6 @@ def test_view_agreement_uses_resolved_cloth_not_single_component():
 def test_initial_localize_retries_stationary_capture_and_preview_toggle(tmp_path, monkeypatch):
     env, params, run = _reachable_station(tmp_path)
     params["observe"]["settle_s"] = 0.0
-    params["reach"]["preview_predicted_second_fold"] = False
 
     runner_cls = run.__globals__["FoldRunner"]
     orig_segment = runner_cls.segment
@@ -3307,6 +3294,7 @@ def test_refined_pickup_compliant_touchoff_and_stepped_z_retry(tmp_path):
 def test_measured_contact_clamps_only_that_hand_and_keeps_endpoint_checks(tmp_path, side):
     env, params, run = _reachable_station(tmp_path)
     params["mode"] = "fold1_only"
+    params["dynamics"]["use_contact_stop"] = True
     original = env.value
     pending = None
     moves = {"left": [], "right": []}
@@ -3358,6 +3346,7 @@ def test_pickup_rejects_untrusted_and_unexpected_contact(fault):
 def test_station_pickup_cannot_degrade_to_unguarded_motion(tmp_path, fault):
     env, params, run = _reachable_station(tmp_path)
     params["mode"] = "fold1_only"
+    params["dynamics"]["use_contact_stop"] = True
     original = env.value
     moves = []
 
@@ -3387,6 +3376,53 @@ def test_station_pickup_cannot_degrade_to_unguarded_motion(tmp_path, fault):
         assert not result.ok
     assert len(moves) == {"late_force": 2, "compliance": 2, "unexpected_contact": 1}.get(fault, 0)
     assert not any(t == "evo_move_pair" or (t == "evo_set_grip" and k["retain"]) for t, k in env.calls)
+
+
+@pytest.mark.parametrize("fault", ["none", "compliance", "joint_limit", "unverified_stop", "unexpected_contact"])
+def test_station_pickup_executes_without_contact_stop_when_disabled(tmp_path, fault):
+    env, params, run = _reachable_station(tmp_path)
+    params["mode"] = "fold1_only"
+    assert params["dynamics"]["use_contact_stop"] is False
+    original = env.value
+    moves = []
+
+    def value(tool, **kw):
+        if tool == "evo_dynamics":
+            raise AssertionError("evo_dynamics should not be queried when sag and contact_stop are disabled")
+        reply = original(tool, **kw)
+        if tool == "evo_set_impedance" and fault == "compliance":
+            return {"ok": False}
+        if tool == "evo_preview" and kw["action"]["kind"] == "follow_path" and fault == "joint_limit":
+            return {"valid": False, "reason": "joint bound refused"}
+        if tool == "evo_follow_path":
+            assert "contact_stop" not in kw
+            moves.append(kw)
+        if tool == "evo_action_status" and moves:
+            if fault == "unverified_stop":
+                reply["physical_stop_verified"] = False
+            elif fault == "unexpected_contact":
+                reply["reason"] = "contact_detected"
+        return reply
+
+    env.value = value
+    try:
+        result = run(env, params, execute=True, workspace=tmp_path)
+    except RuntimeError as exc:
+        if fault == "compliance":
+            assert "impedance_unconfirmed" in str(exc)
+        elif fault == "unverified_stop":
+            assert getattr(exc, "result", {}).get("physical_stop_verified") is False
+        else:
+            raise
+    else:
+        assert fault != "unverified_stop"
+        assert result.ok == (fault == "none"), result.why
+    if fault == "none":
+        assert len(moves) == 6
+        assert any(t == "evo_set_impedance" and kw.get("preset") == "compliant_surface" for t, kw in env.calls)
+        assert not any("contact_stop" in kw for _, kw in env.calls)
+    else:
+        assert not any(t == "evo_move_pair" or (t == "evo_set_grip" and k["retain"]) for t, k in env.calls)
 
 
 @pytest.mark.parametrize("held", ["left", "right", "slip", "stale"])
@@ -3431,4 +3467,4 @@ def test_station_retries_only_a_confirmed_empty_hand(tmp_path, held):
     assert result.ok, result.why
     retry = events[:next(i for i, (t, _) in enumerate(events) if t == "evo_move_pair")]
     assert [(k["side"], k["retain"]) for t, k in retry if t == "evo_set_grip"] == [(free, False), (free, True)]
-    assert [k["contact_stop"]["side"] for t, k in retry if t == "evo_follow_path"] == [free] * 4
+    assert [("left" if "left" in k["waypoints"][0] else "right") for t, k in retry if t == "evo_follow_path"] == [free] * 4

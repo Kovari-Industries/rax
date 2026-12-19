@@ -259,6 +259,8 @@ def prepare(config, args, *, reattach=False):
         workspace.mkdir(mode=0o700)
         manifest = launcher.populate_workspace(config, workspace, gemini=bool(key))
         write_private_json(root/'workspace-manifest.json', manifest)
+    if getattr(args, 'seed_policy', None) is not None:
+        launcher.install_seed_policy(workspace, args.seed_policy, config.task)
     if config.agent_cli in ('codex', 'agy'):
         write_mcp_configs(workspace, launcher.socket_path(root),
                           allow_network=config.allow_network, auto_compact_tokens=config.model_auto_compact_token_limit)
@@ -394,6 +396,8 @@ def main(argv=None):
                          agent_model=None)
     if (args.policy_execute or args.policy_episodes != 1) and not args.run_policy:
         parser.error('--policy-execute and --policy-episodes require --run-policy')
+    if getattr(args, 'seed_policy', None) is not None and args.run_policy:
+        parser.error('--seed-policy cannot be combined with --run-policy')
     if args.policy_episodes < 1:
         parser.error('--policy-episodes must be >= 1')
     if cli == 'claude' and not args.run_policy:

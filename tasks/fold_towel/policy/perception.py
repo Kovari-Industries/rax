@@ -1353,7 +1353,7 @@ def segment_towel_multi_camera(
     lab_list: list[np.ndarray] = []
     rgb_list: list[np.ndarray] = []
     contributors: list[CameraModel] = []
-    view_meta: list[tuple[int, int, str, bool]] = []
+    view_meta: list[tuple[int, int, str]] = []
     point_cursor = 0
     any_depth = False
 
@@ -1463,14 +1463,7 @@ def segment_towel_multi_camera(
         rgb_list.append(rgb_s[vs_keep, us_keep])
         contributors.append(cam)
         n_pts_view = len(pts_2d_view)
-        view_meta.append(
-            (
-                point_cursor,
-                point_cursor + n_pts_view,
-                cam.name,
-                bool(view.get("has_fk_joint_map", False)),
-            )
-        )
+        view_meta.append((point_cursor, point_cursor + n_pts_view, cam.name))
         point_cursor += n_pts_view
 
     if p_cfg.get("require_view_agreement") and len(view_meta) < 2:
@@ -1549,7 +1542,7 @@ def segment_towel_multi_camera(
                     if p_cfg.get("require_view_agreement"):
                         # Different camera exposures can put the lighter tabletop
                         # above the pooled threshold. Keep the same class polarity.
-                        for start, end, _, _ in view_meta:
+                        for start, end, _ in view_meta:
                             local = scaled[start:end]
                             split, _ = cv2.threshold(local, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
                             dark = local <= split
@@ -1593,7 +1586,7 @@ def segment_towel_multi_camera(
     heights = np.concatenate(heights_list)
     resolved = np.ones_like(fg_mask)
     if p_cfg.get("require_view_agreement"):
-        for start, end, _, _ in view_meta:
+        for start, end, _ in view_meta:
             sl = slice(start, end)
             resolved[sl] = _single_surface_samples(
                 iv[sl] * nu + iu[sl], heights[sl], fg_mask[sl], float(p_cfg["multi_cam_max_registration_disagreement_m"]),
@@ -1689,8 +1682,8 @@ def segment_towel_multi_camera(
         # Closing seams is useful for the outline but fabricates common support
         # at occlusions and image boundaries if applied to registration.
         height_grids: list[np.ndarray] = []
-        singles: list[tuple[TowelFootprint, np.ndarray, np.ndarray, bool]] = []
-        for s_idx, e_idx, v_name, has_fk_map in view_meta:
+        singles: list[tuple[TowelFootprint, np.ndarray, np.ndarray]] = []
+        for s_idx, e_idx, v_name in view_meta:
             sel_v = np.zeros_like(fg_mask)
             sel_v[s_idx:e_idx] = fg_mask[s_idx:e_idx]
             fp_v, grid_v = _extract_best(sel_v, v_name)
@@ -1712,21 +1705,21 @@ def segment_towel_multi_camera(
                     height_grids.append((total / np.maximum(1, count)).reshape(nv, nu))
                 else:
                     tgrid_v = cv2.morphologyEx(tgrid_v, cv2.MORPH_CLOSE, close_kernel)
-                singles.append((fp_v, grid_v, tgrid_v > 0, has_fk_map))
+                singles.append((fp_v, grid_v, tgrid_v > 0))
         if len(singles) < 2 and p_cfg.get("require_view_agreement"):
             if diagnostics is not None:
                 diagnostics["reason"] = "insufficient_independent_wrist_masks"
             return None
         if len(singles) >= 2:
-            max_single_area = max(fp_v.area_m2 for fp_v, _, _, _ in singles)
+            max_single_area = max(fp_v.area_m2 for fp_v, _, _ in singles)
             bloat_ratio = fp_multi.area_m2 / max(max_single_area, 1e-6)
             misregistered = False
             if bloat_ratio >= max_bloat or p_cfg.get("require_view_agreement"):
                 for i in range(len(singles)):
-                    _, gi, ti, _ = singles[i]
+                    _, gi, ti = singles[i]
                     ai = int(np.count_nonzero(gi))
                     for j in range(i + 1, len(singles)):
-                        _, gj, tj, _ = singles[j]
+                        _, gj, tj = singles[j]
                         aj = int(np.count_nonzero(gj))
                         ov = float(np.count_nonzero(gi & gj)) / float(max(1, min(ai, aj)))
                         if ov < min_ov and not p_cfg.get("require_view_agreement"):
@@ -1769,13 +1762,7 @@ def segment_towel_multi_camera(
                     if diagnostics is not None:
                         diagnostics["reason"] = "wrist_registration_disagreement"
                     return None
-                singles.sort(
-                    key=lambda item: (
-                        0 if not item[3] else 1,
-                        -float(item[0].rectangularity),
-                        -float(item[0].area_m2),
-                    )
-                )
+                singles.sort(key=lambda item: (-float(item[0].rectangularity), -float(item[0].area_m2)))
                 return singles[0][0]
 
     if p_cfg.get("require_view_agreement"):
@@ -2958,7 +2945,6 @@ def segment_towel_from_cams(
             "depth": cams[c].get("depth"),
             "camera": cams[c]["camera"],
             "self_mask_polys": _masks(cams[c]["camera"], cams[c]["rgb"]),
-            "has_fk_joint_map": bool((cams[c].get("meta") or {}).get("fk_joint_map")),
         }
         for c in preferred
         if c != "base" and cams.get(c) and cams[c].get("camera") is not None

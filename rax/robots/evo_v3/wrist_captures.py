@@ -28,7 +28,6 @@ DEVICE_KEYS = frozenset({
     "serial",
     "camera_in_palm",
     "palm_link",
-    "fk_joint_map",
     "geometry_validated",
 })
 OPTION_KEYS = frozenset({
@@ -71,37 +70,6 @@ def _validate_pose(value: Any, label: str) -> dict[str, list[float]]:
         "position": [float(v) for v in pos],
         "quaternion_xyzw": [float(v) / norm for v in quat],
     }
-
-
-def _validate_fk_joint_map(value: Any, label: str) -> dict[str, dict[str, float]]:
-    if not isinstance(value, dict) or not value:
-        raise ValueError(f"{label} must be a nonempty object")
-    out: dict[str, dict[str, float]] = {}
-    for joint, rule in value.items():
-        if not isinstance(joint, str) or not joint.strip():
-            raise ValueError(f"{label} joint names must be nonempty strings")
-        if not isinstance(rule, dict) or set(rule) - {"scale", "offset"}:
-            raise ValueError(f"{label}.{joint} accepts only scale and offset")
-        scale = rule.get("scale", 1.0)
-        offset = rule.get("offset", 0.0)
-        if type(scale) not in (int, float) or not math.isfinite(scale) or float(scale) == 0.0:
-            raise ValueError(f"{label}.{joint}.scale must be a finite nonzero number")
-        if type(offset) not in (int, float) or not math.isfinite(offset):
-            raise ValueError(f"{label}.{joint}.offset must be a finite number")
-        out[joint] = {"scale": float(scale), "offset": float(offset)}
-    return out
-
-
-def apply_fk_joint_map(
-    positions: dict[str, Any],
-    joint_map: dict[str, dict[str, float]] | None,
-) -> dict[str, float]:
-    """Map measured joint angles into Evo FK model coordinates without mutating input."""
-    mapped = {k: float(v) for k, v in positions.items() if type(v) in (int, float) and math.isfinite(v)}
-    for joint, rule in (joint_map or {}).items():
-        if joint in mapped:
-            mapped[joint] = float(rule["scale"]) * mapped[joint] + float(rule["offset"])
-    return mapped
 
 
 def compose_pose(
@@ -187,10 +155,6 @@ def validate_wrist_captures(config: Any) -> dict[str, Any]:
             if not isinstance(entry["geometry_validated"], bool):
                 raise ValueError(f"wrist_captures.{side}.geometry_validated must be a boolean")
             dev["geometry_validated"] = entry["geometry_validated"]
-        if "fk_joint_map" in entry and entry["fk_joint_map"] is not None:
-            dev["fk_joint_map"] = _validate_fk_joint_map(
-                entry["fk_joint_map"], f"wrist_captures.{side}.fk_joint_map"
-            )
         devices[side] = dev
     if not devices:
         raise ValueError("wrist_captures must configure at least one wrist side (left/right)")
@@ -435,8 +399,6 @@ def attach_wrist_frames(
         if "camera_in_palm" in device:
             cam_entry["camera_in_palm"] = copy.deepcopy(device["camera_in_palm"])
             cam_entry["palm_link"] = device.get("palm_link", f"{side}_palm")
-        if "fk_joint_map" in device:
-            cam_entry["fk_joint_map"] = copy.deepcopy(device["fk_joint_map"])
         pose = (camera_to_base_by_name or {}).get(name)
         if pose is not None and device.get("geometry_validated"):
             cam_entry["camera_to_base"] = copy.deepcopy(pose)

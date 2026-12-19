@@ -62,7 +62,7 @@ def test_sag_and_friction_compensated_wrench():
     j = np.random.default_rng(4).normal(size=(6,7))
     gravity = np.array([21.,-.4,2.,-9.,1.,.5,-.2])
     sag = dyn.predict_gravity_sag(j, gravity, cfg)
-    expected = np.r_[0., 0., gravity[2:] * (1 - np.array(cfg.tau_ff_scale[2:])) / cfg.kq[2:]]
+    expected = np.r_[0., 0., -gravity[2:] * (1 - np.array(cfg.tau_ff_scale[2:])) / cfg.kq[2:]]
     np.testing.assert_allclose(sag["joint_sag_rad"], expected)
     np.testing.assert_allclose(sag["sag_mm"], 1000 * j[:3] @ expected)
     assert sag["high_thermal_load"] is True and sag["j4_torque_nm"] == -9.
@@ -134,7 +134,7 @@ def test_digest_compact_recoverable_axes_and_exact_peak_stamp():
     assert len(encoded) <= 500
     assert digest["peak_event_stamp_s"] == rows[-1]["stamp_s"]
     assert digest["T_c"] == [49,11] and digest["contact_N_m"] == 820
-    assert digest["sag_mm"][1] == [3,3,3]
+    assert digest["sag_mm"][1] == [-3,-3,-3]
     axes = dyn.compute_task_impedance(j,cfg)["principal"]["K_trans"]["axes"]
     np.testing.assert_allclose(abs(axes.T @ Rotation.from_quat(digest["K_axes"]).as_matrix()), np.eye(3), atol=.002)
 
@@ -143,13 +143,12 @@ def test_finite_difference_base_axes_and_runtime_fallback():
     cfg = dyn.jetson105_default("left")
     q = dict.fromkeys(cfg.joint_names, 0.)
     q["carriage_joint"] = .2
-    model_map = {"left_joint5":dict(scale=-1, offset=.2)}
     def fk(p):
         r = Rotation.from_euler("z", np.pi/2) * Rotation.from_rotvec([p["left_joint5"], 0, 0])
         return {"left_palm":dict(position=[p["left_joint1"],p["left_joint5"],p["carriage_joint"]],
                                  quaternion_xyzw=r.as_quat())}
-    j = finite_difference_jacobian(fk,q,"left",wrist_model_map=model_map)
-    np.testing.assert_allclose(j[:,4], [0,-1,0,0,-1,0], atol=1e-10)
+    j = finite_difference_jacobian(fk,q,"left")
+    np.testing.assert_allclose(j[:,4], [0,1,0,0,1,0], atol=1e-10)
     calls = []
     native = False
     def value(name, **kw):
@@ -164,7 +163,7 @@ def test_finite_difference_base_axes_and_runtime_fallback():
         assert name == "evo_fk" and kw["links"] == ["left_palm"]
         return dict(poses=fk(kw["joints"]))
     ctx = SimpleNamespace(value=value)
-    result = query_dynamics(ctx,"left", wrist_model_map=model_map)
+    result = query_dynamics(ctx,"left")
     np.testing.assert_allclose(result["jacobian_6x7"],j)
     assert calls.count("evo_fk") == 14 and q["left_joint5"] == 0
     calls.clear()
@@ -290,31 +289,127 @@ def test_mcap_audit_config_and_thermal_ramps(tmp_path):
     assert result["topic_counts"]["/joint_states"] == 0
 
 
-def test_jetson105_live_gains_and_bounded_sag_compensation():
+def test_jetson105_default_sag_is_diagnostic_only():
     left = dyn.jetson105_default("left")
     right = dyn.jetson105_default("right")
     assert left.mit_kp == (0., 0., 37.5, 60.0, 12.5, 200.0, 15.0)
     assert right.mit_kp == (0., 0., 25.0, 100.0, 10.0, 200.0, 18.75)
     assert left.tau_ff_scale[5] == 0.0 and right.tau_ff_scale[5] == 0.0
-    # Right J7 at REST: predict_gravity_sag predicts q_sag = (1-0.68)*(-0.74)/18.75 = -0.0126 rad;
-    # compensate_gravity_sag cancels it with +0.0126 rad so q_cmd + q_sag == q_des!
-    q_des = np.array([0.5, -0.16, 0.0, -0.96, 0.03, 0.04, -0.60])
     tau_g = np.array([3.2, -1.9, -0.8, -3.8, -0.1, -0.08, -0.74])
-    comp = dyn.compensate_gravity_sag(q_des, tau_g, right, max_delta_rad=0.035)
     sag = dyn.predict_gravity_sag(np.eye(6, 7), tau_g, right)
-    assert comp["delta_rad"][0] == 0.0 and comp["delta_rad"][1] == 0.0
-    assert comp["delta_rad"][6] == pytest.approx(-(1 - 0.68) * (-0.74) / 18.75)
-    assert comp["delta_rad"][5] == pytest.approx(-(-0.08) / 200.0)
-    np.testing.assert_allclose(comp["q_cmd"][2:] + sag["joint_sag_rad"][2:], q_des[2:])
-    assert not comp["clamped"]
-    # Extreme torque gets safely clamped and respects joint bounds
-    huge = dyn.compensate_gravity_sag(
-        q_des, np.array([0., 0., -20., -20., -20., -20., -20.]), left,
-        max_delta_rad=0.035, upper=q_des + 0.020,
+    assert sag["joint_sag_rad"][6] == pytest.approx(-(1 - 0.68) * (-0.74) / 18.75)
+    assert sag["joint_sag_rad"][5] == pytest.approx(-(-0.08) / 200.0)
+    assert sag["config_source"] == "jetson105_live_gains"
+    assert "q_cmd" not in sag
+    assert not hasattr(dyn, "compensate_gravity_sag")
+
+
+def test_from_evo_dynamics_and_native_sag_passthrough():
+    jac = np.eye(6, 7)
+    jac[0, 3] = 0.5
+    payload = {
+        "frame": "base_link",
+        "joint_names": list(dyn.arm_joints("left")),
+        "control_modes": ["POS_FORCE", "POS_FORCE", "MIT", "MIT", "MIT", "MIT", "MIT"],
+        "mit_kp": [None, None, 45.0, 80.0, 25.0, 200.0, 25.0],
+        "mit_kd": [None, None, 4.0, 5.0, 1.2, 2.5, 0.9],
+        "tau_ff_scale": [None, None, 0.43, 0.43, 0.5, 0.0, 0.62],
+        "gain_source": "actuator_config",
+        "geometry_gain_source": "last_transmitted_mit_frame",
+        "jacobian_6x7": jac.tolist(),
+        "gravity_nm": [8.8, 0.05, -0.01, 3.05, 0.02, -0.10, -0.22],
+        "gravity_sag": {
+            "cartesian_mm": [-10.335, -0.112, -2.140],
+            "joint_rad": [None, None, 0.00017, -0.02174, -0.00038, 0.00051, 0.00332],
+        },
+        "translational_stiffness_diagonal": [26355.05, 3750.64, 647425.78],
+    }
+    cfg = dyn.ActuatorImpedanceConfig.from_evo_dynamics("left", payload)
+    assert cfg is not None
+    assert cfg.mit_kp == (0.0, 0.0, 45.0, 80.0, 25.0, 200.0, 25.0)
+    assert cfg.source == "last_transmitted_mit_frame"
+    offline_sag = dyn.predict_gravity_sag(jac, payload["gravity_nm"], cfg)
+    assert offline_sag["joint_sag_rad"][3] == pytest.approx(-(1.0 - 0.43) * 3.05 / 80.0)
+    assert offline_sag["sag_mm"][0] == pytest.approx(1000.0 * 0.5 * (-(1.0 - 0.43) * 3.05 / 80.0))
+
+    def value(tool, **kw):
+        if tool == "evo_capabilities":
+            return {"tools": ["evo_dynamics"]}
+        return payload
+
+    res = query_dynamics(SimpleNamespace(value=value), "left")
+    assert res["impedance"]["config_source"] == "last_transmitted_mit_frame"
+    np.testing.assert_allclose(res["impedance"]["K_trans"], np.diag(payload["translational_stiffness_diagonal"]))
+    assert res["impedance"]["diagonal_only"] == ["K_trans"]
+    assert res["impedance"]["matrix_sources"]["K_x"] == "offline_estimate:last_transmitted_mit_frame"
+    np.testing.assert_allclose(res["sag"]["sag_mm"], [-10.335, -0.112, -2.140])
+    assert res["sag"]["joint_sag_rad"][3] == pytest.approx(-0.02174)
+    assert res["sag"]["config_source"] == "last_transmitted_mit_frame"
+    # Without native gravity_sag, query_dynamics still uses Evo's live gains (80.0, not 60.0).
+    no_native_sag = {k: v for k, v in payload.items() if k != "gravity_sag"}
+    res_no_sag = query_dynamics(
+        SimpleNamespace(value=lambda tool, **kw: {"tools": ["evo_dynamics"]} if tool == "evo_capabilities" else no_native_sag),
+        "left",
     )
-    assert huge["clamped"] is True
-    assert np.all(huge["delta_rad"][2:] <= 0.020 + 1e-12)
-    assert huge["delta_rad"][0] == 0.0 and huge["delta_rad"][1] == 0.0
+    assert res_no_sag["sag"]["joint_sag_rad"][3] == pytest.approx(-(1.0 - 0.43) * 3.05 / 80.0)
+    # Missing/incomplete live gains gracefully return None.
+    assert dyn.ActuatorImpedanceConfig.from_evo_dynamics("left", {"control_modes": ["MIT"] * 7, "mit_kp": [None] * 7}) is None
+
+
+def test_native_impedance_and_cli_share_coupled_matrices_and_provenance():
+    from sdk.perception.cli import cli_dynamics
+
+    cfg = dyn.jetson105_default("right")
+    jac = np.eye(6, 7)
+    k = np.array([[900., 31., -7.], [31., 3751.91, 13.], [-7., 13., 750.]])
+    expected = {"K_trans": k, "D_trans": k / 10, "K_x": np.kron(np.eye(2), k), "D_x": np.eye(6) * 3}
+    payload = dict(
+        jacobian_6x7=jac.tolist(), gain_source="device", compliance_regularizer=1e-6,
+        translational_stiffness_3x3=k.tolist(), translational_stiffness_diagonal=[900., 3752., 750.],
+        translational_damping_3x3=expected["D_trans"].tolist(),
+        cartesian_stiffness_6x6=expected["K_x"].tolist(), cartesian_damping_6x6=expected["D_x"].tolist(),
+    )
+    ctx = SimpleNamespace(value=lambda tool, **kw: {"tools": ["evo_dynamics"]} if tool == "evo_capabilities" else payload)
+    imp = query_dynamics(ctx, "right")["impedance"]
+    cli = cli_dynamics(ctx, side="right")
+    assert imp["stiffness_source"] == cli["stiffness_source"] == "device"
+    assert imp["diagonal_only"] == []
+    assert cli["stiffness_n_m"] == [900., 3751.91, 750.]
+    for name, matrix in expected.items():
+        assert imp["matrix_sources"][name] == "device"
+        np.testing.assert_allclose(imp[name], matrix)
+        axes = imp["principal"][name]["axes"]
+        np.testing.assert_allclose((axes * imp["principal"][name]["values"]) @ axes.T, matrix, atol=1e-9)
+        factor = imp["cholesky"][name]
+        np.testing.assert_allclose(factor @ factor.T, matrix, atol=1e-9)
+    np.testing.assert_allclose((imp["C_x"] + 1e-6 * np.eye(6)) @ imp["K_x"], np.eye(6), atol=1e-10)
+    assert imp["condition_number"] == pytest.approx(np.linalg.cond(expected["K_x"]))
+
+    explicit = query_dynamics(ctx, "right", config=cfg)["impedance"]
+    assert explicit["stiffness_source"] == f"offline_estimate:{cfg.source}"
+    np.testing.assert_allclose(explicit["K_trans"], dyn.compute_task_impedance(jac, cfg, damping=1e-6)["K_trans"])
+
+
+@pytest.mark.parametrize("bad", [np.eye(2), np.diag([1., 0., 3.]), np.diag([1., np.nan, 1.]), np.triu(np.ones((3, 3)))])
+def test_native_impedance_rejects_invalid_matrices(bad):
+    with pytest.raises(ValueError):
+        dyn.native_impedance_matrix({"translational_stiffness_3x3": bad}, "translational_stiffness", 3)
+
+
+def test_effective_speed_scale_and_slowdown_never_exceed_requested():
+    from sdk.evo import effective_speed_scale, scale_pair_waypoints, slow_down_pair_waypoints
+
+    limits = {"left_joint1": 0.30, "right_joint1": 0.075}
+    assert effective_speed_scale(0.15, limits) == pytest.approx(0.15)
+    assert effective_speed_scale(0.03, limits) == pytest.approx(0.03)
+    assert effective_speed_scale(1.5, limits) == pytest.approx(1.0)
+    with pytest.raises(ValueError):
+        effective_speed_scale(0.0, limits)
+    wps = scale_pair_waypoints([{"speed_scale": 0.15}, {"speed_scale": 0.55}], limits)
+    assert [wp["speed_scale"] for wp in wps] == [0.15, 0.55]
+    # Rate-limit slowdown must never raise a speed already below min_speed_scale.
+    slower = slow_down_pair_waypoints([{"speed_scale": 0.10}], speed_factor=0.65, min_speed_scale=0.15)
+    assert slower[0]["speed_scale"] == pytest.approx(0.10)
 
 
 @pytest.mark.parametrize("gravity", [
@@ -323,34 +418,32 @@ def test_jetson105_live_gains_and_bounded_sag_compensation():
     {"gravity_nm": [2.] * 7},
     {"gravity_nm": [2.] * 7, "tau_gravity": [0.] * 7},
 ])
-def test_native_mapped_gravity_and_jacobian_use_encoder_coordinates(gravity):
+def test_native_gravity_and_jacobian_use_encoder_coordinates(gravity):
     cfg = dyn.jetson105_default("left")
     q = dict.fromkeys(cfg.joint_names, .1)
     def value(tool, **kw):
         if tool == "evo_capabilities":
-            return {"tools":["evo_dynamics"]}
-        if tool == "evo_status":
-            return dict(state=dict(positions=q))
-        assert tool == "evo_dynamics" and kw["joints"]["left_joint5"] == pytest.approx(-.08)
+            return {"tools": ["evo_dynamics"], "model": {
+                "arm_joint_calibration": {"left_joint5": {"scale": -1, "offset": 0.0}}
+            }}
+        assert tool == "evo_dynamics" and kw == {"side": "left", "joints": q}
         return dict(jacobian_6x7=np.eye(6,7).tolist(), **gravity)
-    result = query_dynamics(SimpleNamespace(value=value),"left",
-                            wrist_model_map={"left_joint5":{"scale":-1.,"offset":.02}})
-    assert result["tau_gravity"][4] == -2. and result["jacobian_6x7"][4,4] == -1.
-    expected = dyn.predict_gravity_sag(result["jacobian_6x7"], [2., 2., 2., 2., -2., 2., 2.], cfg)
+    result = query_dynamics(SimpleNamespace(value=value), "left", joints=q)
+    assert result["tau_gravity"][4] == 2. and result["jacobian_6x7"][4,4] == 1.
+    expected = dyn.predict_gravity_sag(result["jacobian_6x7"], [2.] * 7, cfg)
     np.testing.assert_allclose(result["sag"]["joint_sag_rad"], expected["joint_sag_rad"])
 
 
-def test_compact_capabilities_resolve_native_wrist_map_schema():
-    model_map = {"left_joint5": {"scale": -1, "offset": 0.02}}
-    ctx = SimpleNamespace(
-        value=Mock(side_effect=[{"tools": [{"name": "evo_dynamics"}]}, {"native": True}]),
-        list_tools=Mock(return_value=[{
-            "name": "evo_dynamics", "inputSchema": {"properties": {"wrist_model_map": {}}},
-        }]),
-    )
-    assert query_dynamics(ctx, "left", wrist_model_map=model_map) == {"native": True}
-    ctx.list_tools.assert_called_once_with(scope="full")
-    ctx.value.assert_called_with("evo_dynamics", side="left", wrist_model_map=model_map)
+def test_dynamics_refuses_native_offsets_and_removed_sdk_overrides():
+    rules = {"left_joint5": {"scale": -1, "offset": 0.02}}
+    ctx = SimpleNamespace(value=Mock(return_value={"model": {"arm_joint_calibration": rules}}))
+    with pytest.raises(ValueError, match="offset"):
+        query_dynamics(ctx, "left")
+    with pytest.raises(TypeError, match="wrist_model_map"):
+        query_dynamics(ctx, "left", wrist_model_map=rules)
+    with pytest.raises(TypeError, match="wrist_model_map"):
+        finite_difference_jacobian(None, {}, "left", wrist_model_map=rules)
+    ctx.value.assert_called_once_with("evo_capabilities")
 
 
 def test_digest_estimates_from_torques_without_inventing_sag_measurements():
@@ -362,3 +455,87 @@ def test_digest_estimates_from_torques_without_inventing_sag_measurements():
     assert digest["Fz_N"] == [4.,4.] and digest["T_c"] == [62.,8.]
     assert digest["sag_mm"] == [[0.,0.,0.],None] and digest["modes"] == "PPMMMMM"
     assert digest["peak_event_stamp_s"] == 2
+
+
+def test_sample_ik_and_select_ik_candidate_respect_bounds_and_preferences():
+    from sdk.evo import select_ik_candidate
+
+    cands = [
+        {"joints": {"left_joint6": 0.82, "left_joint4": 1.2}, "min_limit_margin_rad": 0.02, "distance_from_current_rad": 0.1, "gravity_torque_norm_nm": 4.0, "seed_label": "primary"},
+        {"joints": {"left_joint6": 0.20, "left_joint4": 1.0}, "min_limit_margin_rad": 0.35, "distance_from_current_rad": 0.4, "gravity_torque_norm_nm": 9.5, "seed_label": "swivel_1"},
+        {"joints": {"left_joint6": -0.10, "left_joint4": 0.9}, "min_limit_margin_rad": 0.25, "distance_from_current_rad": 0.5, "gravity_torque_norm_nm": 3.2, "seed_label": "swivel_2"},
+    ]
+    ctx = Mock()
+    ctx.value.return_value = {"joints": cands[0]["joints"], "candidates": cands}
+    got = Evo(ctx).sample_ik(
+        left={"position": [0.55, 0.15, 0.80], "quaternion_xyzw": [0, 0, 0, 1]},
+        seed_joints={"left_joint3": 0.2},
+        max_candidates=6,
+        joint_bounds={"left_joint6": [-0.8, 0.75]},
+    )
+    assert len(got) == 3
+    ctx.value.assert_called_once_with(
+        "evo_ik",
+        frame="base_link",
+        left={"position": [0.55, 0.15, 0.80], "quaternion_xyzw": [0, 0, 0, 1]},
+        seed_joints={"left_joint3": 0.2},
+        max_candidates=6,
+        joint_bounds={"left_joint6": [-0.8, 0.75]},
+    )
+    # Filtering out left_joint6=0.82 > 0.75 leaves swivel_1 and swivel_2.
+    bounds = {"left_joint6": (-0.8, 0.75)}
+    assert select_ik_candidate(got, preference="closest", joint_bounds=bounds)["seed_label"] == "swivel_1"
+    assert select_ik_candidate(got, preference="margin", joint_bounds=bounds)["seed_label"] == "swivel_1"
+    assert select_ik_candidate(got, preference="low_torque", joint_bounds=bounds)["seed_label"] == "swivel_2"
+    assert select_ik_candidate(got, preference="balanced", joint_bounds=bounds)["seed_label"] == "swivel_2"
+
+
+def test_set_impedance_preset_forwards_per_side_gain_and_stiffness_overrides():
+    calls = []
+    def value(tool, **kw):
+        calls.append((tool, kw))
+        return {"ok": True, "side": kw["side"], "valid_for_s": kw["valid_for_s"]}
+    trace = []
+    Evo(SimpleNamespace(value=value)).set_impedance_preset(
+        "compliant_surface",
+        required=True,
+        sides=("left", "right"),
+        valid_for_s=20.0,
+        kp_scale={"left_joint4": 1.15, "right_joint4": 1.10},
+        kd_scale={"left_joint4": 1.25},
+        target_stiffness_xyz_n_m=[450.0, 450.0, 120.0],
+        trace=trace,
+    )
+    assert len(calls) == 2
+    assert calls[0][1]["kp_scale"] == {"left_joint4": 1.15}
+    assert calls[0][1]["kd_scale"] == {"left_joint4": 1.25}
+    assert calls[0][1]["target_stiffness_xyz_n_m"] == [450.0, 450.0, 120.0]
+    assert calls[1][1]["kp_scale"] == {"right_joint4": 1.10}
+    assert "kd_scale" not in calls[1][1]
+    assert trace[0]["target_stiffness_xyz_n_m"] == [450.0, 450.0, 120.0]
+
+
+def test_solve_pair_ik_forwards_orientation_tolerance_and_joint_bounds():
+    calls = []
+    joints = {f"{s}_joint{i}": 0.1 for s in ("left", "right") for i in range(1, 8)}
+
+    def value(tool, **kw):
+        calls.append((tool, kw))
+        return {"joints": joints}
+
+    wp = {
+        "midpoint": [0.55, 0.0, 0.80],
+        "separation": [0.0, 0.30, 0.0],
+        "left_quaternion_xyzw": [0.0, 0.0, 0.0, 1.0],
+        "right_quaternion_xyzw": [0.0, 0.0, 0.0, 1.0],
+        "left_orientation_tolerance_rad": [0.05, 0.55, 0.05],
+        "right_orientation_tolerance_rad": [0.05, 0.45, 0.05],
+    }
+    sol, err, _ = Evo(SimpleNamespace(value=value)).solve_pair_ik(
+        wp, joint_bounds={"left_joint6": [-0.8, 0.75], "right_joint7": [-1.57, 1.12]}
+    )
+    assert err == "" and sol is not None
+    assert calls[0][0] == "evo_ik"
+    assert calls[0][1]["left"]["orientation_tolerance_rad"] == [0.05, 0.55, 0.05]
+    assert calls[0][1]["right"]["orientation_tolerance_rad"] == [0.05, 0.45, 0.05]
+    assert calls[0][1]["joint_bounds"] == {"left_joint6": [-0.8, 0.75], "right_joint7": [-1.57, 1.12]}

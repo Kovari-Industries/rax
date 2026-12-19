@@ -19,7 +19,7 @@ from PIL import Image
 from rax.robots.evo_v3.backend import EvoV3Backend
 from rax.robots.evo_v3.client import EvoReader
 from rax.robots.evo_v3.contract import BY_NAME, CAMERAS
-from rax.robots.evo_v3.options import DEFAULTS
+from rax.robots.evo_v3.options import DEFAULTS, EvoOptions, arm_directions
 from rax.robots.evo_v3.wrist_captures import check_wrist_captures, read_paired_wrists, validate_wrist_captures
 from rax.service.config import Configuration
 from rax.storage_root import artifact_root
@@ -95,15 +95,18 @@ def check_camera(client, name, cam, ident, depth_expected, save_dir, *, query_ev
     return result
 
 
+from rax.operator.configure import non_empty_path, read_json_file_option
+
 SNAPSHOT_SCHEMA = 'rax.station-snapshot/1'
 
 
 def _load_backend_options_json(path):
     if path is None:
         return None
-    payload = json.loads(Path(path).read_text(encoding='utf-8'))
+    payload = read_json_file_option(Path(path), '--backend-options')
     if not isinstance(payload, dict):
         raise ValueError('backend_options JSON must be an object')
+    EvoOptions(payload)
     return payload
 
 
@@ -111,7 +114,7 @@ def _load_wrist_captures(backend_options, wrist_captures):
     if backend_options and wrist_captures:
         raise ValueError('Use --backend-options or --wrist-captures, not both')
     if wrist_captures is not None:
-        return validate_wrist_captures(json.loads(Path(wrist_captures).read_text(encoding='utf-8')))
+        return validate_wrist_captures(read_json_file_option(Path(wrist_captures), '--wrist-captures'))
     if backend_options is not None:
         payload = _load_backend_options_json(backend_options)
         if payload and payload.get('wrist_captures'):
@@ -253,6 +256,10 @@ def inspect(
     require(isinstance(positions, dict) and all(finite(v) for v in positions.values()), 'invalid measured joints')
     summary['joint_count'] = len(positions)
     errors = []
+    try:
+        arm_directions(caps.get('model', {}))
+    except ValueError as exc:
+        errors.append(str(exc))
     if summary.get('motion_blocked') is True:
         errors.append('Evo motion_blocked is latched true after an unverified stop; restart Evo')
     if not (positions and summary['feedback_fresh'] and summary['recording']):
@@ -357,6 +364,8 @@ def inspect(
               'capture_skew_ms': (max(stamps) - min(stamps)) / 1000 if stamps else None}
     if 'allowed_actions' in caps:
         report['capabilities']['allowed_actions'] = caps['allowed_actions']
+    if isinstance(caps.get('model'), dict) and 'arm_joint_calibration' in caps['model']:
+        report['capabilities']['arm_joint_calibration'] = caps['model']['arm_joint_calibration']
     if wrist_report is not None:
         report['wrist_captures'] = wrist_report
     if save_snapshot:
@@ -406,12 +415,12 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--socket', default=DEFAULTS['control_socket'])
     parser.add_argument('--timeout', type=float, default=5.0)
-    parser.add_argument('--save-dir', type=Path)
+    parser.add_argument('--save-dir', type=non_empty_path)
     parser.add_argument('--snapshot', action='store_true', help='Also save a full rax.station-snapshot/1 into --save-dir')
-    parser.add_argument('--snapshot-dir', type=Path, help='Shorthand for --save-dir <dir> --snapshot')
-    parser.add_argument('--urdf', type=Path, help='Optional robot URDF to copy into the saved station snapshot')
-    parser.add_argument('--backend-options', type=Path, help='Optional backend-options JSON containing wrist_captures')
-    parser.add_argument('--wrist-captures', type=Path, help='Optional JSON config for host EVR1 wrist captures')
+    parser.add_argument('--snapshot-dir', type=non_empty_path, help='Shorthand for --save-dir <dir> --snapshot')
+    parser.add_argument('--urdf', type=non_empty_path, help='Optional robot URDF to copy into the saved station snapshot')
+    parser.add_argument('--backend-options', type=non_empty_path, help='Optional backend-options JSON containing wrist_captures')
+    parser.add_argument('--wrist-captures', type=non_empty_path, help='Optional JSON config for host EVR1 wrist captures')
     parser.add_argument('--json', action='store_true')
     parser.add_argument('--supervised-motion', action='store_true', help='Request and verify a supervised Evo hold')
     args = parser.parse_args(argv)

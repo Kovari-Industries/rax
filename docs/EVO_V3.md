@@ -15,7 +15,7 @@ Evo v3 has a vertical carriage, mirrored seven-joint arms, two Yubi hands, a swe
 - **Supported `backend_options`** (unknown keys are refused by `EvoV3Backend`):
   - `control_socket` (absolute Unix socket path), `socket_timeout_s` (0–30 s)
   - `inline_image_max_dim` sets the longest edge of an inline `evo_observe` JPEG in pixels (default 768). Set it to `0` or `null` to send the original size. RAX preserves the aspect ratio and never enlarges an image.
-  - `wrist_captures` (host EVR1 wrist RGB-D devices, pairing windows, and optional `camera_in_palm` / `fk_joint_map`; exposure-to-state matching requires ≤ 20 ms skew; SDK checks shared EVR digests before use)
+  - `wrist_captures` (host EVR1 wrist RGB-D devices, pairing windows, and optional `camera_in_palm`; exposure-to-state matching requires ≤ 20 ms skew; SDK checks shared EVR digests before use)
   - `fixed_sim_joints` (joint/subsystem names such as `carriage_joint`, `neck_yaw_joint`, `neck_pitch_joint`, `drivetrain` refused before RPC on motion/preview and advertised in `evo_capabilities` / `MCP_CONTRACT.json`)
   - `joint_bounds` (`{joint: [lower, upper]}` enforced before RPC on motion/preview and advertised in `evo_capabilities` / `MCP_CONTRACT.json`)
 - **Run-scoped motion permission:** Start Evo's exclusive profile with `session_root` set
@@ -31,12 +31,16 @@ Evo v3 has a vertical carriage, mirrored seven-joint arms, two Yubi hands, a swe
 
 ## Matching wrist and arm geometry
 
-A wrist profile can declare an encoder correction in `fk_joint_map`. For arm motion,
-each correction must also be present in the active Evo model's
-`arm_joint_calibration`. Each rule maps a measured joint angle to a URDF angle
-using `scale * angle + offset`, with offset in radians. RAX passes the original
-encoder angles to a calibrated model. A conflicting rule invalidates wrist geometry.
-Keep the station's numerical calibration outside policy bundles.
+Evo owns encoder zeros and joint directions. RAX sends measured encoder angles
+directly to Evo for FK, IK seeds, wrist projection and dynamics. Only direction
+signs are accepted in the native arm model. A nonzero offset or non-unit scale
+blocks arm commands and geometry queries. Status, hold and cancel remain available.
+
+Wrist profiles describe optical geometry with `camera_in_palm`. Remove legacy
+`fk_joint_map` entries, including sign-only entries. Verify the native directions
+and revalidate the mounts before enabling projection. Observation waypoints use
+their specified angles. RAX rejects `tracking_references` from prior stops.
+SDK sag predictions are diagnostics only. Evo owns any controller compensation.
 
 For an offline comparison, collect corresponding stationary landmarks from the
 registered depth images of a settled pair. Use points on the support surface and
@@ -57,7 +61,7 @@ bare table points. Reserve distinct captures for replay at both high and low pos
 
 Configure the [native shadow model](ARCHITECTURE.md#offline-revision-checks) first.
 The replay applies the proposed transforms to temporary copies and checks the
-native model's encoder map. It leaves recorded frames and live settings unchanged.
+native model's direction signs against the recorded model. It leaves recorded frames and live settings unchanged.
 Raw landmark errors include depth noise. A relative fit cannot identify a common
 base-frame error. Before activating a profile, validate both mounts against a fixed,
 independently measured reference across different wrist orientations and check

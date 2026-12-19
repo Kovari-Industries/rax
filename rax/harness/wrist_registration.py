@@ -36,7 +36,7 @@ def _correction(x):
 
 def _check_mount(cam, device, name):
     if (cam.get("serial") != device["serial"] or cam.get("palm_link") != device["palm_link"]
-            or cam.get("fk_joint_map", {}) != device["fk_joint_map"]
+            or "fk_joint_map" in cam or "fk_joint_map" in device
             or not cam.get("geometry_validated") or not cam.get("registered")):
         raise ValueError(f"Wrist calibration identity mismatch for {name}")
     old = _pose(cam["camera_in_palm"])
@@ -58,9 +58,10 @@ def fit_pair(observation, landmarks):
     """Minimize paired 3D error, allowing more depth noise along each optical ray."""
     views = []
     devices = {}
-    rules = {}
     for name in WRISTS:
         meta = observation["cameras"][name]
+        if "fk_joint_map" in meta:
+            raise ValueError(f"Legacy joint map on {name}. Use a capture with unmodified encoder angles.")
         if not meta.get("serial") or not meta.get("geometry_validated") or not meta.get("registered"):
             raise ValueError(f"Expected calibrated registered RGB-D for {name}")
         rotation, origin = _pose(meta["camera_to_base"])
@@ -77,10 +78,6 @@ def fit_pair(observation, landmarks):
             raise ValueError("Landmark behind the camera")
         views.append((rotation, origin, optical, *_plane_in_camera(sample, rotation, origin)))
         devices[name] = {key: meta[key] for key in ("serial", "camera_in_palm", "palm_link")}
-        devices[name]["fk_joint_map"] = meta.get("fk_joint_map", {})
-        for joint, rule in devices[name]["fk_joint_map"].items():
-            if rules.setdefault(joint, rule) != rule:
-                raise ValueError(f"Conflicting joint calibration for {joint}")
     count = len(views[0][2])
     if len(views[1][2]) != count or devices[WRISTS[0]]["serial"] == devices[WRISTS[1]]["serial"]:
         raise ValueError("Expected paired landmarks from distinct cameras")
@@ -152,10 +149,17 @@ def fit_pair(observation, landmarks):
         "schema": "rax.wrist-registration/1", "scope": "relative_replay_only",
         "reference_observation_id": observation.get("observation_id"),
         "additional_observation_ids": [pose["observation_id"] for pose in poses],
-        "arm_joint_calibration": rules, "devices": devices,
+        "devices": devices,
         "raw_landmark_errors_before_m": residual(start, raw=True).tolist(),
         "raw_landmark_errors_after_m": residual(result.x, raw=True).tolist(),
     }
+
+
+def _check_candidate(candidate):
+    if candidate.get("schema") != "rax.wrist-registration/1" or candidate.get("scope") != "relative_replay_only":
+        raise ValueError("Expected a relative wrist registration")
+    if "arm_joint_calibration" in candidate or "fk_joint_map" in candidate:
+        raise ValueError("Wrist registration cannot override arm geometry")
 
 
 def refine_pairs(candidate, captures):
@@ -166,8 +170,7 @@ def refine_pairs(candidate, captures):
     marks must be identical across captures. A line alone does not determine
     two absolute poses, so keep a tight prior on both optical corrections.
     """
-    if candidate.get("schema") != "rax.wrist-registration/1" or candidate.get("scope") != "relative_replay_only":
-        raise ValueError("Expected a relative wrist registration")
+    _check_candidate(candidate)
     if len(captures) < 2:
         raise ValueError("Need multiple stationary captures")
     devices = candidate["devices"]
@@ -242,8 +245,7 @@ def refine_pairs(candidate, captures):
 
 def replay_registration(observation, candidate):
     """Recompose an archived observation on a copy, preserving capture-time FK."""
-    if candidate.get("schema") != "rax.wrist-registration/1" or candidate.get("scope") != "relative_replay_only":
-        raise ValueError("Invalid replay calibration")
+    _check_candidate(candidate)
     updated = copy.deepcopy(observation)
     for name in WRISTS:
         device = candidate["devices"][name]

@@ -107,7 +107,6 @@ class FoldRunner:
         return {
             "joint_vel_limits": self.joint_vel_limits,
             "max_horizon_s": float(self.dyn.get("max_action_horizon_s", 22.0)),
-            "min_effective_arm_velocity_rad_s": float(self.dyn.get("min_effective_arm_velocity_rad_s", 0.12)),
             "rate_limit_max_retries": int(self.dyn.get("rate_limit_max_retries", 4)),
             "rate_limit_speed_factor": float(self.dyn.get("rate_limit_speed_factor", 0.65)),
             "rate_limit_min_speed_scale": float(self.dyn.get("rate_limit_min_speed_scale", 0.15)),
@@ -175,10 +174,15 @@ class FoldRunner:
 
     def set_impedance(self, key: str, *, side: str | None = None) -> None:
         preset = self.dyn.get(key)
+        prefix = key.removesuffix("_impedance_preset")
         self.evo.set_impedance_preset(
             str(preset) if preset else None, enabled=self.has_impedance, execute=self.execute,
             required=self.pickup.active, sides=(side,) if side else ("left", "right"),
-            valid_for_s=float(self.dyn.get("impedance_valid_for_s", 30.0)), backoff_s=self.backoff, trace=self.trace,
+            valid_for_s=float(self.dyn.get("impedance_valid_for_s", 30.0)),
+            kp_scale=self.dyn.get(f"{prefix}_kp_scale"),
+            kd_scale=self.dyn.get(f"{prefix}_kd_scale"),
+            target_stiffness_xyz_n_m=self.dyn.get(f"{prefix}_stiffness_xyz_n_m"),
+            backoff_s=self.backoff, trace=self.trace,
         )
 
     def record_keyframe(self, tag: str, obs_id: str | None, cams: Mapping[str, dict[str, Any]], **extra: Any) -> None:
@@ -209,19 +213,16 @@ class FoldRunner:
     ) -> tuple[bool, str]:
         payload = dict(action)
         kind = payload["kind"]
-        min_vel = float(self.dyn.get("min_effective_arm_velocity_rad_s", 0.12))
         if kind == "move_pair":
             payload["frame"] = payload.get("frame", "base_link")
-            payload["waypoints"] = self.evo_sdk.scale_pair_waypoints(
-                action["waypoints"], self.joint_vel_limits, min_effective_arm_velocity_rad_s=min_vel,
-            )
+            payload["waypoints"] = self.evo_sdk.scale_pair_waypoints(action["waypoints"], self.joint_vel_limits)
             if sag:
                 payload["sag_compensation"] = True
             if contact_stop is not None:
                 payload["contact_stop"] = contact_stop
         elif kind == "move_body":
             payload["speed_scale"] = self.evo_sdk.effective_speed_scale(
-                float(action.get("speed_scale", 1.0)), self.joint_vel_limits, min_effective_arm_velocity_rad_s=min_vel,
+                float(action.get("speed_scale", 1.0)), self.joint_vel_limits,
             )
         return self.evo.preview_safe(payload, backoff_s=self.backoff, label=label, trace=self.trace, joint_bounds=self.caps.get("joint_bounds"))
 
@@ -327,32 +328,31 @@ class FoldRunner:
         return ep_err
 
     def _preview_hover(self, wp: Mapping[str, Any], hj: dict[str, float] | None, label: str) -> tuple[bool, str]:
-        min_vel = float(self.dyn.get("min_effective_arm_velocity_rad_s", 0.12))
         if hj is not None:
             spd = float(wp.get("speed_scale", self.params.get("pickup", {}).get("approach_speed_scale", 1.0)))
-            act: dict[str, Any] = {"kind": "move_body", "targets": hj, "speed_scale": self.evo_sdk.effective_speed_scale(spd, self.joint_vel_limits, min_effective_arm_velocity_rad_s=min_vel)}
+            act: dict[str, Any] = {"kind": "move_body", "targets": hj, "speed_scale": self.evo_sdk.effective_speed_scale(spd, self.joint_vel_limits)}
         else:
-            act = {"kind": "move_pair", "frame": "base_link", "waypoints": self.evo_sdk.scale_pair_waypoints([wp], self.joint_vel_limits, min_effective_arm_velocity_rad_s=min_vel), **({"sag_compensation": True} if self.use_sag else {})}
+            act = {"kind": "move_pair", "frame": "base_link", "waypoints": self.evo_sdk.scale_pair_waypoints([wp], self.joint_vel_limits), **({"sag_compensation": True} if self.use_sag else {})}
         return self.evo.preview_safe(act, backoff_s=self.backoff, label=f"{label}_hover", trace=self.trace, joint_bounds=self.caps.get("joint_bounds"))
 
     def _validate_wps(self, check_wps: list[dict[str, Any]], label: str) -> tuple[bool, str, dict[str, float] | None, dict[str, Any]]:
         if not check_wps:
             return True, "", None, {}
         if self.has_ik:
-            j0, r0, m0 = self.evo.solve_pair_ik(check_wps[0], fixed_sim_joints=self.fixed_sim_joints, backoff_s=self.backoff, label=f"{label}_ik0", trace=self.trace)
+            bounds = self.caps.get("joint_bounds")
+            j0, r0, m0 = self.evo.solve_pair_ik(check_wps[0], fixed_sim_joints=self.fixed_sim_joints, joint_bounds=bounds, backoff_s=self.backoff, label=f"{label}_ik0", trace=self.trace)
             if j0 is None:
                 return False, r0, None, {}
             ok_h, rh = self._preview_hover(check_wps[0], j0, label)
             if not ok_h and not (self.execute and self.evo_sdk.is_horizon_refusal(rh)):
                 return False, rh or f"{label}_hover_preview_refused", None, {}
             for idx, wp in enumerate(check_wps[1:], start=1):
-                ji, ri, _ = self.evo.solve_pair_ik(wp, fixed_sim_joints=self.fixed_sim_joints, backoff_s=self.backoff, label=f"{label}_ik{idx}", trace=self.trace)
+                ji, ri, _ = self.evo.solve_pair_ik(wp, fixed_sim_joints=self.fixed_sim_joints, joint_bounds=bounds, backoff_s=self.backoff, label=f"{label}_ik{idx}", trace=self.trace)
                 if ji is None:
                     return False, ri, None, {}
             return True, "", j0, m0
-        min_vel = float(self.dyn.get("min_effective_arm_velocity_rad_s", 0.12))
         for idx, grp in enumerate([[wp] for wp in check_wps] if self.execute else [check_wps]):
-            ok_p, rp = self.evo.preview_safe({"kind": "move_pair", "frame": "base_link", "waypoints": self.evo_sdk.scale_pair_waypoints(grp, self.joint_vel_limits, min_effective_arm_velocity_rad_s=min_vel), **({"sag_compensation": True} if self.use_sag else {})}, backoff_s=self.backoff, label=f"{label}_leg{idx}" if self.execute else label, trace=self.trace)
+            ok_p, rp = self.evo.preview_safe({"kind": "move_pair", "frame": "base_link", "waypoints": self.evo_sdk.scale_pair_waypoints(grp, self.joint_vel_limits), **({"sag_compensation": True} if self.use_sag else {})}, backoff_s=self.backoff, label=f"{label}_leg{idx}" if self.execute else label, trace=self.trace)
             if not ok_p:
                 return False, rp, None, {}
         return True, "", None, {}

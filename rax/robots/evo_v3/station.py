@@ -135,6 +135,25 @@ class StationProfile:
                 "target exceeds configured backend_options.joint_bounds: " + "; ".join(violations)
             )
 
+    def merge_ik_joint_bounds(self, arguments):
+        """Intersect caller ``evo_ik`` ``joint_bounds`` with configured station bounds."""
+        caller = arguments.get("joint_bounds")
+        if not self._joint_bounds:
+            return caller
+        merged = {k: [lo, hi] for k, (lo, hi) in self._joint_bounds.items()}
+        if isinstance(caller, dict):
+            for joint, bounds in caller.items():
+                lo, hi = float(bounds[0]), float(bounds[1])
+                if joint in merged:
+                    lo = max(lo, merged[joint][0])
+                    hi = min(hi, merged[joint][1])
+                    if not lo < hi:
+                        raise EvoRefused(
+                            f"{joint} joint_bounds intersection with station bounds is empty"
+                        )
+                merged[joint] = [lo, hi]
+        return merged
+
     def _check_allowed_actions(self, name, arguments):
         if name == "evo_preview" and self._allowed_actions is not None:
             action = arguments.get("action")
@@ -179,5 +198,21 @@ class StationProfile:
         value["tools"] = [{"name": t["name"], "description": t.get("description", t["name"])} for t in self.tools()]
         if self._fixed_sim_joints:
             value["fixed_sim_joints"] = sorted(self._fixed_sim_joints)
+        model_bounds = (value.get("model") or {}).get("joint_bounds")
+        if isinstance(model_bounds, dict) and model_bounds:
+            merged = dict(self._joint_bounds)
+            for joint, limits in model_bounds.items():
+                if (
+                    isinstance(joint, str)
+                    and isinstance(limits, (list, tuple))
+                    and len(limits) == 2
+                ):
+                    lo, hi = float(limits[0]), float(limits[1])
+                    if joint in merged:
+                        lo = max(lo, merged[joint][0])
+                        hi = min(hi, merged[joint][1])
+                    if lo < hi:
+                        merged[joint] = (lo, hi)
+            self._joint_bounds = merged
         if self._joint_bounds:
             value["joint_bounds"] = {k: [lo, hi] for k, (lo, hi) in sorted(self._joint_bounds.items())}
