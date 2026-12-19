@@ -25,6 +25,7 @@ from .change import (
     merge_per_hand_evidence,
     register_static_background,
 )
+from .contour import fit_robust_rectangle_2d
 from .cli import (
     build_cli_parser,
     cli_diff,
@@ -65,6 +66,7 @@ __all__ = [
     "cli_triangulate",
     "fit_dominant_plane",
     "fit_dominant_plane_multi",
+    "fit_robust_rectangle_2d",
     "height_above_plane",
     "intersect_pixels_with_plane",
     "main",

@@ -646,3 +646,99 @@ def test_contact_adjacent_motion_separates_retained_empty_and_drifting_observer(
         foreground_hsv_bounds=hsv_bounds, stride=1, min_pixels=80,
     )
     assert res_moved["retained"] is False and res_moved["verdict"] == "observer_moved"
+
+
+def test_material_hinge_tensioned_descent_and_outward_withdraw():
+    from sdk import geometry as geom
+
+    # 1) Exact constant-radius material hinge about the midpoint crease
+    l0 = np.array([0.30, 0.20, 0.74])
+    r0 = np.array([0.30, -0.20, 0.74])
+    l1 = np.array([0.70, 0.20, 0.74])
+    r1 = np.array([0.70, -0.20, 0.74])
+    hinge = geom.material_hinge_arc_points(
+        l0, r0, l1, r1, num_points=20, apex_inward_relief_m=0.0, lateral_tension_m=0.0, final_draw_m=0.0,
+    )
+    assert hinge["hinge_radii_m"] == pytest.approx((0.20, 0.20), abs=1e-9)
+    # Every point on the constant-radius hinge stays at distance R=0.20 m from the crease (x=0.50, z=0.74)
+    l_pts = hinge["left_points"]
+    radii = np.hypot(l_pts[:, 0] - 0.50, l_pts[:, 2] - 0.74)
+    np.testing.assert_allclose(radii, 0.20, atol=1e-9)
+    np.testing.assert_allclose(l_pts[-1], l1, atol=1e-9)
+    np.testing.assert_allclose(hinge["right_points"][-1], r1, atol=1e-9)
+
+    # 2) Independent asymmetric targets remove skew, apex inward relief peaks mid-arc and vanishes at touchdown
+    l0_skew = np.array([0.34, 0.19, 0.74])
+    r0_skew = np.array([0.30, -0.21, 0.74])
+    h_skew = geom.material_hinge_arc_points(
+        l0_skew, r0_skew, l1, r1, num_points=12, apex_inward_relief_m=0.005, final_draw_m=0.009,
+    )
+    # End X is drawn back by 9 mm along each hand's travel direction; Y stays squared to receiving corners
+    assert h_skew["left_points"][-1][0] < l1[0] - 0.0085
+    assert h_skew["right_points"][-1][0] < r1[0] - 0.0085
+    mid_sep = float(np.linalg.norm(h_skew["left_points"][5][:2] - h_skew["right_points"][5][:2]))
+    start_sep = float(np.linalg.norm(l0_skew[:2] - r0_skew[:2]))
+    assert mid_sep < start_sep  # inward relief active near apex
+
+    # 3) Stage S0 carry stops above crease midpoint with monotonic outward lateral tension
+    s0 = geom.material_hinge_arc_points(
+        l0, r0, l1, r1, num_points=10, u_end=0.5, apex_inward_relief_m=0.0, lateral_tension_m=0.0045,
+    )
+    assert s0["left_points"][-1][0] == pytest.approx(0.50, abs=1e-6)
+    assert s0["left_points"][-1][2] == pytest.approx(0.94, abs=1e-6)
+    assert s0["left_points"][-1][1] == pytest.approx(0.2045, abs=1e-6)
+    assert s0["right_points"][-1][1] == pytest.approx(-0.2045, abs=1e-6)
+
+    # 4) Stage S1 tensioned chord descent bows forward and upward mid-path and lands cleanly at target
+    s1 = geom.tensioned_chord_descent_points(
+        s0["left_points"][-1], s0["right_points"][-1], l1, r1,
+        num_points=10, forward_bow_m=0.020, vertical_bow_m=0.014, descent_power=0.96, final_draw_m=0.001,
+    )
+    mid_pt = s1["left_points"][4]
+    chord_mid = 0.5 * (s0["left_points"][-1] + l1)
+    assert mid_pt[2] > chord_mid[2] + 0.005
+    np.testing.assert_allclose(s1["left_points"][-1], l1 - np.array([0.001, 0.0, 0.0]), atol=1e-4)
+
+    # 5) Outward-lateral withdrawal peels hands outward along hem + forward past crease, then lifts straight up
+    w = geom.outward_withdraw_targets(l1, r1, [1.0, 0.0], outward_m=0.022, forward_m=0.014, lift_dz_m=0.060)
+    assert w["slide_left"] == pytest.approx([0.714, 0.222, 0.74], abs=1e-9)
+    assert w["slide_right"] == pytest.approx([0.714, -0.222, 0.74], abs=1e-9)
+    assert w["lift_left"] == pytest.approx([0.714, 0.222, 0.80], abs=1e-9)
+    assert w["lift_right"] == pytest.approx([0.714, -0.222, 0.80], abs=1e-9)
+
+
+def test_fit_robust_rectangle_2d_resists_curled_corner_and_tail():
+    from sdk.perception import fit_robust_rectangle_2d
+
+    # Clean rotated 240 x 140 rectangle is recovered to sub-pixel accuracy
+    clean_mask = np.zeros((420, 420), dtype=np.uint8)
+    angle_deg = 25.0
+    rot = cv2.getRotationMatrix2D((210.0, 210.0), angle_deg, 1.0)
+    base_rect = np.array([[90, 140], [330, 140], [330, 280], [90, 280]], dtype=np.float32)
+    rot_rect = cv2.transform(base_rect[None, :, :], rot)[0]
+    cv2.fillConvexPoly(clean_mask, np.round(rot_rect).astype(np.int32), 255)
+    clean_c = max(cv2.findContours(clean_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0], key=cv2.contourArea)
+    clean_fit = fit_robust_rectangle_2d(clean_c, tolerance=3.0, trim=3.0, refine=True)
+    assert clean_fit["refined"] is True and clean_fit["agreement"] > 0.98
+    assert clean_fit["width"] == pytest.approx(240.0, abs=1.5)
+    assert clean_fit["height"] == pytest.approx(140.0, abs=1.5)
+
+    # Corrupt one corner with a 40 px protruding tail that inflates/tilts minAreaRect
+    mask = clean_mask.copy()
+    tail = np.array([[305, 140], [370, 115], [355, 175], [315, 165]], dtype=np.float32)
+    rot_tail = cv2.transform(tail[None, :, :], rot)[0]
+    cv2.fillConvexPoly(mask, np.round(rot_tail).astype(np.int32), 255)
+
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    contour = max(contours, key=cv2.contourArea)
+    fit = fit_robust_rectangle_2d(contour, tolerance=3.0, trim=3.0, refine=True)
+
+    assert fit["refined"] is True
+    assert fit["agreement"] > 0.85
+    # Robust fitter holds the true 240x140 straight hems within ~5 px despite the 40 px tail
+    assert fit["width"] == pytest.approx(240.0, abs=6.0)
+    assert fit["height"] == pytest.approx(140.0, abs=4.0)
+    # Whereas minAreaRect inflates width & area dramatically to enclose the tail
+    mb = cv2.minAreaRect(contour)
+    assert max(mb[1]) > 270.0
+    assert fit["area"] < float(mb[1][0] * mb[1][1]) - 5000.0

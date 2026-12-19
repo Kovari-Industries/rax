@@ -476,3 +476,250 @@ def on_measured_plane(
         "capture_us": stamp,
         "geometry_source": "measured_surface",
     }
+
+
+def _project_onto_plane_vec(vec: np.ndarray, normal_hat: np.ndarray) -> np.ndarray:
+    return vec - float(np.dot(vec, normal_hat)) * normal_hat
+
+
+def material_hinge_arc_points(
+    left_start_xyz: Any,
+    right_start_xyz: Any,
+    left_target_xyz: Any,
+    right_target_xyz: Any,
+    *,
+    num_points: int = 12,
+    u_end: float = 1.0,
+    apex_scale: float = 1.0,
+    max_apex_dz_m: float | None = None,
+    cloth_plane_height_m: float | None = None,
+    apex_inward_relief_m: float = 0.0045,
+    lateral_tension_m: float = 0.0,
+    final_draw_m: float = 0.0,
+    plane_normal: Sequence[float] = (0.0, 0.0, 1.0),
+) -> dict[str, Any]:
+    """Generate a constant-radius material-hinge fold curve for two independent contact points.
+
+    Rotates each held cloth contact point about the midpoint crease along a semicircular hinge
+    (preventing resting-panel drag and mid-air slack), while supporting independent left/right
+    landing targets (to remove skew rather than mirror it), C1 inward apex relief (preventing
+    jaw-corner wedging), monotonic lateral tautening (eliminating center U-belly sag on thick
+    folds), optional second-half pullback ``final_draw_m``, and partial-arc Stage-S0 carries
+    (``u_end=0.5``) that pause at the crease apex.
+    """
+    n_pts = int(num_points)
+    if n_pts < 2:
+        raise ValueError("num_points must be >= 2")
+    u_lim = float(u_end)
+    if not is_finite_number(u_lim) or u_lim <= 0.0 or u_lim > 1.0:
+        raise ValueError("u_end must lie in (0, 1]")
+    a_scale = positive_number(apex_scale, "apex_scale")
+    if max_apex_dz_m is not None:
+        max_apex = positive_number(max_apex_dz_m, "max_apex_dz_m")
+    else:
+        max_apex = None
+
+    n_hat = unit_vector(plane_normal, 3)
+    s_l = as_vector(left_start_xyz, 3)
+    s_r = as_vector(right_start_xyz, 3)
+    t_l = as_vector(left_target_xyz, 3)
+    t_r = as_vector(right_target_xyz, 3)
+
+    d_l = _project_onto_plane_vec(t_l - s_l, n_hat)
+    d_r = _project_onto_plane_vec(t_r - s_r, n_hat)
+    dist_l = float(np.linalg.norm(d_l))
+    dist_r = float(np.linalg.norm(d_r))
+    mean_d = 0.5 * (d_l + d_r)
+    mean_norm = float(np.linalg.norm(mean_d))
+    if mean_norm < 1e-6:
+        raise ValueError("Start and target points have degenerate in-plane fold displacement")
+    fold_hat = mean_d / mean_norm
+    travel_l = d_l / dist_l if dist_l > 1e-6 else fold_hat
+    travel_r = d_r / dist_r if dist_r > 1e-6 else fold_hat
+
+    span_0 = _project_onto_plane_vec(s_l - s_r, n_hat)
+    span_norm = float(np.linalg.norm(span_0))
+    if span_norm < 1e-6:
+        raise ValueError("Left and right start points must be laterally separated in-plane")
+    lat_hat = span_0 / span_norm
+
+    r_l = 0.5 * dist_l
+    r_r = 0.5 * dist_r
+    amp_l = min(a_scale * r_l, max_apex) if max_apex is not None else a_scale * r_l
+    amp_r = min(a_scale * r_r, max_apex) if max_apex is not None else a_scale * r_r
+
+    h_s_l = float(np.dot(s_l, n_hat))
+    h_s_r = float(np.dot(s_r, n_hat))
+    h_t_l = float(np.dot(t_l, n_hat))
+    h_t_r = float(np.dot(t_r, n_hat))
+    h_cloth = float(cloth_plane_height_m) if cloth_plane_height_m is not None else min(h_s_l, h_s_r, h_t_l, h_t_r)
+    if not is_finite_number(h_cloth):
+        raise ValueError("cloth_plane_height_m must be finite")
+
+    s_l_plane = _project_onto_plane_vec(s_l, n_hat)
+    s_r_plane = _project_onto_plane_vec(s_r, n_hat)
+
+    u_raw = np.linspace(0.0, 1.0, n_pts + 1, dtype=np.float64)[1:]
+    u_s = u_raw * u_raw * (3.0 - 2.0 * u_raw)
+    s_prog = u_lim * u_s
+    horiz_frac = 0.5 * (1.0 - np.cos(math.pi * s_prog))
+    sin_term = np.sin(math.pi * s_prog)
+
+    relief = float(apex_inward_relief_m) * (1.0 - (2.0 * s_prog - 1.0) ** 4)
+    tension = float(lateral_tension_m) * (u_s * (2.0 - u_s))
+    net_lat = tension - relief
+
+    d_draw = np.clip(2.0 * s_prog - 1.0, 0.0, 1.0)
+    draw_shift = float(final_draw_m) * (d_draw * d_draw * (3.0 - 2.0 * d_draw))
+
+    h_base_l = (1.0 - s_prog) * h_s_l + s_prog * h_t_l
+    h_base_r = (1.0 - s_prog) * h_s_r + s_prog * h_t_r
+    h_above_l = np.maximum(h_base_l - h_cloth, 0.0)
+    h_above_r = np.maximum(h_base_r - h_cloth, 0.0)
+    z_l = h_cloth + np.sqrt(h_above_l * h_above_l + (amp_l * sin_term) ** 2)
+    z_r = h_cloth + np.sqrt(h_above_r * h_above_r + (amp_r * sin_term) ** 2)
+
+    left_pts = (
+        s_l_plane[None, :]
+        + horiz_frac[:, None] * d_l[None, :]
+        + net_lat[:, None] * lat_hat[None, :]
+        - draw_shift[:, None] * travel_l[None, :]
+        + z_l[:, None] * n_hat[None, :]
+    )
+    right_pts = (
+        s_r_plane[None, :]
+        + horiz_frac[:, None] * d_r[None, :]
+        - net_lat[:, None] * lat_hat[None, :]
+        - draw_shift[:, None] * travel_r[None, :]
+        + z_r[:, None] * n_hat[None, :]
+    )
+    return {
+        "left_points": left_pts,
+        "right_points": right_pts,
+        "progress": s_prog,
+        "fold_direction": fold_hat,
+        "lateral_direction": lat_hat,
+        "hinge_radii_m": (r_l, r_r),
+        "peak_dz_m": (float(np.max(z_l) - h_s_l), float(np.max(z_r) - h_s_r)),
+    }
+
+
+def tensioned_chord_descent_points(
+    left_apex_xyz: Any,
+    right_apex_xyz: Any,
+    left_target_xyz: Any,
+    right_target_xyz: Any,
+    *,
+    num_points: int = 10,
+    forward_bow_m: float = 0.020,
+    vertical_bow_m: float = 0.014,
+    descent_power: float = 0.96,
+    final_draw_m: float = 0.0,
+    plane_normal: Sequence[float] = (0.0, 0.0, 1.0),
+) -> dict[str, Any]:
+    """Generate a Stage-S1 tensioned chord descent from crease apex to (re-anchored) landing targets.
+
+    Shapes the descent with power exponent ``descent_power`` plus smooth forward and vertical bows
+    (``sin(pi * d)``) that keep double-layer fabric taut and clear of the resting panel until
+    touchdown, landing at ``target - final_draw_m * travel_dir``.
+    """
+    n_pts = int(num_points)
+    if n_pts < 2:
+        raise ValueError("num_points must be >= 2")
+    p_exp = positive_number(descent_power, "descent_power")
+
+    n_hat = unit_vector(plane_normal, 3)
+    a_l = as_vector(left_apex_xyz, 3)
+    a_r = as_vector(right_apex_xyz, 3)
+    t_l = as_vector(left_target_xyz, 3)
+    t_r = as_vector(right_target_xyz, 3)
+
+    d_l = _project_onto_plane_vec(t_l - a_l, n_hat)
+    d_r = _project_onto_plane_vec(t_r - a_r, n_hat)
+    dist_l = float(np.linalg.norm(d_l))
+    dist_r = float(np.linalg.norm(d_r))
+    mean_d = 0.5 * (d_l + d_r)
+    mean_norm = float(np.linalg.norm(mean_d))
+    if mean_norm < 1e-6:
+        raise ValueError("Apex and target points have degenerate in-plane fold displacement")
+    fold_hat = mean_d / mean_norm
+    travel_l = d_l / dist_l if dist_l > 1e-6 else fold_hat
+    travel_r = d_r / dist_r if dist_r > 1e-6 else fold_hat
+
+    end_l = t_l - float(final_draw_m) * travel_l
+    end_r = t_r - float(final_draw_m) * travel_r
+
+    d_raw = np.linspace(0.0, 1.0, n_pts + 1, dtype=np.float64)[1:]
+    d = d_raw * d_raw * (3.0 - 2.0 * d_raw)
+    d_shaped = np.power(d, p_exp)
+    bow = np.sin(math.pi * d)
+
+    left_pts = (
+        a_l[None, :]
+        + d_shaped[:, None] * (end_l - a_l)[None, :]
+        + (float(forward_bow_m) * bow)[:, None] * travel_l[None, :]
+        + (float(vertical_bow_m) * bow)[:, None] * n_hat[None, :]
+    )
+    right_pts = (
+        a_r[None, :]
+        + d_shaped[:, None] * (end_r - a_r)[None, :]
+        + (float(forward_bow_m) * bow)[:, None] * travel_r[None, :]
+        + (float(vertical_bow_m) * bow)[:, None] * n_hat[None, :]
+    )
+    return {
+        "left_points": left_pts,
+        "right_points": right_pts,
+        "progress": d,
+        "fold_direction": fold_hat,
+    }
+
+
+def outward_withdraw_targets(
+    left_pos_xyz: Any,
+    right_pos_xyz: Any,
+    fold_direction_xyz: Any,
+    *,
+    outward_m: float = 0.022,
+    forward_m: float = 0.014,
+    lift_dz_m: float = 0.060,
+    plane_normal: Sequence[float] = (0.0, 0.0, 1.0),
+) -> dict[str, Any]:
+    """Compute a two-step slide-out + vertical-lift withdrawal that peels jaws off corners without dragging.
+
+    Slides each hand outward along the hem (``±outward_m``) and slightly past the receiving edge
+    (``+forward_m`` along ``fold_direction_xyz``), then lifts straight along ``plane_normal``.
+    """
+    n_hat = unit_vector(plane_normal, 3)
+    l_pos = as_vector(left_pos_xyz, 3)
+    r_pos = as_vector(right_pos_xyz, 3)
+    f_raw = np.asarray(fold_direction_xyz, dtype=np.float64).reshape(-1)
+    if f_raw.size == 2:
+        f_vec = np.array([float(f_raw[0]), float(f_raw[1]), 0.0], dtype=np.float64)
+    elif f_raw.size == 3:
+        f_vec = f_raw
+    else:
+        raise ValueError("fold_direction_xyz must be a 2-D or 3-D vector")
+    f_plane = _project_onto_plane_vec(f_vec, n_hat)
+    f_norm = float(np.linalg.norm(f_plane))
+    if f_norm < 1e-6:
+        raise ValueError("fold_direction_xyz has zero in-plane component")
+    fwd_hat = f_plane / f_norm
+
+    span = _project_onto_plane_vec(l_pos - r_pos, n_hat)
+    span_norm = float(np.linalg.norm(span))
+    if span_norm < 1e-6:
+        raise ValueError("Left and right withdrawal positions must be laterally separated")
+    out_hat = span / span_norm
+
+    slide_l = l_pos + float(outward_m) * out_hat + float(forward_m) * fwd_hat
+    slide_r = r_pos - float(outward_m) * out_hat + float(forward_m) * fwd_hat
+    lift_l = slide_l + float(lift_dz_m) * n_hat
+    lift_r = slide_r + float(lift_dz_m) * n_hat
+    return {
+        "slide_left": [float(v) for v in slide_l.tolist()],
+        "slide_right": [float(v) for v in slide_r.tolist()],
+        "lift_left": [float(v) for v in lift_l.tolist()],
+        "lift_right": [float(v) for v in lift_r.tolist()],
+        "outward_direction": [float(v) for v in out_hat.tolist()],
+        "forward_direction": [float(v) for v in fwd_hat.tolist()],
+    }
