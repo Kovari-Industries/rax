@@ -410,13 +410,11 @@ def main(argv=None):
             print(config.root/launcher.WORKSPACE_NAME)
             return
         workspace = config.root/launcher.WORKSPACE_NAME
-        prompt = args.exec_prompt
         resume_chat = args.resume and not args.revision
-        if resume_chat:
-            prompt = launcher.RESUME_PROMPT + ('\n' + prompt if prompt else '')
-        elif prompt is None:
-            prompt = (workspace/'START_PROMPT.md').read_text().strip()
         interactive = not args.non_interactive and args.exec_prompt is None
+        prompt = launcher.launch_prompt(
+            workspace, interactive=interactive, resume=resume_chat, exec_prompt=args.exec_prompt
+        )
         if args.run_policy:
             bundle_path = args.run_policy.resolve(strict=True)
             runtime.update(policy_bundle=str(bundle_path), policy_execute=args.policy_execute, observe_only=args.observe_only)

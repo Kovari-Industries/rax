@@ -234,3 +234,18 @@ def test_native_resume_selects_only_this_conversation(tmp_path, monkeypatch):
     assert args[args.index('--resume')+1] == d['session_id']
     revised = launcher.redeploy(config, claude=binary, resume=False, revision=True)
     assert revised['session_id'] != d['session_id'] and revised['resume_session'] is None
+
+
+def test_launch_prompt_informs_non_interactive_sessions(tmp_path):
+    (tmp_path / 'START_PROMPT.md').write_text('Read AGENTS.md.\n')
+    assert launcher.launch_prompt(tmp_path, interactive=True) == 'Read AGENTS.md.'
+    headless = launcher.launch_prompt(tmp_path, interactive=False)
+    assert headless == f'Read AGENTS.md.\n{launcher.NON_INTERACTIVE_PROMPT}'
+    assert 'non-interactively' in headless and 'Do not ask questions' in headless
+    assert launcher.launch_prompt(tmp_path, interactive=True, resume=True) == launcher.RESUME_PROMPT
+    assert launcher.launch_prompt(tmp_path, interactive=False, resume=True) == (
+        f'{launcher.RESUME_PROMPT}\n{launcher.NON_INTERACTIVE_PROMPT}'
+    )
+    assert launcher.launch_prompt(tmp_path, interactive=False, exec_prompt='finish fold') == (
+        f'{launcher.NON_INTERACTIVE_PROMPT}\nfinish fold'
+    )

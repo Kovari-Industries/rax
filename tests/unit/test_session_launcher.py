@@ -233,8 +233,9 @@ def test_prepared_launch_and_resume(tmp_path, monkeypatch, cli):
             'command': sys.executable, 'args': bridge, 'timeoutSeconds': 3660}
     (first, _), (second, _), (third, budget) = capture
     assert budget < config.session_seconds
-    assert first[-1] == (workspace/'START_PROMPT.md').read_text().strip()
-    assert second[-1] == launcher.RESUME_PROMPT and third[-1].endswith('check the cameras')
+    assert first[-1] == (workspace/'START_PROMPT.md').read_text().strip() + '\n' + launcher.NON_INTERACTIVE_PROMPT
+    assert second[-1] == launcher.RESUME_PROMPT
+    assert third[-1] == f'{launcher.RESUME_PROMPT}\n{launcher.NON_INTERACTIVE_PROMPT}\ncheck the cameras'
     if cli == 'codex':
         assert first[:2] == ['codex', 'exec'] and '--model' in first
         assert 'web_search="disabled"' in first

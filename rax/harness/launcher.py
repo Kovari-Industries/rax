@@ -57,6 +57,26 @@ RESUME_PROMPT = ("This session was interrupted and has now been resumed in the s
                  "may have been updated meanwhile: reread AGENTS.md and the skills it points to for your current "
                  "step (tools, subagents and procedures can have changed), then reread memory/PROGRESS.md, call "
                  "status, and continue from the live state. Do not repeat finished work.")
+NON_INTERACTIVE_PROMPT = (
+    "This session is running non-interactively: no human can reply to chat messages, and ending your turn "
+    "terminates the session. Do not ask questions, offer options, or wait for confirmation in your response—"
+    "proceed autonomously until TASK.md is complete or an unrecoverable hardware/safety block requires "
+    "stopping with a clear final report."
+)
+
+
+def launch_prompt(workspace: Path, *, interactive: bool, resume: bool = False, exec_prompt: str | None = None) -> str:
+    """Build the launch prompt, telling headless runs explicitly not to ask chat questions."""
+    parts: list[str] = []
+    if resume:
+        parts.append(RESUME_PROMPT)
+    elif not exec_prompt:
+        parts.append((workspace / 'START_PROMPT.md').read_text().strip())
+    if not interactive:
+        parts.append(NON_INTERACTIVE_PROMPT)
+    if exec_prompt:
+        parts.append(exec_prompt)
+    return '\n'.join(parts)
 
 
 def claude_binary(path=None):
@@ -634,8 +654,10 @@ def main(argv=None, *, config=None, args=None):
             lifecycle['status'] = 'prepared-only'
             return
         interactive = not (args.non_interactive or args.exec_prompt)
-        prompt = args.exec_prompt or (RESUME_PROMPT if args.resume else
-                                      (deployed['workspace']/'START_PROMPT.md').read_text().strip())
+        resume_chat = args.resume and not getattr(args, 'revision', False)
+        prompt = launch_prompt(
+            deployed['workspace'], interactive=interactive, resume=resume_chat, exec_prompt=args.exec_prompt
+        )
         deployed['read_only'] = getattr(args, 'revision', False)
         lifecycle['status'] = 'running'
         write_private_json(record, lifecycle)
