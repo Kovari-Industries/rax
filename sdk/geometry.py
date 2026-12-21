@@ -200,6 +200,104 @@ def quat_to_rotation_matrix(quaternion_xyzw: Any, *, tol: float = 1e-3) -> np.nd
     )
 
 
+def rotation_matrix_to_quat_xyzw(rotation: Any, *, tol: float = 1e-3) -> list[float]:
+    """Convert a proper 3x3 SO(3) rotation matrix into a canonical unit XYZW quaternion."""
+    ok, msg = validate_so3(rotation, tol=tol)
+    if not ok:
+        raise ValueError(f"Expected a valid 3x3 SO(3) rotation matrix: {msg}")
+    r = as_matrix(rotation, 3, 3)
+    trace = float(r[0, 0] + r[1, 1] + r[2, 2])
+    if trace > 0.0:
+        s = 2.0 * math.sqrt(trace + 1.0)
+        qw = 0.25 * s
+        qx = (float(r[2, 1]) - float(r[1, 2])) / s
+        qy = (float(r[0, 2]) - float(r[2, 0])) / s
+        qz = (float(r[1, 0]) - float(r[0, 1])) / s
+    elif r[0, 0] >= r[1, 1] and r[0, 0] >= r[2, 2]:
+        s = 2.0 * math.sqrt(max(0.0, 1.0 + float(r[0, 0]) - float(r[1, 1]) - float(r[2, 2])))
+        qw = (float(r[2, 1]) - float(r[1, 2])) / s
+        qx = 0.25 * s
+        qy = (float(r[0, 1]) + float(r[1, 0])) / s
+        qz = (float(r[0, 2]) + float(r[2, 0])) / s
+    elif r[1, 1] >= r[2, 2]:
+        s = 2.0 * math.sqrt(max(0.0, 1.0 + float(r[1, 1]) - float(r[0, 0]) - float(r[2, 2])))
+        qw = (float(r[0, 2]) - float(r[2, 0])) / s
+        qx = (float(r[0, 1]) + float(r[1, 0])) / s
+        qy = 0.25 * s
+        qz = (float(r[1, 2]) + float(r[2, 1])) / s
+    else:
+        s = 2.0 * math.sqrt(max(0.0, 1.0 + float(r[2, 2]) - float(r[0, 0]) - float(r[1, 1])))
+        qw = (float(r[1, 0]) - float(r[0, 1])) / s
+        qx = (float(r[0, 2]) + float(r[2, 0])) / s
+        qy = (float(r[1, 2]) + float(r[2, 1])) / s
+        qz = 0.25 * s
+    q = unit_vector([qx, qy, qz, qw], 4)
+    if q[3] < 0.0:
+        q = -q
+    return [float(v) for v in q.tolist()]
+
+
+def camera_look_at_pose(
+    camera_pos: Any,
+    target_pos: Any,
+    *,
+    up_hint: Sequence[float] = (0.0, 0.0, 1.0),
+) -> np.ndarray:
+    """Build a 4x4 SE(3) ``T_base_from_cam`` with optical +Z pointing from ``camera_pos`` to ``target_pos``.
+
+    Uses the standard OpenCV optical convention (+X right, +Y down, +Z forward) and falls back
+    deterministically when looking nearly parallel to ``up_hint`` (e.g., straight down at a table).
+    """
+    cam = as_vector(camera_pos, 3)
+    tgt = as_vector(target_pos, 3)
+    z_ax = unit_vector(tgt - cam, 3)
+    up = unit_vector(up_hint, 3)
+    if abs(float(np.dot(z_ax, up))) > 0.999:
+        fallback = np.array([1.0, 0.0, 0.0], dtype=np.float64) if abs(float(z_ax[0])) < 0.9 else np.array([0.0, 1.0, 0.0], dtype=np.float64)
+        up = fallback
+    x_ax = unit_vector(np.cross(z_ax, up), 3)
+    y_ax = unit_vector(np.cross(z_ax, x_ax), 3)
+    mat = np.eye(4, dtype=np.float64)
+    mat[:3, 0] = x_ax
+    mat[:3, 1] = y_ax
+    mat[:3, 2] = z_ax
+    mat[:3, 3] = cam
+    return mat
+
+
+def palm_target_for_camera_aim(
+    camera_pos: Any,
+    target_pos: Any,
+    camera_in_palm: Mapping[str, Any] | np.ndarray | Sequence[Any],
+    *,
+    up_hint: Sequence[float] = (0.0, 0.0, 1.0),
+    cone_tol_rad: float = 0.20,
+    roll_tol_rad: float = 1.20,
+) -> dict[str, list[float]]:
+    """Compute a palm pose and palm-frame ``orientation_tolerance_rad`` that aims a wrist camera at ``target_pos``.
+
+    Maps camera-frame aiming cone tolerance (``cone_tol_rad`` about optical X/Y) and free camera
+    roll (``roll_tol_rad`` about optical Z) into target palm local axes so ``evo_ik`` can solve
+    observation poses in one call without brute-forcing rigid quaternions.
+    """
+    for name, val in (("cone_tol_rad", cone_tol_rad), ("roll_tol_rad", roll_tol_rad)):
+        if not is_finite_number(val) or float(val) < 0.0 or float(val) > math.pi + 1e-6:
+            raise ValueError(f"{name} must be finite and in [0, pi]")
+    t_base_cam = camera_look_at_pose(camera_pos, target_pos, up_hint=up_hint)
+    t_palm_cam = pose_to_se3(camera_in_palm)
+    t_base_palm = t_base_cam @ invert_se3(t_palm_cam)
+    tol_cam = np.array(
+        [min(math.pi, float(cone_tol_rad)), min(math.pi, float(cone_tol_rad)), min(math.pi, float(roll_tol_rad))],
+        dtype=np.float64,
+    )
+    tol_palm = np.minimum(math.pi, np.abs(t_palm_cam[:3, :3]) @ tol_cam)
+    return {
+        "position": [round(float(v), 5) for v in t_base_palm[:3, 3].tolist()],
+        "quaternion_xyzw": [round(float(v), 6) for v in rotation_matrix_to_quat_xyzw(t_base_palm[:3, :3])],
+        "orientation_tolerance_rad": [round(float(v), 4) for v in tol_palm.tolist()],
+    }
+
+
 def rotate_vector(vector_xyz: Any, quaternion_xyzw: Any) -> np.ndarray:
     """Rotate a 3-D vector by a unit XYZW quaternion."""
     return quat_to_rotation_matrix(quaternion_xyzw) @ as_vector(vector_xyz, 3)

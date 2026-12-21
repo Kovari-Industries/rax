@@ -539,3 +539,166 @@ def test_solve_pair_ik_forwards_orientation_tolerance_and_joint_bounds():
     assert calls[0][1]["left"]["orientation_tolerance_rad"] == [0.05, 0.55, 0.05]
     assert calls[0][1]["right"]["orientation_tolerance_rad"] == [0.05, 0.45, 0.05]
     assert calls[0][1]["joint_bounds"] == {"left_joint6": [-0.8, 0.75], "right_joint7": [-1.57, 1.12]}
+
+
+def test_camera_aim_geometry_and_rotation_matrix_roundtrip():
+    import math
+    import numpy as np
+    from sdk.geometry import (
+        camera_look_at_pose,
+        palm_target_for_camera_aim,
+        pose_to_se3,
+        quat_to_rotation_matrix,
+        rotation_matrix_to_quat_xyzw,
+    )
+
+    # All 4 Shepperd branches: identity, 180 deg around X, Y, Z, and oblique rotation.
+    mats = [
+        np.eye(3),
+        np.diag([1.0, -1.0, -1.0]),
+        np.diag([-1.0, 1.0, -1.0]),
+        np.diag([-1.0, -1.0, 1.0]),
+        quat_to_rotation_matrix([-0.092686, -0.092459, 0.691918, 0.710007]),
+    ]
+    for mat in mats:
+        q = rotation_matrix_to_quat_xyzw(mat)
+        assert np.allclose(quat_to_rotation_matrix(q), mat, atol=1e-6)
+
+    # Camera aiming + straight-down singularity fallback.
+    cam_in_palm = {
+        "position": [0.041856, -0.011312, -0.007442],
+        "quaternion_xyzw": [-0.092686, -0.092459, 0.691918, 0.710007],
+    }
+    for cam_pos, tgt_pos in (([0.42, 0.22, 0.90], [0.68, 0.02, 0.72]), ([0.50, 0.20, 0.95], [0.50, 0.20, 0.72])):
+        t_bc = camera_look_at_pose(cam_pos, tgt_pos)
+        expected_dir = (np.asarray(tgt_pos) - np.asarray(cam_pos))
+        expected_dir = expected_dir / np.linalg.norm(expected_dir)
+        assert np.allclose(t_bc[:3, 2], expected_dir, atol=1e-6)
+        assert np.isclose(np.linalg.det(t_bc[:3, :3]), 1.0, atol=1e-6)
+
+        palm = palm_target_for_camera_aim(cam_pos, tgt_pos, cam_in_palm, cone_tol_rad=0.20, roll_tol_rad=1.20)
+        recomposed = pose_to_se3(palm) @ pose_to_se3(cam_in_palm)
+        assert np.allclose(recomposed[:3, 3], cam_pos, atol=1e-4)
+        assert np.allclose(recomposed[:3, 2], expected_dir, atol=1e-4)
+        tol = palm["orientation_tolerance_rad"]
+        assert len(tol) == 3 and all(0.0 <= v <= math.pi for v in tol)
+        assert tol[2] > 1.0  # optical Z roll freedom maps strongly onto palm Z
+
+
+def test_parse_ik_failure_solve_ik_retry_and_aim_wrist_camera():
+    import json
+    from sdk.evo import DEFAULT_IK_ORIENTATION_TOL_RAD, parse_ik_failure
+
+    # 1) Parse structured EvoRefused + MCP wrapper + legacy plain string.
+    structured_err = {
+        "code": "refused",
+        "message": "model: IK target unreachable within tolerance and joint margin (left: pos_err=0.4mm[ok], ori_excess=0.280rad, limiting=left_joint6@upper)",
+        "details": {
+            "kind": "ik_unreachable",
+            "joint_margin_rad": 0.04,
+            "sides": {
+                "left": {
+                    "position_err_m": 0.0004,
+                    "orientation_err_rad": [0.28, -0.01, 0.02],
+                    "orientation_excess_rad": 0.28,
+                    "position_ok": True,
+                    "orientation_ok": False,
+                    "limiting_joint": "left_joint6",
+                    "limit_side": "upper",
+                    "margin_to_bound_rad": 0.0,
+                    "at_limit": True,
+                }
+            },
+        },
+    }
+    parsed = parse_ik_failure(RuntimeError("Evo refused operation: " + json.dumps(structured_err)))
+    assert parsed["kind"] == "ik_unreachable"
+    assert parsed["position_ok"] is True and parsed["orientation_ok"] is False
+    assert parsed["limiting_joint"] == "left_joint6" and parsed["limit_side"] == "upper"
+    assert parsed["max_position_err_m"] == 0.0004
+
+    wrapped = parse_ik_failure(
+        RuntimeError("MCP tool failed: " + json.dumps({"reason": "Evo refused operation: " + json.dumps(structured_err)}))
+    )
+    assert wrapped["limiting_joint"] == "left_joint6" and wrapped["position_ok"] is True
+
+    legacy = parse_ik_failure(RuntimeError('Evo refused operation: {"code":"refused","message":"IK target unreachable within tolerance"}'))
+    assert legacy["kind"] == "ik_unreachable" and legacy["details"] is None
+
+    # 2) solve_ik attaches default orientation_tolerance_rad, performs 1 diagnostic-guided retry when
+    #    position_ok=True & orientation_ok=False, and picks the best candidate.
+    calls = []
+    good_cand = {
+        "joints": {f"left_joint{i}": 0.1 for i in range(1, 8)},
+        "min_limit_margin_rad": 0.25,
+        "tightest_joint": "left_joint4",
+        "distance_from_current_rad": 0.4,
+        "gravity_torque_norm_nm": 6.0,
+    }
+
+    def value_retry(tool, **kw):
+        calls.append((tool, kw))
+        if len(calls) == 1:
+            raise RuntimeError("Evo refused operation: " + json.dumps(structured_err))
+        return {"joints": good_cand["joints"], "candidates": [good_cand]}
+
+    res = Evo(SimpleNamespace(value=value_retry)).solve_ik(
+        left={"position": [0.45, 0.22, 0.78], "quaternion_xyzw": [0, 0, 0, 1]},
+        joint_margin_rad=0.04,
+    )
+    assert res["ok"] is True and res["attempts"] == 2
+    assert calls[0][1]["left"]["orientation_tolerance_rad"] == list(DEFAULT_IK_ORIENTATION_TOL_RAD)
+    assert calls[0][1]["max_candidates"] == 4
+    # Retry widened axis 0 (0.28 + 0.04 = 0.32 > 0.12) and stepped margin to 0.025.
+    assert calls[1][1]["left"]["orientation_tolerance_rad"][0] >= 0.319
+    assert calls[1][1]["joint_margin_rad"] == 0.025
+
+    # 3) No blind retry when position itself is out of reach (position_ok=False, not at_limit).
+    far_calls = []
+    far_err = {
+        "code": "refused",
+        "message": "model: IK target unreachable (left: pos_err=450.0mm)",
+        "details": {
+            "kind": "ik_unreachable",
+            "sides": {
+                "left": {
+                    "position_err_m": 0.45,
+                    "orientation_err_rad": [0.0, 0.0, 0.0],
+                    "orientation_excess_rad": 0.0,
+                    "position_ok": False,
+                    "orientation_ok": True,
+                    "limiting_joint": "left_joint4",
+                    "limit_side": "lower",
+                    "margin_to_bound_rad": 0.2,
+                    "at_limit": False,
+                }
+            },
+        },
+    }
+
+    def value_far(tool, **kw):
+        far_calls.append((tool, kw))
+        raise RuntimeError("Evo refused operation: " + json.dumps(far_err))
+
+    far_res = Evo(SimpleNamespace(value=value_far)).solve_ik(
+        left={"position": [2.0, 0.2, 0.8], "quaternion_xyzw": [0, 0, 0, 1]},
+    )
+    assert far_res["ok"] is False and far_res["attempts"] == 1 and len(far_calls) == 1
+    assert far_res["failure"]["max_position_err_m"] == 0.45
+
+    # 4) aim_wrist_camera solves in one relaxed call with camera-cone tolerance mapped into palm frame.
+    aim_calls = []
+
+    def value_aim(tool, **kw):
+        aim_calls.append((tool, kw))
+        return {"joints": good_cand["joints"], "candidates": [good_cand]}
+
+    cam_in_palm = {
+        "position": [0.041856, -0.011312, -0.007442],
+        "quaternion_xyzw": [-0.092686, -0.092459, 0.691918, 0.710007],
+    }
+    aim_res = Evo(SimpleNamespace(value=value_aim)).aim_wrist_camera(
+        "left", [0.42, 0.22, 0.90], [0.68, 0.02, 0.72], cam_in_palm
+    )
+    assert aim_res["ok"] is True and len(aim_calls) == 1
+    assert aim_calls[0][1]["left"]["orientation_tolerance_rad"][2] > 1.0

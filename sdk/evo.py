@@ -12,10 +12,11 @@ from typing import Any
 
 import numpy as np
 
-from .geometry import is_finite_number
+from .geometry import is_finite_number, palm_target_for_camera_aim
 from .runtime import Context
 
 DEFAULT_BUSY_BACKOFF_S: tuple[float, ...] = (0.05, 0.08, 0.12, 0.15)
+DEFAULT_IK_ORIENTATION_TOL_RAD: tuple[float, float, float] = (0.12, 0.12, 0.20)
 
 
 def extract_workspace_xy(caps: Mapping[str, Any]) -> tuple[tuple[float, float], tuple[float, float]] | None:
@@ -435,6 +436,110 @@ def _add_sag(params, enabled):
         raise ValueError("sag_compensation must be a boolean or None")
     if enabled:
         params["sag_compensation"] = True
+
+
+def _extract_embedded_json_object(text: str) -> dict[str, Any] | None:
+    """Extract the first JSON object embedded in an error string (e.g. EvoRefused / MCP failure)."""
+    start = text.find("{")
+    while start != -1:
+        try:
+            obj, _ = json.JSONDecoder().raw_decode(text[start:])
+        except ValueError:
+            start = text.find("{", start + 1)
+            continue
+        if isinstance(obj, dict):
+            return obj
+        start = text.find("{", start + 1)
+    return None
+
+
+def parse_ik_failure(error_or_reason: Any) -> dict[str, Any]:
+    """Parse an ``evo_ik`` refusal into structured position/orientation/joint-limit diagnostics."""
+    raw = str(error_or_reason)
+    payload: dict[str, Any] | None = dict(error_or_reason) if isinstance(error_or_reason, Mapping) else _extract_embedded_json_object(raw)
+    # Unwrap MCP wrapper {"reason": "Evo refused operation: {...}"} or {"error": {...}} if present.
+    for _ in range(3):
+        if not isinstance(payload, dict):
+            break
+        if isinstance(payload.get("details"), Mapping):
+            break
+        nested_err = payload.get("error")
+        if isinstance(nested_err, Mapping):
+            payload = dict(nested_err)
+            continue
+        nested_reason = payload.get("reason")
+        if isinstance(nested_reason, str):
+            inner = _extract_embedded_json_object(nested_reason)
+            if inner is not None:
+                payload = inner
+                continue
+        break
+
+    raw_code = payload.get("code") if isinstance(payload, dict) else None
+    code = raw_code if isinstance(raw_code, str) else None
+    raw_msg = payload.get("message") if isinstance(payload, dict) else None
+    message = raw_msg if isinstance(raw_msg, str) else raw
+    raw_details = payload.get("details") if isinstance(payload, dict) else None
+    details = dict(raw_details) if isinstance(raw_details, Mapping) else None
+    raw_sides = details.get("sides") if isinstance(details, dict) else None
+    sides = dict(raw_sides) if isinstance(raw_sides, Mapping) else {}
+
+    kind = str(details.get("kind")) if isinstance(details, dict) and details.get("kind") else "unknown"
+    if kind == "unknown":
+        low = message.lower()
+        if "self collision" in low or "collision" in low:
+            kind = "ik_self_collision"
+        elif "unreachable" in low:
+            kind = "ik_unreachable"
+
+    pos_flags = [bool(s["position_ok"]) for s in sides.values() if isinstance(s, Mapping) and isinstance(s.get("position_ok"), bool)]
+    ori_flags = [bool(s["orientation_ok"]) for s in sides.values() if isinstance(s, Mapping) and isinstance(s.get("orientation_ok"), bool)]
+    pos_errs = [float(s["position_err_m"]) for s in sides.values() if isinstance(s, Mapping) and is_finite_number(s.get("position_err_m"))]
+    ori_ex = [float(s["orientation_excess_rad"]) for s in sides.values() if isinstance(s, Mapping) and is_finite_number(s.get("orientation_excess_rad"))]
+
+    limiting_joint: str | None = None
+    limit_side: str | None = None
+    tightest_bound = math.inf
+    for s in sides.values():
+        if not isinstance(s, Mapping):
+            continue
+        lj = s.get("limiting_joint")
+        ls = s.get("limit_side")
+        mb = s.get("margin_to_bound_rad")
+        if isinstance(lj, str) and lj and isinstance(ls, str):
+            score = float(mb) if is_finite_number(mb) else 0.0
+            if score < tightest_bound:
+                tightest_bound = score
+                limiting_joint = lj
+                limit_side = ls
+
+    return {
+        "ok": False,
+        "kind": kind,
+        "code": code,
+        "message": message,
+        "details": details,
+        "sides": sides,
+        "position_ok": all(pos_flags) if pos_flags else None,
+        "orientation_ok": all(ori_flags) if ori_flags else None,
+        "max_position_err_m": round(max(pos_errs), 5) if pos_errs else None,
+        "max_orientation_excess_rad": round(max(ori_ex), 4) if ori_ex else None,
+        "limiting_joint": limiting_joint,
+        "limit_side": limit_side,
+    }
+
+
+def _normalize_ik_pose(
+    pose: Mapping[str, Any],
+    default_ori_tol: Sequence[float] | None,
+) -> dict[str, Any]:
+    out = dict(pose)
+    if out.get("orientation_tolerance_rad") is None and default_ori_tol is not None:
+        tol = [float(v) for v in default_ori_tol]
+        if len(tol) != 3 or any(not is_finite_number(v) or v < 0.0 or v > math.pi + 1e-6 for v in tol):
+            raise ValueError("orientation_tolerance_rad must be 3 finite values in [0, pi]")
+        out["orientation_tolerance_rad"] = [min(math.pi, v) for v in tol]
+    return out
 
 
 def select_ik_candidate(
@@ -907,6 +1012,210 @@ class Evo:
         if isinstance(resp.get("joints"), Mapping):
             return [dict(resp)]
         return []
+
+    def solve_ik(
+        self,
+        *,
+        frame: str = "base_link",
+        left: Mapping[str, Any] | None = None,
+        right: Mapping[str, Any] | None = None,
+        orientation_tolerance_rad: Sequence[float] | None = DEFAULT_IK_ORIENTATION_TOL_RAD,
+        right_orientation_tolerance_rad: Sequence[float] | None = None,
+        seed_joints: Mapping[str, float] | None = None,
+        max_candidates: int = 4,
+        joint_margin_rad: float | None = 0.04,
+        joint_bounds: Mapping[str, Sequence[float]] | None = None,
+        preference: str = "balanced",
+        allow_margin_fallback: bool = True,
+        fallback_joint_margin_rad: float = 0.025,
+        widen_orientation_on_failure: bool = True,
+        max_widen_ori_rad: float = 0.60,
+        backoff_s: Sequence[float] = DEFAULT_BUSY_BACKOFF_S,
+        label: str = "solve_ik",
+        trace: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Solve single- or dual-arm IK with orientation relaxation, multi-branch selection, and structured diagnostics.
+
+        Uses ``orientation_tolerance_rad`` (default ``(0.12, 0.12, 0.20)`` rad unless a pose already
+        sets its own tolerance or ``orientation_tolerance_rad=None`` is passed for rigid 6-DOF) and
+        ``max_candidates`` so callers get a well-margined branch in one RPC instead of rigid loops.
+        On refusal, parses Evo's structured IK diagnostics and performs at most one targeted retry
+        when position is reachable and only orientation or soft margin blocked convergence.
+        """
+        if left is None and right is None:
+            raise ValueError("solve_ik requires left and/or right pose target")
+        r_default_tol = orientation_tolerance_rad if right_orientation_tolerance_rad is None else right_orientation_tolerance_rad
+        l_pose = _normalize_ik_pose(left, orientation_tolerance_rad) if left is not None else None
+        r_pose = _normalize_ik_pose(right, r_default_tol) if right is not None else None
+
+        def _try(
+            lp: dict[str, Any] | None,
+            rp: dict[str, Any] | None,
+            margin: float | None,
+            attempt_idx: int,
+        ) -> tuple[list[dict[str, Any]] | None, dict[str, Any] | None]:
+            try:
+                cands = self.sample_ik(
+                    frame=frame,
+                    left=lp,
+                    right=rp,
+                    seed_joints=seed_joints,
+                    max_candidates=max_candidates,
+                    joint_margin_rad=margin,
+                    joint_bounds=joint_bounds,
+                    backoff_s=backoff_s,
+                    label=f"{label}_a{attempt_idx}",
+                    trace=trace,
+                )
+                return cands, None
+            except (RuntimeError, ValueError) as exc:
+                return None, parse_ik_failure(exc)
+
+        attempts = 1
+        cands, failure = _try(l_pose, r_pose, joint_margin_rad, attempts)
+
+        # At most one diagnostic-guided retry: only when position is reachable (or margin-pinned)
+        # and caller allowed relaxation. Never blind-loop unreachable positions.
+        if failure is not None and failure.get("kind") == "ik_unreachable":
+            next_l = dict(l_pose) if l_pose is not None else None
+            next_r = dict(r_pose) if r_pose is not None else None
+            next_margin = joint_margin_rad
+            changed = False
+
+            if (
+                widen_orientation_on_failure
+                and failure.get("position_ok") is True
+                and failure.get("orientation_ok") is False
+            ):
+                cap = min(math.pi, max(0.0, float(max_widen_ori_rad)))
+                for side_name, pose_obj in (("left", next_l), ("right", next_r)):
+                    if pose_obj is None:
+                        continue
+                    sdiag = (failure.get("sides") or {}).get(side_name)
+                    if not isinstance(sdiag, Mapping) or sdiag.get("orientation_ok") is True:
+                        continue
+                    err_vec = sdiag.get("orientation_err_rad")
+                    cur_tol = list(pose_obj.get("orientation_tolerance_rad") or (0.0, 0.0, 0.0))
+                    if isinstance(err_vec, Sequence) and len(err_vec) == 3 and all(is_finite_number(v) for v in err_vec):
+                        new_tol = []
+                        for ax in range(3):
+                            need = abs(float(err_vec[ax])) + 0.04
+                            cur_v = float(cur_tol[ax])
+                            widened = max(cur_v, min(max(cap, cur_v), need))
+                            new_tol.append(round(widened, 4))
+                        if new_tol != cur_tol:
+                            pose_obj["orientation_tolerance_rad"] = new_tol
+                            changed = True
+
+            if (
+                allow_margin_fallback
+                and joint_margin_rad is not None
+                and float(joint_margin_rad) > float(fallback_joint_margin_rad) + 1e-6
+            ):
+                at_limit_any = any(
+                    isinstance(s, Mapping) and s.get("at_limit") is True
+                    for s in (failure.get("sides") or {}).values()
+                )
+                if at_limit_any or failure.get("position_ok") is True:
+                    next_margin = float(fallback_joint_margin_rad)
+                    changed = True
+
+            if changed:
+                attempts = 2
+                cands, retry_failure = _try(next_l, next_r, next_margin, attempts)
+                if retry_failure is None:
+                    l_pose, r_pose, joint_margin_rad = next_l, next_r, next_margin
+                    failure = None
+                else:
+                    failure = retry_failure
+
+        if failure is not None:
+            return {
+                "ok": False,
+                "reason": failure["message"],
+                "failure": failure,
+                "attempts": attempts,
+            }
+
+        chosen = select_ik_candidate(cands or (), preference=preference, joint_bounds=joint_bounds)
+        if chosen is None:
+            return {
+                "ok": False,
+                "reason": "ik_no_feasible_candidate",
+                "failure": {"ok": False, "kind": "ik_no_feasible_candidate", "message": "No candidate satisfied joint_bounds"},
+                "attempts": attempts,
+            }
+        return {
+            "ok": True,
+            "joints": dict(chosen["joints"]),
+            "candidate": chosen,
+            "candidates_found": len(cands or ()),
+            "attempts": attempts,
+            "joint_margin_rad": joint_margin_rad,
+            "left_pose": l_pose,
+            "right_pose": r_pose,
+            "min_limit_margin_rad": chosen.get("min_limit_margin_rad"),
+            "tightest_joint": chosen.get("tightest_joint"),
+            "distance_from_current_rad": chosen.get("distance_from_current_rad"),
+            "gravity_torque_norm_nm": chosen.get("gravity_torque_norm_nm"),
+        }
+
+    def aim_wrist_camera(
+        self,
+        side: str,
+        camera_pos: Any,
+        target_pos: Any,
+        camera_in_palm: Mapping[str, Any] | np.ndarray | Sequence[Any],
+        *,
+        up_hint: Sequence[float] = (0.0, 0.0, 1.0),
+        cone_tol_rad: float = 0.20,
+        roll_tol_rad: float = 1.20,
+        frame: str = "base_link",
+        seed_joints: Mapping[str, float] | None = None,
+        max_candidates: int = 4,
+        joint_margin_rad: float | None = 0.04,
+        joint_bounds: Mapping[str, Sequence[float]] | None = None,
+        preference: str = "balanced",
+        allow_margin_fallback: bool = True,
+        fallback_joint_margin_rad: float = 0.025,
+        backoff_s: Sequence[float] = DEFAULT_BUSY_BACKOFF_S,
+        label: str | None = None,
+        trace: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Solve an observation pose that aims ``side`` wrist camera from ``camera_pos`` toward ``target_pos``.
+
+        Converts camera-frame cone + roll freedom into palm-frame ``orientation_tolerance_rad`` and
+        solves in one relaxed multi-branch ``evo_ik`` query instead of brute-forcing rigid quaternions.
+        """
+        if side not in ("left", "right"):
+            raise ValueError("side must be 'left' or 'right'")
+        palm_pose = palm_target_for_camera_aim(
+            camera_pos,
+            target_pos,
+            camera_in_palm,
+            up_hint=up_hint,
+            cone_tol_rad=cone_tol_rad,
+            roll_tol_rad=roll_tol_rad,
+        )
+        res = self.solve_ik(
+            frame=frame,
+            left=palm_pose if side == "left" else None,
+            right=palm_pose if side == "right" else None,
+            orientation_tolerance_rad=None,
+            seed_joints=seed_joints,
+            max_candidates=max_candidates,
+            joint_margin_rad=joint_margin_rad,
+            joint_bounds=joint_bounds,
+            preference=preference,
+            allow_margin_fallback=allow_margin_fallback,
+            fallback_joint_margin_rad=fallback_joint_margin_rad,
+            backoff_s=backoff_s,
+            label=label or f"aim_{side}_camera",
+            trace=trace,
+        )
+        res["side"] = side
+        res["palm_pose"] = res.get(f"{side}_pose") or palm_pose
+        return res
 
     def solve_pair_ik(
         self,
