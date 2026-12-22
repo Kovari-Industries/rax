@@ -51,6 +51,7 @@ def _undistort_pixels(cam, pixels):
             raise EvoRefused("pixel out of image bounds")
         pts.append([u, v])
     intr = cam.get("intrinsics") if isinstance(cam.get("intrinsics"), dict) else {}
+    dist_model = cam.get("distortion_model", intr.get("distortion_model"))
     try:
         k_mat = np.asarray(cam.get("k", intr.get("k")), dtype=np.float64).reshape(3, 3)
         raw_d = cam.get("distortion", intr.get("d"))
@@ -59,7 +60,13 @@ def _undistort_pixels(cam, pixels):
         raise EvoRefused("invalid camera intrinsics") from exc
     if not (np.all(np.isfinite(k_mat)) and np.all(np.isfinite(dist))):
         raise EvoRefused("invalid camera intrinsics")
-    rays = cv2.undistortPoints(np.asarray(pts, dtype=np.float64)[:, None, :], k_mat, dist)[:, 0, :]
+    pts_arr = np.asarray(pts, dtype=np.float64)[:, None, :]
+    if dist_model == "equidistant":
+        if dist.size != 4:
+            raise EvoRefused("equidistant distortion requires 4 coefficients")
+        rays = cv2.fisheye.undistortPoints(pts_arr, k_mat, dist)[:, 0, :]
+    else:
+        rays = cv2.undistortPoints(pts_arr, k_mat, dist)[:, 0, :]
     if not np.all(np.isfinite(rays)):
         raise EvoRefused("invalid camera ray")
     return pts, rays, w, h

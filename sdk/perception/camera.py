@@ -18,6 +18,44 @@ from ..geometry import (
 )
 
 NEAR_M = 1e-6
+_DISTORTION_SIZES: dict[str | None, tuple[int, ...]] = {
+    None: (0, 4, 5, 8, 12, 14),
+    "none": (0,),
+    "equidistant": (4,),
+    "plumb_bob": (4, 5),
+    "rational_polynomial": (8, 12, 14),
+}
+
+
+def _validated_distortion(distortion: Any, distortion_model: str | None) -> np.ndarray:
+    dist = np.asarray(distortion, dtype=np.float64).reshape(-1)
+    if dist.size not in _DISTORTION_SIZES.get(distortion_model, ()) or not np.isfinite(dist).all():
+        raise ValueError("Invalid OpenCV distortion coefficients")
+    return dist
+
+
+def undistort_pixels(
+    uv_px: Any,
+    k: Any,
+    distortion: Any = (),
+    *,
+    distortion_model: str | None = None,
+) -> np.ndarray:
+    """Undistort ``(N, 2)`` pixel coordinates to normalized optical rays ``(N, 2)``.
+
+    Supports standard pinhole models (``plumb_bob``, ``rational_polynomial``, ``none``/``None``)
+    and 4-coefficient ``equidistant`` fisheye calibration (``cv2.fisheye.undistortPoints``).
+    """
+    k_mat = as_intrinsics(k)
+    dist = _validated_distortion(distortion, distortion_model)
+    pts = np.asarray(uv_px, dtype=np.float64).reshape(-1, 1, 2)
+    if len(pts) == 0:
+        return np.empty((0, 2), dtype=np.float64)
+    if distortion_model == "equidistant":
+        return cv2.fisheye.undistortPoints(pts, k_mat, dist).reshape(-1, 2)
+    return cv2.undistortPoints(pts, k_mat, dist).reshape(-1, 2)
+
+
 _BOX_EDGES = (
     (0, 1), (2, 3), (4, 5), (6, 7),
     (0, 2), (1, 3), (4, 6), (5, 7),
@@ -58,16 +96,7 @@ def project_points_to_image(
     """
     xyz = camera_points(points_3d, t_cam_from_world)
     k_mat = as_intrinsics(k)
-    dist = np.asarray(distortion, dtype=np.float64).reshape(-1)
-    sizes = {
-        None: (0, 4, 5, 8, 12, 14),
-        "none": (0,),
-        "equidistant": (4,),
-        "plumb_bob": (4, 5),
-        "rational_polynomial": (8, 12, 14),
-    }
-    if dist.size not in sizes.get(distortion_model, ()) or not np.isfinite(dist).all():
-        raise ValueError("Invalid OpenCV distortion coefficients")
+    dist = _validated_distortion(distortion, distortion_model)
     depth = xyz[:, 2]
     front = depth > float(min_z_m)
     uv = np.full((len(xyz), 2), np.nan, dtype=np.float64)
@@ -93,6 +122,7 @@ def project_optical_points(
     k: Any,
     distortion: Any = (),
     *,
+    distortion_model: str | None = None,
     min_z_m: float = 1e-3,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Project optical-frame 3D points ``(N, 3)`` onto image pixels ``(N, 2)``.
@@ -106,21 +136,19 @@ def project_optical_points(
     if pts.ndim != 2 or pts.shape[1] != 3:
         raise ValueError("points_cam must have shape (N, 3)")
     k_mat = as_intrinsics(k)
-    dist = np.asarray(distortion, dtype=np.float64).reshape(-1)
-    if dist.size == 0:
+    dist = _validated_distortion(distortion, distortion_model)
+    if dist.size == 0 and distortion_model is None:
         dist = np.zeros(5, dtype=np.float64)
 
     n_pts = len(pts)
     uv = np.full((n_pts, 2), np.nan, dtype=np.float64)
     valid = np.isfinite(pts).all(axis=1) & (pts[:, 2] >= float(min_z_m))
     if np.any(valid):
-        proj, _ = cv2.projectPoints(
-            pts[valid].reshape(-1, 1, 3),
-            np.zeros(3, dtype=np.float64),
-            np.zeros(3, dtype=np.float64),
-            k_mat,
-            dist,
-        )
+        zero = np.zeros(3, dtype=np.float64)
+        if distortion_model == "equidistant":
+            proj, _ = cv2.fisheye.projectPoints(pts[valid].reshape(-1, 1, 3), zero, zero, k_mat, dist)
+        else:
+            proj, _ = cv2.projectPoints(pts[valid].reshape(-1, 1, 3), zero, zero, k_mat, dist)
         uv[valid] = proj.reshape(-1, 2)
         valid &= np.isfinite(uv).all(axis=1)
     return uv, valid
@@ -132,6 +160,7 @@ def backproject_depth(
     *,
     depth_scale_m: float = 1.0,
     distortion: Any = (),
+    distortion_model: str | None = None,
     stride: int = 1,
     z_range_m: tuple[float, float] = (0.05, 2.0),
     mask: np.ndarray | None = None,
@@ -168,7 +197,7 @@ def backproject_depth(
             np.empty((0,), dtype=np.float64),
         )
     uv = np.column_stack((stride * u, stride * v)).astype(np.float64)
-    rays = cv2.undistortPoints(uv[:, None, :], k_mat, dist)[:, 0, :]
+    rays = undistort_pixels(uv, k_mat, dist, distortion_model=distortion_model)
     z_vals = sub_z[v, u]
     points = np.column_stack((rays, np.ones(len(rays), dtype=np.float64))) * z_vals[:, None]
     return points, uv, z_vals
@@ -182,6 +211,8 @@ def backproject_pixel_window(
     u: float,
     v: float,
     radius: int = 2,
+    *,
+    distortion_model: str | None = None,
 ) -> np.ndarray:
     """Back-project one image pixel using the median valid depth inside a square window."""
     h, w = depth.shape[:2]
@@ -197,9 +228,7 @@ def backproject_pixel_window(
     if valid.size == 0:
         raise ValueError(f"No valid depth near pixel ({u}, {v}) within radius {r}")
     z_m = float(np.median(valid))
-    k_mat = as_intrinsics(k)
-    dist = np.asarray(distortion, dtype=np.float64)
-    ray = cv2.undistortPoints(np.array([[[float(u), float(v)]]], dtype=np.float64), k_mat, dist)[0, 0]
+    ray = undistort_pixels([[float(u), float(v)]], k, distortion, distortion_model=distortion_model)[0]
     return np.array([float(ray[0]) * z_m, float(ray[1]) * z_m, z_m], dtype=np.float64)
 
 

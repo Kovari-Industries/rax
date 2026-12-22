@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 
 from ..geometry import as_vector, invert_se3, is_finite_number, pose_to_se3, unit_vector
-from .camera import as_intrinsics, project_box_mask, project_points_to_image
+from .camera import as_intrinsics, project_box_mask, project_points_to_image, undistort_pixels
 
 _DEFAULT_WRIST_HAND_BOXES: tuple[tuple[tuple[float, float, float], tuple[float, float, float]], ...] = (
     ((-0.032, -0.060, -0.045), (0.032, 0.060, 0.062)),
@@ -305,6 +305,7 @@ def _extract_wrist_hem_points(
     h, w = bgr.shape[:2]
     k_mat = as_intrinsics(view["k"])
     dist = np.asarray(view.get("distortion", ()), dtype=np.float64).reshape(-1)
+    dist_model = view.get("distortion_model")
     t_bc = pose_to_se3(view["camera_to_base"])
     t_cb = invert_se3(t_bc)
 
@@ -315,7 +316,7 @@ def _extract_wrist_hem_points(
     # 1) Calibrated downward tabletop-plane ROI mask (eliminates background walls/floor/door).
     yy, xx = np.indices((work_h, work_w), dtype=np.float64)
     uv_grid = np.stack((xx * stride, yy * stride), axis=-1).reshape(-1, 1, 2)
-    und = cv2.undistortPoints(uv_grid, k_mat, dist).reshape(work_h, work_w, 2)
+    und = undistort_pixels(uv_grid, k_mat, dist, distortion_model=dist_model).reshape(work_h, work_w, 2)
     rays_cam = np.concatenate((und, np.ones((work_h, work_w, 1), dtype=np.float64)), axis=-1)
     rays_cam = rays_cam / np.linalg.norm(rays_cam, axis=-1, keepdims=True)
     rays_base = rays_cam @ t_bc[:3, :3].T
@@ -348,6 +349,7 @@ def _extract_wrist_hem_points(
                 k_mat,
                 t_cb,
                 distortion=dist,
+                distortion_model=dist_model,
                 dilate_px=int(exclusion_dilate_px),
             )
     excl_s = excl_full[::stride, ::stride]
@@ -425,7 +427,7 @@ def _extract_wrist_hem_points(
         return empty_out
 
     uv_all = contour.astype(np.float64) * float(stride)
-    und_all = cv2.undistortPoints(uv_all.reshape(-1, 1, 2), k_mat, dist).reshape(-1, 2)
+    und_all = undistort_pixels(uv_all, k_mat, dist, distortion_model=dist_model)
     rc_all = np.concatenate((und_all, np.ones((len(und_all), 1), dtype=np.float64)), axis=-1)
     rc_all = rc_all / np.linalg.norm(rc_all, axis=-1, keepdims=True)
     rb_all = rc_all @ t_bc[:3, :3].T
@@ -554,7 +556,9 @@ def _extract_wrist_hem_points(
         for pts_plot, color in ((far_pts, (0, 60, 255)), (side_pts, (255, 190, 0))):
             if pts_plot is not None and len(pts_plot) > 0:
                 p3 = plane_origin[None, :] + pts_plot[:, 0:1] * u_fwd[None, :] + pts_plot[:, 1:2] * u_lat[None, :]
-                proj_uv = project_points_to_image(p3, k_mat, distortion=dist, t_cam_from_world=t_cb, image_hw=(h, w))["uv_px"]
+                proj_uv = project_points_to_image(
+                    p3, k_mat, distortion=dist, distortion_model=dist_model, t_cam_from_world=t_cb, image_hw=(h, w)
+                )["uv_px"]
                 for u_p, v_p in proj_uv:
                     if math.isfinite(u_p) and math.isfinite(v_p):
                         cv2.circle(vis, (int(round(u_p / stride)), int(round(v_p / stride))), 3, color, -1)

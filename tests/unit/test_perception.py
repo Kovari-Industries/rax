@@ -924,3 +924,142 @@ def test_huber_line_wrist_hem_detection_and_pbvs_reanchor():
     assert re_single["applied"] is True
     assert re_single["applied_dlat_m"] == 0.0
     assert re_single["applied_dfwd_left_m"] == pytest.approx(re_single["applied_dfwd_right_m"], abs=1e-6)
+
+
+def test_equidistant_fisheye_across_change_overlay_contour_and_artifacts(tmp_path):
+    from rax.robots.evo_v3.artifacts import _undistort_pixels
+    from sdk.perception import (
+        detect_bimanual_receiving_hem,
+        measure_contact_adjacent_motion,
+        project_points,
+        render_geometry_overlay,
+        render_table_geometry_overlay,
+    )
+
+    h, w = 270, 480
+    k = _synthetic_intrinsics(w, h, f=140.0)
+    d_eq = [0.0833, 0.0175, -0.0399, 0.0125]
+    # Elevated head-like camera looking down onto the tabletop at z=0.72 m
+    pos = np.array([0.29, 0.0, 1.54], dtype=float)
+    z_ax = np.array([0.92, 0.0, -0.39], dtype=float)
+    z_ax /= np.linalg.norm(z_ax)
+    x_ax = np.cross(z_ax, [0.0, 0.0, 1.0])
+    x_ax /= np.linalg.norm(x_ax)
+    y_ax = np.cross(z_ax, x_ax)
+    t_bc = np.eye(4, dtype=float)
+    t_bc[:3, 0], t_bc[:3, 1], t_bc[:3, 2], t_bc[:3, 3] = x_ax, y_ax, z_ax, pos
+    t_cb = np.linalg.inv(t_bc)
+
+    # 1) rax.robots.evo_v3.artifacts._undistort_pixels matches cv2.fisheye.undistortPoints
+    cam_meta = {
+        "width": w,
+        "height": h,
+        "intrinsics": {"k": k.reshape(-1).tolist(), "d": d_eq, "distortion_model": "equidistant"},
+    }
+    _, rays, _, _ = _undistort_pixels(cam_meta, [[110.0, 210.0], [360.0, 195.0]])
+    expected_rays = cv2.fisheye.undistortPoints(
+        np.array([[[110.0, 210.0]], [[360.0, 195.0]]], dtype=np.float64),
+        k,
+        np.asarray(d_eq, dtype=np.float64),
+    ).reshape(-1, 2)
+    assert np.allclose(rays, expected_rays, atol=1e-6)
+
+    # 2) Render synthetic fisheye before/after proof-lift frames from base camera
+    table_z = 0.72
+    tp0 = np.eye(4, dtype=float)
+    tp0[:3, 3] = [0.56, 0.16, table_z + 0.01]
+    tp1 = tp0.copy()
+    tp1[:3, 3] = [0.56, 0.16, table_z + 0.06]
+
+    def _render_scene(cloth_poly_3d):
+        img = np.full((h, w, 3), 38, dtype=np.uint8)
+        # Textured static table markers so RANSAC homography locks cleanly
+        rng = np.random.default_rng(7)
+        for _ in range(35):
+            cx, cy = int(rng.integers(20, w - 20)), int(rng.integers(15, h - 15))
+            cv2.circle(img, (cx, cy), 4, (90, 90, 90), -1)
+        uv = project_points(
+            cloth_poly_3d, k, distortion=d_eq, distortion_model="equidistant", t_cam_from_world=t_cb
+        )["uv_px"]
+        cv2.fillConvexPoly(img, np.round(uv).astype(np.int32), (232, 232, 232))
+        return img
+
+    cloth_flat = np.array([
+        [0.54, 0.22, table_z + 0.004],
+        [0.86, 0.22, table_z + 0.004],
+        [0.86, -0.20, table_z + 0.004],
+        [0.54, -0.20, table_z + 0.004],
+    ])
+    cloth_lifted = cloth_flat.copy()
+    cloth_lifted[0] = [0.54, 0.22, table_z + 0.075]
+    cloth_lifted[1] = [0.80, 0.22, table_z + 0.045]
+
+    img_before = _render_scene(cloth_flat)
+    img_after_held = _render_scene(cloth_lifted)
+    img_after_empty = img_before.copy()
+
+    held = measure_contact_adjacent_motion(
+        img_before,
+        img_after_held,
+        k=k,
+        distortion=d_eq,
+        distortion_model="equidistant",
+        camera_to_base=t_bc,
+        camera_to_base_after=t_bc,
+        working_palm_before=tp0,
+        working_palm_after=tp1,
+        foreground_hsv_bounds={"v_min": 100.0, "v_max": 255.0, "s_min": 0.0, "s_max": 80.0},
+        stride=1,
+        min_pixels=40,
+    )
+    empty = measure_contact_adjacent_motion(
+        img_before,
+        img_after_empty,
+        k=k,
+        distortion=d_eq,
+        distortion_model="equidistant",
+        camera_to_base=t_bc,
+        camera_to_base_after=t_bc,
+        working_palm_before=tp0,
+        working_palm_after=tp1,
+        foreground_hsv_bounds={"v_min": 100.0, "v_max": 255.0, "s_min": 0.0, "s_max": 80.0},
+        stride=1,
+        min_pixels=40,
+    )
+    assert held["retained"] is True and held["verdict"] == "retained"
+    assert empty["retained"] is False and empty["verdict"] == "empty"
+
+    # 3) Overlays and contour detector accept equidistant 4-coeff distortion cleanly
+    ov_img, ov_meta = render_geometry_overlay(
+        img_before,
+        k,
+        distortion=d_eq,
+        distortion_model="equidistant",
+        t_cam_from_world=t_cb,
+        points=[{"label": "corner", "xyz": [0.70, 0.0, table_z]}],
+        polylines=[{"label": "hem", "points": [[0.86, 0.22, table_z], [0.86, -0.20, table_z]]}],
+        planes=[{"label": "table", "origin": [0.70, 0.0, table_z], "normal": [0.0, 0.0, 1.0], "extent_m": 0.2}],
+    )
+    assert ov_img.shape == img_before.shape and ov_meta["visible"] >= 1
+    tb_meta = render_table_geometry_overlay(
+        img_before,
+        k=k,
+        distortion=d_eq,
+        distortion_model="equidistant",
+        plane={"origin": [0.70, 0.0, table_z], "normal": [0.0, 0.0, 1.0], "mad_m": 0.002},
+        camera_to_base=t_bc,
+        points_base={"corner": [0.70, 0.0, table_z + 0.01]},
+        output_path=tmp_path / "eq_table.jpg",
+    )
+    assert tb_meta["ok"] is True and (tmp_path / "eq_table.jpg").is_file()
+
+    det = detect_bimanual_receiving_hem(
+        left_view={"bgr": img_before, "k": k, "distortion": d_eq, "distortion_model": "equidistant", "camera_to_base": t_bc},
+        right_view=None,
+        table_origin=[0.0, 0.0, table_z],
+        fold_direction=[1.0, 0.0],
+        receiving_layer_height_m=0.004,
+        table_xy_bounds=(0.45, 1.05, -0.45, 0.45),
+        stride=1,
+    )
+    assert det["valid"] is True and det["f0_hem_m"] == pytest.approx(0.86, abs=0.015)

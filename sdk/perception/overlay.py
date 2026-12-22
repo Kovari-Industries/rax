@@ -18,7 +18,7 @@ from ..geometry import (
     quat_to_rotation_matrix,
     unit_vector,
 )
-from .camera import NEAR_M, camera_points, project_points_to_image
+from .camera import NEAR_M, camera_points, project_points_to_image, undistort_pixels
 from .plane import height_above_plane, plane_tangent_basis
 
 
@@ -46,7 +46,13 @@ def _plane_grid(plane: Mapping[str, Any]) -> list[np.ndarray]:
     return [origin, origin + half * normal, *grid]
 
 
-def _optical_field(k: np.ndarray, distortion: np.ndarray, width: int, height: int) -> tuple[np.ndarray, np.ndarray]:
+def _optical_field(
+    k: np.ndarray,
+    distortion: np.ndarray,
+    width: int,
+    height: int,
+    distortion_model: str | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
     """Bound the optical rays that reach the image, before lens distortion."""
     u = np.linspace(-1, width, 33)
     v = np.linspace(-1, height, 33)
@@ -54,7 +60,7 @@ def _optical_field(k: np.ndarray, distortion: np.ndarray, width: int, height: in
         [np.column_stack((u, np.full_like(u, y))) for y in (-1, height)]
         + [np.column_stack((np.full_like(v, x), v)) for x in (-1, width)]
     )
-    rays = cv2.undistortPoints(border[:, None], k, distortion).reshape(-1, 2)
+    rays = undistort_pixels(border, k, distortion, distortion_model=distortion_model)
     return rays.min(axis=0), rays.max(axis=0)
 
 
@@ -84,6 +90,7 @@ def render_geometry_overlay(
     k: Any,
     *,
     distortion: Any = (),
+    distortion_model: str | None = None,
     t_cam_from_world: Any = None,
     points: Sequence[Mapping[str, Any]] | None = None,
     polylines: Sequence[Mapping[str, Any]] | None = None,
@@ -139,13 +146,15 @@ def render_geometry_overlay(
             edges.append((first, first + offset, color, True))
 
     xyz = camera_points(vertices, t_cam_from_world)
-    proj = project_points_to_image(xyz, k, distortion=distortion, image_hw=(h, w))
+    proj = project_points_to_image(
+        xyz, k, distortion=distortion, distortion_model=distortion_model, image_hw=(h, w)
+    )
     uv, front, visible = proj["uv_px"], proj["in_front"], proj["in_bounds"]
     px = np.rint(np.where(visible[:, None], uv, 0)).astype(np.int32).tolist()
     if edges:
         k_mat = as_intrinsics(k)
         dist = np.asarray(distortion, dtype=np.float64).reshape(-1)
-        field = _optical_field(k_mat, dist, w, h)
+        field = _optical_field(k_mat, dist, w, h, distortion_model=distortion_model)
         zero = np.zeros(3, dtype=np.float64)
         for a, b, color, arrow in edges:
             if not (front[a] or front[b]):
@@ -155,8 +164,11 @@ def render_geometry_overlay(
                 continue
             # Distortion curves straight lines. Sample in ray coordinates after clipping.
             rays = segment / segment[:, 2:3]
-            samples = np.linspace(rays[0], rays[1], 17) if dist.any() else rays
-            line = cv2.projectPoints(samples, zero, zero, k_mat, dist)[0].reshape(-1, 2)
+            samples = np.linspace(rays[0], rays[1], 17) if (dist.any() or distortion_model == "equidistant") else rays
+            if distortion_model == "equidistant":
+                line = cv2.fisheye.projectPoints(samples.reshape(-1, 1, 3), zero, zero, k_mat, dist)[0].reshape(-1, 2)
+            else:
+                line = cv2.projectPoints(samples, zero, zero, k_mat, dist)[0].reshape(-1, 2)
             for i, (start_px, end_px) in enumerate(zip(line, line[1:]), 2):
                 pair = np.array([start_px, end_px])
                 if not np.isfinite(pair).all() or np.max(np.abs(pair)) >= 2**30:
@@ -223,6 +235,7 @@ def render_table_geometry_overlay(
     plane: Mapping[str, Any],
     output_path: str | Path,
     distortion: Any = (),
+    distortion_model: str | None = None,
     points_cam: Mapping[str, Any] | Sequence[Mapping[str, Any]] | None = None,
     points_base: Mapping[str, Any] | Sequence[Mapping[str, Any]] | None = None,
     camera_to_base: Mapping[str, Any] | np.ndarray | None = None,
@@ -276,7 +289,9 @@ def render_table_geometry_overlay(
     h, w = canvas.shape[:2]
 
     def _project(pts_3d: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        proj = project_points_to_image(pts_3d, k_mat, distortion=distortion, min_z_m=0.02)
+        proj = project_points_to_image(
+            pts_3d, k_mat, distortion=distortion, distortion_model=distortion_model, min_z_m=0.02
+        )
         return proj["uv_px"], proj["in_bounds"]
 
     def _in_frame(uv_pt: np.ndarray, ok_flag: bool) -> bool:

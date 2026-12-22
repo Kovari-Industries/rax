@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 
 from ..geometry import as_intrinsics, as_vector, invert_se3, pose_to_se3
-from .camera import project_box_mask, project_points_to_image
+from .camera import project_box_mask, project_points_to_image, undistort_pixels
 from .plane import fit_dominant_plane
 
 
@@ -79,6 +79,7 @@ def measure_background_compensated_change(
     k: Any,
     depth_scale_m: float,
     distortion: Any = (),
+    distortion_model: str | None = None,
     static_mask: np.ndarray | None = None,
     active_mask: np.ndarray | None = None,
     target_uv: tuple[float, float] | None = None,
@@ -128,7 +129,7 @@ def measure_background_compensated_change(
         z0 = raw_depth[0] * scale
         y_idx, x_idx = np.indices(z0.shape, dtype=np.float32)
         uv = np.stack((stride * x_idx, stride * y_idx), axis=-1).reshape(-1, 1, 2)
-        rays = cv2.undistortPoints(uv, k_mat, dist).reshape(*x_idx.shape, 2)
+        rays = undistort_pixels(uv, k_mat, dist, distortion_model=distortion_model).reshape(*x_idx.shape, 2)
 
         sample_step = max(1, 3 if stride <= 2 else 2)
         sampled_z = z0[::sample_step, ::sample_step]
@@ -415,6 +416,7 @@ def _downward_tip_workspace_mask(
     dist: np.ndarray,
     tip_base: np.ndarray,
     *,
+    distortion_model: str | None = None,
     max_ray_distance_m: float,
     max_plane_distance_m: float,
     require_downward_rays: bool = True,
@@ -422,7 +424,7 @@ def _downward_tip_workspace_mask(
     hs, ws_ = shape_hw
     yy, xx = np.indices((hs, ws_), dtype=np.float64)
     uv = np.stack((xx * stride, yy * stride), axis=-1).reshape(-1, 1, 2)
-    und = cv2.undistortPoints(uv, k_mat, dist).reshape(hs, ws_, 2)
+    und = undistort_pixels(uv, k_mat, dist, distortion_model=distortion_model).reshape(hs, ws_, 2)
     rays_cam = np.concatenate((und, np.ones((hs, ws_, 1), dtype=np.float64)), axis=-1)
     rays_cam = rays_cam / np.linalg.norm(rays_cam, axis=-1, keepdims=True)
     rays_base = rays_cam @ t_base_cam[:3, :3].T
@@ -439,7 +441,7 @@ def _downward_tip_workspace_mask(
         hit_x = orig[0] + t_hit * rays_base[..., 0]
         hit_y = orig[1] + t_hit * rays_base[..., 1]
         dist_xy = np.hypot(hit_x - tip_base[0], hit_y - tip_base[1])
-        mask &= down & (t_hit > 0.08) & (t_hit < 1.15) & (dist_xy < float(max_plane_distance_m))
+        mask &= down & (t_hit > 0.08) & (t_hit < 1.80) & (dist_xy < float(max_plane_distance_m))
     return mask
 
 
@@ -533,6 +535,7 @@ def measure_contact_adjacent_motion(
     working_palm_after: Any,
     camera_to_base_after: Any = None,
     distortion: Any = (),
+    distortion_model: str | None = None,
     tip_in_palm_m: Sequence[float] = (0.0, 0.0, 0.050),
     exclusion_boxes_in_palm: Sequence[tuple[Sequence[float], Sequence[float]]] | None = None,
     exclusion_dilate_px: int = 8,
@@ -595,6 +598,7 @@ def measure_contact_adjacent_motion(
                     k_mat,
                     t_cb,
                     distortion=dist,
+                    distortion_model=distortion_model,
                     dilate_px=int(exclusion_dilate_px),
                 )
 
@@ -608,6 +612,7 @@ def measure_contact_adjacent_motion(
             np.vstack((tp0[:3, 3], tip0, tp1[:3, 3], tip1)),
             k_mat,
             distortion=dist,
+            distortion_model=distortion_model,
             t_cam_from_world=t_cb,
             image_hw=(h, w),
         )["uv_px"]
@@ -642,6 +647,7 @@ def measure_contact_adjacent_motion(
             k_mat,
             dist,
             tip_mid,
+            distortion_model=distortion_model,
             max_ray_distance_m=max_ray_distance_m,
             max_plane_distance_m=max_plane_distance_m,
             require_downward_rays=require_downward_rays,
@@ -653,6 +659,7 @@ def measure_contact_adjacent_motion(
             k_mat,
             dist,
             tip_mid,
+            distortion_model=distortion_model,
             max_ray_distance_m=near_ray_distance_m,
             max_plane_distance_m=max_plane_distance_m,
             require_downward_rays=require_downward_rays,

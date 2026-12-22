@@ -19,9 +19,10 @@ Prioritize **fold quality** (flat layers, square edges, aligned hems) over speed
 Match pickup to cloth location ([grasping](../grasping/SKILL.md)):
 
 1. **Edge-overhang pinch (near a clear table lip):** Draw just enough hem past the lip with a closed toe for a hanging flap, stage the open jaw clear of the lip below it, and close (`retain=True`).
-2. **Shallow ridge gather (away from a lip):** Aim the opposite wrist at the contact zone ([visual-servoing](../visual-servoing/SKILL.md)) and run a bounded inward sweep to raise a ridge against the pad.
-3. **Close under partial occlusion + proof lift:** Once clearance and cloth seating against the visible pad are verified, **do not abort closure merely because the jaw housing occludes the far pad**. Close gently (`retain=True`), run a small **proof lift**, and confirm adjacent fabric rises; if empty, retry only the empty hand.
-4. **Pivot around the held contact point:** When rotating a holding wrist (e.g. to observe the other hand), pivot around the held contact point (`api.geometry.pivot_pose_about_point`) rather than the palm origin so the cloth is not pulled out of square, then re-measure both edges before transferring.
+2. **Simultaneous bimanual pickup with calibrated `base` camera:** When `base` reports `geometry_validated: true`, localize both near corners and the far receiving hem directly from `base`, move both hands together to draw and pinch both near corners simultaneously, and verify retention with **two staggered ~35–45 mm proof lifts** (left lift + `evo_observe`, then right lift + `evo_observe` — isolating left vs. right cloth co-motion cleanly and satisfying distinct-provenance grasp checks). Fall back to opposite-wrist `cloth-proof-lift-check` and single-hand regrasp whenever either side is uncertain or empty.
+3. **Shallow ridge gather (away from a lip):** Aim the opposite wrist at the contact zone ([visual-servoing](../visual-servoing/SKILL.md)) and run a bounded inward sweep to raise a ridge against the pad.
+4. **Close under partial occlusion + proof lift:** Once clearance and cloth seating against the visible pad are verified, **do not abort closure merely because the jaw housing occludes the far pad**. Close gently (`retain=True`), run a small **proof lift**, and confirm adjacent fabric rises; if empty, retry only the empty hand.
+5. **Pivot around the held contact point:** When rotating a holding wrist (e.g. to observe the other hand), pivot around the held contact point (`api.geometry.pivot_pose_about_point`) rather than the palm origin so the cloth is not pulled out of square, then re-measure both edges before transferring.
 
 ## Bimanual folding and release
 

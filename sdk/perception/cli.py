@@ -377,9 +377,14 @@ def cli_overlay(args: argparse.Namespace, context_factory: Any) -> dict[str, Any
             raise ValueError("Missing camera intrinsics. Supply --calibration with k and optional distortion")
         model = calibration.get("distortion_model")
         if model is not None:
-            sizes = {"plumb_bob": (4, 5), "rational_polynomial": (8, 12, 14), "none": (0,)}
+            sizes = {
+                "equidistant": (4,),
+                "plumb_bob": (4, 5),
+                "rational_polynomial": (8, 12, 14),
+                "none": (0,),
+            }
             if len(calibration.get("distortion", ())) not in sizes.get(model, ()):
-                raise ValueError(f"Unsupported pinhole distortion model or coefficients: {model}")
+                raise ValueError(f"Unsupported distortion model or coefficients: {model}")
         for key, size in (("width", image.shape[1]), ("height", image.shape[0])):
             if key in calibration and calibration[key] != size:
                 raise ValueError(f"Image {key} differs from calibration")
@@ -401,6 +406,7 @@ def cli_overlay(args: argparse.Namespace, context_factory: Any) -> dict[str, Any
             image,
             calibration["k"],
             distortion=calibration.get("distortion", ()),
+            distortion_model=model,
             t_cam_from_world=transform,
             brighten_alpha=args.brighten,
             brighten_beta=0 if args.brighten == 1 else 12,
