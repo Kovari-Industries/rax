@@ -14,14 +14,14 @@ Prioritize **fold quality** (flat layers, square edges, aligned hems) over speed
 - Cartesian targets command the palms; check the fixed toe and moving pad at the working aperture against the table and opposite hand.
 - **Verify grasp retention visually via a proof lift**, never from Evo's gripper obstruction flag alone (thin fabric routinely misses obstruction detection). Check cloth co-motion adjacent to the fingertips while excluding the moving gripper (`api.perception.measure_contact_adjacent_motion` or the `cloth-proof-lift-check` skill).
 
-## Flat-cloth pickup
+## Flat-cloth pickup with bulky OpenArm jaws
 
-Prefer **direct tabletop pinch** over dragging cloth to a table lip ([grasping](../grasping/SKILL.md)):
+Each Evo v3 hand has bulky asymmetric jaws and extended fingertips ([grasping](../grasping/SKILL.md)) that easily graze or bunch flat cloth mid-table when pinched from above. Choose the strategy matching cloth position:
 
-1. **Direct tabletop pinch (default):** Localize both grasp points and the receiving hem from calibrated views (directly from `base` when `geometry_validated: true`, or from wrist views). Seat both hands lightly onto the cloth with compliant touchdown (`compliant_surface` / `contact_stop`) rather than blind open-loop Z, close (`retain=True`) while seated, and verify each side independently with staggered proof lifts (`cloth-proof-lift-check` via calibrated `base` or the opposite wrist).
-2. **Ridge gather (retry on an empty pinch):** If one hand lifts empty on a flat spot, retry only that hand with a short inward sweep to raise a small ridge against the pad, then re-pinch and proof-lift.
+1. **Edge-overhang draw + front/under-lip pinch (default near a clear table lip):** Draw **both** near corners into clean ~2–4 cm overhangs with a closed toe while >80% of the towel stays supported flat on the table (or if picking sequentially, draw the second corner with the free hand's closed toe — **never pull the towel backward off the lip with a holding hand**). Stage the rolled open jaw clear of the lip below the hanging flap, keep the observing wrist at **table-lip height looking horizontally along the front lip** so both jaws straddling the flap are visible in profile (never looking steeply down at the floor), close (`retain=True`), and verify each hand with a staggered proof lift (`cloth-proof-lift-check` via calibrated `base` or opposite wrist). Cap consecutive empty pinches on one hand at **2** before re-staging the overhang or observer view.
+2. **Direct tabletop pinch / shallow ridge gather (away from a lip or on a raised fold):** Aim the opposite wrist at the contact zone ([visual-servoing](../visual-servoing/SKILL.md)), verify physical fingertip clearance visually (tapered toes extend past modeled `*_finger_pad` frames), seat lightly with compliant touchdown (`compliant_surface` / `contact_stop`) or make a short inward sweep to raise a ridge against the pad, close (`retain=True`), and proof-lift.
 3. **Close under partial occlusion + proof lift:** Once clearance and cloth seating are verified, **do not abort closure merely because the jaw housing occludes the far pad**. Close gently (`retain=True`), run a proof lift, and retry only an empty hand.
-4. **Optional fallback — lip-overhang pinch & contact pivot:** Use edge-overhang pinch (`towel-lip-overhang-pinch`) only if direct pinch and ridge gather repeatedly miss near a clear table lip. Whenever rotating a holding wrist (e.g. to observe the other hand), pivot around the held contact point (`api.geometry.pivot_pose_about_point`) rather than the palm origin so the cloth stays square.
+4. **Contact-preserving observer turn (`towel-lip-overhang-pinch`):** Whenever rotating a holding wrist (e.g. to observe the other hand), pivot around the held contact point (`api.geometry.pivot_pose_about_point`) rather than the palm origin so the cloth stays square and supported.
 
 ## Bimanual folding and release
 
