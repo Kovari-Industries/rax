@@ -2830,6 +2830,14 @@ def test_contour_support_rejects_a_corner_cutout():
     assert evidence["edge_distances_m"]["left_grasp"] < -.04
     plan.left_grasp_base = [0,.18,0]
     assert perc.plan_support(fp, plan, plane, params)["ok"]
+    # Single-view RGB footprints without depth tolerate small (15 mm) homography edge drift
+    # while still rejecting genuine corner cutouts (> 40 mm).
+    fp_rgb = SimpleNamespace(contour_2d=contour, edge_consensus=.95, depth_used=False)
+    plan_rgb = SimpleNamespace(left_grasp_base=[0, .18, 0], right_grasp_base=[0, .05, 0],
+                               left_receive_base=[.415, .25, 0], right_receive_base=[.415, .05, 0])
+    assert perc.plan_support(fp_rgb, plan_rgb, plane, params)["ok"]
+    plan_rgb.left_grasp_base = [0, .25, 0]
+    assert perc.plan_support(fp_rgb, plan_rgb, plane, params)["reason"] == "unsupported_hem"
 
 def test_release_requires_open_clear_grippers_and_a_flat_surface(tmp_path):
     from types import SimpleNamespace
@@ -3693,6 +3701,12 @@ def test_rgb_and_bundled_planner_preview_the_same_full_path(tmp_path, monkeypatc
         assert len(previewed) >= 2
         assert "contact_path_selected" in {item["event"] for item in rgb["trace"]}
         assert not planner.preview_rgb(env, first_fold=rgb, settled=True, **options)["ok"]
+
+        previewed.clear()
+        pickup_only = planner.preview_rgb(env, pickup_only=True, **options)
+        assert pickup_only["ok"] and pickup_only["measured"]["pickup_only"], pickup_only
+        assert len(pickup_only["measured"]["preview_waypoints"]) == 4
+        assert len(previewed) == 1 and len(previewed[0]["waypoints"]) == 4
 
         # Give the bundle the identical registered frame. No synthetic depth.
         runner = run.__globals__["FoldRunner"](env, params, execute=False, workspace=workspace, output_dir=None)

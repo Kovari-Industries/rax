@@ -12,7 +12,7 @@ from typing import Any
 
 import numpy as np
 
-from .geometry import is_finite_number, palm_target_for_camera_aim
+from .geometry import is_finite_number, palm_target_for_camera_aim, quat_to_rotation_matrix
 from .runtime import Context
 
 DEFAULT_BUSY_BACKOFF_S: tuple[float, ...] = (0.05, 0.08, 0.12, 0.15)
@@ -231,7 +231,8 @@ def split_body_move_segments(
 
 
 def is_horizon_refusal(reason: str) -> bool:
-    return "preparation horizon" in reason.lower()
+    low = reason.lower()
+    return "preparation horizon" in low or "exceeded time budget" in low
 
 
 def is_model_timeout(reason: str, operation: str) -> bool:
@@ -406,14 +407,15 @@ def _vector(value, length):
 def _validate_contact_stop(stop):
     fields = {"side", "normal_base", "max_normal_n", "min_z_score", "debounce_ticks"}
     if not isinstance(stop, dict) or stop.keys() != fields:
-        raise ValueError(f"contact_stop requires {', '.join(sorted(fields))}")
+        raise ValueError("contact_stop requires side, normal_base, max_normal_n, min_z_score and debounce_ticks")
     if stop["side"] not in ("left", "right"):
         raise ValueError("contact_stop side must be left or right")
     if not _vector(stop["normal_base"], 3) or not any(stop["normal_base"]):
         raise ValueError("contact_stop normal_base must be a finite nonzero 3-vector")
-    for field, lo, hi in (("max_normal_n", 0.5, 25), ("min_z_score", 1, 20)):
-        if not is_finite_number(stop[field]) or not lo <= stop[field] <= hi:
-            raise ValueError(f"contact_stop {field} must be in [{lo}, {hi}]")
+    if not is_finite_number(stop["max_normal_n"]) or not 0.5 <= stop["max_normal_n"] <= 25:
+        raise ValueError("contact_stop max_normal_n must be in [0.5, 25]")
+    if not is_finite_number(stop["min_z_score"]) or not 1 <= stop["min_z_score"] <= 20:
+        raise ValueError("contact_stop min_z_score must be in [1, 20]")
     ticks = stop["debounce_ticks"]
     if type(ticks) is not int or not 1 <= ticks <= 10:
         raise ValueError("contact_stop debounce_ticks must be an integer from 1 to 10")
@@ -1845,12 +1847,12 @@ class Evo:
                 side_contact_err: str | None = None
                 for attempt in range(max_attempts):
                     try:
-                        estimate = call_with_busy_retry(
+                        dyn_reply = call_with_busy_retry(
                             lambda s=side: self.context.value("evo_dynamics", side=s),
                             backoff_s=backoff_s,
                             label=f"evo_dynamics_{side}",
                             trace=trace,
-                        ).get("micro_dynamics")
+                        )
                     except RuntimeError as exc:
                         err = f"micro_dynamics_query_failed:{side}:{exc}"
                         if sag and sag_err is None:
@@ -1858,28 +1860,38 @@ class Evo:
                         if monitor:
                             side_contact_err = err
                         break
-                    if not isinstance(estimate, Mapping) or "error" in estimate:
-                        err = f"micro_dynamics_unavailable:{side}"
-                        if sag and sag_err is None:
-                            sag_err = err
-                        if monitor:
-                            side_contact_err = err
-                        break
+                    estimate = dyn_reply.get("micro_dynamics") if isinstance(dyn_reply, Mapping) else None
+                    ext = dyn_reply.get("external_wrench") if isinstance(dyn_reply, Mapping) else None
+                    overlay_contact_ok = (
+                        isinstance(ext, Mapping)
+                        and ext.get("calibrated_force") is True
+                        and _vector(ext.get("wrench_base"), 6)
+                        and isinstance(ext.get("force_uncertainty_n"), (list, tuple))
+                        and len(ext["force_uncertainty_n"]) == 3
+                        and is_finite_number(ext["force_uncertainty_n"][2])
+                    )
+                    has_micro = isinstance(estimate, Mapping) and "error" not in estimate
                     if sag and sag_err is None:
-                        pred = estimate.get("sag_q50_rad")
-                        if not isinstance(pred, list) or len(pred) != 7 or not all(
-                            isinstance(v, (float, int)) and math.isfinite(float(v)) for v in pred
-                        ):
-                            sag_err = f"sag_prediction_unavailable:{side}"
+                        if not has_micro:
+                            sag_err = f"micro_dynamics_unavailable:{side}"
+                        else:
+                            pred = estimate.get("sag_q50_rad")
+                            if not isinstance(pred, list) or len(pred) != 7 or not all(
+                                isinstance(v, (float, int)) and math.isfinite(float(v)) for v in pred
+                            ):
+                                sag_err = f"sag_prediction_unavailable:{side}"
                     side_contact_err = None
                     if monitor:
-                        for key in ("normal_force_n", "normal_force_z"):
-                            value = estimate.get(key)
-                            if not is_finite_number(value):
-                                side_contact_err = f"contact_estimate_unavailable:{side}"
-                                break
-                        if require_calibrated_contact and estimate.get("ridge_calibrated") is not True:
-                            side_contact_err = f"force_calibration_unavailable:{side}"
+                        if has_micro:
+                            for key in ("normal_force_n", "normal_force_z"):
+                                value = estimate.get(key)
+                                if not is_finite_number(value):
+                                    side_contact_err = f"contact_estimate_unavailable:{side}"
+                                    break
+                            if require_calibrated_contact and estimate.get("ridge_calibrated") is not True:
+                                side_contact_err = f"force_calibration_unavailable:{side}"
+                        elif not overlay_contact_ok:
+                            side_contact_err = f"micro_dynamics_unavailable:{side}"
                     if side_contact_err is None:
                         break
                     if attempt + 1 < max_attempts:
@@ -2270,6 +2282,154 @@ class Evo:
             "completed": len(results),
             "results": results,
             **({"observation": last_obs} if last_obs is not None else {}),
+        }
+
+    def probe_surface(
+        self,
+        side: str,
+        *,
+        max_descent_m: float = 0.06,
+        normal_base: Sequence[float] = (0.0, 0.0, -1.0),
+        max_normal_n: float = 3.0,
+        min_z_score: float = 2.0,
+        debounce_ticks: int = 2,
+        speed_scale: float = 0.2,
+        backoff_m: float = 0.002,
+        contact_in_palm_m: Sequence[float] | None = None,
+        impedance_preset: str = "compliant_surface",
+        impedance_valid_for_s: float = 15.0,
+        wait_timeout_s: float = 30.0,
+        preview: bool = False,
+        trace: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Slow guarded touchdown along ``normal_base`` using 50 Hz calibrated ``contact_stop``.
+
+        Uses the station's calibrated actuator dynamics overlay (or micro-dynamics) to stop on
+        verified surface contact, measure local surface height in this arm's live FK frame, and
+        optionally back off ``backoff_m`` after touchdown.
+        """
+        if side not in ("left", "right"):
+            raise ValueError(f"side must be 'left' or 'right', got {side!r}")
+        if not is_finite_number(max_descent_m) or not 0.005 <= float(max_descent_m) <= 0.15:
+            raise ValueError("max_descent_m must be in [0.005, 0.15]")
+        if not is_finite_number(speed_scale) or not 0.0 < float(speed_scale) <= 0.35:
+            raise ValueError("speed_scale for probe_surface must be in (0, 0.35]")
+        if not is_finite_number(backoff_m) or not 0.0 <= float(backoff_m) <= 0.05:
+            raise ValueError("backoff_m must be in [0, 0.05]")
+        if not _vector(normal_base, 3):
+            raise ValueError("normal_base must be a finite 3-vector")
+        n_vec = np.asarray(normal_base, dtype=np.float64)
+        n_norm = float(np.linalg.norm(n_vec))
+        if n_norm <= 1e-9:
+            raise ValueError("normal_base must be nonzero")
+        unit_n = n_vec / n_norm
+        offset_vec = None
+        if contact_in_palm_m is not None:
+            if not _vector(contact_in_palm_m, 3):
+                raise ValueError("contact_in_palm_m must be a finite 3-vector")
+            offset_vec = np.asarray(contact_in_palm_m, dtype=np.float64)
+
+        contact_stop: dict[str, Any] = {
+            "side": side,
+            "normal_base": [round(float(v), 6) for v in unit_n],
+            "max_normal_n": float(max_normal_n),
+            "min_z_score": float(min_z_score),
+            "debounce_ticks": int(debounce_ticks),
+        }
+        _validate_contact_stop(contact_stop)
+
+        link = f"{side}_palm"
+        fk0 = self.fk_safe([link], trace=trace)
+        start_pose = dict(fk0["poses"][link])
+        start_pos = np.asarray(start_pose["position"], dtype=np.float64)
+        start_quat = [float(v) for v in start_pose["quaternion_xyzw"]]
+        target_pos = start_pos + float(max_descent_m) * unit_n
+        pose_spec: dict[str, Any] = {
+            "position": [round(float(v), 6) for v in target_pos],
+            "quaternion_xyzw": start_quat,
+        }
+        if offset_vec is not None:
+            pose_spec["contact_in_palm_m"] = [float(v) for v in offset_vec]
+        descent_wp = [{side: pose_spec}]
+        action_spec = {
+            "kind": "follow_path",
+            "frame": "base_link",
+            "waypoints": descent_wp,
+            "speed_scale": float(speed_scale),
+            "contact_stop": contact_stop,
+        }
+        if preview:
+            ok, reason = self.preview_safe(action_spec, label=f"probe_surface_{side}", trace=trace)
+            return {
+                "ok": ok,
+                "preview_only": True,
+                "why": reason,
+                "side": side,
+                "start_pose_base": start_pose,
+                "target_pose_base": pose_spec,
+                "contact_stop": contact_stop,
+            }
+
+        self.set_impedance_preset(
+            impedance_preset,
+            sides=(side,),
+            valid_for_s=float(impedance_valid_for_s),
+            required=True,
+            trace=trace,
+        )
+        receipt = self.follow_path(
+            "base_link",
+            descent_wp,
+            speed_scale=float(speed_scale),
+            contact_stop=contact_stop,
+            wait_timeout_s=float(wait_timeout_s),
+        )
+        sample = receipt.get("contact_stop") if isinstance(receipt.get("contact_stop"), Mapping) else None
+        contact_detected = receipt.get("reason") == "contact_detected" and sample is not None
+        contact_pose = (
+            dict(sample["contact_pose_base"])
+            if sample is not None and isinstance(sample.get("contact_pose_base"), Mapping)
+            else dict(self.fk_safe([link], trace=trace)["poses"][link])
+        )
+        palm_pos = np.asarray(contact_pose["position"], dtype=np.float64)
+        palm_quat = [float(v) for v in contact_pose["quaternion_xyzw"]]
+        surface_pt = (
+            palm_pos + quat_to_rotation_matrix(palm_quat) @ offset_vec
+            if offset_vec is not None
+            else palm_pos
+        )
+        backed_off = 0.0
+        if contact_detected and float(backoff_m) > 0.0:
+            backoff_pos = palm_pos - float(backoff_m) * unit_n
+            backoff_spec: dict[str, Any] = {
+                "position": [round(float(v), 6) for v in backoff_pos],
+                "quaternion_xyzw": palm_quat,
+            }
+            if offset_vec is not None:
+                backoff_spec["contact_in_palm_m"] = [float(v) for v in offset_vec]
+            self.follow_path(
+                "base_link",
+                [{side: backoff_spec}],
+                speed_scale=min(float(speed_scale), 0.25),
+                wait_timeout_s=float(wait_timeout_s),
+            )
+            backed_off = float(backoff_m)
+
+        return {
+            "ok": contact_detected,
+            "contact_detected": contact_detected,
+            "side": side,
+            "reason": receipt.get("reason"),
+            "surface_z_m": float(surface_pt[2]),
+            "surface_point_base": [float(v) for v in surface_pt],
+            "palm_z_m": float(palm_pos[2]),
+            "contact_pose_base": contact_pose,
+            "normal_force_n": sample.get("normal_force_n") if sample else None,
+            "uncertainty_n": sample.get("uncertainty_n") if sample else None,
+            "z_score": sample.get("z_score") if sample else None,
+            "backed_off_m": backed_off,
+            "action_id": receipt.get("action_id"),
+            "contact_stop": dict(sample) if sample else None,
         }
 
     def close(self):

@@ -101,6 +101,7 @@
       "allow_rgb_only_fallback_plane": false,
       "max_cloth_chroma_distance": 17.0,
       "max_edge_error_m": 0.01,
+      "rgb_max_edge_error_m": 0.025,
       "min_cloth_cell_density": 0.18,
       "min_edge_consensus": 0.5,
       "min_flat_cloth_fraction": 0.9,
@@ -224,7 +225,7 @@
   "provenance": {
     "reposition_half_distances_m": "Search shortest first in thirds of the existing translation budget. Only use the space vacated by the first fold, with measured table support and independent verification after release. These are planning candidates pending station validation.",
     "embodiment_adapter": "evo@v3 OpenArm parallel-jaw (CAD profiles in sibling gripper_profiles.json)",
-    "hem_support": "Paired wrist replay showed that smoothing can remove a measured strip beside a raised object. Retain measured near-plane foreground for contact checks. Reflected tabletop patches can pass the colour split, so borderline samples must be within the edge tolerance of high-contrast cloth.",
+    "hem_support": "Paired wrist replay showed that smoothing can remove a measured strip beside a raised object. Retain measured near-plane foreground for contact checks. Reflected tabletop patches can pass the colour split, so borderline samples must be within the edge tolerance of high-contrast cloth. Single-view RGB-only plans without depth use rgb_max_edge_error_m (25 mm) to absorb table-plane and homography residual while still rejecting missing corners.",
     "contact_path": "Evo selects joint branches. Offline first-fold replay motivates a 2 mm model contact residual and an alternate hover offset along the table by half the measured hover height at three quarters height. Allow the SDK transit orientation tolerance only at hover. Preserve both station limits and the CAD-checked contact attitudes.",
     "jetson_orin_segmentation": "Zero-SAM CPU RGB-D tabletop plane fit + CIE Lab tabletop contrast + hover wrist refinement",
     "method": "sim_to_real_policy_transfer",
@@ -242,10 +243,10 @@
   "source_hashes": {
     "geometry.py": "173c0137439cc6082355fdef66205bb562df9063f23ed95264a25fcdf2918510",
     "gripper_profiles.json": "c26e7e49ff53240c29b5754fc43fb7d8c74588c991d5726c9755a4de96be471e",
-    "perception.py": "62ada60b859b92ff900474bf5d67e2441a4276b118f9896b6a7f0afb1df43757",
+    "perception.py": "f4c12f7f06b0912b3bcd9c20c1c394908eaae97d5d1a0c76de6c265f6c8289b6",
     "pickup.py": "429be853ee34a6ebd42bc345850336d3ac3087b0e88a221245cb43dd94927606",
     "policy.py": "7389675036e940ebc2befe123e0d8ecd26c6e2e731ac9685f01597e029c5ccff",
-    "qualification.py": "5b065d9caf4e599656dcc43cbf4acab038d2508b0dc6c6b920094bf6b09331e1",
+    "qualification.py": "0a5b6522bca1b6ce07d27da59d95e723fe19ae695490c51537c8ecd8e1b61f99",
     "trajectories.py": "a694931afe731f4ab48847b0f6cdf363ce261fd93cc09213f9beceb51c4b2dc6"
   },
   "status": "rehearsed",

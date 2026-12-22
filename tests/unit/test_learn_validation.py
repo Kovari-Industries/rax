@@ -233,7 +233,7 @@ def test_digest_surfaces_pickup_endpoint_signed_tracking_summary_and_stalls(tmp_
     assert ts["first_divergence"]["reason"] == "target tracking stalled"
 
 
-def test_manual_fold_pickup_requires_full_motion_preview(tmp_path):
+def test_manual_fold_pickup_requires_pickup_or_fold_preview(tmp_path):
     from rax.service.dispatch import ToolDispatcher
 
     config = SimpleNamespace(root=tmp_path, task="fold_towel", robot="evo-v3", task_plugin=None)
@@ -251,28 +251,42 @@ def test_manual_fold_pickup_requires_full_motion_preview(tmp_path):
 
     backend = SimpleNamespace(tools=lambda: [{"name": t} for t in tools], call=backend_call)
     dispatcher = ToolDispatcher(SimpleNamespace(config=config, audit=lambda row: None), backend, None)
-    grip = {"side": "right", "position_rad": 0., "retain": True}
+    grip_r = {"side": "right", "position_rad": 0., "retain": True}
+    grip_l = {"side": "left", "position_rad": 0., "retain": True}
+    grip_both = {"side": "both", "position_rad": 0., "retain": True}
     path = [dict(midpoint=[x, 0., z], separation=[0, width, 0],
                  left_contact_in_palm_m=[0, 0, .05], right_contact_in_palm_m=[0, 0, .05])
             for x, z, width in ((.4, .2, .3), (.4, .02, .3), (.41, .02, .3), (.41, .06, .3),
                                 (.5, .17, .3), (.6, .03, .3), (.61, .03, .33), (.61, .1, .33))]
+    single_right = [{"right": {"position": [.45, -.15, .82], "quaternion_xyzw": [0, 0, 0, 1]}}]
 
-    def preview(points):
+    def preview_pair(points):
         dispatcher.call("evo_preview", {"action": {"kind": "move_pair", "frame": "base_link", "waypoints": points}})
 
-    preview(path)
-    assert dispatcher.call("evo_set_grip", grip)["isError"]
+    def preview_path(points):
+        dispatcher.call("evo_preview", {"action": {"kind": "follow_path", "frame": "base_link", "waypoints": points}})
+
+    # Unpreviewed or failed preview blocks retained grip.
+    preview_pair(path)
+    assert dispatcher.call("evo_set_grip", grip_r)["isError"]
+    # Single-arm proof-lift / pickup follow_path unlocks only that side.
     valid = True
-    preview(path[:4])
-    assert dispatcher.call("evo_set_grip", grip)["isError"] and not commands
-    preview(path)
-    assert not dispatcher.call("evo_set_grip", grip).get("isError")
+    preview_path(single_right)
+    assert dispatcher.call("evo_set_grip", grip_l)["isError"]
+    assert dispatcher.call("evo_set_grip", grip_both)["isError"]
+    assert not dispatcher.call("evo_set_grip", grip_r).get("isError")
+    # Paired pickup or full-fold preview unlocks both sides.
+    preview_pair(path[:4])
+    assert not dispatcher.call("evo_set_grip", grip_l).get("isError")
+    assert not dispatcher.call("evo_set_grip", grip_both).get("isError")
+    # A failed re-preview clears readiness for the covered sides.
     valid = False
-    preview(path)
-    assert dispatcher.call("evo_set_grip", grip)["isError"]
+    preview_pair(path)
+    assert dispatcher.call("evo_set_grip", grip_r)["isError"]
+    # A failed action status clears readiness; releasing (retain=False) stays permitted.
     valid = True
-    preview(path)
+    preview_pair(path)
     dispatcher.call("evo_status", {})
-    assert dispatcher.call("evo_set_grip", grip)["isError"]
-    assert not dispatcher.call("evo_set_grip", dict(grip, retain=False)).get("isError")
-    assert commands == ["evo_set_grip", "evo_set_grip"]
+    assert dispatcher.call("evo_set_grip", grip_r)["isError"]
+    assert not dispatcher.call("evo_set_grip", dict(grip_r, retain=False)).get("isError")
+    assert commands == ["evo_set_grip", "evo_set_grip", "evo_set_grip", "evo_set_grip"]

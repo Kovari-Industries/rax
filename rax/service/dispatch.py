@@ -72,10 +72,10 @@ class ObservationPath:
 
 
 class FoldPreview:
-    """Require a complete paired fold before the first towel pickup, even for direct RGB calls."""
+    """Require a valid pickup/proof-lift or fold preview before retaining a grip."""
 
     def __init__(self):
-        self.ready = False
+        self.ready_sides: set[str] = set()
 
     @staticmethod
     def complete(action):
@@ -93,21 +93,47 @@ class FoldPreview:
                 and math.dist(gather[:2], lower[:2]) > math.dist(seat[:2], gather[:2])
                 and path[-2]['separation'] != path[-3]['separation'] and clear[2] > withdraw[2])
 
+    @classmethod
+    def covered_sides(cls, action):
+        """Sides authorized for retained grip by a valid Cartesian pickup, proof-lift, or fold preview."""
+        if not isinstance(action, dict) or action.get('frame') != 'base_link':
+            return set()
+        path = action.get('waypoints') or ()
+        if not path:
+            return set()
+        kind = action.get('kind')
+        if kind == 'move_pair':
+            return {'left', 'right'}
+        if kind == 'follow_path':
+            return {side for side in ('left', 'right') if any(isinstance(wp, dict) and wp.get(side) for wp in path)}
+        return set()
+
+    @staticmethod
+    def _grip_sides(arguments):
+        side = arguments.get('side')
+        if side == 'both':
+            return {'left', 'right'}
+        return {side} if side in ('left', 'right') else set()
+
     def before(self, name, arguments):
         if name in ('evo_hold', 'evo_cancel', 'evo_drive', 'evo_move_carriage', 'evo_move_neck'):
-            self.ready = False
-        if name == 'evo_preview' and self.complete(arguments['action']):
-            self.ready = False
-        if name == 'evo_set_grip' and arguments.get('retain') and not self.ready:
-            raise PermissionError('Preview the full tabletop fold through withdrawal before retaining a grip')
+            self.ready_sides.clear()
+        if name == 'evo_preview':
+            self.ready_sides -= self.covered_sides(arguments.get('action'))
+        if name == 'evo_set_grip' and arguments.get('retain'):
+            needed = self._grip_sides(arguments)
+            if not needed or not needed <= self.ready_sides:
+                raise PermissionError('Preview a valid pickup, proof-lift, or fold path before retaining a grip')
 
     def record(self, name, arguments, result):
-        if name == 'evo_preview' and self.complete(arguments['action']):
-            self.ready = result.get('valid') is True
+        if name == 'evo_preview':
+            sides = self.covered_sides(arguments.get('action'))
+            if sides and result.get('valid') is True:
+                self.ready_sides |= sides
         elif name in ('evo_status', 'evo_action_status'):
             last = (result.get('last_action') or {}) if name == 'evo_status' else result
             if last.get('state') in ('failed', 'cancelled', 'blocked'):
-                self.ready = False
+                self.ready_sides.clear()
 
 
 class ToolDispatcher:

@@ -470,7 +470,8 @@ class ApproachChecks:
                 else r.traj.nominal_fold_path(plan, profile, plane, overlay))
 
         def preview(full_path):
-            return r.preview_action({"kind": "move_pair", "waypoints": full_path}, label, sag=r.use_sag)
+            checked = full_path[:4] if r.mode == "pickup_only" else full_path
+            return r.preview_action({"kind": "move_pair", "waypoints": checked}, label, sag=r.use_sag)
 
         if not r.has_ik:
             ok, why = preview(path)
@@ -639,7 +640,9 @@ class ApproachChecks:
                 event: dict[str, Any] = {"fold": index, "direction": direction, "predicted": predicted, **cand}
                 if not predicted or fp.contour_2d is not None:
                     for view in (fp, *confirmed):
-                        evidence = r.perc.plan_support(view, plan, r.table_plane, r.params)
+                        evidence = r.perc.plan_support(
+                            view, plan, r.table_plane, r.params, grasp_only=(r.mode == "pickup_only"),
+                        )
                         event.update(evidence)
                         if not evidence["ok"]:
                             break
@@ -694,7 +697,7 @@ class ApproachChecks:
 def preview_rgb(
     ctx: Any, *, observation: Mapping[str, Any], table_origin: Any, table_normal: Any,
     first_fold: Mapping[str, Any] | None = None, settled: bool = False, supported_strip_m: float = 0.,
-    table_corners_px: Any = None, ridge: bool = False,
+    table_corners_px: Any = None, ridge: bool = False, pickup_only: bool = False,
 ) -> dict[str, Any]:
     """Preview from a registered head frame inside a generated task workspace. No actuation."""
     from importlib import import_module
@@ -765,13 +768,13 @@ def preview_rgb(
 
     runner = SimpleNamespace(params=params, table_plane=plane, profile=profile, perc=perception, traj=trajectories,
                              evo=model, evo_sdk=evo, caps=caps, has_ik=True, contact_ik=contact_ik, execute=False,
-                             preview_action=preview, mode="observe_only", use_sag=params["dynamics"]["sag_compensation"],
-                             trace=measured["trace"])
+                             preview_action=preview, mode="pickup_only" if pickup_only else "observe_only",
+                             use_sag=params["dynamics"]["sag_compensation"], trace=measured["trace"])
     checks = ApproachChecks(runner, supported_strip_m=supported_strip_m, ridge=ridge)
     previous = None if first_fold is None else geometry.unit_vec3(first_fold["travel_dir_base"])
     plan, overlay, reason = checks.qualified_plan(fp, 1 if first_fold is None else 2, previous)
     distance = 0.
-    if plan is None and first_fold is not None and supported_strip_m > 0:
+    if plan is None and not pickup_only and first_fold is not None and supported_strip_m > 0:
         flat = SimpleNamespace(corners_base={k: np.asarray(v) for k, v in first_fold["corners_base"].items()})
         first = SimpleNamespace(direction_name=first_fold["direction"], travel_dir_base=previous)
         slide, reason = checks.reposition_plan(flat, fp, first, reason, predicted=False)
@@ -781,10 +784,13 @@ def preview_rgb(
         return result(False, reason)
     path = (trajectories.nominal_reposition_path(plan, distance, profile, plane, overlay) if distance
             else trajectories.nominal_fold_path(plan, profile, plane, overlay))
+    if pickup_only:
+        path = path[:4]
     previewed = evo.scale_pair_waypoints(path, limits)
     measured.update(direction=plan.direction_name, travel_dir_base=plan.travel_dir_base.tolist(),
-                    ridge=bool(ridge and not distance), table_normal=normal.tolist(),
-                    table_origin=origin.tolist(), sag_compensation=runner.use_sag,
+                    ridge=bool(ridge and not distance), pickup_only=bool(pickup_only),
+                    table_normal=normal.tolist(), table_origin=origin.tolist(),
+                    sag_compensation=runner.use_sag,
                     gripper_profile=params["gripper_profile"], open_fraction=overlay["pickup"]["open_fraction"],
                     contact_guards={side: contact_stop(side, normal, params) for side in ("left", "right")},
                     max_palm_error_m=params["verification"]["max_palm_error_m"],

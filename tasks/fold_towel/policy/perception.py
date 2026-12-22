@@ -1084,9 +1084,14 @@ def plan_support(fp: TowelFootprint, plan: Any, plane: TablePlane, params: Mappi
     pts = plane.base_to_table_2d(np.vstack([getattr(plan, k + "_base") for k in keys]))
     distances = {k: float(cv2.pointPolygonTest(fp.contour_2d, tuple(pt), True)) for k, pt in zip(keys, pts)}
     why = ""
+    tol = (
+        float(cfg.get("rgb_max_edge_error_m", max(float(cfg["max_edge_error_m"]), 0.025)))
+        if getattr(fp, "depth_used", True) is False
+        else float(cfg["max_edge_error_m"])
+    )
     if fp.edge_consensus < float(cfg["min_edge_consensus"]):
         why = "ambiguous_edge_orientation"
-    elif not all(abs(d) <= float(cfg["max_edge_error_m"]) for d in distances.values()):
+    elif not all(abs(d) <= tol for d in distances.values()):
         why = "unsupported_hem"
     return {"ok": not why, "reason": why, "edge_distances_m": distances, "edge_consensus": fp.edge_consensus}
 

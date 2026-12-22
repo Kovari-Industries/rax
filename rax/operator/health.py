@@ -362,8 +362,9 @@ def inspect(
               'capabilities': {k: caps[k] for k in ('robot', 'control', 'simulated', 'depth', 'depth_cameras', 'sam', 'scene')},
               'observation_id': ident, 'cameras': results,
               'capture_skew_ms': (max(stamps) - min(stamps)) / 1000 if stamps else None}
-    if 'allowed_actions' in caps:
-        report['capabilities']['allowed_actions'] = caps['allowed_actions']
+    for extra_key in ('allowed_actions', 'calibrated_force', 'dynamics_overlay'):
+        if extra_key in caps:
+            report['capabilities'][extra_key] = caps[extra_key]
     if isinstance(caps.get('model'), dict) and 'arm_joint_calibration' in caps['model']:
         report['capabilities']['arm_joint_calibration'] = caps['model']['arm_joint_calibration']
     if wrist_report is not None:
