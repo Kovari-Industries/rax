@@ -37,13 +37,37 @@ def contact_error(receipt: Mapping[str, Any], guard: Mapping[str, Any] | None, p
         return ""
     if guard is None or reason != "contact_detected" or phase != "descend":
         return f"unexpected_pickup_stop:{phase}:{reason}"
-    if not isinstance(sample, Mapping) or sample.get("side") != guard["side"] or sample.get("ridge_adapted") is not True:
+    if not isinstance(sample, Mapping) or sample.get("side") != guard["side"]:
+        return "unverified_contact_sample"
+    if sample.get("force_source") == "dynamics_overlay":
+        sigma = sample.get("uncertainty_n")
+        if type(sigma) not in (float, int) or not math.isfinite(sigma) or sigma < 0:
+            return "unverified_contact_uncertainty"
+    elif sample.get("ridge_adapted") is not True or sample.get("force_source") not in (None, "micro_dynamics"):
         return "unverified_contact_sample"
     for key, limit in (("normal_force_n", "max_normal_n"), ("z_score", "min_z_score"),
                        ("consecutive_hits", "debounce_ticks")):
         value = sample.get(key)
+        if key == "consecutive_hits" and type(value) is not int:
+            return "invalid_contact_sample:consecutive_hits"
         if type(value) not in (float, int) or not math.isfinite(value) or value < guard[limit]:
             return f"invalid_contact_sample:{key}"
+    return ""
+
+
+def seat_hands(waypoints, sides, target, move):
+    """Descend each open hand independently, then gather at its own measured height."""
+    descend, gather = waypoints
+    heights = {}
+    for phase, wp in (("descend", descend), ("gather", gather)):
+        for side in sides:
+            point = target(wp, side, heights.get(side, 0.0))
+            error, height = move(point, side, phase)
+            if error:
+                return error
+            if not math.isfinite(height):
+                return f"invalid_hand_height:{side}"
+            heights[side] = height
     return ""
 
 
@@ -792,6 +816,9 @@ def preview_rgb(
                     table_normal=normal.tolist(), table_origin=origin.tolist(),
                     sag_compensation=runner.use_sag,
                     gripper_profile=params["gripper_profile"], open_fraction=overlay["pickup"]["open_fraction"],
+                    closed_fraction=overlay["pickup"]["closed_fraction"],
+                    impedance={key: params["dynamics"][key] for key in
+                               ("pickup_impedance_preset", "carry_impedance_preset", "impedance_valid_for_s")},
                     contact_guards={side: contact_stop(side, normal, params) for side in ("left", "right")},
                     max_palm_error_m=params["verification"]["max_palm_error_m"],
                     max_grasp_aperture_m=params["verification"]["max_grasp_aperture_m"],

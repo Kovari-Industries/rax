@@ -1551,6 +1551,10 @@ class Evo:
                 raise
             reason = str(exc)
             max_retries = int(np.clip(rate_limit_max_retries, 1, 6))
+            # A split introduces a physical stop, which resets impedance and
+            # invalidates the preview. Return the refusal for guarded replanning.
+            if contact_stop is not None:
+                raise
             # If sag_compensation itself trips the joint acceleration/velocity check, disable sag
             # immediately instead of burning retries shrinking speed_scale.
             if sag_compensation and is_sag_rate_limit_refusal(reason):
@@ -1863,12 +1867,15 @@ class Evo:
                     estimate = dyn_reply.get("micro_dynamics") if isinstance(dyn_reply, Mapping) else None
                     ext = dyn_reply.get("external_wrench") if isinstance(dyn_reply, Mapping) else None
                     overlay_contact_ok = (
-                        isinstance(ext, Mapping)
+                        isinstance(dyn_reply, Mapping)
+                        and "micro_dynamics" not in dyn_reply
+                        and isinstance(ext, Mapping)
                         and ext.get("calibrated_force") is True
                         and _vector(ext.get("wrench_base"), 6)
                         and isinstance(ext.get("force_uncertainty_n"), (list, tuple))
                         and len(ext["force_uncertainty_n"]) == 3
                         and is_finite_number(ext["force_uncertainty_n"][2])
+                        and ext["force_uncertainty_n"][2] >= 0
                     )
                     has_micro = isinstance(estimate, Mapping) and "error" not in estimate
                     if sag and sag_err is None:
@@ -1891,7 +1898,7 @@ class Evo:
                             if require_calibrated_contact and estimate.get("ridge_calibrated") is not True:
                                 side_contact_err = f"force_calibration_unavailable:{side}"
                         elif not overlay_contact_ok:
-                            side_contact_err = f"micro_dynamics_unavailable:{side}"
+                            side_contact_err = f"contact_estimate_unavailable:{side}" if ext else f"micro_dynamics_unavailable:{side}"
                     if side_contact_err is None:
                         break
                     if attempt + 1 < max_attempts:
@@ -2290,11 +2297,12 @@ class Evo:
         *,
         max_descent_m: float = 0.06,
         normal_base: Sequence[float] = (0.0, 0.0, -1.0),
-        max_normal_n: float = 3.0,
-        min_z_score: float = 2.0,
-        debounce_ticks: int = 2,
+        max_normal_n: float = 4.0,
+        min_z_score: float = 3.5,
+        debounce_ticks: int = 3,
         speed_scale: float = 0.2,
         backoff_m: float = 0.002,
+        min_travel_m: float = 0.001,
         contact_in_palm_m: Sequence[float] | None = None,
         impedance_preset: str = "compliant_surface",
         impedance_valid_for_s: float = 15.0,
@@ -2304,9 +2312,10 @@ class Evo:
     ) -> dict[str, Any]:
         """Slow guarded touchdown along ``normal_base`` using 50 Hz calibrated ``contact_stop``.
 
-        Uses the station's calibrated actuator dynamics overlay (or micro-dynamics) to stop on
-        verified surface contact, measure local surface height in this arm's live FK frame, and
-        optionally back off ``backoff_m`` after touchdown.
+        Supply the actual touching fingertip in palm coordinates for this jaw opening.
+        Only a contact trigger with synchronous FK and forward travel >= ``min_travel_m``
+        along ``normal_base`` yields a confirmed surface measurement; free-space triggers
+        preserve the protective stop without returning a surface height or backing off.
         """
         if side not in ("left", "right"):
             raise ValueError(f"side must be 'left' or 'right', got {side!r}")
@@ -2316,6 +2325,8 @@ class Evo:
             raise ValueError("speed_scale for probe_surface must be in (0, 0.35]")
         if not is_finite_number(backoff_m) or not 0.0 <= float(backoff_m) <= 0.05:
             raise ValueError("backoff_m must be in [0, 0.05]")
+        if not is_finite_number(min_travel_m) or not 0.0 <= float(min_travel_m) < float(max_descent_m):
+            raise ValueError("min_travel_m must be in [0, max_descent_m)")
         if not _vector(normal_base, 3):
             raise ValueError("normal_base must be a finite 3-vector")
         n_vec = np.asarray(normal_base, dtype=np.float64)
@@ -2323,18 +2334,16 @@ class Evo:
         if n_norm <= 1e-9:
             raise ValueError("normal_base must be nonzero")
         unit_n = n_vec / n_norm
-        offset_vec = None
-        if contact_in_palm_m is not None:
-            if not _vector(contact_in_palm_m, 3):
-                raise ValueError("contact_in_palm_m must be a finite 3-vector")
-            offset_vec = np.asarray(contact_in_palm_m, dtype=np.float64)
+        if not _vector(contact_in_palm_m, 3) or not any(contact_in_palm_m or ()):
+            raise ValueError("contact_in_palm_m must identify a nonzero fingertip offset")
+        offset_vec = np.asarray(contact_in_palm_m, dtype=np.float64)
 
         contact_stop: dict[str, Any] = {
             "side": side,
             "normal_base": [round(float(v), 6) for v in unit_n],
             "max_normal_n": float(max_normal_n),
             "min_z_score": float(min_z_score),
-            "debounce_ticks": int(debounce_ticks),
+            "debounce_ticks": debounce_ticks,
         }
         _validate_contact_stop(contact_stop)
 
@@ -2348,8 +2357,7 @@ class Evo:
             "position": [round(float(v), 6) for v in target_pos],
             "quaternion_xyzw": start_quat,
         }
-        if offset_vec is not None:
-            pose_spec["contact_in_palm_m"] = [float(v) for v in offset_vec]
+        pose_spec["contact_in_palm_m"] = offset_vec.tolist()
         descent_wp = [{side: pose_spec}]
         action_spec = {
             "kind": "follow_path",
@@ -2384,46 +2392,90 @@ class Evo:
             contact_stop=contact_stop,
             wait_timeout_s=float(wait_timeout_s),
         )
-        sample = receipt.get("contact_stop") if isinstance(receipt.get("contact_stop"), Mapping) else None
-        contact_detected = receipt.get("reason") == "contact_detected" and sample is not None
-        contact_pose = (
-            dict(sample["contact_pose_base"])
-            if sample is not None and isinstance(sample.get("contact_pose_base"), Mapping)
-            else dict(self.fk_safe([link], trace=trace)["poses"][link])
-        )
+        sample = receipt.get("contact_stop")
+        if receipt.get("reason") == "completed" and sample is None:
+            return {
+                "ok": False, "contact_detected": False, "confirmed_surface": False,
+                "side": side, "reason": "completed",
+                "surface_z_m": None, "surface_point_base": None, "contact_pose_base": None,
+                "palm_z_m": None, "travel_m": None, "palm_travel_m": None,
+                "normal_force_n": None, "uncertainty_n": None, "z_score": None,
+                "backed_off_m": 0.0, "action_id": receipt.get("action_id"), "contact_stop": None,
+            }
+        if (receipt.get("reason") != "contact_detected" or not isinstance(sample, Mapping)
+                or sample.get("side") != side
+                or not (sample.get("force_source") == "dynamics_overlay"
+                        or (sample.get("force_source") in (None, "micro_dynamics")
+                            and sample.get("ridge_adapted") is True))
+                or not is_finite_number(sample.get("normal_force_n")) or sample["normal_force_n"] < max_normal_n
+                or not is_finite_number(sample.get("z_score")) or sample["z_score"] < min_z_score
+                or type(sample.get("consecutive_hits")) is not int or sample["consecutive_hits"] < debounce_ticks
+                or not is_finite_number(sample.get("uncertainty_n")) or sample["uncertainty_n"] < 0):
+            raise RuntimeError("unverified contact sample")
+        contact_pose = sample.get("contact_pose_base")
+        if (not isinstance(contact_pose, Mapping) or not _vector(contact_pose.get("position"), 3)
+                or not _vector(contact_pose.get("quaternion_xyzw"), 4)
+                or not math.isclose(float(np.linalg.norm(contact_pose["quaternion_xyzw"])), 1.0, abs_tol=1e-5)):
+            raise RuntimeError("trigger-time contact FK unavailable")
         palm_pos = np.asarray(contact_pose["position"], dtype=np.float64)
         palm_quat = [float(v) for v in contact_pose["quaternion_xyzw"]]
-        surface_pt = (
-            palm_pos + quat_to_rotation_matrix(palm_quat) @ offset_vec
-            if offset_vec is not None
-            else palm_pos
-        )
+        start_surface_pt = start_pos + quat_to_rotation_matrix(start_quat) @ offset_vec
+        surface_pt = palm_pos + quat_to_rotation_matrix(palm_quat) @ offset_vec
+        travel_m = float((surface_pt - start_surface_pt) @ unit_n)
+        palm_travel_m = float((palm_pos - start_pos) @ unit_n)
+        if travel_m < float(min_travel_m) or palm_travel_m < float(min_travel_m):
+            return {
+                "ok": False,
+                "contact_detected": True,
+                "confirmed_surface": False,
+                "side": side,
+                "reason": "unconfirmed_free_space_trigger",
+                "surface_z_m": None,
+                "surface_point_base": None,
+                "palm_z_m": float(palm_pos[2]),
+                "contact_pose_base": contact_pose,
+                "travel_m": travel_m,
+                "palm_travel_m": palm_travel_m,
+                "normal_force_n": sample.get("normal_force_n"),
+                "uncertainty_n": sample.get("uncertainty_n"),
+                "z_score": sample.get("z_score"),
+                "backed_off_m": 0.0,
+                "action_id": receipt.get("action_id"),
+                "contact_stop": dict(sample),
+            }
         backed_off = 0.0
-        if contact_detected and float(backoff_m) > 0.0:
-            backoff_pos = palm_pos - float(backoff_m) * unit_n
+        if float(backoff_m) > 0.0:
+            settled = self.fk_safe([link], trace=trace)["poses"][link]
+            settled_pos = np.asarray(settled["position"], dtype=np.float64)
+            backoff_pos = settled_pos - float(backoff_m) * unit_n
             backoff_spec: dict[str, Any] = {
                 "position": [round(float(v), 6) for v in backoff_pos],
-                "quaternion_xyzw": palm_quat,
+                "quaternion_xyzw": settled["quaternion_xyzw"],
+                "contact_in_palm_m": offset_vec.tolist(),
             }
-            if offset_vec is not None:
-                backoff_spec["contact_in_palm_m"] = [float(v) for v in offset_vec]
+            self.set_impedance_preset(impedance_preset, sides=(side,), valid_for_s=float(impedance_valid_for_s),
+                                      required=True, trace=trace)
             self.follow_path(
                 "base_link",
                 [{side: backoff_spec}],
                 speed_scale=min(float(speed_scale), 0.25),
                 wait_timeout_s=float(wait_timeout_s),
             )
-            backed_off = float(backoff_m)
+            final = self.fk_safe([link], trace=trace)["poses"][link]
+            backed_off = float((settled_pos - np.asarray(final["position"])) @ unit_n)
 
         return {
-            "ok": contact_detected,
-            "contact_detected": contact_detected,
+            "ok": True,
+            "contact_detected": True,
+            "confirmed_surface": True,
             "side": side,
             "reason": receipt.get("reason"),
             "surface_z_m": float(surface_pt[2]),
             "surface_point_base": [float(v) for v in surface_pt],
             "palm_z_m": float(palm_pos[2]),
             "contact_pose_base": contact_pose,
+            "travel_m": travel_m,
+            "palm_travel_m": palm_travel_m,
             "normal_force_n": sample.get("normal_force_n") if sample else None,
             "uncertainty_n": sample.get("uncertainty_n") if sample else None,
             "z_score": sample.get("z_score") if sample else None,

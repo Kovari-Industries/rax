@@ -244,9 +244,9 @@
     "geometry.py": "173c0137439cc6082355fdef66205bb562df9063f23ed95264a25fcdf2918510",
     "gripper_profiles.json": "c26e7e49ff53240c29b5754fc43fb7d8c74588c991d5726c9755a4de96be471e",
     "perception.py": "f4c12f7f06b0912b3bcd9c20c1c394908eaae97d5d1a0c76de6c265f6c8289b6",
-    "pickup.py": "429be853ee34a6ebd42bc345850336d3ac3087b0e88a221245cb43dd94927606",
+    "pickup.py": "260b0831deaa8fae7cc154cbdebd158a39c0c6c54eeeeab7f6900b5e5558cc27",
     "policy.py": "7389675036e940ebc2befe123e0d8ecd26c6e2e731ac9685f01597e029c5ccff",
-    "qualification.py": "0a5b6522bca1b6ce07d27da59d95e723fe19ae695490c51537c8ecd8e1b61f99",
+    "qualification.py": "20fbf5ae5091d079c1cccfe4d8bf6a473d8bb33305bf6b168a6c315fa02a9b6c",
     "trajectories.py": "a694931afe731f4ab48847b0f6cdf363ce261fd93cc09213f9beceb51c4b2dc6"
   },
   "status": "rehearsed",

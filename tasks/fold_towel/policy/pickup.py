@@ -49,11 +49,11 @@ class StationPickup:
         if not r.evo_sdk.station_supports_tool(r.caps, "evo_follow_path"):
             return "guarded_pickup_path_required"
         if self.active and not r.use_contact_stop and r.dyn.get("auto_contact_seating"):
-            _, self.seat_contact, _ = r.evo.probe_dynamics(
-                r.caps, sag=False, contact=True, require_calibrated_contact=True,
+            _, self.seat_contact, why = r.evo.probe_dynamics(
+                r.caps, sag=False, contact=True, require_calibrated_contact=True, strict=True,
                 backoff_s=r.backoff, trace=r.trace,
             )
-            r.trace.append({"event": "contact_seating", "enabled": self.seat_contact})
+            r.trace.append({"event": "contact_seating", "enabled": self.seat_contact, "reason": why})
         return ""
 
     def force_error(self) -> str:
@@ -92,10 +92,11 @@ class StationPickup:
         if why := r.evo_sdk.check_station_ready(status):
             return why, 0.0
         self.require_retention(status)
-        if phase in ("descend", "gather"):
-            r.set_impedance("pickup_impedance_preset", side=side)
         if why := self.force_error():
             return why, 0.0
+        if phase in ("descend", "gather"):
+            # Every physical stop withdraws the previous impedance target.
+            r.set_impedance("pickup_impedance_preset", side=side)
         try:
             receipt = r.evo.follow_path("base_link", [waypoint], contact_stop=guard,
                                         sag_compensation=r.use_sag, wait_timeout_s=45.0)
@@ -136,18 +137,9 @@ class StationPickup:
         return ""
 
     def touch(self, wps: Sequence[dict[str, Any]], stage: str, sides: Sequence[str] = SIDES) -> str:
-        descend, gather = wps
-        heights = {}
-        for side in sides:
-            error, heights[side] = self._move(self._path(descend, side), side, "descend", stage)
-            if error:
-                return error
-        for side in sides:
-            target = self._path(gather, side, heights[side])
-            error, _ = self._move(target, side, "gather", stage)
-            if error:
-                return error
-        return ""
+        return self.r.qualification.seat_hands(
+            wps, sides, self._path, lambda point, side, phase: self._move(point, side, phase, stage),
+        )
 
     def _sample(self, before: Mapping[str, Any], plan: Any, label: str) -> dict[str, Any]:
         r = self.r
@@ -337,6 +329,12 @@ class StationPickup:
             if not ok_a:
                 return False, why_a, cur_plan
 
+            if self.active:
+                # Recheck the paired lift from the actual two seated poses before closing.
+                ok, why = r.preview_action({"kind": "move_pair", "waypoints": legs["proof_lift"]},
+                                           stage + "_before_close", sag=r.use_sag)
+                if not ok:
+                    return False, why or "proof_lift_preview_refused", cur_plan
             ok_c, why_c, _ = r._grip(float(pk.get("closed_fraction", 0.021097)), f"{stage}_close", retain=True)
             if r.execute:
                 g_err = r.grasp_error(r.read_status(f"{stage}_post_close_status"))

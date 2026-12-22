@@ -3706,6 +3706,9 @@ def test_rgb_and_bundled_planner_preview_the_same_full_path(tmp_path, monkeypatc
         pickup_only = planner.preview_rgb(env, pickup_only=True, **options)
         assert pickup_only["ok"] and pickup_only["measured"]["pickup_only"], pickup_only
         assert len(pickup_only["measured"]["preview_waypoints"]) == 4
+        assert pickup_only["measured"]["closed_fraction"] == params["pickup"]["closed_fraction"]
+        for key in ("pickup_impedance_preset", "carry_impedance_preset", "impedance_valid_for_s"):
+            assert pickup_only["measured"]["impedance"][key] == params["dynamics"][key]
         assert len(previewed) == 1 and len(previewed[0]["waypoints"]) == 4
 
         # Give the bundle the identical registered frame. No synthetic depth.
@@ -3764,3 +3767,15 @@ def test_rgb_and_bundled_planner_preview_the_same_full_path(tmp_path, monkeypatc
         for key in list(sys.modules):
             if key == "api" or key.startswith("api."):
                 sys.modules.pop(key)
+
+
+def test_overlay_touchdown_uses_live_thresholds_and_correct_hand():
+    q = _load_bundle_mod("qualification")
+    stop = q.contact_stop("right", np.array([0., 0., 1.]), {})
+    sample = dict(side="right", force_source="dynamics_overlay", ridge_adapted=False,
+                  normal_force_n=8., z_score=4., consecutive_hits=3, uncertainty_n=2.)
+    receipt = dict(state="succeeded", reason="contact_detected", physical_stop_verified=True, contact_stop=sample)
+    assert not q.contact_error(receipt, stop, "descend")
+    for change in (dict(force_source="unverified"), dict(uncertainty_n=-1.), dict(side="left"),
+                   dict(z_score=2.), dict(consecutive_hits=3.5)):
+        assert q.contact_error(dict(receipt, contact_stop=dict(sample, **change)), stop, "descend")

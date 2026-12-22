@@ -9,16 +9,13 @@ into four aligned layers) and leave both hands open and clear. Use
 and edge alignment, and judge the final footprint relative to this towel's
 initial unfolded area (~1/4 of the starting area, flat within tabletop bounds).
 
-Default to an on-table grasp with a short inward gather and proof lift on each
-side. Do **not** stall trying to force tight global Z agreement across head and
-wrist cameras: cross-camera or depth Z disagreement (20–50 mm) is expected on
-this station. Use vision for XY hem placement and a conservative safe hover
-height above the highest estimate, then resolve each arm's actual tabletop Z
-independently via `compliant_surface` impedance and small bounded downward steps
-(detecting touchdown from commanded-vs-measured Z lag plus visual confirmation)
-and cache each hand's touched Z separately. If tabletop IK/soft limits fail or
-two tabletop attempts miss, you may gently draw the moving edge to a clean,
-visually verified lip overhang with the opposite wrist watching in profile.
+Default to **two-gripper tabletop pickup**. Leave the towel supported and
+choose two separated points on the moving hem. Use vision to place both open
+hands above it. Descend one hand at a time under `compliant_surface`, with
+`contact_stop` on the moving side when available. Preserve each hand's own
+measured clearance for its inward gather. Tracking lag alone cannot establish
+contact. Check the cloth between both pairs of jaws before closing together.
+Keep the hem on the table through retries. Never automatically draw it over the lip.
 
 ## Stage-by-stage planning
 
@@ -33,15 +30,19 @@ Preview and qualify each stage before executing it:
    Fold 2 from measured corners (sliding the folded stack closer on clear
    tabletop if Fold 2 reach is limited).
 
-In an RGB session, `api.task_planner.qualification.preview_rgb` (or
-`bimanual-towel-fold-transfer.plan_from_rgb`, including `pickup_only=True`) is
-available as a read-only planning helper when a registered head view and table
-plane are ready—supply `table_corners_px` only if the station does not already
-report `neck_pitch_registration`. Do **not** block touching the towel or call
-`request_operator` if a monolithic full-fold preview fails or cross-camera Z
-estimates disagree; switch to stage-by-stage compliant pickup and recover
-autonomously. Keep approach, seating, closure, proof lift, carry, and release
-separate. A preview cannot verify a grasp or authorize motion.
+In RGB sessions use `bimanual-towel-fold-transfer.plan_from_rgb` with
+`pickup_only=True`, a fresh registered head view and the measured table plane.
+Supply `table_corners_px` for pitch registration when needed. Give that plan
+to `towel-lip-overhang-pinch.PickupGuard` with a live scene reviewer, then
+call the pickup skill's `main(ctx, guard=guard, execute=True)` without a side.
+This selects `paired_tabletop`. Keep the head fixed through the paired proof
+lift. Require fresh, hand-specific cloth motion evidence for both grips.
+Keep a proven grip and retry only a visibly empty hand. Pause on uncertainty.
+
+A refusal of a full-fold preview need not block a valid pickup preview.
+If the pickup itself fails, inspect the view and try other supported grasps
+or wrist orientations. Never bypass a refused path or a lost contact monitor.
+Recheck registration and the flat reference after moving the head or carriage.
 
 ## Terminal criteria
 

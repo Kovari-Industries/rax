@@ -33,7 +33,9 @@ state. Recheck measured endpoints and proof lifts after motion.
   rotation through the carry. The X bounds rank candidates. Evo must
   accept each complete motion path, including withdrawal. The fixed-scene
   policy keeps pre-pull and laydown clamping disabled.
-  Pickup defaults to a shallow inward gather on the tabletop. RAX previews
+  Both open hands descend independently and gather inward on the tabletop.
+  RAX previews the paired proof lift from the seated poses before closing
+  both grippers together. RAX previews
   perpendicular paths on the predicted half by default. It prefers a direct
   pair. If the second fold fails inverse kinematics after a near-to-far first
   fold, it also searches `reach.reposition_half_distances_m` shortest first.
@@ -78,7 +80,8 @@ angles with read-only `evo_fk` (using `verification.gripper_urdf_tol_m`,
 default 5 mm) and probes `evo_dynamics` for sag/contact estimates. The shipped policy requires gripper model, proof-lift,
 laydown, intermediate and terminal checks. Station pickups require confirmed
 impedance commands. By default, `dynamics.auto_contact_seating` guards descent
-and gather when both arms have calibrated force estimates. If unavailable
+and gather when both arms have live force estimates from the configured
+dynamics overlay or the ridge-calibrated micro-dynamics model. If unavailable
 at startup, use the measured clearance checks. Losing a monitor once enabled
 stops pickup. Enabling `dynamics.use_contact_stop` makes calibration mandatory
 and also guards hover and laydown. A dry preview

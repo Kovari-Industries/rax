@@ -175,6 +175,8 @@ def test_cloth_pickup_and_autonomous_persistence_guidance(workspace_for):
     assert 'Do not give up or stop the session' in agents
     assert 'continue autonomously with a different approach' in agents
     assert 'occludes the far pad' in cloth and 'proof lift' in cloth
+    assert 'paired_tabletop' in cloth and 'pickup_only=True' in cloth
+    assert 'Descend independently' in cloth and 'contact_stop' in cloth
     assert '../cloth-handling/SKILL.md' in visual
 
 
