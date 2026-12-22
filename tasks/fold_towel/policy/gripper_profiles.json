@@ -1,0 +1,123 @@
+{
+  "openarm_fine_tip": {
+    "cad_source": "Anchorpoint d93f4bc fine_tip_flange_{left-2,right-1}.STL, Evo v3 palm registration and 2 mm rubber. KOVARI NEW GRIPPERS STEP, 2026-08-25, printed and McMaster share the 78 mm tip. CAD LEFT maps to palm -Y. Mount box covers both variants.",
+    "full_aperture_m": 0.0948,
+    "joint_closed_rad": 0.0,
+    "joint_open_margin_rad": 0.02,
+    "joint_open_rad": -0.90163709,
+    "nip_in_palm_m": [-0.01819465, 0.0, 0.04564],
+    "pad_face_vertices_in_palm_m": [
+      [-0.02389965, 0.0, 0.04064],
+      [-0.01819465, 0.0, 0.04064],
+      [-0.01248965, 0.0, 0.04064],
+      [-0.02389965, 0.0, 0.04564],
+      [-0.01819465, 0.0, 0.04564],
+      [-0.01248965, 0.0, 0.04564],
+      [-0.02389965, 0.0, 0.05064],
+      [-0.01819465, 0.0, 0.05064],
+      [-0.01248965, 0.0, 0.05064]
+    ],
+    "self_mask_boxes_in_palm": [
+      {
+        "closed_max_m": [-0.01248965, 0.002, 0.05064],
+        "closed_min_m": [-0.02389965, 0.0, 0.04064],
+        "name": "left_finger_pad",
+        "opening_translation_per_unit_m": [0.0, 0.0474, 0.0],
+        "part_type": "pad"
+      },
+      {
+        "closed_max_m": [-0.01248965, 0.0, 0.05064],
+        "closed_min_m": [-0.02389965, -0.002, 0.04064],
+        "name": "right_finger_pad",
+        "opening_translation_per_unit_m": [0.0, -0.0474, 0.0],
+        "part_type": "pad"
+      },
+      {
+        "closed_max_m": [0.0245, 0.0495, 0.05164],
+        "closed_min_m": [-0.0245, 0.002, -0.04061],
+        "name": "left_finger_metal",
+        "opening_translation_per_unit_m": [0.0, 0.0474, 0.0],
+        "part_type": "metal"
+      },
+      {
+        "closed_max_m": [0.0245, -0.002, 0.05164],
+        "closed_min_m": [-0.0245, -0.0495, -0.04061],
+        "name": "right_finger_metal",
+        "opening_translation_per_unit_m": [0.0, -0.0474, 0.0],
+        "part_type": "metal"
+      },
+      {
+        "closed_max_m": [-0.0245, -0.006, -0.02236],
+        "closed_min_m": [-0.0313, -0.0356, -0.02736],
+        "name": "right_finger_mount",
+        "opening_translation_per_unit_m": [0.0, -0.0474, 0.0],
+        "part_type": "metal"
+      },
+      {
+        "closed_max_m": [0.0285, 0.0841, -0.03456],
+        "closed_min_m": [-0.0285, -0.0841, -0.059],
+        "name": "hand_housing",
+        "opening_translation_per_unit_m": [0.0, 0.0, 0.0],
+        "part_type": "carriage"
+      }
+    ],
+    "slide_travel_m": 0.0474
+  },
+  "openarm_stock": {
+    "cad_source": "evo@ee87a7e23~1:packages/evo_description/urdf/ee/openarm_hand.xacro and meshes/ee/openarm_hand/collision/{hand,finger}.stl",
+    "full_aperture_m": 0.088,
+    "joint_closed_rad": 0.0,
+    "joint_open_margin_rad": 0.02,
+    "joint_open_rad": -0.90163709,
+    "nip_in_palm_m": [0.0, 0.0, 0.039],
+    "pad_face_vertices_in_palm_m": [
+      [-0.01347, 0.0, 0.03],
+      [0.0, 0.0, 0.03],
+      [0.01343, 0.0, 0.03],
+      [-0.01347, 0.0, 0.03846],
+      [0.0, 0.0, 0.03846],
+      [0.01343, 0.0, 0.03846],
+      [-0.01347, 0.0, 0.04692],
+      [0.0, 0.0, 0.04692],
+      [0.01343, 0.0, 0.04692]
+    ],
+    "self_mask_boxes_in_palm": [
+      {
+        "closed_max_m": [0.01343, 0.004, 0.04692],
+        "closed_min_m": [-0.01347, 0.0, 0.03],
+        "name": "left_finger_pad",
+        "opening_translation_per_unit_m": [0.0, 0.044, 0.0],
+        "part_type": "pad"
+      },
+      {
+        "closed_max_m": [0.01343, 0.0, 0.04692],
+        "closed_min_m": [-0.01347, -0.004, 0.03],
+        "name": "right_finger_pad",
+        "opening_translation_per_unit_m": [0.0, -0.044, 0.0],
+        "part_type": "pad"
+      },
+      {
+        "closed_max_m": [0.0305, 0.03306, 0.04692],
+        "closed_min_m": [-0.03047, 0.004, -0.048],
+        "name": "left_finger_metal",
+        "opening_translation_per_unit_m": [0.0, 0.044, 0.0],
+        "part_type": "metal"
+      },
+      {
+        "closed_max_m": [0.0305, -0.004, 0.04692],
+        "closed_min_m": [-0.03047, -0.03306, -0.048],
+        "name": "right_finger_metal",
+        "opening_translation_per_unit_m": [0.0, -0.044, 0.0],
+        "part_type": "metal"
+      },
+      {
+        "closed_max_m": [0.0285, 0.0841, -0.043],
+        "closed_min_m": [-0.0285, -0.0841, -0.059],
+        "name": "hand_housing",
+        "opening_translation_per_unit_m": [0.0, 0.0, 0.0],
+        "part_type": "carriage"
+      }
+    ],
+    "slide_travel_m": 0.044
+  }
+}

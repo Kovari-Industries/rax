@@ -20,7 +20,7 @@ class MotionSession(Protocol):
     def withdraw(self, reason: str | None = None) -> None: ...
 
 
-def send_request(options, method, params, *, owner=None, timeout=None, request_id=None):
+def send_request(options, method, params, *, owner=None, timeout=None, request_id=None, required_grips=None):
     request_id = request_id or uuid.uuid4().hex
     request = {
         "version": 1,
@@ -29,6 +29,8 @@ def send_request(options, method, params, *, owner=None, timeout=None, request_i
         "method": method,
         "params": params,
     }
+    if required_grips:
+        request["required_grips"] = required_grips
     encoded = (json.dumps(request, allow_nan=False) + "\n").encode()
     if len(encoded) > 64 * 1024:
         raise ValueError("Evo request too large")

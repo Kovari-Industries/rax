@@ -57,6 +57,26 @@ RESUME_PROMPT = ("This session was interrupted and has now been resumed in the s
                  "may have been updated meanwhile: reread AGENTS.md and the skills it points to for your current "
                  "step (tools, subagents and procedures can have changed), then reread memory/PROGRESS.md, call "
                  "status, and continue from the live state. Do not repeat finished work.")
+NON_INTERACTIVE_PROMPT = (
+    "This session is running non-interactively: no human can reply to chat messages, and ending your turn "
+    "terminates the session. Do not ask questions, offer options, or wait for confirmation in your response—"
+    "proceed autonomously until TASK.md is complete or an unrecoverable hardware/safety block requires "
+    "stopping with a clear final report."
+)
+
+
+def launch_prompt(workspace: Path, *, interactive: bool, resume: bool = False, exec_prompt: str | None = None) -> str:
+    """Build the launch prompt, telling headless runs explicitly not to ask chat questions."""
+    parts: list[str] = []
+    if resume:
+        parts.append(RESUME_PROMPT)
+    elif not exec_prompt:
+        parts.append((workspace / 'START_PROMPT.md').read_text().strip())
+    if not interactive:
+        parts.append(NON_INTERACTIVE_PROMPT)
+    if exec_prompt:
+        parts.append(exec_prompt)
+    return '\n'.join(parts)
 
 
 def claude_binary(path=None):
@@ -192,6 +212,41 @@ def settings(config, workspace, socket):
             'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1',
             # Every MCP tool stays a local tool definition (the relay refuses server tools).
             'ENABLE_TOOL_SEARCH': 'false'}}
+
+
+def install_seed_policy(workspace: Path, seed_policy: Path, task: str) -> Path:
+    """Copy a starting PolicyBundle into ``code/<task>_policy/`` and document live handoff in ``TASK.md``."""
+    src = Path(seed_policy).resolve(strict=True)
+    src_dir = src if src.is_dir() else src.parent
+    if not (src_dir / 'policy.json').is_file():
+        raise ValueError(f'--seed-policy requires a bundle directory or policy.json (missing policy.json in {src_dir})')
+    dest = Path(workspace) / 'code' / f'{task}_policy'
+    if not dest.exists():
+        shutil.copytree(src_dir, dest, ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+    rel = f'code/{task}_policy'
+    task_md = Path(workspace) / 'TASK.md'
+    marker = '## Seed policy & live handoff'
+    if task_md.is_file() and marker not in task_md.read_text(encoding='utf-8'):
+        note = (
+            f'\n{marker}\n\n'
+            f'A compiled starting policy bundle is seeded at `{rel}/`. Use it as your fast execution backbone '
+            'and step in live whenever it hits a task/qualification gate:\n\n'
+            '1. Run the compiled policy over `RAX_MCP_SOCKET`:\n'
+            f'   `python -m api.policy_contract run {rel} --execute --output-dir output/policy-run-1`\n'
+            '   (Pass `--param mode=fold1_only` or other dot-path `--param key=value` overrides as needed; '
+            'omit `--execute` for a read-only preview.)\n'
+            '2. Whenever the policy stops at a gate or fails (`handoff_required: true`), the robot stops safely at '
+            'the point of divergence and writes `handoff.json` with `step`, `why`, `tracking_summary` '
+            '(signed `delta_xyz_mm`, `tracking_rms_rad`, `peak_effort_nm`, failures), and `keyframes`.\n'
+            '3. **Step in immediately on the live robot:** inspect `handoff.json` and the fresh frames, diagnose '
+            'tracking droop/lag/branch posture or grasp offset, sample alternative `evo_ik` branches '
+            '(`Evo(ctx).sample_ik(..., max_candidates=6, joint_bounds=...)` comparing `min_limit_margin_rad` and '
+            '`gravity_torque_norm_nm`), tune `evo_set_impedance` (`target_stiffness_xyz_n_m`, `kp_scale`, `kd_scale`) '
+            'or `speed_scale`, recover/complete the step live, then patch `' + rel + '/`, rehash with '
+            f'`python -m api.policy_contract rehash {rel}`, validate with `python -m api.check {rel}`, and re-verify.\n'
+        )
+        task_md.write_text(task_md.read_text(encoding='utf-8').rstrip() + '\n' + note, encoding='utf-8')
+    return dest
 
 
 def populate_workspace(config, workspace, *, gemini=True):
@@ -426,7 +481,11 @@ def start_robot_service(config, deployed, log, *, started_at, timeout=120, runti
     socket.unlink(missing_ok=True)
     args = [sys.executable, '-m', 'rax.service.frontend', '--config', str(deployed['configuration']),
             '--socket', str(socket), '--started-at', str(started_at)]
-    if deployed.get('read_only') or (runtime.get('policy_bundle') and not runtime.get('policy_execute')):
+    if deployed.get('read_only'):
+        args.append('--read-only')
+    elif runtime.get('policy_bundle') and runtime.get('observe_only'):
+        args.append('--observe-only')
+    elif runtime.get('policy_bundle') and not runtime.get('policy_execute'):
         args.append('--read-only')
     if runtime.get('gemini_key_file'):
         args += ['--key-file', runtime['gemini_key_file'], '--gemini-provider', runtime.get('gemini_provider', 'openrouter')]
@@ -588,13 +647,17 @@ def main(argv=None, *, config=None, args=None):
         else:
             deployed = deploy(replace(config, agent_model=args.model or config.agent_model),
                               effort=args.effort, **gemini)
+        if getattr(args, 'seed_policy', None) is not None:
+            install_seed_policy(deployed['workspace'], args.seed_policy, config.task)
         if args.prepare_only:
             print(json.dumps({k: str(v) for k, v in deployed.items()}, indent=2))
             lifecycle['status'] = 'prepared-only'
             return
         interactive = not (args.non_interactive or args.exec_prompt)
-        prompt = args.exec_prompt or (RESUME_PROMPT if args.resume else
-                                      (deployed['workspace']/'START_PROMPT.md').read_text().strip())
+        resume_chat = args.resume and not getattr(args, 'revision', False)
+        prompt = launch_prompt(
+            deployed['workspace'], interactive=interactive, resume=resume_chat, exec_prompt=args.exec_prompt
+        )
         deployed['read_only'] = getattr(args, 'revision', False)
         lifecycle['status'] = 'running'
         write_private_json(record, lifecycle)

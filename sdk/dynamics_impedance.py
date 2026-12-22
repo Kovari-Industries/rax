@@ -101,6 +101,45 @@ class ActuatorImpedanceConfig:
             source="damiao_config",
         )
 
+    @classmethod
+    def from_evo_dynamics(cls, side, payload):
+        """Build impedance config from live ``evo_dynamics`` gain arrays, or ``None`` if unavailable."""
+        if side not in ("left", "right"):
+            raise ValueError(f"Unknown arm side: {side!r}")
+        if not isinstance(payload, dict):
+            return None
+        names = arm_joints(side)
+        raw_names = payload.get("joint_names")
+        if raw_names is not None and tuple(raw_names) != names:
+            raise ValueError("evo_dynamics joint_names do not match arm side")
+        raw_modes = payload.get("control_modes")
+        raw_kp = payload.get("mit_kp")
+        raw_kd = payload.get("mit_kd")
+        raw_ff = payload.get("tau_ff_scale")
+        if not all(isinstance(v, (list, tuple)) and len(v) == 7 for v in (raw_modes, raw_kp, raw_kd, raw_ff)):
+            return None
+        modes, kp, kd, ff = [], [], [], []
+        for mode_raw, kp_raw, kd_raw, ff_raw in zip(raw_modes, raw_kp, raw_kd, raw_ff):
+            mode = str(mode_raw).strip().lower()
+            if mode not in ("mit", "pos_force"):
+                return None
+            modes.append(mode)
+            if mode == "mit":
+                if any(v is None or isinstance(v, bool) for v in (kp_raw, kd_raw, ff_raw)):
+                    return None
+                kp_f, kd_f, ff_f = float(kp_raw), float(kd_raw), float(ff_raw)
+                if not (np.isfinite(kp_f) and kp_f > 0 and np.isfinite(kd_f) and kd_f > 0 and np.isfinite(ff_f)):
+                    return None
+                kp.append(kp_f)
+                kd.append(kd_f)
+                ff.append(ff_f)
+            else:
+                kp.append(0.0)
+                kd.append(0.0)
+                ff.append(0.0)
+        source = str(payload.get("geometry_gain_source") or payload.get("gain_source") or "evo_dynamics")
+        return cls(names, tuple(modes), tuple(kp), tuple(kd), tuple(ff), (0.0,) * 7, source=source)
+
 
 jetson105_default = ActuatorImpedanceConfig.jetson105_default
 
@@ -149,7 +188,25 @@ def spd_geodesic(a, b, t):
     return _sym(root @ spd_exp(t * spd_log(inv @ _sym(b) @ inv)) @ root)
 
 
-def compute_task_impedance(jacobian_6x7, config, *, damping=1e-5):
+def native_impedance_matrix(payload, field, size):
+    """Prefer the native coupled matrix. A diagonal-only report carries no coupling data."""
+    raw = payload.get(f"{field}_{size}x{size}")
+    if raw is not None:
+        matrix = _array(raw, (size, size))
+        if not np.allclose(matrix, matrix.T, rtol=1e-8, atol=1e-9) or np.linalg.eigvalsh(matrix)[0] <= 0:
+            raise ValueError(f"Expected symmetric positive definite {field}")
+        return _sym(matrix)
+    diagonal = payload.get(f"{field}_diagonal")
+    if diagonal is None:
+        return None
+    values = _array(diagonal, (size,))
+    if np.any(values <= 0):
+        raise ValueError(f"Expected positive {field} diagonal")
+    return np.diag(values)
+
+
+def compute_task_impedance(jacobian_6x7, config, *, damping=1e-5, native=None):
+    """Use Evo's reported matrices when supplied, estimating only missing quantities."""
     j = _array(jacobian_6x7, (6, 7))
     if not np.isfinite(damping) or damping <= 0:
         raise ValueError("Expected positive compliance regularization")
@@ -159,14 +216,39 @@ def compute_task_impedance(jacobian_6x7, config, *, damping=1e-5):
     def invert(c):
         return _sym(np.linalg.solve(c + damping * np.eye(len(c)), np.eye(len(c))))
 
-    matrices = dict(K_trans=invert(cx[:3, :3]), D_trans=invert(dc[:3, :3]),
-                    K_x=invert(cx), D_x=invert(dc))
+    native = native or {}
+    native_source = str(native.get("geometry_gain_source") or native.get("gain_source") or "evo_dynamics")
+    estimated = f"offline_estimate:{config.source}"
+    matrices, sources, diagonal_only = {}, {}, []
+    for name, field, compliance in (
+        ("K_trans", "translational_stiffness", cx[:3, :3]),
+        ("D_trans", "translational_damping", dc[:3, :3]),
+        ("K_x", "cartesian_stiffness", cx),
+        ("D_x", "cartesian_damping", dc),
+    ):
+        size = len(compliance)
+        matrix = native_impedance_matrix(native, field, size)
+        if matrix is None:
+            matrices[name] = invert(compliance)
+            sources[name] = estimated
+        else:
+            matrices[name] = matrix
+            sources[name] = native_source
+            if native.get(f"{field}_{size}x{size}") is None:
+                diagonal_only.append(name)
+
+    # C_x is the unregularized compliance. Only a full K_x determines it.
+    sources["C_x"] = estimated
+    if native.get("cartesian_stiffness_6x6") is not None:
+        cx = _sym(np.linalg.solve(matrices["K_x"], np.eye(6))) - damping * np.eye(6)
+        sources["C_x"] = native_source
     principal, chol = {}, {}
     for name, matrix in matrices.items():
         values, axes = np.linalg.eigh(matrix)
         principal[name] = dict(values=values[::-1], axes=axes[:, ::-1])
         chol[name] = np.linalg.cholesky(matrix)
     return dict(C_x=cx, **matrices, principal=principal, cholesky=chol,
+                matrix_sources=sources, diagonal_only=diagonal_only, stiffness_source=sources["K_trans"],
                 condition_number=float(np.linalg.cond(matrices["K_x"])),
                 jacobian_rank=int(np.linalg.matrix_rank(j)), regularization=damping,
                 mit_joints=[n for n, mit in zip(config.joint_names, config.mit) if mit],
@@ -175,38 +257,16 @@ def compute_task_impedance(jacobian_6x7, config, *, damping=1e-5):
 
 
 def predict_gravity_sag(jacobian_6x7, tau_gravity, config):
-    """Static deflection from uncompensated gravity. POS_FORCE sag is unidentified."""
+    """Static deflection (actual minus commanded) from uncompensated gravity. POS_FORCE sag is unidentified."""
     j, tau = _array(jacobian_6x7, (6, 7)), _array(tau_gravity, (7,))
-    q = np.where(config.mit, (1 - np.asarray(config.tau_ff_scale)) * tau / config.kq, 0.)
+    q = np.where(config.mit, -(1.0 - np.asarray(config.tau_ff_scale)) * tau / config.kq, 0.0)
     x = j @ q
     return dict(joint_sag_rad=q, sag_m=x[:3], sag_mm=1000*x[:3], angular_sag_rad=x[3:],
                 frame="base_link", pos_force_joints=[n for n,m in zip(config.joint_names, config.mit) if not m],
                 j1_torque_nm=float(tau[0]), j4_torque_nm=float(tau[3]),
                 # Family continuous torque ratings for DM8009 and DM4340.
-                high_thermal_load=bool(abs(tau[0]) >= 20. or abs(tau[3]) >= 9.))
-
-
-def compensate_gravity_sag(q_des, tau_gravity, config, *, max_delta_rad=0.035, lower=None, upper=None, scale=1.0):
-    """Bounded MIT gravity-sag pre-compensation matching predict_gravity_sag().
-
-    predict_gravity_sag() models static deflection as q_actual = q_cmd + q_sag
-    with q_sag = (1 - alpha) * tau_g / kq on MIT joints. Subtracting the clamped
-    prediction gives q_cmd = q_des - clamp(scale * q_sag, +/-max_delta_rad) so
-    q_actual tracks q_des. POS_FORCE joints (j1, j2) receive zero delta.
-    """
-    q = _array(q_des, (7,))
-    tau = _array(tau_gravity, (7,))
-    if not np.isfinite(max_delta_rad) or max_delta_rad < 0 or not np.isfinite(scale) or not 0. <= scale <= 1.5:
-        raise ValueError("Expected finite nonnegative clamp and bounded compensation scale")
-    raw = np.where(config.mit, -scale * (1. - np.asarray(config.tau_ff_scale)) * tau / config.kq, 0.)
-    delta = np.clip(raw, -max_delta_rad, max_delta_rad)
-    q_cmd = q + delta
-    if lower is not None:
-        q_cmd = np.maximum(q_cmd, _array(lower, (7,)))
-    if upper is not None:
-        q_cmd = np.minimum(q_cmd, _array(upper, (7,)))
-    return dict(q_cmd=q_cmd, delta_rad=q_cmd - q, raw_delta_rad=raw,
-                clamped=bool(np.any(np.abs(raw) > max_delta_rad + 1e-12)))
+                high_thermal_load=bool(abs(tau[0]) >= 20. or abs(tau[3]) >= 9.),
+                config_source=config.source)
 
 
 def estimate_external_wrench(jacobian_6x7, tau_meas, tau_gravity, velocities=None, config=None, damping=1e-2):
@@ -313,7 +373,8 @@ def build_action_dynamics_digest(samples, config, *, jaw_samples=None, temperatu
     tau_gravity and optional velocities. Contact uses pos_m, vel_m_s and wrench_base.
     The peak event is the largest force norm. Each F pair is [peak, peak minus first].
     K/D and axis quaternions (xyzw, columns in descending principal order) describe
-    translational impedance at that event. Sag uses reference minus measured position.
+    translational impedance at that event. Sag uses measured minus reference position
+    (matching Evo gravity_sag).
     modes uses M (MIT) and P (POS_FORCE regularization) in config.joint_names order.
     T_c is [peak, headroom to 60 C] for raw temperatures or uses supplied headroom.
     """
@@ -354,7 +415,7 @@ def build_action_dynamics_digest(samples, config, *, jaw_samples=None, temperatu
            if "tau_gravity" in peak else None)
     measured = peak.get("measured_sag_mm")
     if measured is None and "reference_pos_m" in peak and "pos_m" in peak:
-        measured = 1000 * (_array(peak["reference_pos_m"], (3,)) - _array(peak["pos_m"], (3,)))
+        measured = 1000 * (_array(peak["pos_m"], (3,)) - _array(peak["reference_pos_m"], (3,)))
     contact = identify_contact_impedance(contact_samples, normal_axis)
     jaw = identify_jaw_impedance(jaw_samples) if jaw_samples else {}
     thermal = None

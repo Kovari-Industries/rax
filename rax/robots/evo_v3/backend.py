@@ -11,7 +11,7 @@ from .client import EvoRefused, read_query
 from .contract import CORE_TOOL_NAMES, MOTION, validate_value
 from .elevator import ElevatorRuntime
 from .lease import EvoLease
-from .options import EvoOptions
+from .options import EvoOptions, arm_directions
 from .run_binding import ensure_run_binding
 from .station import StationProfile
 
@@ -43,12 +43,19 @@ class EvoV3Backend:
 
     def __init__(self, config):
         self.config = config
+        self._include_depth = getattr(config, "observation_profile", None) != "rgb-only"
         options = EvoOptions(config.backend_options)
         self.options = options.values
-        self.station = StationProfile(options)
+        self.station = StationProfile(options, include_depth=self._include_depth)
+        self._model_error = None
+        self._native_depth_cameras = set()
         self.lease = EvoLease(config.root, self.options)
+        # A target of zero is a live grip. Never infer a hold from finger position.
+        self._required_grips = {}
         workspace = config.root / "agent-workspace"
-        self.artifacts = ObservationStore(workspace, options.wrist_captures, self.lease)
+        self.artifacts = ObservationStore(
+            workspace, options.wrist_captures, self.lease, include_depth=self._include_depth
+        )
         self.elevator = ElevatorRuntime(self.lease)
 
     def tools(self):
@@ -57,16 +64,27 @@ class EvoV3Backend:
     def full_tools(self):
         return self.station.full_tools()
 
+    def _apply_capabilities(self, value):
+        self.station.apply_capabilities(value)
+        self._native_depth_cameras = set(value.get("depth_cameras") or ())
+        try:
+            arm_directions(value.get("model", {}))
+        except ValueError as exc:
+            self._model_error = str(exc)
+        else:
+            self._model_error = None
+
     def probe_capabilities(self, *, timeout=1.0):
         """Best-effort read-only capabilities probe before advertising tools/list."""
         try:
             value = self.lease.rpc("capabilities", {}, timeout=timeout)
         except Exception:
+            value = None
+        if not isinstance(value, dict):
+            self._model_error = "Cannot verify arm directions without Evo capabilities"
             return False
-        if isinstance(value, dict):
-            self.station.apply_capabilities(value)
-            return True
-        return False
+        self._apply_capabilities(value)
+        return True
 
     def read(self, method, **params):
         return read_query(self.lease.rpc, method, params)
@@ -83,6 +101,13 @@ class EvoV3Backend:
 
     def call(self, name, arguments):
         self.validate(name, arguments)
+        # The frontend probes on startup. Never gate status, cancellation or hold.
+        if self._model_error and name in {
+            "evo_move_joints", "evo_move_body", "evo_move_eef", "evo_follow_path", "evo_move_pair",
+            "evo_normal_slide", "evo_fk", "evo_ik", "evo_preview", "evo_dynamics", "evo_observe",
+            "evo_pixel_to_position", "evo_camera_ray", "evo_camera_geometry",
+        }:
+            raise EvoRefused(self._model_error)
         self.station.check(name, arguments)
         if name.startswith("rax_"):
             return self._call_extension(name, arguments)
@@ -98,6 +123,12 @@ class EvoV3Backend:
                 raise EvoRefused("RAX base goal is active; cancel and verify stop first")
             if name == "evo_hold":
                 return self._cancel_local(self.elevator)
+        if name in ("evo_pixel_to_position", "evo_camera_ray"):
+            cam = arguments["camera"]
+            if cam in self.artifacts.local_wrist_cameras() and cam not in self._native_depth_cameras:
+                if name == "evo_pixel_to_position":
+                    return self.artifacts.pixel_to_position(arguments["observation_id"], cam, arguments["pixels"], int(arguments.get("radius", 3))), []
+                return self.artifacts.camera_ray(arguments["observation_id"], cam, arguments["pixel"]), []
 
         value = self._native_call(name, arguments)
         return self._result(name, arguments, value)
@@ -125,7 +156,18 @@ class EvoV3Backend:
             if not (name in self.stop_tools and self.lease.has_stop_owner):
                 self.lease.ensure()
         rpc_options = {}
+        required = self._required_grips.copy()
+        changed = ()
+        if name == "evo_set_grip":
+            sides = ("left", "right") if arguments["side"] == "both" else (arguments["side"],)
+            changed = tuple(f"{side}_finger_joint1" for side in sides)
+            if not arguments.get("retain", False):
+                # An explicit release is also how a lost hold is cleared after inspection.
+                for joint in changed:
+                    required.pop(joint, None)
         if name in MOTION:
+            if required:
+                rpc_options["required_grips"] = required
             motion_id = uuid.uuid4().hex
             rpc_options["request_id"] = motion_id
             last_id = self.lease.last_action_id
@@ -133,13 +175,22 @@ class EvoV3Backend:
         try:
             if name in self.stop_tools:
                 rpc_options["timeout"] = 0.2
-            elif name == "evo_preview" or name in MOTION:
+            elif name in ("evo_preview", "evo_follow_path", "evo_move_pair"):
+                # Dispatch repeats preview's synchronous preparation. The heartbeat,
+                # emergency stop lane and uncertain-outcome handling remain independent.
+                action = arguments["action"] if name == "evo_preview" else arguments
+                rpc_options["timeout"] = 60.0 if len(action.get("waypoints", ())) > 1 else 20.0
+            elif name in ("evo_ik", "evo_fk") or name in MOTION:
                 rpc_options["timeout"] = 20.0
             params = arguments
             if name == "evo_observe":
                 params = {k: v for k, v in arguments.items() if k != "include_images"}
             elif name == "evo_preview":
                 params = {k: v for k, v in arguments.items() if k != "include_trajectory"}
+            elif name == "evo_ik":
+                merged_bounds = self.station.merge_ik_joint_bounds(arguments)
+                if merged_bounds:
+                    params = {**arguments, "joint_bounds": merged_bounds}
             value = self.lease.rpc(name.removeprefix("evo_"), params, **rpc_options)
             if name in MOTION and (
                 value.get("state") != "accepted"
@@ -147,6 +198,12 @@ class EvoV3Backend:
                 or not value["action_id"]
             ):
                 raise ValueError("invalid Evo action acceptance")
+            if changed:
+                # Require the exact accepted targets on the next motion. Evo tests
+                # them under its action lock, including after intervening idle stops.
+                if arguments.get("retain", False):
+                    required.update(dict.fromkeys(changed, arguments["position_rad"]))
+                self._required_grips = required
             if name in MOTION or (name in self.stop_tools and isinstance(value.get("action_id"), str)):
                 self.lease.last_action_id = value["action_id"]
         except EvoRefused as error:
@@ -170,7 +227,23 @@ class EvoV3Backend:
         if name == "evo_status" and value.get("motion_run"):
             ensure_run_binding(self.config.root, self.options["control_socket"], value["motion_run"])
         if name == "evo_capabilities":
-            self.station.apply_capabilities(value)
+            self._apply_capabilities(value)
+            if not self._include_depth:
+                value = dict(value)
+                value["depth"] = False
+                value["depth_cameras"] = []
+            else:
+                local_depth = self.artifacts.local_wrist_cameras(depth_only=True)
+                if local_depth:
+                    value = dict(value)
+                    merged = list(value.get("depth_cameras") or ())
+                    for cam in local_depth:
+                        if cam not in merged:
+                            merged.append(cam)
+                    value["depth_cameras"] = merged
+                    value["depth"] = True
+        if name == "evo_camera_ray" and not self._include_depth and isinstance(value, dict) and value.get("depth_available"):
+            value = {**value, "depth_available": False}
         if name == "evo_sam_result":
             if value.get("job_id") != arguments["job_id"]:
                 raise ValueError("SAM job identity mismatch")
