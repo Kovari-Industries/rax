@@ -321,6 +321,10 @@ def merge_per_hand_evidence(
     return None
 
 
+# KOVARI fine-tip contact midpoint in the Evo palm frame. The STEP toe ends at
+# 78 mm, the modeled rubber pad center is at 73 mm and the slide origin at -27.36 mm.
+OPENARM_FINE_TIP_NIP_IN_PALM_M = (-0.01819465, 0.0, 0.04564)
+
 _DEFAULT_HAND_EXCLUSION_BOXES: tuple[tuple[tuple[float, float, float], tuple[float, float, float]], ...] = (
     ((-0.042, -0.090, -0.140), (0.042, 0.090, -0.020)),
     ((-0.032, -0.055, -0.035), (0.032, 0.055, 0.055)),
@@ -536,7 +540,7 @@ def measure_contact_adjacent_motion(
     camera_to_base_after: Any = None,
     distortion: Any = (),
     distortion_model: str | None = None,
-    tip_in_palm_m: Sequence[float] = (0.0, 0.0, 0.050),
+    tip_in_palm_m: Sequence[float] = OPENARM_FINE_TIP_NIP_IN_PALM_M,
     exclusion_boxes_in_palm: Sequence[tuple[Sequence[float], Sequence[float]]] | None = None,
     exclusion_dilate_px: int = 8,
     max_ray_distance_m: float = 0.25,
@@ -550,6 +554,7 @@ def measure_contact_adjacent_motion(
     min_pixels: int = 200,
     change_threshold: float = 22.0,
     uncertain_threshold: float = 14.0,
+    min_new_foreground_fraction: float = 0.025,
     overlay_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """Verify grasped-object co-motion during a proof lift using RGB + calibrated poses only.
@@ -557,8 +562,10 @@ def measure_contact_adjacent_motion(
     Masks out the swept working hand/gripper volume in ``before`` and ``after``, aligns the
     stationary observer frames via RANSAC homography, restricts to the workspace rays adjacent
     to the fingertips (and optionally to the main connected object component in ``after`` so a
-    detached empty jaw never registers as object motion), and returns a three-state verdict:
-    ``"retained"``, ``"uncertain"``, ``"empty"``, or ``"observer_moved"``.
+    detached empty jaw is excluded). With HSV segmentation, require new silhouette
+    support as well as contrast. A moving shadow on stationary cloth can pass p95.
+    The default contact is the Evo fine-tip pad midpoint. Supply the measured
+    palm-local contact for other tooling.
     """
     try:
         if (
@@ -570,6 +577,8 @@ def measure_contact_adjacent_motion(
             raise ValueError("before_bgr and after_bgr must be 3-channel images with identical shape")
         if not isinstance(stride, int) or stride < 1:
             raise ValueError("stride must be a positive integer")
+        if not 0 < min_new_foreground_fraction <= 1:
+            raise ValueError("min_new_foreground_fraction must be in (0, 1]")
         h, w = before_bgr.shape[:2]
         k_mat = as_intrinsics(k)
         dist = np.asarray(distortion, dtype=np.float64).reshape(-1)
@@ -578,11 +587,9 @@ def measure_contact_adjacent_motion(
         tp0 = pose_to_se3(working_palm_before)
         tp1 = pose_to_se3(working_palm_after)
 
-        observer_shift_m = 0.0
-        if camera_to_base_after is not None:
-            t_bc1 = pose_to_se3(camera_to_base_after)
-            observer_shift_m = float(np.linalg.norm(t_bc1[:3, 3] - t_bc0[:3, 3]))
-        observer_stationary = observer_shift_m <= float(max_observer_shift_m)
+        t_bc1 = pose_to_se3(camera_to_base_after) if camera_to_base_after is not None else t_bc0
+        t_cb1 = invert_se3(t_bc1)
+        observer_shift_m = float(np.linalg.norm(t_bc1[:3, 3] - t_bc0[:3, 3]))
 
         boxes = tuple(exclusion_boxes_in_palm) if exclusion_boxes_in_palm is not None else _DEFAULT_HAND_EXCLUSION_BOXES
         excl_full = np.zeros((h, w), dtype=bool)
@@ -608,14 +615,24 @@ def measure_contact_adjacent_motion(
         lift_vec_m = tip1 - tip0
         lift_m = float(np.linalg.norm(lift_vec_m))
 
-        uv_pt = project_points_to_image(
+        # A wrist can turn in place. Bound the apparent motion of a fixed point
+        # at the contact as well as the translation of the optical center.
+        contact_shift_m = float(np.linalg.norm(((t_cb1 - t_cb) @ np.r_[tip0, 1.0])[:3]))
+        observer_stationary = max(observer_shift_m, contact_shift_m) <= float(max_observer_shift_m)
+        projected = project_points_to_image(
             np.vstack((tp0[:3, 3], tip0, tp1[:3, 3], tip1)),
             k_mat,
             distortion=dist,
             distortion_model=distortion_model,
             t_cam_from_world=t_cb,
             image_hw=(h, w),
-        )["uv_px"]
+        )
+        uv_pt = projected["uv_px"]
+        after_projection = project_points_to_image(
+            tip1[None, :], k_mat, distortion=dist, distortion_model=distortion_model,
+            t_cam_from_world=t_cb1, image_hw=(h, w),
+        )
+        tips_in_view = bool(projected["in_bounds"][1] and after_projection["in_bounds"][0])
 
         work_w = (w + stride - 1) // stride
         work_h = (h + stride - 1) // stride
@@ -674,6 +691,7 @@ def measure_contact_adjacent_motion(
         exp_alpha, exp_beta, bg_res_mad = _estimate_exposure_model(g0, g1, static_bg_init)
 
         obj_union = np.zeros((work_h, work_w), dtype=bool)
+        new_foreground_fraction = None
         if after_object_mask is not None:
             if after_object_mask.shape != (h, w):
                 raise ValueError("after_object_mask shape must match image shape")
@@ -708,6 +726,9 @@ def measure_contact_adjacent_motion(
             c1 = cv2.morphologyEx(raw1.astype(np.uint8), cv2.MORPH_OPEN, ker) > 0
             t0 = _largest_component(c0, min_pixels=min_pixels)
             eval_mask = _largest_component(c1, min_pixels=min_pixels)
+            # Compare against all previous foreground, including disconnected folds.
+            # The default requires at least half a p95 tail's worth of new silhouette.
+            new_foreground_fraction = float(np.count_nonzero(eval_mask & ~c0)) / max(1, int(eval_mask.sum()))
             obj_union = t0 | eval_mask
             t1_near = eval_mask & ws_near
             if int(np.count_nonzero(t1_near)) < min_pixels:
@@ -732,6 +753,7 @@ def measure_contact_adjacent_motion(
                 "reason": f"Insufficient unoccluded adjacent pixels ({eval_pixels} < {min_pixels})",
                 "eval_pixels": eval_pixels,
                 "observer_shift_m": round(observer_shift_m, 5),
+                "observer_contact_shift_m": round(contact_shift_m, 5),
                 "observer_stationary": observer_stationary,
                 "lift_m": round(lift_m, 4),
             }
@@ -791,9 +813,12 @@ def measure_contact_adjacent_motion(
         if not observer_stationary:
             verdict = "observer_moved"
             retained = False
+        elif not tips_in_view or lift_vec_m[2] <= 0:
+            verdict = "uncertain"
+            retained = False
         elif p95 >= eff_change_threshold and min_plausible_p95 >= eff_change_threshold and exp_reliable:
-            verdict = "retained"
-            retained = True
+            retained = new_foreground_fraction is None or new_foreground_fraction >= min_new_foreground_fraction
+            verdict = "retained" if retained else "uncertain"
         elif p95 >= eff_uncertain_threshold or near_edge_p95 >= eff_uncertain_threshold:
             verdict = "uncertain"
             retained = False
@@ -834,6 +859,9 @@ def measure_contact_adjacent_motion(
             "retained": retained,
             "verdict": verdict,
             "adjacent_diff_p95": round(p95, 2),
+            "tips_in_view": tips_in_view,
+            "tip_in_palm_m": tip_local.tolist(),
+            "new_foreground_fraction": new_foreground_fraction,
             "adjacent_diff_p98": round(p98, 2),
             "near_edge_diff_p95": round(near_edge_p95, 2),
             "change_threshold": round(eff_change_threshold, 2),
@@ -850,6 +878,7 @@ def measure_contact_adjacent_motion(
             "lift_m": round(lift_m, 4),
             "lift_dz_m": round(float(lift_vec_m[2]), 4),
             "observer_shift_m": round(observer_shift_m, 5),
+            "observer_contact_shift_m": round(contact_shift_m, 5),
             "observer_stationary": observer_stationary,
             "ransac_aligned": bool(reg["aligned"]),
             "ransac_shift_px": round(float(stride) * float(reg["median_shift_px"]), 2),

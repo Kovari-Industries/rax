@@ -14,7 +14,18 @@ Each gripper is driven by one actuated revolute joint (`left_finger_joint1` or `
 | `openarm` (default) | Host-side MIT impedance (backdrivable); does not home on activation. On OpenArm hands, **`-0.90 rad` ≈ fully open (`~95 mm` aperture) and `0.0 rad` = closed** (verify visually if an unfamiliar gripper is mounted). |
 | `yubi` | Motor POS_VEL servo; homes into the hard stop on activation (one moving finger + one fixed opposing jaw). |
 
-**Exact URDF FK link names (`evo_fk`):** `left_palm`, `right_palm`, `left_left_finger_pad`, `left_right_finger_pad`, `right_left_finger_pad`, `right_right_finger_pad` (do not guess `finger_link1`/`finger1`). Note that the URDF models symmetric sliding pads (`~46 mm` forward along palm `+Z` and `-18 mm` in palm `X` when closed on fine-tip hands; `~39 mm` along `+Z` on stock hands), whereas physical jaw bulk, fixed-toe asymmetry, or extended tapered fingertips can extend further forward/downward than the modeled pad center — verify real toe clearance visually in a wrist view before hovering close to the table.
+**Exact URDF FK link names (`evo_fk`):** `left_palm`, `right_palm`, `left_left_finger_pad`, `left_right_finger_pad`, `right_left_finger_pad`, `right_right_finger_pad` (do not guess `finger_link1`/`finger1`).
+
+KOVARI fine-tip hands use mirrored sliding fingers. Both the printed and McMaster fingertips share this geometry in the Evo palm frame. Use measured pad FK at the working opening. Confirm fitted tooling and clearance visually, especially when rolled. Use the appropriate profile for stock or fixed-jaw hands.
+
+| Fine-tip feature | Palm-frame geometry |
+|---|---|
+| Closed contact midpoint | X −18.195 mm, Y 0, Z +45.64 mm (`api.perception.OPENARM_FINE_TIP_NIP_IN_PALM_M`) |
+| Distal edge | Z +50.64 mm, 5 mm beyond the contact center |
+| Jaw travel | Each pad moves up to 47.4 mm along opposite Y directions |
+| Mount on the negative Y finger | May reach X −31.3 mm near the housing |
+
+Rotate these offsets with the palm. The lowest point depends on wrist angle, jaw opening and the entire hand shape. Check the swept hand against the table and lip before approach.
 
 **Use `evo_set_grip(..., retain=True)` to grasp objects:**
 - **`evo_set_grip(side=..., position_rad=..., retain=True)`**: keeps the finger command across subsequent arm/body moves while armed and leased, and **allows a stationary finger blocked by an object to succeed** (reporting `grip_result.position_reached: false` with `state: "succeeded"`).
@@ -24,7 +35,7 @@ Each gripper is driven by one actuated revolute joint (`left_finger_joint1` or `
 
 ## Palm-to-pad offset
 
-Cartesian tools (`evo_follow_path`, `evo_move_eef`, `evo_move_pair`) target `left_palm` or `right_palm`, not the finger tips. Use a measured palm-to-pad offset at the working jaw angle when available, or start from nominal geometry and close the final few centimetres visually using opposite-wrist RGB-D + head views ([visual-servoing](../visual-servoing/SKILL.md)). For clean release on thin/flexible items, rotate the open fixed finger downward toward the support surface before withdrawing opposite the toe so material does not snag on the fixed finger.
+Cartesian tools (`evo_follow_path`, `evo_move_eef`, `evo_move_pair`) target `left_palm` or `right_palm`, not the finger tips. Use a measured palm-to-pad offset at the working jaw angle when available, or start from nominal geometry and close the final few centimetres visually using opposite-wrist RGB-D + head views ([visual-servoing](../visual-servoing/SKILL.md)). For clean release, support the material and check both fingers through opening and withdrawal. On fixed-jaw hardware, watch the fixed toe for snags.
 
 ## Pick, carry, and place workflow
 

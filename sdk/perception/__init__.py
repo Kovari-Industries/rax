@@ -19,6 +19,7 @@ from .camera import (
     project_points_to_image as project_points,
 )
 from .change import (
+    OPENARM_FINE_TIP_NIP_IN_PALM_M,
     align_frames_ransac,
     measure_background_compensated_change,
     measure_contact_adjacent_motion,
@@ -55,6 +56,7 @@ from .plane import (
 cli_overlay = cli_table_overlay
 
 __all__ = [
+    "OPENARM_FINE_TIP_NIP_IN_PALM_M",
     "align_frames_ransac",
     "backproject_depth",
     "build_cli_parser",

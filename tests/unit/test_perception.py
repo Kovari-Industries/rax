@@ -606,6 +606,37 @@ def test_contact_adjacent_motion_separates_retained_empty_and_drifting_observer(
     )
     assert res_ok["valid"] is True and res_ok["retained"] is True and res_ok["verdict"] == "retained"
     assert ov_path.is_file()
+    assert res_ok["tips_in_view"] and res_ok["new_foreground_fraction"] > 0.025
+    np.testing.assert_allclose(res_ok["tip_in_palm_m"], [-0.01819465, 0, 0.04564])
+
+    def check_lift(after, *, palm=tp1, observer=t_bc, **kwargs):
+        return measure_contact_adjacent_motion(
+            before_bgr, after, k=k, camera_to_base=t_bc, camera_to_base_after=observer,
+            working_palm_before=tp0, working_palm_after=palm,
+            foreground_hsv_bounds=hsv_bounds, stride=1, min_pixels=80, **kwargs,
+        )
+
+    shadow = after_empty.copy()
+    shadow[np.all(shadow == 230, axis=2)] = 150
+    darkened = check_lift(shadow)
+    assert darkened["adjacent_diff_p95"] > darkened["change_threshold"]
+    assert darkened["new_foreground_fraction"] == 0
+    assert darkened["verdict"] == "uncertain" and not darkened["retained"]
+    assert check_lift(after_retained, palm=tp0)["verdict"] == "uncertain"
+
+    outside = tp1.copy()
+    outside[:3, 3] -= x_axis * 0.4
+    offscreen = check_lift(after_retained, palm=outside, max_ray_distance_m=1.0,
+                           near_ray_distance_m=1.0, max_plane_distance_m=1.0, exclusion_boxes_in_palm=())
+    assert not offscreen["tips_in_view"] and offscreen["verdict"] == "uncertain"
+
+    rotated = t_bc.copy()
+    angle = 0.02
+    c, s = np.cos(angle), np.sin(angle)
+    rotated[:3, :3] = t_bc[:3, :3] @ np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]])
+    turned = check_lift(after_retained, observer=rotated)
+    assert turned["observer_shift_m"] == 0 and turned["observer_contact_shift_m"] > 0.004
+    assert turned["verdict"] == "observer_moved" and not turned["retained"]
 
     res_empty = measure_contact_adjacent_motion(
         before_bgr, after_empty,

@@ -159,6 +159,7 @@ def test_bundle_preflight_and_hashes_pass():
     assert set(verified) == {"geometry.py", "gripper_profiles.json", "perception.py", "pickup.py", "policy.py", "qualification.py", "trajectories.py"}
     assert bundle.task == "fold_towel"
     assert bundle.parameters["gripper_profile"] == "openarm_fine_tip"
+    assert bundle.parameters["pickup"]["max_retries"] == 2  # Includes the initial closure.
     assert bundle.status == "rehearsed"
 
     caps = {
@@ -175,6 +176,32 @@ def test_bundle_preflight_and_hashes_pass():
 
     preflight = run_preflight_checks([BUNDLE_DIR], skip_lint=False, skip_types=False)
     assert preflight["ok"], preflight
+
+
+def test_kovari_step_tips_and_mount_match_palm_profile():
+    from sdk.perception import OPENARM_FINE_TIP_NIP_IN_PALM_M
+
+    profile = _load_bundle_mod("geometry").load_gripper_profile("openarm_fine_tip")
+    # KOVARI NEW GRIPPERS (2026-08-25), both variants. STEP Y -> palm Z,
+    # STEP Z -> -palm Y. The modeled 10 mm rubber face ends flush with the toe.
+    center_x = (-22.5 - 13.889013) / 2
+    expected_nip = np.array([center_x, 0, 78 - 5 - 27.36]) / 1000
+    np.testing.assert_allclose(profile.nip_in_palm_m, expected_nip, atol=1e-6)
+    np.testing.assert_allclose(OPENARM_FINE_TIP_NIP_IN_PALM_M, profile.nip_in_palm_m)
+    assert profile.pad_face_vertices_in_palm_m[:, 2].max() == pytest.approx(0.05064)
+    for opening in (0, 0.5, 1):
+        for sign in (-1, 1):
+            # The positive STEP Z finger has an additional mounting tab.
+            points = [(-22.5, 78, 0), (-13.889, 78, 2.1745), (-24.5, 66, 0), (-6.98575, 66, 0)]
+            if sign == -1:
+                points += [(-30.5, 0, 31.6), (-31.3, 5, 31.6)]
+            for x, y, z in points:
+                point = np.array([x, sign * (2 + z + opening * 47.4), y - 27.36]) / 1000
+                assert any(
+                    np.all(point >= box.closed_min_m + opening * box.opening_translation_per_unit_m - 1e-9)
+                    and np.all(point <= box.closed_max_m + opening * box.opening_translation_per_unit_m + 1e-9)
+                    for box in profile.self_mask_boxes_in_palm if box.part_type == "metal"
+                )
 
 
 @pytest.mark.parametrize("profile_name", ["openarm_stock", "openarm_fine_tip"])

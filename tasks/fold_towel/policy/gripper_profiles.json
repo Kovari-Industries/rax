@@ -1,6 +1,6 @@
 {
   "openarm_fine_tip": {
-    "cad_source": "Anchorpoint d93f4bc fine_tip_flange_{left-2,right-1}.STL, v3 palm registration and 2 mm rubber in Evo anchorpoint_hand.xacro",
+    "cad_source": "Anchorpoint d93f4bc fine_tip_flange_{left-2,right-1}.STL, Evo v3 palm registration and 2 mm rubber. KOVARI NEW GRIPPERS STEP, 2026-08-25, printed and McMaster share the 78 mm tip. CAD LEFT maps to palm -Y. Mount box covers both variants.",
     "full_aperture_m": 0.0948,
     "joint_closed_rad": 0.0,
     "joint_open_margin_rad": 0.02,
@@ -43,6 +43,13 @@
         "closed_max_m": [0.0245, -0.002, 0.05164],
         "closed_min_m": [-0.0245, -0.0495, -0.04061],
         "name": "right_finger_metal",
+        "opening_translation_per_unit_m": [0.0, -0.0474, 0.0],
+        "part_type": "metal"
+      },
+      {
+        "closed_max_m": [-0.0245, -0.006, -0.02236],
+        "closed_min_m": [-0.0313, -0.0356, -0.02736],
+        "name": "right_finger_mount",
         "opening_translation_per_unit_m": [0.0, -0.0474, 0.0],
         "part_type": "metal"
       },
