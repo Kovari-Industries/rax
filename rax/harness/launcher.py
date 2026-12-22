@@ -428,6 +428,8 @@ def start_robot_service(config, deployed, log, *, started_at, timeout=120, runti
             '--socket', str(socket), '--started-at', str(started_at)]
     if deployed.get('read_only') or (runtime.get('policy_bundle') and not runtime.get('policy_execute')):
         args.append('--read-only')
+    if deployed.get('interactive') and not runtime.get('policy_bundle'):
+        args.append('--interactive')
     if runtime.get('gemini_key_file'):
         args += ['--key-file', runtime['gemini_key_file'], '--gemini-provider', runtime.get('gemini_provider', 'openrouter')]
     environment = {**os.environ, 'PYTHONPATH': str(PROJECT)}
@@ -463,7 +465,9 @@ def launch(config, deployed, *, prompt, interactive=True, seconds=None):
         try:
             environment = agent_environment(deployed)
             command = [str(deployed['claude']), *claude_arguments(deployed, prompt=prompt, interactive=interactive)]
-            server = start_robot_service(config, deployed, log, started_at=started_at)
+            server = start_robot_service(
+                config, {**deployed, 'interactive': interactive}, log, started_at=started_at,
+            )
             agent = subprocess.Popen(command, cwd=deployed['workspace'], env=environment)
             return agent.wait(timeout=max(0, deadline - time.monotonic()))
         finally:
