@@ -18,6 +18,7 @@
       "rate_limit_speed_factor": 0.65,
       "sag_compensation": false,
       "strict_dynamics_check": false,
+      "auto_contact_seating": true,
       "use_contact_stop": false
     },
     "fold1": {
@@ -140,10 +141,8 @@
       "hover_refine_max_xy_m": 0.04,
       "hover_refine_max_z_m": 0.015,
       "hover_speed_scale": 0.65,
-      "inset_candidates": [
-        0.15,
-        0.22
-      ],
+      "inset_candidates": [0.15, 0.22],
+      "ridge_gather_m": 0.003,
       "jaw_axis_mode": "along_edge",
       "left_yaw_offset_deg": 0.0,
       "lift_speed_scale": 1.0,
@@ -231,7 +230,7 @@
     "method": "sim_to_real_policy_transfer",
     "min_flat_cloth_fraction": "Stationary wrist replays showed sparse raised clutter shifting the outline. Require nine tenths of resolved foreground near the table before excluding height outliers from the paired fit. Preserve both independent registration masks.",
     "observation_framing": "Resting wrists produced a narrow false table. Require broad paired support at the raised viewing pose for observation. Aim the wrists using measured tracking and serial-matched projections. Check combined coverage beyond the fitted hems by the edge tolerance.",
-    "pickup": "December manual pickups support partial opening and retained closure. Use a higher hover after early table contact. Tighten aperture and requested nip height on measured misses, keeping the original full-hand clearance floor for every attempt. Repeated misses on an unchanged edge in 4e9d27 motivate limiting each stage to two attempts including the initial closure.",
+    "pickup": "December manual pickups support partial opening and retained closure. The observed ridge pickup motivates a steep straddle and a finishing gather of one quarter the initial sweep. Enable calibrated touchdown automatically and recheck both monitors before continuing. Use a higher hover after early table contact. Tighten aperture and requested nip height on measured misses, keeping the original full-hand clearance floor for every attempt. Repeated misses on an unchanged edge in 4e9d27 motivate limiting each stage to two attempts including the initial closure.",
     "qualification": "Offline fixed-scene RGB-D replay and simulated perpendicular folds. Physical tracking and camera alignment still require station qualification.",
     "self_mask_depth_margin_m": "Allow for registered depth noise and mount uncertainty beyond each projected CAD box. Missing depth retains the projected mask.",
     "source_bundle": "evo-sim@b4a6cc9 outputs/pixel-code-policy/candidates-r8-neon/neon-v4-apex",
@@ -244,10 +243,10 @@
     "geometry.py": "173c0137439cc6082355fdef66205bb562df9063f23ed95264a25fcdf2918510",
     "gripper_profiles.json": "c26e7e49ff53240c29b5754fc43fb7d8c74588c991d5726c9755a4de96be471e",
     "perception.py": "62ada60b859b92ff900474bf5d67e2441a4276b118f9896b6a7f0afb1df43757",
-    "pickup.py": "a0f9d336a0b1b255ab51c3bfad67ca93f74c429cbec903ef7d7ecf3723d4ecc8",
-    "policy.py": "a9ece89bba29216e37d9008f9ca88a72473dd53cfd9334885576ec14df6c2110",
-    "qualification.py": "03a6a8e389e2715948722df066ba88c92519c265263de4848530db02c9d39c54",
-    "trajectories.py": "f52a091674d3ccf29551f98adb6030c524c8529e04a65a4c936a44d826031c9c"
+    "pickup.py": "429be853ee34a6ebd42bc345850336d3ac3087b0e88a221245cb43dd94927606",
+    "policy.py": "7389675036e940ebc2befe123e0d8ecd26c6e2e731ac9685f01597e029c5ccff",
+    "qualification.py": "5b065d9caf4e599656dcc43cbf4acab038d2508b0dc6c6b920094bf6b09331e1",
+    "trajectories.py": "a694931afe731f4ab48847b0f6cdf363ce261fd93cc09213f9beceb51c4b2dc6"
   },
   "status": "rehearsed",
   "structure": {

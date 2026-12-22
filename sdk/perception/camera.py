@@ -14,6 +14,7 @@ from ..geometry import (
     invert_se3,
     on_measured_plane,
     pose_to_se3,
+    rotation_matrix_to_quat_xyzw,
     unit_vector,
 )
 
@@ -252,6 +253,65 @@ def calibration_fields(data: Mapping[str, Any]) -> dict[str, Any]:
     if out.get("d") is not None and "distortion" not in out:
         out = {**out, "distortion": out["d"]}
     return out
+
+
+def register_head_pitch(evo: Any, frame: Mapping[str, Any], corners_px: Any, plane_normal: Any,
+                        pitch_limits: Mapping[str, float]) -> dict[str, Any]:
+    """Register one exposure from a measured rectangular tabletop, in cyclic corner order.
+
+    Use two vanishing directions to estimate a pitch residual. Only the optical
+    transform changes. Keep encoder feedback untouched for all robot motion.
+    """
+    if (frame.get("geometry_validated") is not True or frame.get("registration_override")
+            or (frame.get("calibration") or {}).get("parent_link") != "head_link"):
+        raise ValueError("Original registered head_link exposure required")
+    corners = np.asarray(corners_px, dtype=float)
+    if (corners.shape != (4, 2) or not np.isfinite(corners).all() or np.any(corners < 0)
+            or np.any(corners >= [frame["width"], frame["height"]])
+            or not cv2.isContourConvex(corners.astype(np.float32))):
+        raise ValueError("Four visible rectangular tabletop corners in cyclic order required")
+    intr = frame["intrinsics"]
+    rays = undistort_pixels(corners, intr["k"], intr.get("d", ()), distortion_model=intr.get("distortion_model"))
+    a, b, c, d = np.column_stack((rays, np.ones(4)))
+    across = unit_vector(np.cross(np.cross(a, b), np.cross(d, c)))
+    along = unit_vector(np.cross(np.cross(a, d), np.cross(b, c)))
+    # Reject a skewed quadrilateral or a non-pitch rotation instead of fitting it as tilt.
+    angular_error = math.sin(math.radians(3))
+    if abs(across @ along) > angular_error:
+        raise ValueError("Tabletop edges disagree with rectangular registration")
+    optical = pose_to_se3(frame["camera_to_base"])
+    normal = optical[:3, :3] @ unit_vector(np.cross(across, along))
+    up = unit_vector(plane_normal)
+    if normal @ up < 0:
+        normal = -normal
+    joints = frame["capture_time_state"]["positions"]
+    key = "neck_pitch_joint"
+    base_pitch = float((frame.get("neck_pitch_registration") or {}).get("effective_rad", joints[key]))
+    lo, hi = pitch_limits["lower"], pitch_limits["upper"]
+
+    def head(pitch):
+        if not lo <= pitch <= hi:
+            raise ValueError("Head registration outside neck limits")
+        fk = evo.fk_safe(["head_link"], joints={**joints, key: pitch})
+        return pose_to_se3(fk["poses"]["head_link"])
+
+    start = head(base_pitch)
+    step = math.copysign(min(.01, (hi - lo) / 4), (lo + hi) / 2 - base_pitch)
+    sample = head(base_pitch + step)
+    axis = unit_vector(cv2.Rodrigues(sample[:3, :3] @ start[:3, :3].T)[0].ravel() / step)
+    n = unit_vector(normal - axis * (normal @ axis))
+    u = unit_vector(up - axis * (up @ axis))
+    residual = math.atan2(float(axis @ np.cross(n, u)), float(n @ u))
+    effective = base_pitch + residual
+    delta = head(effective) @ invert_se3(start)
+    if (delta[:3, :3] @ normal) @ up < math.cos(math.radians(3)):
+        raise ValueError("Head registration inconsistent with table normal")
+    corrected = delta @ optical
+    return {**frame, "camera_to_base": {"position": corrected[:3, 3].tolist(),
+                                        "quaternion_xyzw": rotation_matrix_to_quat_xyzw(corrected[:3, :3])},
+            "registration_override": {"capture_us": frame["capture_us"], "reported_rad": joints[key],
+                                      "residual_rad": residual, "effective_rad": effective,
+                                      "offset_rad": effective - joints[key], "table_corners_px": corners.tolist()}}
 
 
 def camera_transform(calibration: Mapping[str, Any]) -> Any:

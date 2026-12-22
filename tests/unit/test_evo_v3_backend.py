@@ -231,6 +231,38 @@ def test_tool_rpc_timeout(tmp_path, monkeypatch, name, args, rpc_kwargs):
     rpc.assert_called_once_with(name.removeprefix("evo_"), args, **rpc_kwargs)
 
 
+@pytest.mark.parametrize("kind", ["follow_path", "move_pair"])
+@pytest.mark.parametrize("count,timeout", [(1, 20.0), (3, 60.0)])
+def test_path_preparation_has_identical_deadlines(tmp_path, kind, count, timeout):
+    client = EvoV3Backend(SimpleNamespace(root=tmp_path, backend_options={}))
+    client.lease.session_id = "test-session"
+    client.lease.rpc = Mock(return_value={"state": "accepted", "action_id": "a"})
+    args = {"frame": "base_link", "waypoints": [{}] * count}
+    client._native_call("evo_preview", {"action": {"kind": kind, **args}})
+    client._native_call("evo_" + kind, args)
+    assert [c.kwargs["timeout"] for c in client.lease.rpc.call_args_list] == [timeout, timeout]
+
+
+def test_retention_survives_other_hand_retry_and_is_not_restored_after_a_stop(tmp_path):
+    client = EvoV3Backend(SimpleNamespace(root=tmp_path, backend_options={}))
+    client.lease.session_id = "test-session"
+    rpc = client.lease.rpc = Mock(return_value={"state": "accepted", "action_id": "a"})
+    client.call("evo_set_grip", {"side": "right", "position_rad": 0., "retain": True})
+    release = {"side": "left", "position_rad": -.2, "retain": False}
+    client.call("evo_set_grip", release)
+    assert rpc.call_args.kwargs["required_grips"] == {"right_finger_joint1": 0.}
+    rpc.side_effect = EvoRefused("missing or changed retained grip: right_finger_joint1")
+    with pytest.raises(EvoRefused, match="retained grip"):
+        client.call("evo_move_neck", {"yaw_rad": 0., "pitch_rad": 0.})
+    assert rpc.call_args.kwargs["required_grips"] == {"right_finger_joint1": 0.}
+    rpc.side_effect = None
+    client.call("evo_hold", {})
+    assert rpc.call_args.kwargs == {"timeout": .2}
+    client.call("evo_set_grip", dict(release, side="right"))
+    assert "required_grips" not in rpc.call_args.kwargs
+    assert not client._required_grips
+
+
 @pytest.mark.parametrize("last", [None, {"action_id": "prior"}, {"action_id": "old", "start_source_us": 1}])
 def test_motion_timeout_verified_idle(tmp_path, last):
     client = EvoV3Backend(SimpleNamespace(root=tmp_path, backend_options={}))

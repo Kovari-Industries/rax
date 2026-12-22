@@ -231,3 +231,48 @@ def test_digest_surfaces_pickup_endpoint_signed_tracking_summary_and_stalls(tmp_
     assert trk["failures"][0]["tracking_rms_rad"] == 0.062
     assert ts["first_divergence"]["source"] == "pickup_action_failed"
     assert ts["first_divergence"]["reason"] == "target tracking stalled"
+
+
+def test_manual_fold_pickup_requires_full_motion_preview(tmp_path):
+    from rax.service.dispatch import ToolDispatcher
+
+    config = SimpleNamespace(root=tmp_path, task="fold_towel", robot="evo-v3", task_plugin=None)
+    tools = ("evo_set_grip", "evo_preview", "evo_hold", "evo_status")
+    valid = False
+    commands = []
+
+    def backend_call(name, args):
+        if name == "evo_preview":
+            return {"valid": valid}, []
+        if name == "evo_status":
+            return {"last_action": {"state": "failed"}}, []
+        commands.append(name)
+        return {"action_id": "motion"}, []
+
+    backend = SimpleNamespace(tools=lambda: [{"name": t} for t in tools], call=backend_call)
+    dispatcher = ToolDispatcher(SimpleNamespace(config=config, audit=lambda row: None), backend, None)
+    grip = {"side": "right", "position_rad": 0., "retain": True}
+    path = [dict(midpoint=[x, 0., z], separation=[0, width, 0],
+                 left_contact_in_palm_m=[0, 0, .05], right_contact_in_palm_m=[0, 0, .05])
+            for x, z, width in ((.4, .2, .3), (.4, .02, .3), (.41, .02, .3), (.41, .06, .3),
+                                (.5, .17, .3), (.6, .03, .3), (.61, .03, .33), (.61, .1, .33))]
+
+    def preview(points):
+        dispatcher.call("evo_preview", {"action": {"kind": "move_pair", "frame": "base_link", "waypoints": points}})
+
+    preview(path)
+    assert dispatcher.call("evo_set_grip", grip)["isError"]
+    valid = True
+    preview(path[:4])
+    assert dispatcher.call("evo_set_grip", grip)["isError"] and not commands
+    preview(path)
+    assert not dispatcher.call("evo_set_grip", grip).get("isError")
+    valid = False
+    preview(path)
+    assert dispatcher.call("evo_set_grip", grip)["isError"]
+    valid = True
+    preview(path)
+    dispatcher.call("evo_status", {})
+    assert dispatcher.call("evo_set_grip", grip)["isError"]
+    assert not dispatcher.call("evo_set_grip", dict(grip, retain=False)).get("isError")
+    assert commands == ["evo_set_grip", "evo_set_grip"]

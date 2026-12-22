@@ -10,7 +10,11 @@ Jetson Orin.
 The workspace builder mounts the hash-checked planning modules declared in
 `policy.json` in the task workspace’s `api/task_planner/` directory. The RGB adapter
 `qualification.preview_rgb` projects the head image with its capture-time
-camera pose and a separately registered table plane. It uses the same CAD
+camera pose and a separately registered table plane. For a neck-mounted head,
+supply current rectangular table corners in cyclic order unless the station
+already reports an optical pitch correction. RAX uses the measured normal and
+capture-time head FK to correct the lens position and attitude together.
+Reacquire corners after any manual head move. It uses the same CAD
 profile, hem support, pickup geometry, preview through withdrawal, predicted
 half and supported reposition search as the bundled policy. RGB plans are
 read-only. The bundle keeps its depth, station and proof-lift checks.
@@ -73,8 +77,11 @@ Before motion, the policy queries both contact frames at closed and open
 angles with read-only `evo_fk` (using `verification.gripper_urdf_tol_m`,
 default 5 mm) and probes `evo_dynamics` for sag/contact estimates. The shipped policy requires gripper model, proof-lift,
 laydown, intermediate and terminal checks. Station pickups require confirmed
-impedance commands. Enabling `dynamics.use_contact_stop` also requires
-calibrated force estimates on both arms. A dry preview
+impedance commands. By default, `dynamics.auto_contact_seating` guards descent
+and gather when both arms have calibrated force estimates. If unavailable
+at startup, use the measured clearance checks. Losing a monitor once enabled
+stops pickup. Enabling `dynamics.use_contact_stop` makes calibration mandatory
+and also guards hover and laydown. A dry preview
 can still evaluate geometry with missing force data. Inspect the
 `pickup_readiness` trace event separately.
 
@@ -82,9 +89,11 @@ can still evaluate geometry with missing force data. Inspect the
 descent and gather so Evo monitors the moving arm. Only a measured descent
 contact within the endpoint limits can adjust the gather. Each hand keeps
 its own measured clearance. A second independent proof checks retention.
-Two confirmed misses allow a fresh plan. For a single miss, only the empty
-hand retries and the other stays closed. Ambiguous or lost grips stop the
-fold. The aperture and requested height tighten within the attempt budget,
+Repeated evidence of an empty hand permits steep re-entry across the gathered
+edge with a short finishing sweep. Preview the changed path through withdrawal.
+For a single miss, inspect from the previous hover and turn only the empty
+wrist at clearance height. Keep the other grip fixed. Ambiguous or lost grips
+stop the fold. The aperture and requested height tighten within the attempt budget,
 with the same minimum full-hand clearance on every attempt.
 
 Real hardware safety checks are always enforced regardless of bring-up flags:

@@ -71,6 +71,45 @@ class ObservationPath:
                 self.pending = None
 
 
+class FoldPreview:
+    """Require a complete paired fold before the first towel pickup, even for direct RGB calls."""
+
+    def __init__(self):
+        self.ready = False
+
+    @staticmethod
+    def complete(action):
+        # Shared planner order: hover, descent, gather, proof, carry, lower, withdraw, lift.
+        path = action.get('waypoints') or ()
+        if action.get('kind') != 'move_pair' or action.get('frame') != 'base_link' or len(path) < 8:
+            return False
+        if not all(wp.get('left_contact_in_palm_m') and wp.get('right_contact_in_palm_m') for wp in path):
+            return False
+        points = [wp['midpoint'] for wp in path]
+        hover, seat, gather, proof = points[:4]
+        lower, withdraw, clear = points[-3:]
+        return (hover[2] > seat[2] and proof[2] > gather[2]
+                and max(p[2] for p in points[4:-3]) > lower[2]
+                and math.dist(gather[:2], lower[:2]) > math.dist(seat[:2], gather[:2])
+                and path[-2]['separation'] != path[-3]['separation'] and clear[2] > withdraw[2])
+
+    def before(self, name, arguments):
+        if name in ('evo_hold', 'evo_cancel', 'evo_drive', 'evo_move_carriage', 'evo_move_neck'):
+            self.ready = False
+        if name == 'evo_preview' and self.complete(arguments['action']):
+            self.ready = False
+        if name == 'evo_set_grip' and arguments.get('retain') and not self.ready:
+            raise PermissionError('Preview the full tabletop fold through withdrawal before retaining a grip')
+
+    def record(self, name, arguments, result):
+        if name == 'evo_preview' and self.complete(arguments['action']):
+            self.ready = result.get('valid') is True
+        elif name in ('evo_status', 'evo_action_status'):
+            last = (result.get('last_action') or {}) if name == 'evo_status' else result
+            if last.get('state') in ('failed', 'cancelled', 'blocked'):
+                self.ready = False
+
+
 class ToolDispatcher:
     """Apply one session's tool permissions, concurrency policy, and audit hooks."""
 
@@ -92,6 +131,9 @@ class ToolDispatcher:
         if observe_only and (read_only or plugin):
             raise ValueError('Conflicting observation permissions')
         self.observation_path = ObservationPath(session.config) if observe_only else None
+        self.fold_preview = (FoldPreview() if not (plugin or read_only or observe_only)
+                             and getattr(session.config, 'robot', None) == 'evo-v3'
+                             and getattr(session.config, 'task', None) == 'fold_towel' else None)
         self.read_only = read_only
         self.permitted = PREVIEW_TOOLS | {'evo_move_body', 'evo_cancel'} if observe_only else PREVIEW_TOOLS
         self.mcp_surface = mcp_surface
@@ -247,6 +289,8 @@ class ToolDispatcher:
                 self.observation_path.previewed = False
             elif name == 'evo_move_body':
                 self.observation_path.admit(arguments)
+        if self.fold_preview:
+            self.fold_preview.before(name, arguments)
         if self.plugin and name == 'evo_preview':
             self.plugin.before_preview(arguments['action'])
         failure['stage'] = 'robot_execution'
@@ -256,6 +300,8 @@ class ToolDispatcher:
             value, images = self.backend.call(name, arguments)
         if self.observation_path:
             self.observation_path.record(name, arguments, value)
+        if self.fold_preview:
+            self.fold_preview.record(name, arguments, value)
         if name == 'evo_capabilities':
             # The Evo backend admits only known optional contract extensions.
             self._backend_tools = {t['name']: t for t in self.backend.tools()}
@@ -293,6 +339,8 @@ class ToolDispatcher:
                     if self.closing.is_set():
                         raise RuntimeError('Frontend is closing')
                     value, images = self.backend.call('evo_action_status', poll_args)
+                    if self.fold_preview:
+                        self.fold_preview.record('evo_action_status', poll_args, value)
                     if self.plugin:
                         value, images = self.plugin.after_backend_call('evo_action_status', poll_args, value, images)
             except Exception as exc:

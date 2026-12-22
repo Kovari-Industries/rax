@@ -19,9 +19,64 @@ class Reposition:
     offset: np.ndarray
 
 
+def contact_stop(side: str, normal: np.ndarray, params: Mapping[str, Any]) -> dict[str, Any]:
+    dyn = params.get("dynamics", {})
+    return {"side": side, "normal_base": [round(float(-v), 6) for v in np.asarray(normal, dtype=np.float64)],
+            "max_normal_n": float(dyn.get("contact_stop_max_normal_n", 4.0)),
+            "min_z_score": float(dyn.get("contact_stop_min_z_score", 3.5)),
+            "debounce_ticks": int(dyn.get("contact_stop_debounce_ticks", 3))}
+
+
+def contact_error(receipt: Mapping[str, Any], guard: Mapping[str, Any] | None, phase: str) -> str:
+    """A verified physical stop is necessary, even for an expected touchdown."""
+    if receipt.get("state") != "succeeded" or receipt.get("physical_stop_verified") is not True:
+        return "unverified_pickup_stop"
+    sample = receipt.get("contact_stop")
+    reason = receipt.get("reason")
+    if reason == "completed" and sample is None:
+        return ""
+    if guard is None or reason != "contact_detected" or phase != "descend":
+        return f"unexpected_pickup_stop:{phase}:{reason}"
+    if not isinstance(sample, Mapping) or sample.get("side") != guard["side"] or sample.get("ridge_adapted") is not True:
+        return "unverified_contact_sample"
+    for key, limit in (("normal_force_n", "max_normal_n"), ("z_score", "min_z_score"),
+                       ("consecutive_hits", "debounce_ticks")):
+        value = sample.get(key)
+        if type(value) not in (float, int) or not math.isfinite(value) or value < guard[limit]:
+            return f"invalid_contact_sample:{key}"
+    return ""
+
+
+def seating_target(wp, side, profile, origin, normal, floor):
+    """Project the paired plan onto one hand and preserve measured early touchdown."""
+    sign = 1 if side == "left" else -1
+    pos = np.asarray(wp["midpoint"]) + sign * 0.5 * np.asarray(wp["separation"])
+    quat = np.asarray(wp[f"{side}_quaternion_xyzw"])
+    clearance = profile.hand_min_table_clearance(pos, quat, origin, normal)
+    pos = pos + max(0., floor - clearance) * np.asarray(normal)
+    return {side: {"position": pos.tolist(), "quaternion_xyzw": quat.tolist(),
+                   "contact_in_palm_m": list(map(float, profile.nip_in_palm_m))},
+            "speed_scale": wp["speed_scale"]}
+
+
+def seating_endpoint(target, pos, quat, profile, origin, normal, limit, floor):
+    """Use the same measured wrist, contact and whole-hand CAD tests on both pickup paths."""
+    error = float(np.linalg.norm(np.asarray(pos) - target["position"]))
+    nip_error = float(np.linalg.norm(profile.nip_position_from_palm(pos, quat)
+                                     - profile.nip_position_from_palm(target["position"], target["quaternion_xyzw"])))
+    height = float(profile.hand_min_table_clearance(pos, quat, origin, normal))
+    why = ""
+    if not (error <= limit and nip_error <= limit):
+        why = "endpoint_missed"
+    elif not (height >= floor or math.isclose(height, floor, rel_tol=1e-12)):
+        why = "clearance_lost"
+    return why, height, error, nip_error
+
+
 class ApproachChecks:
-    def __init__(self, runner: Any, *, supported_strip_m: float | None = None) -> None:
+    def __init__(self, runner: Any, *, supported_strip_m: float | None = None, ridge: bool = False) -> None:
         self.runner = runner
+        self.ridge = ridge
         self.supported_strip_m = supported_strip_m
         self.predicted_reposition_m = 0.0
 
@@ -577,6 +632,8 @@ class ApproachChecks:
                 plan, overlay = r.traj.build_candidate_plan(
                     fp, index, r.table_plane, r.params, {**cand, "direction": direction}, apply_reach_clamp=False,
                 )
+                if self.ridge and not predicted:
+                    plan, overlay = r.traj.ridge_pickup(plan, r.table_plane, overlay)
                 if previous is not None and abs(float(plan.travel_dir_base @ previous)) > axis_limit:
                     break
                 event: dict[str, Any] = {"fold": index, "direction": direction, "predicted": predicted, **cand}
@@ -637,6 +694,7 @@ class ApproachChecks:
 def preview_rgb(
     ctx: Any, *, observation: Mapping[str, Any], table_origin: Any, table_normal: Any,
     first_fold: Mapping[str, Any] | None = None, settled: bool = False, supported_strip_m: float = 0.,
+    table_corners_px: Any = None, ridge: bool = False,
 ) -> dict[str, Any]:
     """Preview from a registered head frame inside a generated task workspace. No actuation."""
     from importlib import import_module
@@ -677,6 +735,17 @@ def preview_rgb(
     caps = ctx.value("evo_capabilities")
     if not evo.station_supports_tool(caps, "evo_ik"):
         return result(False, "missing_evo_ik")
+    if table_corners_px is not None:
+        camera = import_module("api.perception.camera")
+        try:
+            meta = camera.register_head_pitch(model, meta, table_corners_px, normal,
+                                              caps["model"]["limits"]["neck_pitch_joint"])
+        except (KeyError, TypeError, ValueError, RuntimeError) as exc:
+            return result(False, f"head_registration_failed:{exc}")
+        measured["registration_override"] = meta["registration_override"]
+    elif (meta.get("calibration") or {}).get("parent_link") == "head_link" and not meta.get("neck_pitch_registration"):
+        return result(False, "head_table_corners_required")
+    measured["camera_to_base"] = meta["camera_to_base"]
     # Use the recorded arm and head geometry from this exposure for self-masking.
     poses = model.fk_safe(["left_palm", "right_palm"], joints=state["positions"])["poses"]
     palms = tuple(geometry.pose_to_se3(poses[s + "_palm"]) for s in ("left", "right"))
@@ -698,7 +767,7 @@ def preview_rgb(
                              evo=model, evo_sdk=evo, caps=caps, has_ik=True, contact_ik=contact_ik, execute=False,
                              preview_action=preview, mode="observe_only", use_sag=params["dynamics"]["sag_compensation"],
                              trace=measured["trace"])
-    checks = ApproachChecks(runner, supported_strip_m=supported_strip_m)
+    checks = ApproachChecks(runner, supported_strip_m=supported_strip_m, ridge=ridge)
     previous = None if first_fold is None else geometry.unit_vec3(first_fold["travel_dir_base"])
     plan, overlay, reason = checks.qualified_plan(fp, 1 if first_fold is None else 2, previous)
     distance = 0.
@@ -712,9 +781,18 @@ def preview_rgb(
         return result(False, reason)
     path = (trajectories.nominal_reposition_path(plan, distance, profile, plane, overlay) if distance
             else trajectories.nominal_fold_path(plan, profile, plane, overlay))
+    previewed = evo.scale_pair_waypoints(path, limits)
     measured.update(direction=plan.direction_name, travel_dir_base=plan.travel_dir_base.tolist(),
+                    ridge=bool(ridge and not distance), table_normal=normal.tolist(),
+                    table_origin=origin.tolist(), sag_compensation=runner.use_sag,
+                    gripper_profile=params["gripper_profile"], open_fraction=overlay["pickup"]["open_fraction"],
+                    contact_guards={side: contact_stop(side, normal, params) for side in ("left", "right")},
+                    max_palm_error_m=params["verification"]["max_palm_error_m"],
+                    max_grasp_aperture_m=params["verification"]["max_grasp_aperture_m"],
+                    hover_speed_scale=overlay["pickup"]["hover_speed_scale"],
+                    pickup_pad_clearance_floor_m=params["pickup"]["pickup_pad_clearance_floor_m"],
                     predicted_reposition_m=checks.predicted_reposition_m, reposition_m=distance,
                     deferred_second_reason=reason, phase="reposition" if distance else f"fold{plan.fold_index}",
-                    pickup=trajectories.pickup_pinch_waypoints(plan, profile, plane, overlay),
-                    preview_waypoints=evo.scale_pair_waypoints(path, limits))
+                    pickup={"approach_and_gather": previewed[:3], "proof_lift": previewed[3:4]},
+                    preview_waypoints=previewed)
     return result(True, "")

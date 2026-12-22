@@ -22,8 +22,14 @@ verify the intact stack before planning fresh pickups for the second fold.
 In an RGB session, start with `api.task_planner.qualification.preview_rgb`
 or the equivalent `bimanual-towel-fold-transfer.plan_from_rgb`. Pass the
 current head observation and the independently registered table origin and
-upward normal in `base_link`. Check its projected outline and both grasp
-points in current views. Use the returned pickup and full path for review.
+upward normal in `base_link`. Supply the four current tabletop corners in
+cyclic order as `table_corners_px` for an uncorrected neck-mounted view.
+Re-register after a head move. Verify the projected outline and both contacts.
+Require a successful paired preview through carry, laydown and withdrawal
+before pickup. Pass that result as `fold_preview` to one shared `PickupGuard`.
+Form the ridge with an open shallow sweep. Lift clear, inspect the cloth and
+replan with `ridge=True` for a steep pinch across a visible ridge. Stop if
+either retained target disappears or changes. Recheck both hands and the cloth.
 Keep approach, seating, closure, proof lift, carry and release separate.
 A preview cannot verify a grasp or authorize motion. After release, pass
 the first plan's `measured` record and fresh settled evidence to replan.

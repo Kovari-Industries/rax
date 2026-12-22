@@ -16,7 +16,7 @@ plane, and stay within Evo v3's 32-waypoint ``evo_move_pair`` contract.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import importlib.util
 from itertools import zip_longest
 import math
@@ -309,6 +309,26 @@ def _from_table_3d(pts_th: np.ndarray, table_plane: Any) -> np.ndarray:
     for i in range(pts_th.shape[0]):
         out[i] = table_plane.table_2d_to_base(pts_th[i, :2], height_m=float(pts_th[i, 2]))
     return out
+
+
+def ridge_pickup(plan: FoldGeometryPlan, plane: Any, params: Mapping[str, Any], *,
+                 sides: tuple[str, ...] = ("left", "right")) -> tuple[FoldGeometryPlan, dict[str, Any]]:
+    """Re-enter from above across an already gathered edge without another full sweep."""
+    geom = _load_geometry()
+    pk = params["pickup"]
+    span = geom.unit_vec3(plan.left_grasp_base - plan.right_grasp_base)
+    pitch = math.radians(max(pk["pitch_candidates_deg"]))
+    angles = {}
+    for hand in sides:
+        inward = (-span if hand == "left" else span) if plan.side_hem else plan.travel_dir_base
+        tangent = geom.unit_vec3(np.cross(plane.normal, inward))
+        # Approach along the ridge so the closing axis stays parallel to the table.
+        if float(tangent @ span) * (1 if hand == "left" else -1) > 0:
+            tangent = -tangent
+        angles[hand + "_quat_xyzw"] = geom.build_grasp_palm_quat(
+            tangent, inward, plane.normal, pitch_down_rad=pitch)
+    cfg = dict(pk, gather_sweep_m=min(pk["gather_sweep_m"], pk["ridge_gather_m"]))
+    return replace(plan, selected_hover=None, **angles), dict(params, pickup=cfg)
 
 
 def pickup_pinch_waypoints(

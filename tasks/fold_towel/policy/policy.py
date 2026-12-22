@@ -42,14 +42,6 @@ def _import_sdk(submod: str) -> Any:
     raise ImportError(f"Neither api.{submod} nor sdk.{submod} is importable")
 
 
-def _contact_stop(side: str, normal: np.ndarray, params: Mapping[str, Any]) -> dict[str, Any]:
-    dyn = params.get("dynamics", {})
-    return {"side": side, "normal_base": [round(float(-v), 6) for v in np.asarray(normal, dtype=np.float64)],
-            "max_normal_n": float(dyn.get("contact_stop_max_normal_n", 4.0)),
-            "min_z_score": float(dyn.get("contact_stop_min_z_score", 3.5)),
-            "debounce_ticks": int(dyn.get("contact_stop_debounce_ticks", 3))}
-
-
 def _is_fatal_laydown(error: str) -> bool:
     return error.startswith("laydown_interrupted:") or error == "robot_feedback_not_fresh"
 
@@ -70,8 +62,9 @@ class FoldRunner:
         self.geom = _load_bundle_module("geometry")
         self.perc = _load_bundle_module("perception")
         self.traj = _load_bundle_module("trajectories")
-        self.checks = _load_bundle_module("qualification").ApproachChecks(self)
-        self.pickup = _load_bundle_module("pickup").StationPickup(self, _contact_stop)
+        self.qualification = _load_bundle_module("qualification")
+        self.checks = self.qualification.ApproachChecks(self)
+        self.pickup = _load_bundle_module("pickup").StationPickup(self)
         self.evo_sdk, self.contract = _import_sdk("evo"), _import_sdk("policy_contract")
         self.evo = self.evo_sdk.Evo(ctx)
         self.contact_ik = _import_sdk("contact_ik")
@@ -243,6 +236,8 @@ class FoldRunner:
             res = self.evo.move_body_safe(action["targets"], speed_scale=float(action.get("speed_scale", 1.0)), wait_timeout_s=45.0, label=label, trace=self.trace, **self._motion_kw())
             return True, "", res
         if kind == "move_pair":
+            if self.pickup.active and self.pickup.holding:
+                self.pickup.require_retention(self.read_status(label + "_retention"))
             kw = self._motion_kw()
             kw["max_action_horizon_s"] = kw.pop("max_horizon_s")
             res = self.evo.move_pair_safe(action["waypoints"], frame=str(action.get("frame", "base_link")), sag_compensation=sag, contact_stop=contact_stop, wait_timeout_s=45.0, slerp_fn=self.geom.slerp_xyzw, label=label, trace=self.trace, **kw)
@@ -251,7 +246,7 @@ class FoldRunner:
 
     def _grip(self, opening_fraction: float, label: str, *, retain: bool = False, side: str = "both") -> tuple[bool, str, dict[str, Any]]:
         pos = self.profile.opening_fraction_to_joint_rad(float(opening_fraction))
-        return self.run_or_preview({"kind": "set_grip", "side": side, "position_rad": pos, "retain": retain}, label)
+        return self.pickup.grip(side, pos, retain, label)
 
     def _pair(self, waypoints: list[dict[str, Any]], label: str, *, sag: bool = False, contact_stop: dict[str, Any] | None = None) -> tuple[bool, str, dict[str, Any]]:
         return self.run_or_preview({"kind": "move_pair", "waypoints": waypoints}, label, sag=sag, contact_stop=contact_stop)
@@ -570,7 +565,7 @@ class FoldRunner:
 
         turn = plan.carry_yaw_deg if plan is not None else (0., 0.)
         s0_wps, apex_th = self.traj.second_fold_s0_carry_waypoints(start_l, start_r, q_l, q_r, crease_2d, self.profile, self.table_plane, self.params, carry_yaw_deg=turn)
-        contact = _contact_stop("left", self.table_plane.normal, self.params) if self.use_contact_stop else None
+        contact = self.qualification.contact_stop("left", self.table_plane.normal, self.params) if self.use_contact_stop else None
         self.set_impedance("carry_impedance_preset")
         ok_s0, _, _ = self._pair(s0_wps, "fold2_s0_carry", sag=self.use_sag)
 
@@ -858,7 +853,7 @@ class FoldRunner:
 
         f1_carry, f1_lower = self.traj.first_fold_hinge_waypoints(f1_l, f1_r, ql1, qr1, plan1.crease_line_2d, self.profile, self.table_plane, self.params, carry_yaw_deg=plan1.carry_yaw_deg)
         f1_cfg = self.params["fold1"]
-        f1_contact = _contact_stop("left", self.table_plane.normal, self.params) if self.use_contact_stop else None
+        f1_contact = self.qualification.contact_stop("left", self.table_plane.normal, self.params) if self.use_contact_stop else None
         self.set_impedance("carry_impedance_preset")
         ok_c1, _, _ = self._pair(f1_carry, "fold1_carry", sag=self.use_sag)
         self.set_impedance("laydown_impedance_preset")

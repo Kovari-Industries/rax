@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-import math
 import time
 from typing import Any
 
@@ -11,36 +10,33 @@ import numpy as np
 SIDES = ("left", "right")
 
 
-def palm_target(wp: Mapping[str, Any], side: str) -> tuple[np.ndarray, np.ndarray]:
-    sign = 1 if side == "left" else -1
-    return (np.asarray(wp["midpoint"]) + sign * 0.5 * np.asarray(wp["separation"]),
-            np.asarray(wp[f"{side}_quaternion_xyzw"]))
-
-
-def contact_error(receipt: Mapping[str, Any], guard: Mapping[str, Any] | None, phase: str) -> str:
-    """A verified physical stop is necessary, even for an expected touchdown."""
-    if receipt.get("state") != "succeeded" or receipt.get("physical_stop_verified") is not True:
-        return "unverified_pickup_stop"
-    sample = receipt.get("contact_stop")
-    reason = receipt.get("reason")
-    if reason == "completed" and sample is None:
-        return ""
-    if guard is None or reason != "contact_detected" or phase != "descend":
-        return f"unexpected_pickup_stop:{phase}:{reason}"
-    if not isinstance(sample, Mapping) or sample.get("side") != guard["side"] or sample.get("ridge_adapted") is not True:
-        return "unverified_contact_sample"
-    for key, limit in (("normal_force_n", "max_normal_n"), ("z_score", "min_z_score"),
-                       ("consecutive_hits", "debounce_ticks")):
-        value = sample.get(key)
-        if type(value) not in (float, int) or not math.isfinite(value) or value < guard[limit]:
-            return f"invalid_contact_sample:{key}"
-    return ""
-
-
 class StationPickup:
-    def __init__(self, runner: Any, contact_stop: Any) -> None:
+    def __init__(self, runner: Any) -> None:
         self.r = runner
-        self.contact_stop = contact_stop
+        self.holding: set[str] = set()
+        self.seat_contact = False
+
+    def require_retention(self, status: Mapping[str, Any]) -> None:
+        if not self.holding:
+            return
+        r = self.r
+        error = r.evo_sdk.check_station_ready(status) or r.profile.grasp_aperture_error(
+            status, r.params["verification"]["max_grasp_aperture_m"], sides=tuple(sorted(self.holding)))
+        if error:
+            r.trace.append({"event": "grasp_invalidated", "reason": error, "hands": sorted(self.holding)})
+            raise RuntimeError(f"grasp_invalidated:{error}")
+
+    def grip(self, side: str, pos: float, retain: bool, label: str) -> tuple[bool, str, dict[str, Any]]:
+        if self.active and self.holding:
+            self.require_retention(self.r.read_status(label + "_retention"))
+        result = self.r.run_or_preview({"kind": "set_grip", "side": side, "position_rad": pos, "retain": retain}, label)
+        if self.active and result[0]:
+            changed = set(SIDES) if side == "both" else {side}
+            if retain:
+                self.holding.update(changed)
+            else:
+                self.holding.difference_update(changed)
+        return result
 
     @property
     def active(self) -> bool:
@@ -52,11 +48,17 @@ class StationPickup:
             return "pickup_impedance_required"
         if not r.evo_sdk.station_supports_tool(r.caps, "evo_follow_path"):
             return "guarded_pickup_path_required"
+        if self.active and not r.use_contact_stop and r.dyn.get("auto_contact_seating"):
+            _, self.seat_contact, _ = r.evo.probe_dynamics(
+                r.caps, sag=False, contact=True, require_calibrated_contact=True,
+                backoff_s=r.backoff, trace=r.trace,
+            )
+            r.trace.append({"event": "contact_seating", "enabled": self.seat_contact})
         return ""
 
     def force_error(self) -> str:
         r = self.r
-        if not r.dyn.get("use_contact_stop"):
+        if not (r.dyn.get("use_contact_stop") or self.seat_contact):
             return ""
         _, enabled, why = r.evo.probe_dynamics(
             r.caps, sag=False, contact=True, strict=True, require_calibrated_contact=True,
@@ -64,21 +66,10 @@ class StationPickup:
         )
         return "" if enabled else why or "pickup_contact_unavailable"
 
-    def _clearance(self, pos: np.ndarray, quat: np.ndarray) -> float:
-        r = self.r
-        return float(r.profile.hand_min_table_clearance(pos, quat, r.table_plane.origin, r.table_plane.normal))
-
     def _path(self, wp: Mapping[str, Any], side: str, min_height: float = 0.0) -> dict[str, Any]:
         r = self.r
-        normal = r.table_plane.normal
-        pos, quat = palm_target(wp, side)
-        # Maintain each hand's own swept CAD clearance even when its wrist
-        # attitude changed at the stop. A midpoint correction loses asymmetry.
         floor = max(min_height, float(r.params["pickup"]["pickup_pad_clearance_floor_m"]))
-        pos = pos + max(0.0, floor - self._clearance(pos, quat)) * normal
-        return {side: {"position": pos.tolist(), "quaternion_xyzw": quat.tolist(),
-                       "contact_in_palm_m": list(map(float, r.profile.nip_in_palm_m))},
-                "speed_scale": wp["speed_scale"]}
+        return r.qualification.seating_target(wp, side, r.profile, r.table_plane.origin, r.table_plane.normal, floor)
 
     def _preview(self, path: list[dict[str, Any]], label: str, guard: dict[str, Any] | None = None) -> str:
         r = self.r
@@ -93,12 +84,14 @@ class StationPickup:
     def _move(self, waypoint: dict[str, Any], side: str, phase: str, stage: str) -> tuple[str, float]:
         r = self.r
         label = f"{stage}_{side}_{phase}"
-        guard = self.contact_stop(side, r.table_plane.normal, r.params) if r.dyn.get("use_contact_stop") else None
+        guarded = r.dyn.get("use_contact_stop") or (self.seat_contact and phase in ("descend", "gather"))
+        guard = r.qualification.contact_stop(side, r.table_plane.normal, r.params) if guarded else None
         if why := self._preview([waypoint], label, guard):
             return why, 0.0
         status = r.read_status(label)
         if why := r.evo_sdk.check_station_ready(status):
             return why, 0.0
+        self.require_retention(status)
         if phase in ("descend", "gather"):
             r.set_impedance("pickup_impedance_preset", side=side)
         if why := self.force_error():
@@ -109,17 +102,16 @@ class StationPickup:
         except RuntimeError as exc:
             r.trace.append({"event": "pickup_action_failed", "stage": label, "receipt": getattr(exc, "result", None)})
             raise
-        if why := contact_error(receipt, guard, phase):
+        if why := r.qualification.contact_error(receipt, guard, phase):
             r.trace.append({"event": "pickup_interrupted", "stage": label, "reason": why, "receipt": receipt})
             return why, 0.0
         poses = r.read_palms(label + "_fk")
         i = SIDES.index(side)
         pos, quat = poses[i][:3, 3], poses[i + 2]
         target = waypoint[side]
-        error = float(np.linalg.norm(pos - target["position"]))
-        nip_error = float(np.linalg.norm(r.profile.nip_position_from_palm(pos, quat)
-                                         - r.profile.nip_position_from_palm(target["position"], target["quaternion_xyzw"])))
-        height = self._clearance(pos, quat)
+        why, height, error, nip_error = r.qualification.seating_endpoint(
+            target, pos, quat, r.profile, r.table_plane.origin, r.table_plane.normal,
+            r.params["verification"]["max_palm_error_m"], r.params["pickup"]["pickup_pad_clearance_floor_m"])
         delta_mm = [round(float(a - p) * 1000.0, 2) for a, p in zip(pos, target["position"])]
         dyn_rec = receipt.get("dynamics") if isinstance(receipt.get("dynamics"), Mapping) else {}
         ep_ev: dict[str, Any] = {
@@ -132,13 +124,7 @@ class StationPickup:
         if dyn_rec.get("peak_effort_nm") is not None:
             ep_ev["peak_effort_nm"] = dyn_rec.get("peak_effort_nm")
         r.trace.append(ep_ev)
-        limit = float(r.params["verification"]["max_palm_error_m"])
-        if not (error <= limit and nip_error <= limit):
-            return f"{label}_endpoint_missed:{side}", height
-        floor = r.params["pickup"]["pickup_pad_clearance_floor_m"]
-        if not (height >= floor or math.isclose(height, floor, rel_tol=1e-12)):
-            return f"{label}_clearance_lost:{side}", height
-        return "", height
+        return (f"{label}_{why}:{side}" if why else ""), height
 
     def hover(self, wp: Mapping[str, Any], stage: str, sides: Sequence[str] = SIDES) -> str:
         for side in sides:
@@ -230,14 +216,22 @@ class StationPickup:
         for number in range(attempt + 1, limit + 1):
             label = f"{stage}_retry_{number}"
             cfg = r.checks.retry_pickup_params(params, number)
+            inspection = r.traj.pickup_pinch_waypoints(plan, r.profile, r.table_plane, cfg)["approach_and_gather"][0]
+            plan, cfg = r.traj.ridge_pickup(plan, r.table_plane, cfg, sides=(free,))
             legs = r.traj.pickup_pinch_waypoints(plan, r.profile, r.table_plane, cfg)
             wps = legs["approach_and_gather"]
             lift = legs["proof_lift"][0]
-            if why := self._preview([self._path(w, free) for w in [*wps, lift]], label + "_free_path"):
+            if why := self._preview([self._path(w, free) for w in [inspection, *wps, lift]], label + "_free_path"):
                 return why
+            # Keep the held wrist fixed during recovery. Check the new free
+            # wrist's carry, laydown and withdrawal before reopening the jaw.
+            tail = r.traj.nominal_fold_path(plan, r.profile, r.table_plane, cfg)[3:]
+            ok, why = r.preview_action({"kind": "move_pair", "waypoints": tail}, label + "_continuation", sag=r.use_sag)
+            if not ok:
+                return why or "retry_continuation_refused"
             r.trace.append({"event": "recover_partial_grasp", "held": held, "retry": free, "attempt": number})
             r._grip(cfg["pickup"]["open_fraction"], label + "_open", side=free)
-            if why := self.hover(wps[0], label, (free,)):
+            if why := self.hover(inspection, label + "_inspect", (free,)):
                 return why
             # The empty hand is now open. Check retention on the other side
             # and require fresh local evidence at both points before descent.
@@ -254,8 +248,14 @@ class StationPickup:
                                                  r.profile, r.appearance, r.table_plane, cfg)
             if not r.has_calibrated_base and (why := r.checks.hover_geometry(cams, plan, sides=(free,))):
                 return why
-            if not visible[index] or not self._free_hem_visible(cams, plan, free):
+            free_visible = self._free_hem_visible(cams, plan, free)
+            r.trace.append({"event": "retry_visibility", "held_visible": visible[index], "free_visible": free_visible})
+            if not visible[index] or not free_visible:
                 return "retry_hem_or_hold_unconfirmed"
+            # Turn at clearance height only after inspecting the raised edge from
+            # the original hover. The steep wrist can occlude that patch.
+            if why := self.hover(wps[0], label, (free,)):
+                return why
             if why := self.touch(wps[1:], label, (free,)):
                 return why
             r._grip(cfg["pickup"]["closed_fraction"], label + "_close", side=free, retain=True)
@@ -305,6 +305,11 @@ class StationPickup:
                     return False, why_ik, cur_plan
             base_params = cpar
             cpar = r.checks.retry_pickup_params(base_params, attempt)
+            if self.active and attempt > 1:
+                # The previous supported gather can leave a raised hem. Re-enter
+                # from above only after two empty proofs and fresh localization.
+                cur_plan, cpar = r.traj.ridge_pickup(cur_plan, r.table_plane, cpar)
+                r.trace.append({"event": "ridge_reentry", "stage": stage, "attempt": attempt})
             legs, _ = _legs(cur_plan, cpar)
             if self.active and attempt > 1:
                 path = r.traj.nominal_fold_path(cur_plan, r.profile, r.table_plane, cpar)

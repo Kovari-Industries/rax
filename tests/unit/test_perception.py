@@ -1163,3 +1163,44 @@ def test_equidistant_fisheye_across_change_overlay_contour_and_artifacts(tmp_pat
         stride=1,
     )
     assert det["valid"] is True and det["f0_hem_m"] == pytest.approx(0.86, abs=0.015)
+
+
+def test_head_pitch_registration_uses_the_whole_neck_transform_once():
+    from scipy.spatial.transform import Rotation
+    from sdk.perception.camera import register_head_pitch
+
+    def rotation(pitch):
+        return Rotation.from_euler("ZY", [.12, pitch])
+
+    pivot = np.array([.1, 0., 1.])
+    optical_offset = np.array([.08, 0., .06])
+
+    class Head:
+        def fk_safe(self, links, *, joints):
+            assert links == ["head_link"] and joints["neck_yaw_joint"] == .12
+            return {"poses": {"head_link": {
+                "position": pivot.tolist(), "quaternion_xyzw": rotation(joints["neck_pitch_joint"]).as_quat().tolist()}}}
+
+    def optical(angle):
+        return {"position": (pivot + rotation(angle).apply(optical_offset)).tolist(),
+                "quaternion_xyzw": (rotation(angle) * Rotation.from_euler("X", np.pi)).as_quat().tolist()}
+
+    intr = [300., 0., 320., 0., 300., 240., 0., 0., 1.]
+    frame = dict(capture_us=1, width=640, height=480, geometry_validated=True,
+                 calibration={"parent_link": "head_link"}, camera_to_base=optical(.03),
+                 intrinsics=dict(k=intr, d=[], distortion_model="none"),
+                 capture_time_state={"positions": {"neck_pitch_joint": .03, "neck_yaw_joint": .12}})
+    actual = optical(.24)
+    table = np.array([[.4, .2, 0], [.4, -.2, 0], [-.1, -.2, 0], [-.1, .2, 0]])
+    xyz = Rotation.from_quat(actual["quaternion_xyzw"]).inv().apply(table - actual["position"])
+    pixels = xyz[:, :2] / xyz[:, 2:] * 300 + [320, 240]
+    limits = dict(lower=-.3, upper=.4)
+    for metadata in (frame, dict(frame, camera_to_base=actual, neck_pitch_registration={"effective_rad": .24})):
+        registered = register_head_pitch(Head(), metadata, pixels, [0, 0, 1], limits)
+        assert registered["camera_to_base"]["position"] == pytest.approx(actual["position"])
+        assert registered["registration_override"]["effective_rad"] == pytest.approx(.24)
+        assert registered["capture_time_state"]["positions"]["neck_pitch_joint"] == .03
+    for corners, bounds in ((pixels, dict(limits, upper=.2)), (pixels[[1, 0, 2, 3]], limits),
+                            (np.zeros((4, 2)), limits)):
+        with pytest.raises(ValueError):
+            register_head_pitch(Head(), frame, corners, [0, 0, 1], bounds)

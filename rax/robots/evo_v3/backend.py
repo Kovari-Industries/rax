@@ -50,6 +50,8 @@ class EvoV3Backend:
         self._model_error = None
         self._native_depth_cameras = set()
         self.lease = EvoLease(config.root, self.options)
+        # A target of zero is a live grip. Never infer a hold from finger position.
+        self._required_grips = {}
         workspace = config.root / "agent-workspace"
         self.artifacts = ObservationStore(
             workspace, options.wrist_captures, self.lease, include_depth=self._include_depth
@@ -154,7 +156,18 @@ class EvoV3Backend:
             if not (name in self.stop_tools and self.lease.has_stop_owner):
                 self.lease.ensure()
         rpc_options = {}
+        required = self._required_grips.copy()
+        changed = ()
+        if name == "evo_set_grip":
+            sides = ("left", "right") if arguments["side"] == "both" else (arguments["side"],)
+            changed = tuple(f"{side}_finger_joint1" for side in sides)
+            if not arguments.get("retain", False):
+                # An explicit release is also how a lost hold is cleared after inspection.
+                for joint in changed:
+                    required.pop(joint, None)
         if name in MOTION:
+            if required:
+                rpc_options["required_grips"] = required
             motion_id = uuid.uuid4().hex
             rpc_options["request_id"] = motion_id
             last_id = self.lease.last_action_id
@@ -162,11 +175,12 @@ class EvoV3Backend:
         try:
             if name in self.stop_tools:
                 rpc_options["timeout"] = 0.2
-            elif name == "evo_preview" and len(arguments["action"].get("waypoints", ())) > 1:
-                # A full path solves IK at each interpolation tick. Allow
-                # more time only for this read-only, pre-dispatch operation.
-                rpc_options["timeout"] = 60.0
-            elif name in ("evo_preview", "evo_ik", "evo_fk") or name in MOTION:
+            elif name in ("evo_preview", "evo_follow_path", "evo_move_pair"):
+                # Dispatch repeats preview's synchronous preparation. The heartbeat,
+                # emergency stop lane and uncertain-outcome handling remain independent.
+                action = arguments["action"] if name == "evo_preview" else arguments
+                rpc_options["timeout"] = 60.0 if len(action.get("waypoints", ())) > 1 else 20.0
+            elif name in ("evo_ik", "evo_fk") or name in MOTION:
                 rpc_options["timeout"] = 20.0
             params = arguments
             if name == "evo_observe":
@@ -184,6 +198,12 @@ class EvoV3Backend:
                 or not value["action_id"]
             ):
                 raise ValueError("invalid Evo action acceptance")
+            if changed:
+                # Require the exact accepted targets on the next motion. Evo tests
+                # them under its action lock, including after intervening idle stops.
+                if arguments.get("retain", False):
+                    required.update(dict.fromkeys(changed, arguments["position_rad"]))
+                self._required_grips = required
             if name in MOTION or (name in self.stop_tools and isinstance(value.get("action_id"), str)):
                 self.lease.last_action_id = value["action_id"]
         except EvoRefused as error:

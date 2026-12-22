@@ -3319,10 +3319,11 @@ def test_refined_pickup_compliant_touchoff_and_stepped_z_retry(tmp_path):
 
 
 @pytest.mark.parametrize("side", ["left", "right"])
-def test_measured_contact_clamps_only_that_hand_and_keeps_endpoint_checks(tmp_path, side):
+@pytest.mark.parametrize("explicit", [True, False])
+def test_measured_contact_clamps_only_that_hand_and_keeps_endpoint_checks(tmp_path, side, explicit):
     env, params, run = _reachable_station(tmp_path)
     params["mode"] = "fold1_only"
-    params["dynamics"]["use_contact_stop"] = True
+    params["dynamics"]["use_contact_stop"] = explicit
     original = env.value
     pending = None
     moves = {"left": [], "right": []}
@@ -3331,7 +3332,11 @@ def test_measured_contact_clamps_only_that_hand_and_keeps_endpoint_checks(tmp_pa
         nonlocal pending
         result = original(tool, **kw)
         if tool == "evo_follow_path":
-            arm = kw["contact_stop"]["side"]
+            arm = "left" if "left" in kw["waypoints"][0] else "right"
+            if explicit or moves[arm]:
+                assert kw["contact_stop"]["side"] == arm
+            else:
+                assert "contact_stop" not in kw
             target = kw["waypoints"][0][arm]
             assert target["contact_in_palm_m"] == pytest.approx(env.profile.nip_in_palm_m)
             assert "orientation_tolerance_rad" not in target
@@ -3357,7 +3362,7 @@ def test_measured_contact_clamps_only_that_hand_and_keeps_endpoint_checks(tmp_pa
 
 @pytest.mark.parametrize("fault", ["wrong_side", "unverified", "missing", "early_hover", "bad_force", "gather_contact"])
 def test_pickup_rejects_untrusted_and_unexpected_contact(fault):
-    mod = _load_bundle_mod("pickup")
+    mod = _load_bundle_mod("qualification")
     sample = {"side": "left", "normal_force_n": 5., "z_score": 4., "ridge_adapted": True, "consecutive_hits": 3}
     receipt = {"state": "succeeded", "reason": "contact_detected", "physical_stop_verified": True, "contact_stop": sample}
     guard = {"side": "left", "max_normal_n": 4., "min_z_score": 3.5, "debounce_ticks": 3}
@@ -3414,6 +3419,7 @@ def test_station_pickup_executes_without_contact_stop_when_disabled(tmp_path, fa
     env, params, run = _reachable_station(tmp_path)
     params["mode"] = "fold1_only"
     assert params["dynamics"]["use_contact_stop"] is False
+    params["dynamics"]["auto_contact_seating"] = False
     original = env.value
     moves = []
 
@@ -3456,7 +3462,7 @@ def test_station_pickup_executes_without_contact_stop_when_disabled(tmp_path, fa
         assert not any(t == "evo_move_pair" or (t == "evo_set_grip" and k["retain"]) for t, k in env.calls)
 
 
-@pytest.mark.parametrize("held", ["left", "right", "slip", "stale"])
+@pytest.mark.parametrize("held", ["left", "right", "slip", "stale", "lost", "refused"])
 def test_station_retries_only_a_confirmed_empty_hand(tmp_path, held):
     env, params, run = _reachable_station(tmp_path)
     params["mode"] = "fold1_only"
@@ -3486,19 +3492,32 @@ def test_station_retries_only_a_confirmed_empty_hand(tmp_path, held):
             reply["observation_id"] = proof_id
         if tool == "evo_status" and env.fold_stage == 0 and anchors is not None and not env.grippers_closed:
             reply["retained_grips"] = {keeper + "_finger_joint1": 0.0}
+        if held == "lost" and tool == "evo_status" and events:
+            reply["retained_grips"] = {}
+        if held == "refused" and anchors is not None and tool == "evo_preview" and kw["action"]["kind"] == "move_pair":
+            return {"valid": False, "reason": "carry collision"}
         if tool == "evo_set_grip" and kw["side"] == free:
             env.lifted_corners = anchors[[0 if keeper == "left" else 1]]
         return reply
 
     env.value = value
+    if held == "lost":
+        with pytest.raises(RuntimeError, match="grasp_invalidated"):
+            run(env, params, execute=True, workspace=tmp_path, output_dir=tmp_path / "out")
+        assert [name for name, _ in events] == ["evo_set_grip"]
+        return
     result = run(env, params, execute=True, workspace=tmp_path, output_dir=tmp_path / "out")
-    if held in ("slip", "stale"):
+    if held in ("slip", "stale", "refused"):
         assert not result.ok and not events
         return
     assert result.ok, result.why
     retry = events[:next(i for i, (t, _) in enumerate(events) if t == "evo_move_pair")]
     assert [(k["side"], k["retain"]) for t, k in retry if t == "evo_set_grip"] == [(free, False), (free, True)]
-    assert [("left" if "left" in k["waypoints"][0] else "right") for t, k in retry if t == "evo_follow_path"] == [free] * 4
+    assert [("left" if "left" in k["waypoints"][0] else "right") for t, k in retry if t == "evo_follow_path"] == [free] * 5
+    inspect, hover, descend, gather, _ = [k["waypoints"][0][free] for t, k in retry if t == "evo_follow_path"]
+    assert inspect["quaternion_xyzw"] != hover["quaternion_xyzw"] == descend["quaternion_xyzw"]
+    assert np.linalg.norm(np.subtract(gather["position"], descend["position"])) == pytest.approx(
+        params["pickup"]["ridge_gather_m"], abs=1e-6)
 
 
 @pytest.mark.parametrize("case", ["slide", "already_reachable", "slip", "collision", "no_support",
@@ -3667,6 +3686,8 @@ def test_rgb_and_bundled_planner_preview_the_same_full_path(tmp_path, monkeypatc
         rgb = result["measured"]
         assert rgb["preview_only"] and rgb["phase"] == "fold1"
         assert rgb["preview_waypoints"] == previewed[0]["waypoints"]
+        from rax.service.dispatch import FoldPreview
+        assert FoldPreview.complete(previewed[0])
         assert len(rgb["preview_waypoints"]) > 4
         assert rgb["pickup"]["approach_and_gather"] == rgb["preview_waypoints"][:3]
         assert len(previewed) >= 2
@@ -3686,6 +3707,19 @@ def test_rgb_and_bundled_planner_preview_the_same_full_path(tmp_path, monkeypatc
         assert plan.selected_hover == rgb["preview_waypoints"][0]
         assert previewed[0]["waypoints"] == rgb["preview_waypoints"]
         assert runner.traj.pickup_pinch_waypoints(plan, env.profile, runner.table_plane, overlay) == rgb["pickup"]
+
+        previewed.clear()
+        ridge = planner.preview_rgb(env, ridge=True, **options)
+        assert ridge["ok"] and ridge["measured"]["ridge"], ridge
+        assert ridge["measured"]["preview_waypoints"] == previewed[0]["waypoints"]
+        assert FoldPreview.complete(previewed[0])
+        steep = ridge["measured"]["pickup"]["approach_and_gather"]
+        for side in ("left", "right"):
+            key = side + "_quaternion_xyzw"
+            rotation = env.geom.pose_to_se3({"position": [0, 0, 0], "quaternion_xyzw": steep[-1][key]})[:3, :3]
+            assert abs(rotation[:, 1] @ env.table_normal) < 1e-6
+            assert rotation[:, 2] @ env.table_normal == pytest.approx(
+                -np.sin(np.deg2rad(max(params["pickup"]["pitch_candidates_deg"]))))
 
         # Rewrapping the same exposure in another observation cannot unlock fold two.
         stale = dict(options, observation=dict(obs, observation_id="reused"))
@@ -3708,6 +3742,8 @@ def test_rgb_and_bundled_planner_preview_the_same_full_path(tmp_path, monkeypatc
         assert second_plan is not None and not why
         assert previewed[0]["waypoints"] == second["measured"]["preview_waypoints"]
         assert set(calls) <= {"evo_fk", "evo_capabilities", "evo_status", "evo_preview"}
+        meta["calibration"] = {"parent_link": "head_link"}
+        assert planner.preview_rgb(env, **options)["why"] == "head_table_corners_required"
         meta["geometry_validated"] = False
         assert planner.preview_rgb(env, **options)["why"] == "registered_head_frame_required"
     finally:
