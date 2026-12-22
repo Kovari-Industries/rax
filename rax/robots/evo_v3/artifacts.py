@@ -73,14 +73,17 @@ def _undistort_pixels(cam, pixels):
 
 
 class ObservationStore:
-    def __init__(self, workspace, wrist_captures, client):
+    def __init__(self, workspace, wrist_captures, client, *, include_depth=True):
         self.workspace = workspace
         self._wrist_captures = wrist_captures
         self.client = client
+        self._include_depth = bool(include_depth)
         self._observations = {}
 
     def local_wrist_cameras(self, *, depth_only=False):
-        if not self._wrist_captures or (depth_only and not self._wrist_captures.get("include_depth_png", True)):
+        if not self._wrist_captures:
+            return []
+        if depth_only and (not self._include_depth or not self._wrist_captures.get("include_depth_png", True)):
             return []
         return [f"{side}_arm" for side in sorted(self._wrist_captures.get("devices", {}))]
 
@@ -131,13 +134,16 @@ class ObservationStore:
         return {
             "observation_id": str(meta.get("observation_id") or observation_id),
             "camera": camera, "frame": "base_link", "origin": origin, "direction": direction,
-            "capture_us": cam.get("capture_us"), "depth_available": cam.get("depth_available") is True,
+            "capture_us": cam.get("capture_us"),
+            "depth_available": self._include_depth and cam.get("depth_available") is True,
         }
 
     def pixel_to_position(self, observation_id, camera, pixels, radius=3):
         import cv2
         import numpy as np
 
+        if not self._include_depth:
+            raise EvoRefused("registered depth unavailable in the rgb-only observation profile")
         if not isinstance(pixels, list) or not (1 <= len(pixels) <= 64):
             raise EvoRefused("expected 1 to 64 pixels")
         if type(radius) is not int or not (0 <= radius <= 15):
@@ -263,7 +269,7 @@ class ObservationStore:
                 metadata["rgb_bytes"] = len(jpeg)
                 if "depth_png" in metadata:
                     encoded_depth = metadata.pop("depth_png")
-                    if encoded_depth is not None:
+                    if encoded_depth is not None and self._include_depth:
                         if not isinstance(encoded_depth, str):
                             raise ValueError("invalid camera depth PNG")
                         depth_png = base64.b64decode(encoded_depth, validate=True)
@@ -286,6 +292,13 @@ class ObservationStore:
                         metadata["depth_path"] = str(
                             depth_target.relative_to(workspace)
                         )
+                if not self._include_depth:
+                    metadata.pop("depth_path", None)
+                    metadata.pop("depth_scale_m", None)
+                    if "depth_available" in metadata:
+                        metadata["depth_available"] = False
+                    if "registered" in metadata:
+                        metadata["registered"] = False
             value["frame_id"] = root.name
             if attach_live_wrists and self._wrist_captures and "base" in value.get("cameras", {}):
                 missing = {
@@ -311,8 +324,8 @@ class ObservationStore:
                             images if include_images else None,
                             wrists,
                             inline_image_max_dim=inline_image_max_dim,
-                            include_depth_png=self._wrist_captures["include_depth_png"],
-                            include_evr_snapshot=self._wrist_captures["include_evr_snapshot"],
+                            include_depth_png=self._include_depth and self._wrist_captures["include_depth_png"],
+                            include_evr_snapshot=self._include_depth and self._wrist_captures["include_evr_snapshot"],
                             write_meta=False,
                             devices=missing,
                             camera_to_base_by_name=camera_to_base_by_name,
@@ -321,6 +334,8 @@ class ObservationStore:
                         if self._wrist_captures["required"]:
                             raise
                         value.setdefault("errors", {})["wrist_captures"] = str(exc)
+            if not self._include_depth and "depth_available" in value:
+                value["depth_available"] = False
             write_bytes(workspace, root / "meta.json", json.dumps(value, allow_nan=False, indent=2).encode())
             for key in (value.get("observation_id"), value.get("frame_id")):
                 if isinstance(key, str) and key:

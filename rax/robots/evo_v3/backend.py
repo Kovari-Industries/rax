@@ -43,14 +43,17 @@ class EvoV3Backend:
 
     def __init__(self, config):
         self.config = config
+        self._include_depth = getattr(config, "observation_profile", None) != "rgb-only"
         options = EvoOptions(config.backend_options)
         self.options = options.values
-        self.station = StationProfile(options)
+        self.station = StationProfile(options, include_depth=self._include_depth)
         self._model_error = None
         self._native_depth_cameras = set()
         self.lease = EvoLease(config.root, self.options)
         workspace = config.root / "agent-workspace"
-        self.artifacts = ObservationStore(workspace, options.wrist_captures, self.lease)
+        self.artifacts = ObservationStore(
+            workspace, options.wrist_captures, self.lease, include_depth=self._include_depth
+        )
         self.elevator = ElevatorRuntime(self.lease)
 
     def tools(self):
@@ -205,15 +208,22 @@ class EvoV3Backend:
             ensure_run_binding(self.config.root, self.options["control_socket"], value["motion_run"])
         if name == "evo_capabilities":
             self._apply_capabilities(value)
-            local_depth = self.artifacts.local_wrist_cameras(depth_only=True)
-            if local_depth:
+            if not self._include_depth:
                 value = dict(value)
-                merged = list(value.get("depth_cameras") or ())
-                for cam in local_depth:
-                    if cam not in merged:
-                        merged.append(cam)
-                value["depth_cameras"] = merged
-                value["depth"] = True
+                value["depth"] = False
+                value["depth_cameras"] = []
+            else:
+                local_depth = self.artifacts.local_wrist_cameras(depth_only=True)
+                if local_depth:
+                    value = dict(value)
+                    merged = list(value.get("depth_cameras") or ())
+                    for cam in local_depth:
+                        if cam not in merged:
+                            merged.append(cam)
+                    value["depth_cameras"] = merged
+                    value["depth"] = True
+        if name == "evo_camera_ray" and not self._include_depth and isinstance(value, dict) and value.get("depth_available"):
+            value = {**value, "depth_available": False}
         if name == "evo_sam_result":
             if value.get("job_id") != arguments["job_id"]:
                 raise ValueError("SAM job identity mismatch")

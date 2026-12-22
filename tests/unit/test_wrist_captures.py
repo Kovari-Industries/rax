@@ -539,3 +539,114 @@ def test_backend_serves_pixel_to_position_camera_ray_and_depth_caps_for_evr1_wri
     (frame_dir / "meta.json").write_text(json.dumps(meta))
     with pytest.raises(EvoRefused, match="metric camera geometry unavailable"):
         backend.call("evo_pixel_to_position", {"observation_id": "obs-evr-1", "camera": "left_arm", "pixels": [[16.0, 12.0]]})
+
+
+def test_rgb_only_profile_withholds_all_depth_and_keeps_calibrated_rays(tmp_path, monkeypatch):
+    from rax.robots.evo_v3.client import EvoRefused
+
+    left_file = tmp_path / "host_shm" / "left.evr"
+    left_file.parent.mkdir(parents=True)
+    now_mono = time.monotonic_ns()
+    now_us = time.time_ns() // 1000
+    _write_evr1(left_file, serial="SN-L", capture_ns=now_mono, width=32, height=24, depth_mm=420)
+
+    session_root = tmp_path / "session"
+    backend = EvoV3Backend(SimpleNamespace(
+        root=session_root,
+        observation_profile="rgb-only",
+        backend_options={
+            "control_socket": str(tmp_path / "agent.sock"),
+            "wrist_captures": {
+                "left": {
+                    "file": str(left_file),
+                    "serial": "SN-L",
+                    "camera_in_palm": {"position": [0.0, 0.0, 0.0], "quaternion_xyzw": [0.0, 0.0, 0.0, 1.0]},
+                    "geometry_validated": True,
+                },
+                "include_depth_png": True,
+                "include_evr_snapshot": True,
+                "required": True,
+            },
+        },
+    ))
+
+    base_jpeg = camera_jpeg(32, 24)
+    ok_png, depth_png_buf = cv2.imencode(".png", np.full((24, 32), 500, dtype=np.uint16))
+    assert ok_png
+    base_depth_b64 = base64.b64encode(bytes(depth_png_buf)).decode("ascii")
+    joints = {"carriage_joint": 0.331, **{f"left_joint{i}": 0.0 for i in range(1, 8)}}
+
+    def fake_rpc(method, params, **kw):
+        if method == "capabilities":
+            return {"robot": "evo-v3", "depth": True, "depth_cameras": ["base"], "model": {}}
+        if method == "observe":
+            return {
+                "ok": True,
+                "observation_id": "obs-rgb-1",
+                "depth_available": True,
+                "cameras": {
+                    "base": {
+                        "width": 32,
+                        "height": 24,
+                        "capture_us": now_us,
+                        "jpeg": base64.b64encode(base_jpeg).decode("ascii"),
+                        "depth_png": base_depth_b64,
+                        "depth_available": True,
+                        "registered": True,
+                        "depth_scale_m": 0.001,
+                        "geometry_validated": True,
+                        "capture_time_state": {"source_us": now_us, "positions": joints},
+                    }
+                },
+            }
+        if method == "fk":
+            return {
+                "frame": "base_link",
+                "poses": {"left_palm": {"position": [0.5, 0.2, 0.8], "quaternion_xyzw": [0.0, 0.0, 0.0, 1.0]}},
+            }
+        if method == "camera_ray":
+            return {
+                "observation_id": params["observation_id"],
+                "camera": params["camera"],
+                "frame": "base_link",
+                "origin": [0.3, 0.0, 1.5],
+                "direction": [1.0, 0.0, 0.0],
+                "depth_available": True,
+            }
+        raise AssertionError(f"unexpected RPC {method}")
+
+    monkeypatch.setattr(backend.lease, "rpc", fake_rpc)
+
+    caps, _ = backend.call("evo_capabilities", {})
+    assert caps["depth"] is False and caps["depth_cameras"] == []
+    assert "evo_pixel_to_position" not in {t["name"] for t in caps["tools"]}
+    assert "evo_pixel_to_position" not in {t["name"] for t in backend.tools()}
+
+    obs, images = backend.call("evo_observe", {"include_images": True})
+    assert obs["depth_available"] is False and len(images) == 2
+    ws = session_root / "agent-workspace"
+    frame_dir = ws / "runtime" / "frames" / obs["frame_id"]
+    assert (frame_dir / "base.jpg").is_file() and (frame_dir / "left_arm.jpg").is_file()
+    assert not (frame_dir / "base_depth.png").exists()
+    assert not (frame_dir / "left_arm_depth.png").exists()
+    assert not (ws / "runtime" / "wrist-snapshots").exists()
+
+    for cam_name in ("base", "left_arm"):
+        cam = obs["cameras"][cam_name]
+        assert cam["geometry_validated"] is True
+        assert cam["depth_available"] is False
+        assert cam.get("registered", False) is False
+        assert "depth_path" not in cam and "depth_scale_m" not in cam and "evr_snapshot_path" not in cam
+    assert "k" in obs["cameras"]["left_arm"] and "camera_to_base" in obs["cameras"]["left_arm"]
+
+    # Calibrated RGB rays still work for both host wrist and native base camera, with depth_available=False.
+    wrist_ray, _ = backend.call("evo_camera_ray", {"observation_id": "obs-rgb-1", "camera": "left_arm", "pixel": [16.0, 12.0]})
+    assert wrist_ray["origin"] == [0.5, 0.2, 0.8] and wrist_ray["depth_available"] is False
+    base_ray, _ = backend.call("evo_camera_ray", {"observation_id": "obs-rgb-1", "camera": "base", "pixel": [16.0, 12.0]})
+    assert base_ray["depth_available"] is False
+
+    # Depth back-projection is strictly refused in rgb-only.
+    with pytest.raises(EvoRefused, match="rgb-only"):
+        backend.call("evo_pixel_to_position", {"observation_id": "obs-rgb-1", "camera": "left_arm", "pixels": [[16.0, 12.0]]})
+    with pytest.raises(EvoRefused, match="rgb-only"):
+        backend.call("evo_pixel_to_position", {"observation_id": "obs-rgb-1", "camera": "base", "pixels": [[16.0, 12.0]]})

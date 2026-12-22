@@ -6,9 +6,10 @@ from .contract import BY_NAME, OPTIONAL_DYNAMICS, MOTION, slim_tool_schema
 
 
 class StationProfile:
-    def __init__(self, options):
+    def __init__(self, options, *, include_depth=True):
         self._fixed_sim_joints = options.fixed_sim_joints
         self._joint_bounds = options.joint_bounds
+        self._include_depth = bool(include_depth)
         self._allowed_actions = None
         self.schemas = dict(BY_NAME)
         self._scene_configured = None
@@ -20,6 +21,8 @@ class StationProfile:
         self._check_joint_bounds(name, arguments)
 
     def _tool_allowed(self, name):
+        if not self._include_depth and name == "evo_pixel_to_position":
+            return False
         if self._allowed_actions is not None:
             if name in MOTION and name.removeprefix("evo_") not in self._allowed_actions:
                 return False
@@ -165,6 +168,8 @@ class StationProfile:
                 )
             return
         if not self._tool_allowed(name):
+            if not self._include_depth and name == "evo_pixel_to_position":
+                raise EvoRefused("evo_pixel_to_position is disabled in the rgb-only observation profile")
             if self._allowed_actions is not None and (
                 name in MOTION or name == "rax_move_base"
             ):

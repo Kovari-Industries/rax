@@ -364,17 +364,19 @@ def attach_wrist_frames(
         rgb_target = frame_dir / f"{name}.jpg"
         staged_files.append((rgb_target, jpeg_bytes))
 
+        has_depth = include_depth_png or include_evr_snapshot
         cam_entry: dict[str, Any] = {
             "width": decoded_meta["width"],
             "height": decoded_meta["height"],
             "capture_us": stamp,
             "serial": decoded_meta["serial"],
-            "registered": bool(decoded_meta.get("registered", False)),
+            "registered": bool(decoded_meta.get("registered", False)) if has_depth else False,
             "path": str(rgb_target.relative_to(workspace)),
             "rgb_sha256": hashlib.sha256(jpeg_bytes).hexdigest(),
             "rgb_bytes": len(jpeg_bytes),
         }
-        for optional_key in ("depth_scale_m", "k", "distortion", "sequence"):
+        optional_keys = ("depth_scale_m", "k", "distortion", "sequence") if has_depth else ("k", "distortion", "sequence")
+        for optional_key in optional_keys:
             if optional_key in decoded_meta:
                 cam_entry[optional_key] = decoded_meta[optional_key]
 
@@ -394,7 +396,7 @@ def attach_wrist_frames(
 
         side = name.removesuffix("_arm")
         device = (devices or {}).get(side, {})
-        cam_entry["depth_available"] = include_depth_png or include_evr_snapshot
+        cam_entry["depth_available"] = has_depth
         cam_entry["geometry_validated"] = False
         if "camera_in_palm" in device:
             cam_entry["camera_in_palm"] = copy.deepcopy(device["camera_in_palm"])
