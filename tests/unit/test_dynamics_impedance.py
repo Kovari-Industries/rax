@@ -702,3 +702,54 @@ def test_parse_ik_failure_solve_ik_retry_and_aim_wrist_camera():
     )
     assert aim_res["ok"] is True and len(aim_calls) == 1
     assert aim_calls[0][1]["left"]["orientation_tolerance_rad"][2] > 1.0
+
+
+def test_transit_eef_chunks_large_move_and_impedance_retries_stationary_settle():
+    # 1) transit_eef solves relaxed IK and chunks a large rest-to-pose move via move_body_safe.
+    calls = []
+    solved_q = {f"left_joint{i}": 0.0 for i in range(1, 8)}
+    solved_q["left_joint4"] = 1.6  # large jump from 0.0 at slow velocity cap -> requires chunking
+
+    def value_transit(tool, **kw):
+        calls.append((tool, kw))
+        if tool == "evo_ik":
+            return {"joints": solved_q, "candidates": [{"joints": solved_q, "min_limit_margin_rad": 0.2}]}
+        if tool == "evo_status":
+            return {"state": {"positions": {f"left_joint{i}": 0.0 for i in range(1, 8)}}}
+        if tool == "evo_move_body":
+            return {"action_id": f"act-{len(calls)}", "state": "accepted"}
+        if tool in ("rax_wait_action", "evo_action_status"):
+            return {"action_id": kw["action_id"], "state": "succeeded", "physical_stop_verified": True}
+        raise AssertionError(f"unexpected tool {tool}")
+
+    res = Evo(SimpleNamespace(value=value_transit)).transit_eef(
+        left={"position": [0.40, 0.22, 0.76], "quaternion_xyzw": [0, 0, 0, 1]},
+        speed_scale=0.5,
+        joint_vel_limits={"left_joint4": 0.1},
+        max_horizon_s=15.0,
+    )
+    assert res["ok"] is True
+    move_calls = [kw for tool, kw in calls if tool == "evo_move_body"]
+    assert len(move_calls) >= 2  # split automatically instead of hitting a single-segment horizon/velocity error
+    assert move_calls[-1]["targets"]["left_joint4"] == 1.6
+
+    # 2) set_impedance_preset retries transient post-stop stationary refusal without masking faults.
+    imp_calls = []
+    trace = []
+
+    def value_imp(tool, **kw):
+        imp_calls.append((tool, kw))
+        if len(imp_calls) == 1:
+            raise RuntimeError('Evo refused operation: {"code":"refused","message":"impedance requires stationary robot and ready actuators"}')
+        return {"ok": True, "side": kw["side"], "valid_for_s": kw["valid_for_s"]}
+
+    Evo(SimpleNamespace(value=value_imp)).set_impedance_preset(
+        "nominal",
+        required=True,
+        sides=("left",),
+        valid_for_s=8.0,
+        stationary_backoff_s=(0.0, 0.0),
+        trace=trace,
+    )
+    assert len(imp_calls) == 2
+    assert any(ev.get("event") == "set_impedance_settle_retry" for ev in trace)

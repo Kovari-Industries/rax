@@ -280,6 +280,10 @@ def is_self_collision_refusal(reason: str) -> bool:
     return "self collision" in reason.lower().replace("-", " ")
 
 
+def is_stationary_refusal(reason: str) -> bool:
+    return "requires stationary robot" in reason.lower()
+
+
 def is_joint_bound_refusal(reason: str) -> bool:
     low = reason.lower().replace("-", " ")
     return "joint_bound" in low or "joint bound" in low
@@ -1217,6 +1221,85 @@ class Evo:
         res["palm_pose"] = res.get(f"{side}_pose") or palm_pose
         return res
 
+    def transit_eef(
+        self,
+        *,
+        left: Mapping[str, Any] | None = None,
+        right: Mapping[str, Any] | None = None,
+        frame: str = "base_link",
+        orientation_tolerance_rad: Sequence[float] | None = DEFAULT_IK_ORIENTATION_TOL_RAD,
+        right_orientation_tolerance_rad: Sequence[float] | None = None,
+        seed_joints: Mapping[str, float] | None = None,
+        max_candidates: int = 4,
+        joint_margin_rad: float | None = 0.04,
+        joint_bounds: Mapping[str, Sequence[float]] | None = None,
+        preference: str = "balanced",
+        fixed_sim_joints: set[str] | Sequence[str] = (),
+        speed_scale: float = 0.5,
+        joint_vel_limits: Mapping[str, float] | None = None,
+        max_horizon_s: float = 22.0,
+        execute: bool = True,
+        wait_timeout_s: float = 45.0,
+        backoff_s: Sequence[float] = DEFAULT_BUSY_BACKOFF_S,
+        label: str = "transit_eef",
+        trace: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Solve relaxed multi-branch IK and transit in joint space with automatic horizon chunking.
+
+        Prefer over single-segment Cartesian ``evo_follow_path`` for large free-space transits
+        (such as leaving compact rest) so elbow swings do not trip Cartesian path velocity/horizon
+        limits.
+        """
+        ik_res = self.solve_ik(
+            frame=frame,
+            left=left,
+            right=right,
+            orientation_tolerance_rad=orientation_tolerance_rad,
+            right_orientation_tolerance_rad=right_orientation_tolerance_rad,
+            seed_joints=seed_joints,
+            max_candidates=max_candidates,
+            joint_margin_rad=joint_margin_rad,
+            joint_bounds=joint_bounds,
+            preference=preference,
+            backoff_s=backoff_s,
+            label=f"{label}_ik",
+            trace=trace,
+        )
+        if not ik_res.get("ok"):
+            return {"ok": False, "reason": ik_res.get("reason", "ik_failed"), "ik": ik_res}
+        fixed = set(fixed_sim_joints)
+        solved_joints = ik_res["joints"]
+        active_sides = tuple(s for s, pose in (("left", left), ("right", right)) if pose is not None)
+        targets = {
+            jname: round(float(solved_joints[jname]), 5)
+            for s in active_sides
+            for jname in arm_joints(s)
+            if jname not in fixed and jname in solved_joints and is_finite_number(solved_joints[jname])
+        }
+        if not targets:
+            return {"ok": False, "reason": "ik_empty_targets", "ik": ik_res}
+        if not execute:
+            eff_scale = effective_speed_scale(speed_scale, joint_vel_limits or {})
+            ok_p, why = self.preview_safe(
+                {"kind": "move_body", "targets": targets, "speed_scale": eff_scale},
+                backoff_s=backoff_s,
+                label=label,
+                trace=trace,
+                joint_bounds=joint_bounds,
+            )
+            return {"ok": ok_p, "reason": why, "ik": ik_res, "targets": targets}
+        motion = self.move_body_safe(
+            targets,
+            speed_scale=speed_scale,
+            joint_vel_limits=joint_vel_limits,
+            max_horizon_s=max_horizon_s,
+            backoff_s=backoff_s,
+            wait_timeout_s=wait_timeout_s,
+            label=label,
+            trace=trace,
+        )
+        return {"ok": True, "ik": ik_res, "targets": targets, "motion": motion}
+
     def solve_pair_ik(
         self,
         waypoint: Mapping[str, Any],
@@ -1838,6 +1921,7 @@ class Evo:
         gripper_kp_scale: float | None = None,
         gripper_kd_scale: float | None = None,
         backoff_s: Sequence[float] = DEFAULT_BUSY_BACKOFF_S,
+        stationary_backoff_s: Sequence[float] = (0.15, 0.25, 0.35),
         trace: list[dict[str, Any]] | None = None,
     ) -> None:
         """Apply an impedance preset (and optional gain/stiffness overrides) to selected arms."""
@@ -1847,6 +1931,7 @@ class Evo:
             if required:
                 raise RuntimeError("impedance_unavailable")
             return
+        settle_delays = tuple(float(d) for d in stationary_backoff_s if is_finite_number(d) and float(d) >= 0.0)
         for side in sides:
             call_kw: dict[str, Any] = {"side": side, "preset": preset, "valid_for_s": float(valid_for_s)}
             if isinstance(kp_scale, Mapping):
@@ -1866,12 +1951,32 @@ class Evo:
             if gripper_kd_scale is not None:
                 call_kw["gripper_kd_scale"] = float(gripper_kd_scale)
             try:
-                reply = call_with_busy_retry(
-                    lambda kw=call_kw: self.context.value("evo_set_impedance", **kw),
-                    backoff_s=backoff_s,
-                    label=f"set_impedance_{side}",
-                    trace=trace,
-                )
+                settle_attempt = 0
+                while True:
+                    try:
+                        reply = call_with_busy_retry(
+                            lambda kw=call_kw: self.context.value("evo_set_impedance", **kw),
+                            backoff_s=backoff_s,
+                            label=f"set_impedance_{side}",
+                            trace=trace,
+                        )
+                        break
+                    except RuntimeError as exc:
+                        if not is_stationary_refusal(str(exc)) or settle_attempt >= len(settle_delays):
+                            raise
+                        delay = settle_delays[settle_attempt]
+                        settle_attempt += 1
+                        if trace is not None:
+                            trace.append(
+                                {
+                                    "event": "set_impedance_settle_retry",
+                                    "side": side,
+                                    "attempt": settle_attempt,
+                                    "delay_s": round(delay, 4),
+                                }
+                            )
+                        if delay > 0.0:
+                            time.sleep(delay)
                 if required and (not isinstance(reply, Mapping) or reply.get("ok") is False
                                  or reply.get("side") != side or reply.get("valid_for_s") != valid_for_s):
                     raise RuntimeError(f"impedance_unconfirmed:{side}")
