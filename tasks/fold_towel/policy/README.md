@@ -5,6 +5,23 @@ trajectories and `neon-v4-apex` visual PBVS policy onto the Evo v3 embodiment
 with **OpenArm parallel-jaw grippers** and **zero-SAM CPU perception** for
 Jetson Orin.
 
+## Shared RGB and RGB-D planning
+
+The workspace builder mounts the hash-checked planning modules declared in
+`policy.json` in the task workspace’s `api/task_planner/` directory. The RGB adapter
+`qualification.preview_rgb` projects the head image with its capture-time
+camera pose and a separately registered table plane. It uses the same CAD
+profile, hem support, pickup geometry, preview through withdrawal, predicted
+half and supported reposition search as the bundled policy. RGB plans are
+read-only. The bundle keeps its depth, station and proof-lift checks.
+
+Evo controls the local fingertip midpoints and selects joint branches for
+preview and execution. RAX compares nominal and table-relative hovers, allows
+wrist freedom only at hover, and checks the returned palm FK against the CAD
+clearance floor. The selected hover and rigid pinch attitude are used in the
+full preview and pickup. Execution replans each guarded action from measured
+state. Recheck measured endpoints and proof lifts after motion.
+
 ## Modes (`parameters.mode`)
 
 - **`full_quarter_fold`** (default) fits the table and towel from RGB-D.
@@ -12,7 +29,22 @@ Jetson Orin.
   rotation through the carry. The X bounds rank candidates. Evo must
   accept each complete motion path, including withdrawal. The fixed-scene
   policy keeps pre-pull and laydown clamping disabled.
-  RAX prefers two feasible perpendicular folds. When
+  Pickup defaults to a shallow inward gather on the tabletop. RAX previews
+  perpendicular paths on the predicted half by default. It prefers a direct
+  pair. If the second fold fails inverse kinematics after a near-to-far first
+  fold, it also searches `reach.reposition_half_distances_m` shortest first.
+  An empty list disables repositioning. A prediction never authorizes motion.
+
+  After a verified first release, the measured half gets a new direct preview.
+  An unreachable second fold can trigger one crease pickup and supported
+  slide toward the robot. Both the slide and translated fold must preview.
+  The new strip must fit inside the vacated near boundary with RGB-D support
+  across its width. Both hands must pass the usual proof lift. After release
+  the policy checks all four corner displacements, flatness and stability,
+  then plans from measured geometry again. This route has offline coverage
+  and still needs physical validation.
+
+  When
   `reach.allow_first_fold_without_prediction` is enabled and the predicted
   second fold has no feasible geometry, RAX can still make a separately
   revalidated first fold. It verifies the release, measures the half again,
@@ -40,8 +72,9 @@ mounted profile explicitly in [policy.json](policy.json).
 Before motion, the policy queries both contact frames at closed and open
 angles with read-only `evo_fk` (using `verification.gripper_urdf_tol_m`,
 default 5 mm) and probes `evo_dynamics` for sag/contact estimates. The shipped policy requires gripper model, proof-lift,
-laydown, intermediate and terminal checks. A station pickup requires calibrated
-force estimates on both arms and confirmed impedance commands. A dry preview
+laydown, intermediate and terminal checks. Station pickups require confirmed
+impedance commands. Enabling `dynamics.use_contact_stop` also requires
+calibrated force estimates on both arms. A dry preview
 can still evaluate geometry with missing force data. Inspect the
 `pickup_readiness` trace event separately.
 

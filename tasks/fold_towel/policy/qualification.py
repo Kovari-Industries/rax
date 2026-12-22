@@ -2,17 +2,28 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import replace as dc_replace
+from dataclasses import dataclass, replace as dc_replace
 import math
 import time
 from typing import Any
 
 import numpy as np
+from scipy.spatial import KDTree
+
+
+@dataclass(frozen=True)
+class Reposition:
+    pickup: Any
+    overlay: dict[str, Any]
+    distance_m: float
+    offset: np.ndarray
 
 
 class ApproachChecks:
-    def __init__(self, runner: Any) -> None:
+    def __init__(self, runner: Any, *, supported_strip_m: float | None = None) -> None:
         self.runner = runner
+        self.supported_strip_m = supported_strip_m
+        self.predicted_reposition_m = 0.0
 
     def capture_scene(self) -> tuple[Any, ...]:
         # Snapshot alignment needs the measured status and FK next to this capture.
@@ -72,7 +83,8 @@ class ApproachChecks:
         details["reach_preview"] = {
             "ok": plan is not None and not reason, "reason": reason, "first_fold_ok": plan is not None,
             "first_direction": plan.direction_name if plan is not None else None,
-            "second_fold_predicted": plan is not None and not reason,
+            "second_fold_predicted": bool(plan and not reason and r.params["reach"].get("preview_predicted_second_fold", True)),
+            "predicted_reposition_m": self.predicted_reposition_m,
         }
         return r.result("observation_complete", True, measured=details)
 
@@ -112,7 +124,8 @@ class ApproachChecks:
             fp = r.segment(cams, (t_l, t_r), openings)
         return fp
 
-    def _confirm_view(self, references: tuple[Any, ...], details: dict[str, Any] | None) -> tuple[Any, str]:
+    def _confirm_view(self, references: tuple[Any, ...], details: dict[str, Any] | None, *,
+                      slide_offset: np.ndarray | None = None) -> tuple[Any, str]:
         r = self.runner
         previous = r.last_observation
         status = r.read_status("confirm_scene")
@@ -141,6 +154,8 @@ class ApproachChecks:
         r.trace.append({"event": "repeat_localization", **repeat})
         if not all(shift <= tolerance for shift in shifts.values()):
             return None, "unstable_towel_edges"
+        if slide_offset is not None and not self.slide_supported(current, slide_offset, cams):
+            return None, "unconfirmed_table_support"
         return current, ""
 
     def repeat_localization(self, initial: Any, *, details: dict[str, Any] | None = None) -> tuple[tuple[Any, ...], str]:
@@ -181,7 +196,9 @@ class ApproachChecks:
         # Only classify pre-dispatch preview failures. A rate-limited path
         # remains rejected, but another wrist pose may meet the original limits.
         return (sdk.is_approach_geometry_refusal(reason) or sdk.is_horizon_refusal(reason)
-                or sdk.is_rate_limit_refusal(reason) or reason in ("unsupported_hem", "no_supported_fold"))
+                or sdk.is_rate_limit_refusal(reason) or "joint soft limit" in reason.lower()
+                or "contact error or joint bounds" in reason
+                or reason in ("unsupported_hem", "no_supported_fold", "hover_clearance"))
 
     def _release_evidence(self, status: Mapping[str, Any], poses: tuple[Any, ...]) -> dict[str, Any]:
         r = self.runner
@@ -362,9 +379,173 @@ class ApproachChecks:
         })
         return out
 
+    def slide_supported(self, half: Any, offset: np.ndarray, cams: Mapping[str, Any]) -> bool:
+        """Require depth coverage across the newly occupied strip, including both corners."""
+        r = self.runner
+        plane = r.table_plane
+        tolerance = r.params["perception"]["max_edge_error_m"]
+        corners = half.corners_base
+        # A rotated towel sweeps a side edge as well as the near crease.
+        edges = []
+        for a, b in (("near_left", "near_right"), ("near_left", "far_left"), ("near_right", "far_right")):
+            span = math.ceil(np.linalg.norm(corners[b] - corners[a]) / tolerance)
+            edges.append(np.linspace(corners[a], corners[b], span + 1))
+        edge = np.concatenate(edges)
+        length = np.linalg.norm(offset)
+        extent = length + r.params["verification"]["max_settled_drift_m"]
+        steps = math.ceil(extent / tolerance)
+        grid = np.concatenate([edge + fraction * offset for fraction in np.linspace(0, extent / length, steps + 1)])
+        points = []
+        for name in r.params["perception"].get("localize_cameras", cams):
+            view = cams.get(name) or {}
+            if view.get("camera") is not None and view.get("depth") is not None:
+                xyz, _ = view["camera"].backproject_depth_to_base(view["depth"], stride=2)
+                points.append(xyz[np.abs(plane.height_above(xyz)) <= tolerance])
+        if not points:
+            return False
+        distances, _ = KDTree(plane.base_to_table_2d(np.concatenate(points))).query(plane.base_to_table_2d(grid))
+        return bool(np.all(distances <= tolerance))
+
+    def preview_candidate(self, plan: Any, overlay: dict[str, Any], label: str, *,
+                          slide_m: float = 0.) -> tuple[Any, str]:
+        """Rank the approach through proof, then check the full fold or supported slide."""
+        r = self.runner
+        plane, profile = r.table_plane, r.profile
+        path = (r.traj.nominal_reposition_path(plan, slide_m, profile, plane, overlay) if slide_m
+                else r.traj.nominal_fold_path(plan, profile, plane, overlay))
+
+        def preview(full_path):
+            return r.preview_action({"kind": "move_pair", "waypoints": full_path}, label, sag=r.use_sag)
+
+        if not r.has_ik:
+            ok, why = preview(path)
+            return (plan, "") if ok else (None, why or "preview_refused")
+
+        pk = overlay["pickup"]
+        # The grasp attitude defines the CAD clearance floor and gather direction.
+        # Allow orientation slack in free space only. The three contact phases
+        # keep their exact geometry when converted back to move_pair.
+        targets = []
+        for index, wp in enumerate(path[:4]):
+            mid, half = np.asarray(wp["midpoint"]), np.asarray(wp["separation"]) / 2
+            pair = {}
+            for side, pos in (("left", mid + half), ("right", mid - half)):
+                pair[side] = {"position": pos.tolist(), "quaternion_xyzw": wp[side + "_quaternion_xyzw"]}
+                if index == 0:
+                    pair[side]["orientation_tolerance_rad"] = pk["hover_orientation_tolerance_rad"]
+            targets.append(pair)
+        height = pk["hover_height_m"]
+        forward = plane.tangent_basis()[0]
+        shifts = [height * (advance * forward + (scale - 1.) * plane.normal)
+                  for advance, scale in pk["hover_variants"] if scale * height > pk["proof_lift_height_m"]]
+
+        def retryable(reason):
+            return (r.evo_sdk.is_approach_geometry_refusal(reason) or "joint soft limit" in reason.lower()
+                    or r.evo_sdk.is_horizon_refusal(reason) or r.evo_sdk.is_rate_limit_refusal(reason))
+
+        options = []
+        reason = "hover_clearance"
+        for delta in [np.zeros(3), *shifts]:
+            hover = {s: dict(pose, position=(np.asarray(pose["position"]) + delta).tolist())
+                     for s, pose in targets[0].items()}
+            try:
+                solved = r.contact_ik.resolve_contact_path(
+                    r.evo, [hover, *targets[1:]], contact_in_palm_m={s: profile.nip_in_palm_m for s in hover},
+                    max_contact_error_m=pk["ik_contact_tolerance_m"], trace=r.trace)
+            except RuntimeError as exc:
+                reason = str(exc)
+                if not retryable(reason):
+                    return None, reason
+                continue
+            hover = solved["waypoints"][0]
+            if not all(profile.hand_min_table_clearance(pose["position"], pose["quaternion_xyzw"],
+                                                         plane.origin, plane.normal) >= pk["pickup_pad_clearance_floor_m"]
+                       for pose in hover.values()):
+                reason = "hover_clearance"
+                continue
+            left, right = (np.asarray(hover[s]["position"]) for s in ("left", "right"))
+            selected = dict(path[0], midpoint=((left + right) / 2).tolist(), separation=(left - right).tolist(),
+                            left_quaternion_xyzw=hover["left"]["quaternion_xyzw"],
+                            right_quaternion_xyzw=hover["right"]["quaternion_xyzw"])
+            options.append((selected, solved["metrics"]))
+
+        # Evo chooses joint branches. Only RAX knows which hover translations
+        # and which continuation are safe for this table and observed towel.
+        for selected, metrics in sorted(options, key=lambda x: -x[1]["min_limit_margin_rad"]):
+            ok, reason = preview([selected, *path[1:]])
+            if ok:
+                r.trace.append({"event": "contact_path_selected", **metrics})
+                return dc_replace(plan, selected_hover=selected), ""
+            if not retryable(reason):
+                break
+        return None, reason or "preview_refused"
+
+    def reposition_plan(
+        self, flat: Any, half: Any, first: Any, refusal: str, *, predicted: bool,
+    ) -> tuple[Reposition | None, str]:
+        """Search from the new near crease only after a perpendicular reach refusal."""
+        r = self.runner
+        cfg = r.params["reach"]
+        if (first.direction_name != "near_to_far" or not r.evo_sdk.is_ik_refusal(refusal)
+                or not cfg.get("require_full_preview") or not cfg.get("reposition_half_distances_m")):
+            return None, refusal
+        if not predicted:
+            if half.contour_2d is None:
+                return None, "missing_contour"
+            expected = r.traj.predicted_half_corners(flat.corners_base, first.direction_name)
+            if not all(np.linalg.norm(half.corners_base[k] - pt) <= r.params["verification"]["max_receiving_center_error_m"]
+                       for k, pt in expected.items()):
+                return None, "unconfirmed_folded_crease"
+        forward = r.table_plane.tangent_basis()[0]
+        # Leave both corners inside the original near boundary, allowing for measurement error.
+        margin = r.params["perception"]["max_edge_error_m"] + r.params["verification"]["max_settled_drift_m"]
+        limit = min(float((half.corners_base[k] - flat.corners_base[k]) @ forward)
+                    for k in ("near_left", "near_right")) - margin
+        if self.supported_strip_m is not None:
+            limit = min(limit, self.supported_strip_m - margin)
+        for distance in sorted(set(cfg["reposition_half_distances_m"])):
+            if not margin < distance <= limit:
+                continue
+            offset = -distance * forward
+            contour = None if predicted else half.contour_2d - np.array([distance, 0], dtype=np.float32)
+            shifted = dc_replace(half, corners_base={k: v + offset for k, v in half.corners_base.items()},
+                                 center_base=half.center_base + offset, contour_2d=contour, rgb_corners_base=None)
+            second, _, why = self.qualified_plan(shifted, 2, first.travel_dir_base, predicted=True)
+            if second is None:
+                if not self._retryable(why):
+                    return None, why
+                continue
+            for cand in r.traj.stationary_candidates(half, 1, "near_to_far", r.params):
+                if cand.get("side_hem_fraction"):
+                    continue
+                plan, overlay = r.traj.build_candidate_plan(
+                    half, 1, r.table_plane, r.params, dict(cand, direction="near_to_far"), apply_reach_clamp=False,
+                )
+                if not predicted:
+                    support = r.perc.plan_support(half, plan, r.table_plane, r.params, grasp_only=True)
+                    if not support["ok"]:
+                        r.trace.append({"event": "reposition_refused", **support})
+                        continue
+                plan, why = self.preview_candidate(plan, overlay, "reposition_full", slide_m=distance)
+                if plan is None:
+                    if not self._retryable(why):
+                        return None, why or "preview_refused"
+                    continue
+                if not predicted and r.execute:
+                    view, error = self._confirm_view((half,), None, slide_offset=offset)
+                    if error:
+                        return None, error
+                    if not r.perc.plan_support(view, plan, r.table_plane, r.params, grasp_only=True)["ok"]:
+                        return None, "unconfirmed_crease"
+                r.trace.append({"event": "reposition_qualified", "predicted": predicted,
+                                "distance_m": distance, "second_direction": second.direction_name})
+                return Reposition(plan, overlay, distance, offset), ""
+        return None, refusal
+
     def _accept(self, plan: Any, overlay: dict[str, Any], event: dict[str, Any], deferred: str = "") -> tuple[Any, dict[str, Any], str]:
         r = self.runner
         if plan.fold_index == 1:
+            self.predicted_reposition_m = event.get("predicted_reposition_m", 0.0)
             frame = next((ev for ev in reversed(r.trace) if ev.get("tag") == "observe"), None)
             if frame is not None:
                 frame["planned_grasps"] = {"left": plan.left_grasp_base.tolist(), "right": plan.right_grasp_base.tolist()}
@@ -381,6 +562,9 @@ class ApproachChecks:
         axis_limit = math.sin(math.radians(r.params["verification"]["max_axis_error_deg"]))
         last = "no_supported_fold"
         fallback = None
+        slide_option = None
+        non_ik = ""
+        reach_refusal = ""
         # Try the long fold first, leaving a wider span for the second pickup.
         c = fp.corners_base
         lateral = ["left_to_right", "right_to_left"]
@@ -396,7 +580,7 @@ class ApproachChecks:
                 if previous is not None and abs(float(plan.travel_dir_base @ previous)) > axis_limit:
                     break
                 event: dict[str, Any] = {"fold": index, "direction": direction, "predicted": predicted, **cand}
-                if not predicted:
+                if not predicted or fp.contour_2d is not None:
                     for view in (fp, *confirmed):
                         evidence = r.perc.plan_support(view, plan, r.table_plane, r.params)
                         event.update(evidence)
@@ -406,24 +590,38 @@ class ApproachChecks:
                         last = event["reason"]
                         r.trace.append({"event": "fold_path_refused", **event})
                         continue
-                path = r.traj.nominal_fold_path(plan, r.profile, r.table_plane, overlay)
-                ok, last = r.preview_action({"kind": "move_pair", "waypoints": path}, f"fold{index}_{direction}_full", sag=r.use_sag)
-                if not ok:
+                plan, last = self.preview_candidate(plan, overlay, f"fold{index}_{direction}_full")
+                if plan is None:
                     r.trace.append({"event": "fold_path_refused", **event, "ok": False, "reason": last})
                     if not self._retryable(last):
                         return None, {}, last or "preview_refused"
+                    if r.evo_sdk.is_ik_refusal(last):
+                        reach_refusal = last
+                    else:
+                        non_ik = last
                     continue
                 if index == 1 and r.mode in ("full_quarter_fold", "observe_only") and cfg.get("preview_predicted_second_fold", r.mode == "observe_only"):
-                    half = dc_replace(fp, corners_base=r.traj.predicted_half_corners(c, direction))
+                    corners = r.traj.predicted_half_corners(c, direction)
+                    half = dc_replace(fp, corners_base=corners, center_base=np.mean(list(corners.values()), axis=0),
+                                      contour_2d=None, rgb_corners_base=None)
                     second, _, last = self.qualified_plan(half, 2, plan.travel_dir_base, predicted=True)
                     if second is None:
                         if not self._retryable(last):
                             return None, {}, last
+                        if direction == "near_to_far" and r.evo_sdk.is_ik_refusal(last):
+                            slide_option = (plan, overlay, event, half, last)
                         # The predicted half is identical for every wrist pose on this axis.
                         if fallback is None and cfg.get("allow_first_fold_without_prediction"):
                             fallback = (plan, overlay, event, last)
                         break
                 return self._accept(plan, overlay, event)
+        if slide_option is not None:
+            plan, overlay, event, half, reason = slide_option
+            slide, why = self.reposition_plan(fp, half, plan, reason, predicted=True)
+            if slide is not None:
+                fallback = (plan, overlay, dict(event, predicted_reposition_m=slide.distance_m), "")
+            elif not self._retryable(why):
+                return None, {}, why
         if fallback is not None:
             # Other directions may have taken time to search. Revalidate the
             # whole first path from current joints before selecting it alone.
@@ -433,4 +631,90 @@ class ApproachChecks:
             if not ok:
                 return None, {}, reason or "preview_refused"
             return self._accept(*fallback)
-        return None, {}, last
+        return None, {}, (non_ik or reach_refusal or last) if index == 2 else last
+
+
+def preview_rgb(
+    ctx: Any, *, observation: Mapping[str, Any], table_origin: Any, table_normal: Any,
+    first_fold: Mapping[str, Any] | None = None, settled: bool = False, supported_strip_m: float = 0.,
+) -> dict[str, Any]:
+    """Preview from a registered head frame inside a generated task workspace. No actuation."""
+    from importlib import import_module
+    import json
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    contact_ik, evo = import_module("api.contact_ik"), import_module("api.evo")
+    geometry, perception, trajectories = (
+        import_module("api.task_planner." + name) for name in ("geometry", "perception", "trajectories")
+    )
+
+    measured: dict[str, Any] = {"preview_only": True, "observation_id": observation.get("observation_id"), "trace": []}
+
+    def result(ok, reason):
+        return {"ok": ok, "why": reason, "measured": measured}
+
+    meta = (observation.get("cameras") or {}).get("base") or {}
+    state = meta.get("capture_time_state") or {}
+    capture = meta.get("capture_us")
+    if not (measured["observation_id"] and meta.get("geometry_validated") is True
+            and type(capture) is int and capture > 0 and state.get("positions")):
+        return result(False, "registered_head_frame_required")
+    measured["cameras"] = {"base": {"geometry_validated": True, "capture_us": capture}}
+    if first_fold is not None and (settled is not True or first_fold.get("phase") != "fold1"
+                                   or not ApproachChecks.distinct_observations(first_fold, measured)):
+        return result(False, "fresh_settled_half_required")
+    if not math.isfinite(supported_strip_m) or supported_strip_m < 0:
+        return result(False, "invalid_supported_strip")
+    origin = np.asarray(table_origin, dtype=float)
+    normal = geometry.unit_vec3(table_normal)
+    if origin.shape != (3,) or not np.isfinite(origin).all() or normal[2] <= 0:
+        return result(False, "invalid_table_registration")
+    plane = perception.TableFrame(origin, normal)
+    params = json.loads(Path(__file__).with_name("parameters.json").read_text())
+    profile = geometry.load_gripper_profile(params["gripper_profile"], params=params)
+    model = evo.Evo(ctx)
+    caps = ctx.value("evo_capabilities")
+    if not evo.station_supports_tool(caps, "evo_ik"):
+        return result(False, "missing_evo_ik")
+    # Use the recorded arm and head geometry from this exposure for self-masking.
+    poses = model.fk_safe(["left_palm", "right_palm"], joints=state["positions"])["poses"]
+    palms = tuple(geometry.pose_to_se3(poses[s + "_palm"]) for s in ("left", "right"))
+    cams = perception.load_camera_frames_from_observation({"cameras": {"base": meta}}, Path.cwd())
+    fp = perception.segment_towel_from_cams(cams, plane, profile, palms, profile.read_openings({"state": state}),
+                                           params, evo.extract_workspace_xy(caps))
+    if fp is None:
+        return result(False, "no_supported_rgb_footprint")
+    measured["corners_base"] = {k: p.tolist() for k, p in fp.corners_base.items()}
+    limits = evo.extract_joint_velocity_limits(caps)
+
+    def preview(action, label, *, sag):
+        payload = dict(action, frame="base_link", waypoints=evo.scale_pair_waypoints(action["waypoints"], limits))
+        if sag:
+            payload["sag_compensation"] = True
+        return model.preview_safe(payload, label=label, trace=measured["trace"], joint_bounds=caps.get("joint_bounds"))
+
+    runner = SimpleNamespace(params=params, table_plane=plane, profile=profile, perc=perception, traj=trajectories,
+                             evo=model, evo_sdk=evo, caps=caps, has_ik=True, contact_ik=contact_ik, execute=False,
+                             preview_action=preview, mode="observe_only", use_sag=params["dynamics"]["sag_compensation"],
+                             trace=measured["trace"])
+    checks = ApproachChecks(runner, supported_strip_m=supported_strip_m)
+    previous = None if first_fold is None else geometry.unit_vec3(first_fold["travel_dir_base"])
+    plan, overlay, reason = checks.qualified_plan(fp, 1 if first_fold is None else 2, previous)
+    distance = 0.
+    if plan is None and first_fold is not None and supported_strip_m > 0:
+        flat = SimpleNamespace(corners_base={k: np.asarray(v) for k, v in first_fold["corners_base"].items()})
+        first = SimpleNamespace(direction_name=first_fold["direction"], travel_dir_base=previous)
+        slide, reason = checks.reposition_plan(flat, fp, first, reason, predicted=False)
+        if slide is not None:
+            plan, overlay, distance = slide.pickup, slide.overlay, slide.distance_m
+    if plan is None:
+        return result(False, reason)
+    path = (trajectories.nominal_reposition_path(plan, distance, profile, plane, overlay) if distance
+            else trajectories.nominal_fold_path(plan, profile, plane, overlay))
+    measured.update(direction=plan.direction_name, travel_dir_base=plan.travel_dir_base.tolist(),
+                    predicted_reposition_m=checks.predicted_reposition_m, reposition_m=distance,
+                    deferred_second_reason=reason, phase="reposition" if distance else f"fold{plan.fold_index}",
+                    pickup=trajectories.pickup_pinch_waypoints(plan, profile, plane, overlay),
+                    preview_waypoints=evo.scale_pair_waypoints(path, limits))
+    return result(True, "")

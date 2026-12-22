@@ -290,7 +290,8 @@ def is_joint_bound_refusal(reason: str) -> bool:
 
 
 def is_approach_geometry_refusal(reason: str) -> bool:
-    return is_ik_refusal(reason) or is_self_collision_refusal(reason) or is_joint_bound_refusal(reason)
+    return (is_ik_refusal(reason) or is_self_collision_refusal(reason) or is_joint_bound_refusal(reason)
+            or "ik branch discontinuity" in reason.lower())
 
 
 def call_with_busy_retry(
@@ -1327,6 +1328,10 @@ class Evo:
             "position": [round(float(v), 5) for v in (mid - 0.5 * sep)],
             "quaternion_xyzw": [float(v) for v in waypoint["right_quaternion_xyzw"]],
         }
+        for side, pose in (("left", left_pose), ("right", right_pose)):
+            offset = waypoint.get(side + "_contact_in_palm_m")
+            if offset is not None:
+                pose["contact_in_palm_m"] = [float(v) for v in offset]
         if waypoint.get("left_orientation_tolerance_rad") is not None:
             left_pose["orientation_tolerance_rad"] = [float(v) for v in waypoint["left_orientation_tolerance_rad"]]
         if waypoint.get("right_orientation_tolerance_rad") is not None:

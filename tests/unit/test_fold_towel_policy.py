@@ -3269,6 +3269,7 @@ def test_view_agreement_uses_resolved_cloth_not_single_component():
 def test_initial_localize_retries_stationary_capture_and_preview_toggle(tmp_path, monkeypatch):
     env, params, run = _reachable_station(tmp_path)
     params["observe"]["settle_s"] = 0.0
+    params["reach"]["preview_predicted_second_fold"] = False
 
     runner_cls = run.__globals__["FoldRunner"]
     orig_segment = runner_cls.segment
@@ -3331,7 +3332,10 @@ def test_measured_contact_clamps_only_that_hand_and_keeps_endpoint_checks(tmp_pa
         result = original(tool, **kw)
         if tool == "evo_follow_path":
             arm = kw["contact_stop"]["side"]
-            moves[arm].append(kw["waypoints"][0][arm]["position"])
+            target = kw["waypoints"][0][arm]
+            assert target["contact_in_palm_m"] == pytest.approx(env.profile.nip_in_palm_m)
+            assert "orientation_tolerance_rad" not in target
+            moves[arm].append(target["position"])
             if arm == side and len(moves[arm]) == 2:
                 pending = result["action_id"]
                 getattr(env, side + "_palm")["position"][2] += .008
@@ -3495,3 +3499,218 @@ def test_station_retries_only_a_confirmed_empty_hand(tmp_path, held):
     retry = events[:next(i for i, (t, _) in enumerate(events) if t == "evo_move_pair")]
     assert [(k["side"], k["retain"]) for t, k in retry if t == "evo_set_grip"] == [(free, False), (free, True)]
     assert [("left" if "left" in k["waypoints"][0] else "right") for t, k in retry if t == "evo_follow_path"] == [free] * 4
+
+
+@pytest.mark.parametrize("case", ["slide", "already_reachable", "slip", "collision", "no_support",
+                                  "post_slide_refusal", "missed_crease", "unexpected_reach_limit"])
+def test_half_reposition_only_from_verified_crease_and_replan(tmp_path, monkeypatch, case):
+    env, params, run = _reachable_station(tmp_path)
+    params["reach"]["allow_first_fold_without_prediction"] = False
+    params["pickup"]["max_pose_candidates"] = 1
+    params["pickup"]["allow_asymmetric_wrists"] = False
+    assert params["reach"]["preview_predicted_second_fold"]
+    state = {"offset": 0.0, "slides": 0}
+    checked = []
+    runner = run.__globals__["FoldRunner"]
+    preview = runner.preview_action
+    original = env.value
+
+    def geometry():
+        x = .12 - state["offset"]
+        return [((.0, 0.), (.48, .36)), ((x, 0.), (.24, .36)), ((x, -.09), (.24, .18))][env.fold_stage]
+
+    def check(self, action, label, **kwargs):
+        if label.startswith("fold1_") and label.endswith("_full") and "near_to_far" not in label:
+            return False, "IK target unreachable"
+        if label.startswith("fold2_") and label.endswith("_full"):
+            # Only the translated footprint passes. Read the real gathered nip targets.
+            wp = action["waypoints"][2]
+            x = np.mean([self.profile.nip_position_from_palm(
+                np.array(wp["midpoint"]) + sign * .5 * np.array(wp["separation"]),
+                wp[side + "_quaternion_xyzw"])[0] for side, sign in (("left", 1), ("right", -1))])
+            checked.append((env.fold_stage, state["slides"], x))
+            if env.fold_stage and case == "collision":
+                return False, "self collision"
+            if state["slides"] and case == "post_slide_refusal":
+                return False, "IK target unreachable"
+            reachable = (env.fold_stage and case == "already_reachable") or (not env.fold_stage and case == "unexpected_reach_limit")
+            if x > .61 and not reachable:
+                return False, "IK target unreachable"
+        return preview(self, action, label, **kwargs)
+
+    def value(tool, **kw):
+        if tool == "evo_set_grip" and env.grippers_closed and not kw["retain"] and env.fold_stage == 1 and not state["slides"]:
+            if case != "already_reachable":
+                env._laydown = False  # The same half moves intact on this release.
+                state.update(slides=1, offset=0. if case == "slip" else .08)
+        return original(tool, **kw)
+
+    env._current_towel_geom, env.value = geometry, value
+    monkeypatch.setattr(runner, "preview_action", check)
+    if case == "no_support":
+        checks = run.__globals__["_load_bundle_module"]("qualification").ApproachChecks
+        monkeypatch.setattr(checks, "slide_supported", lambda *args: False)
+    if case == "missed_crease":
+        station = run.__globals__["_load_bundle_module"]("pickup").StationPickup
+        original_confirm = station.confirm
+        def confirm(self, proof, before, plan, stage):
+            if stage == "reposition_pickup":
+                return "left"
+            return original_confirm(self, proof, before, plan, stage)
+        monkeypatch.setattr(station, "confirm", confirm)
+    out = run(env, params, execute=True, workspace=tmp_path, output_dir=tmp_path / "out")
+    events = json.loads((tmp_path / "out" / "trace.json").read_text())["trace"]
+    predictions = [e for e in events if e["event"] == "reposition_qualified" and e["predicted"]]
+    if case == "unexpected_reach_limit":
+        assert not predictions
+    else:
+        assert predictions and predictions[0]["distance_m"] == .08, (out.step, out.why, checked[:10])
+    grasps = sum(t == "evo_set_grip" and args["retain"] for t, args in env.calls)
+    if case in ("collision", "no_support"):
+        assert not out.ok and grasps == 1 and state["slides"] == 0
+        assert ("self collision" if case == "collision" else "unconfirmed_table_support") in out.why
+    elif case == "missed_crease":
+        assert not out.ok and grasps == 2 and state["slides"] == 0 and "partial_grasp" in out.why
+        assert not any(e.get("label") == "reposition_from_lift" for e in events)
+    elif case == "slip":
+        assert not out.ok and grasps == 2 and out.why == "reposition_translation_mismatch"
+    elif case == "post_slide_refusal":
+        assert not out.ok and grasps == 2 and "IK target unreachable" in out.why
+        assert checked[-1][1] == 1
+    else:
+        assert out.ok, (out.step, out.why, checked[-5:])
+        assert out.measured["reposition_m"] == state["offset"]
+        assert grasps == (2 if case == "already_reachable" else 3)
+        assert checked[-1][1] == (0 if case == "already_reachable" else 1)
+
+
+def test_reposition_checks_the_swept_table_strip_and_stops_at_the_original_edge():
+    from types import SimpleNamespace
+
+    params = PolicyBundle.load(BUNDLE_DIR).parameters
+    plane = _load_bundle_mod("perception").TablePlane(
+        origin=np.zeros(3), normal=np.array([0., 0., 1.]), mad_m=0., inlier_fraction=1.,
+        span_major_m=1., span_minor_m=1., broad_support=True, camera="base")
+    runner = SimpleNamespace(params=params, table_plane=plane, evo_sdk=Mock(is_ik_refusal=lambda why: True))
+    checks = _load_bundle_mod("qualification").ApproachChecks(runner)
+    corners = {key: np.array([x, y, 0.]) for key, x, y in (
+        ("near_left", .4, .1), ("near_right", .4, -.1), ("far_left", .6, .1), ("far_right", .6, -.1))}
+    half = SimpleNamespace(corners_base=corners)
+    flat = SimpleNamespace(corners_base={k: v - [.05, 0., 0.] for k, v in corners.items()})
+    first = SimpleNamespace(direction_name="near_to_far")
+    assert checks.reposition_plan(flat, half, first, "IK target unreachable", predicted=True)[0] is None
+    camera = Mock()
+    frames = {name: {"camera": camera, "depth": True} for name in params["perception"].get("localize_cameras", ["base"])}
+    x, y = np.mgrid[.28:.62:.004, -.12:.12:.004]
+    xyz = np.column_stack((x.ravel(), y.ravel(), np.zeros(x.size)))
+    camera.backproject_depth_to_base.return_value = xyz, None
+    offset = np.array([-.08, 0., 0.])
+    assert checks.slide_supported(half, offset, frames)
+    xyz[(xyz[:, 0] < .37) & (xyz[:, 1] > .06), 2] = -.4
+    assert not checks.slide_supported(half, offset, frames)
+
+
+def test_rgb_and_bundled_planner_preview_the_same_full_path(tmp_path, monkeypatch):
+    import importlib
+    import sys
+
+    from rax.workspace import Setup, build, recipe_for
+
+    workspace = tmp_path / "rgb"
+    build(recipe_for(), Setup(task="fold_towel", observation_profile="rgb-only"), workspace)
+    monkeypatch.syspath_prepend(str(workspace))
+    monkeypatch.chdir(workspace)
+    env, params, run = _reachable_station(workspace)
+    obs = env.value("evo_observe")
+    meta = obs["cameras"]["base"]
+    meta.pop("depth_path")
+    meta["capture_time_state"] = env.value("evo_status")["state"]
+    status = env.value("evo_status")
+    caps = env.value("evo_capabilities")
+    caps["tools"].append({"name": "evo_ik"})
+    previewed = []
+    calls = []
+
+    def value(tool, **kwargs):
+        calls.append(tool)
+        if tool == "evo_capabilities":
+            return caps
+        if tool == "evo_status":
+            return status
+        if tool == "evo_fk":
+            return {"poses": {"left_palm": env.left_palm, "right_palm": env.right_palm}}
+        assert tool == "evo_preview"
+        if kwargs["action"]["kind"] == "follow_path":
+            targets = kwargs["action"]["waypoints"]
+            for index, wp in enumerate(targets):
+                for pose in wp.values():
+                    assert pose["contact_in_palm_m"] == pytest.approx(env.profile.nip_in_palm_m)
+                    assert ("orientation_tolerance_rad" in pose) == (index == 0)
+            # Prefer the alternative hover over the low-margin nominal one.
+            margin = .015 if calls.count("evo_preview") % 3 == 1 else .2
+            return {"valid": True, "plan": {"ik_waypoints": targets}, "min_limit_margin_rad": margin}
+        for wp in kwargs["action"]["waypoints"]:
+            for side in ("left", "right"):
+                assert wp[side + "_contact_in_palm_m"] == pytest.approx(env.profile.nip_in_palm_m)
+        previewed.append(kwargs["action"])
+        return {"valid": True}
+
+    monkeypatch.setattr(env, "value", value)
+    old = {k: v for k, v in sys.modules.items() if k == "api" or k.startswith("api.")}
+    for key in old:
+        monkeypatch.delitem(sys.modules, key)
+    try:
+        planner = importlib.import_module("api.task_planner.qualification")
+        options = dict(observation=obs, table_origin=env.table_origin, table_normal=env.table_normal)
+        result = planner.preview_rgb(env, **options)
+        assert result["ok"], result
+        rgb = result["measured"]
+        assert rgb["preview_only"] and rgb["phase"] == "fold1"
+        assert rgb["preview_waypoints"] == previewed[0]["waypoints"]
+        assert len(rgb["preview_waypoints"]) > 4
+        assert rgb["pickup"]["approach_and_gather"] == rgb["preview_waypoints"][:3]
+        assert len(previewed) >= 2
+        assert "contact_path_selected" in {item["event"] for item in rgb["trace"]}
+        assert not planner.preview_rgb(env, first_fold=rgb, settled=True, **options)["ok"]
+
+        # Give the bundle the identical registered frame. No synthetic depth.
+        runner = run.__globals__["FoldRunner"](env, params, execute=False, workspace=workspace, output_dir=None)
+        runner.has_ik, runner.caps, runner.profile = True, caps, env.profile
+        runner.table_plane = env.perc.TableFrame(env.table_origin, env.table_normal)
+        cams = env.perc.load_camera_frames_from_observation({"cameras": {"base": meta}}, workspace)
+        palms = (env.geom.pose_to_se3(env.left_palm), env.geom.pose_to_se3(env.right_palm))
+        fp = runner.segment(cams, palms, env.profile.read_openings(status))
+        previewed.clear()
+        plan, overlay, why = runner.checks.qualified_plan(fp, 1, None)
+        assert plan is not None and not why
+        assert plan.selected_hover == rgb["preview_waypoints"][0]
+        assert previewed[0]["waypoints"] == rgb["preview_waypoints"]
+        assert runner.traj.pickup_pinch_waypoints(plan, env.profile, runner.table_plane, overlay) == rgb["pickup"]
+
+        # Rewrapping the same exposure in another observation cannot unlock fold two.
+        stale = dict(options, observation=dict(obs, observation_id="reused"))
+        assert planner.preview_rgb(env, first_fold=rgb, settled=True, **stale)["why"] == "fresh_settled_half_required"
+        env.fold_stage = 1
+        half = env._write_obs()
+        head = half["cameras"]["base"]
+        head.pop("depth_path")
+        head["capture_time_state"] = meta["capture_time_state"]
+        fresh = dict(options, observation=half, first_fold=rgb)
+        assert planner.preview_rgb(env, **fresh)["why"] == "fresh_settled_half_required"
+        previewed.clear()
+        second = planner.preview_rgb(env, settled=True, **fresh)
+        assert second["ok"] and second["measured"]["phase"] == "fold2", second
+        assert second["measured"]["preview_waypoints"] == previewed[0]["waypoints"]
+        cams = env.perc.load_camera_frames_from_observation({"cameras": {"base": head}}, workspace)
+        half_fp = runner.segment(cams, palms, env.profile.read_openings(status))
+        previewed.clear()
+        second_plan, _, why = runner.checks.qualified_plan(half_fp, 2, plan.travel_dir_base)
+        assert second_plan is not None and not why
+        assert previewed[0]["waypoints"] == second["measured"]["preview_waypoints"]
+        assert set(calls) <= {"evo_fk", "evo_capabilities", "evo_status", "evo_preview"}
+        meta["geometry_validated"] = False
+        assert planner.preview_rgb(env, **options)["why"] == "registered_head_frame_required"
+    finally:
+        for key in list(sys.modules):
+            if key == "api" or key.startswith("api."):
+                sys.modules.pop(key)

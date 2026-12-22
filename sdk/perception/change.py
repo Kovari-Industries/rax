@@ -529,6 +529,85 @@ def _largest_component(mask_bool: np.ndarray, min_pixels: int) -> np.ndarray:
     return labels == best
 
 
+def _receding_edge_evidence(
+    before: np.ndarray,
+    after: np.ndarray,
+    *,
+    near_cloth: np.ndarray,
+    after_cloth: np.ndarray,
+    vacated: np.ndarray,
+    background: np.ndarray,
+    flow: np.ndarray,
+    lift: np.ndarray,
+    stride: int,
+    min_pixels: int,
+    min_fraction: float,
+) -> dict[str, Any] | None:
+    """Check a retreating silhouette against independent detail inside the same moving cloth."""
+    # Flow and projected lift are in full-resolution pixels. Allow cloth to
+    # trail the tip, but reject jitter, mostly transverse and outsized motion.
+    distance = float(np.linalg.norm(lift))
+    direction = lift / distance
+    along = flow @ direction
+    across = flow[..., 0] * direction[1] - flow[..., 1] * direction[0]
+    moving = (
+        near_cloth
+        & (along >= max(2 * stride, 0.15 * distance))
+        & (along > np.abs(across))
+        & (np.linalg.norm(flow, axis=2) <= 1.25 * distance)
+    )
+    required = max(min_pixels, math.ceil(min_fraction * int(near_cloth.sum())))
+    edge = _largest_component(moving & vacated, min_pixels=required)
+    # Require the old exterior edge. A hole in the cloth mask can be a shadow.
+    if not edge.any() or not np.any(cv2.dilate(edge.astype(np.uint8), np.ones((3, 3), np.uint8)) & background):
+        return None
+
+    # Follow only the connected motion reaching this edge. Compare the same
+    # texture with and without flow compensation, away from the silhouette,
+    # gripper mask and invalid image borders at both sampling positions.
+    _, labels = cv2.connectedComponents(moving.astype(np.uint8))
+    connected = labels == labels[edge][0]
+    kernel = np.ones((13, 13), np.uint8)
+    overlap = cv2.erode((near_cloth & after_cloth).astype(np.uint8), kernel, borderValue=0)
+    interior = connected & (overlap > 0)
+    if int(interior.sum()) < min_pixels:
+        return None
+    yy, xx = np.indices(before.shape, dtype=np.float32)
+    uv = np.dstack((xx, yy)) + flow / float(stride)
+
+    def sample(image: np.ndarray) -> np.ndarray:
+        return cv2.remap(image, uv, None, cv2.INTER_LINEAR)
+
+    destination = cv2.erode(after_cloth.astype(np.float32), kernel, borderValue=0)
+    inside = interior & (sample(destination) > 0.99)
+    if int(inside.sum()) < min_pixels:
+        return None
+
+    def texture(gray: np.ndarray) -> np.ndarray:
+        # Three standard deviations fit within the eroded six-pixel margin.
+        gray = gray.astype(np.float32)
+        return gray - cv2.GaussianBlur(gray, kernel.shape, 2.0)
+
+    src = texture(before)[inside]
+    dst = texture(after)
+    fixed = dst[inside]
+    tracked = sample(dst)[inside]
+    if min(src.std(), fixed.std(), tracked.std()) < 1.0:
+        return None
+    fixed_corr, tracked_corr = np.corrcoef([src, fixed, tracked])[0, 1:]
+    # A moving shadow can drag optical flow along a stationary hem. Require
+    # positive texture agreement and a clear gain over the stationary match.
+    if not (tracked_corr >= 0.25 and tracked_corr - fixed_corr >= 0.20):
+        return None
+    return {
+        "edge_pixels": int(edge.sum()),
+        "fraction": float(edge.sum() / near_cloth.sum()),
+        "texture_pixels": int(inside.sum()),
+        "tracked_correlation": round(float(tracked_corr), 3),
+        "fixed_correlation": round(float(fixed_corr), 3),
+    }
+
+
 def measure_contact_adjacent_motion(
     before_bgr: np.ndarray,
     after_bgr: np.ndarray,
@@ -562,8 +641,10 @@ def measure_contact_adjacent_motion(
     Masks out the swept working hand/gripper volume in ``before`` and ``after``, aligns the
     stationary observer frames via RANSAC homography, restricts to the workspace rays adjacent
     to the fingertips (and optionally to the main connected object component in ``after`` so a
-    detached empty jaw is excluded). With HSV segmentation, require new silhouette
-    support as well as contrast. A moving shadow on stationary cloth can pass p95.
+    detached empty jaw is excluded). With HSV segmentation, require contrast and either
+    new foreground or a receding edge with tracked interior texture. Gains use
+    after-component contrast and area. Recession requires before-component contrast,
+    visible change on remaining cloth and directed loss of nearby before cloth.
     The default contact is the Evo fine-tip pad midpoint. Supply the measured
     palm-local contact for other tooling.
     """
@@ -692,6 +773,7 @@ def measure_contact_adjacent_motion(
 
         obj_union = np.zeros((work_h, work_w), dtype=bool)
         new_foreground_fraction = None
+        c0 = c1 = t0 = None
         if after_object_mask is not None:
             if after_object_mask.shape != (h, w):
                 raise ValueError("after_object_mask shape must match image shape")
@@ -791,14 +873,23 @@ def measure_contact_adjacent_motion(
         fg_preds = [float(np.clip(a * fg_med + b, 0.0, 255.0)) for a, b, _ in plausible_models]
         exposure_ambiguity_fg = float(max(fg_preds) - min(fg_preds)) if len(fg_preds) > 1 else 0.0
         min_plausible_p95 = p95
+        # A receding hem exposes background, which the after component excludes.
+        # Test contrast on the original cloth under the same exposure hypotheses.
+        min_before_p95 = float(np.percentile(diff[t0], 95)) if t0 is not None and t0.any() else None
+        vacated = (~c1 & (diff >= eff_change_threshold)) if c1 is not None else None
         for a_alt, b_alt, _ in plausible_models:
             if abs(a_alt - exp_alpha) < 1e-4 and abs(b_alt - exp_beta) < 1e-3:
                 continue
             g0_alt = np.clip(a_alt * g0_f + b_alt, 0.0, 255.0).astype(np.uint8)
             diff_alt = cv2.GaussianBlur(cv2.absdiff(g0_alt, g1).astype(np.float32), (5, 5), 1.0)
             min_plausible_p95 = min(min_plausible_p95, float(np.percentile(diff_alt[eval_mask], 95)))
+            if min_before_p95 is not None and t0 is not None and vacated is not None:
+                min_before_p95 = min(min_before_p95, float(np.percentile(diff_alt[t0], 95)))
+                vacated &= diff_alt >= eff_change_threshold
 
         directed_flow_p90 = None
+        flow = None
+        duv = None
         if np.isfinite(uv_pt[1]).all() and np.isfinite(uv_pt[3]).all():
             duv = uv_pt[3] - uv_pt[1]
             duv_norm = float(np.linalg.norm(duv))
@@ -810,21 +901,36 @@ def measure_contact_adjacent_motion(
                 ef = flow[eval_mask]
                 directed_flow_p90 = float(np.percentile(ef[:, 0] * u_lift[0] + ef[:, 1] * u_lift[1], 90))
 
+        retention_basis = None
+        receding_edge = None
+        visible_lift = tips_in_view and lift_vec_m[2] > 0
+        if observer_stationary and visible_lift and exp_reliable:
+            if new_foreground_fraction is None or new_foreground_fraction >= min_new_foreground_fraction:
+                if min_plausible_p95 >= eff_change_threshold:
+                    retention_basis = "contrast" if new_foreground_fraction is None else "new_foreground"
+            elif (
+                min_before_p95 is not None and min_before_p95 >= eff_change_threshold
+                and min_plausible_p95 >= eff_uncertain_threshold
+                and reg["aligned"] and flow is not None and duv is not None and vacated is not None
+                and t0 is not None and c0 is not None and c1 is not None
+            ):
+                receding_edge = _receding_edge_evidence(
+                    g0_pred, g1, near_cloth=t0 & ws_near, after_cloth=eval_mask,
+                    vacated=vacated, background=adj_s & ~c0 & ~c1,
+                    flow=flow, lift=duv, stride=stride, min_pixels=min_pixels,
+                    min_fraction=min_new_foreground_fraction,
+                )
+                if receding_edge is not None:
+                    retention_basis = "receding_edge"
+        retained = retention_basis is not None
         if not observer_stationary:
             verdict = "observer_moved"
-            retained = False
-        elif not tips_in_view or lift_vec_m[2] <= 0:
+        elif retained:
+            verdict = "retained"
+        elif not visible_lift or p95 >= eff_uncertain_threshold or near_edge_p95 >= eff_uncertain_threshold:
             verdict = "uncertain"
-            retained = False
-        elif p95 >= eff_change_threshold and min_plausible_p95 >= eff_change_threshold and exp_reliable:
-            retained = new_foreground_fraction is None or new_foreground_fraction >= min_new_foreground_fraction
-            verdict = "retained" if retained else "uncertain"
-        elif p95 >= eff_uncertain_threshold or near_edge_p95 >= eff_uncertain_threshold:
-            verdict = "uncertain"
-            retained = False
         else:
             verdict = "empty"
-            retained = False
 
         saved_overlay = None
         if overlay_path is not None:
@@ -845,10 +951,11 @@ def measure_contact_adjacent_motion(
                 p0_px = tuple(np.round(uv_pt[1] / stride).astype(int))
                 p1_px = tuple(np.round(uv_pt[3] / stride).astype(int))
                 cv2.arrowedLine(vis, p0_px, p1_px, (0, 255, 255), 2, tipLength=0.25)
-            masked_diff = np.where(eval_mask, diff, 0.0)
+            masked_diff = np.where(obj_union if receding_edge else eval_mask, diff, 0.0)
             heat = cv2.applyColorMap(np.clip(masked_diff * 3.0, 0, 255).astype(np.uint8), cv2.COLORMAP_JET)
             panel = np.hstack((vis, heat))
-            banner = f"{verdict.upper()} | p95={p95:.1f} near={near_edge_p95:.1f} obs={observer_shift_m * 1000:.1f}mm"
+            contrast = f"receding edge p95={min_before_p95:.1f}" if receding_edge else f"p95={p95:.1f}"
+            banner = f"{verdict.upper()} | {contrast} near={near_edge_p95:.1f} obs={observer_shift_m * 1000:.1f}mm"
             color = (0, 220, 0) if retained else ((0, 215, 255) if verdict == "uncertain" else (60, 80, 255))
             cv2.putText(panel, banner, (10, 26), cv2.FONT_HERSHEY_SIMPLEX, 0.65, color, 2, cv2.LINE_AA)
             cv2.imwrite(str(out_path), panel, [cv2.IMWRITE_JPEG_QUALITY, 82])
@@ -858,6 +965,8 @@ def measure_contact_adjacent_motion(
             "valid": True,
             "retained": retained,
             "verdict": verdict,
+            "retention_basis": retention_basis,
+            "receding_edge": receding_edge,
             "adjacent_diff_p95": round(p95, 2),
             "tips_in_view": tips_in_view,
             "tip_in_palm_m": tip_local.tolist(),
@@ -872,6 +981,7 @@ def measure_contact_adjacent_motion(
             "exposure_unsaturated_pixels": int(exp_fit["unsaturated_pixels"]),
             "exposure_ambiguity_fg": round(exposure_ambiguity_fg, 2),
             "min_plausible_diff_p95": round(min_plausible_p95, 2),
+            "min_plausible_before_diff_p95": round(min_before_p95, 2) if min_before_p95 is not None else None,
             "bg_diff_p75": round(bg_diff_p75, 2),
             "bg_residual_mad": round(bg_res_mad, 2),
             "eval_pixels": eval_pixels,

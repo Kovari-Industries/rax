@@ -76,7 +76,9 @@ class StationPickup:
         # attitude changed at the stop. A midpoint correction loses asymmetry.
         floor = max(min_height, float(r.params["pickup"]["pickup_pad_clearance_floor_m"]))
         pos = pos + max(0.0, floor - self._clearance(pos, quat)) * normal
-        return {side: {"position": pos.tolist(), "quaternion_xyzw": quat.tolist()}, "speed_scale": wp["speed_scale"]}
+        return {side: {"position": pos.tolist(), "quaternion_xyzw": quat.tolist(),
+                       "contact_in_palm_m": list(map(float, r.profile.nip_in_palm_m))},
+                "speed_scale": wp["speed_scale"]}
 
     def _preview(self, path: list[dict[str, Any]], label: str, guard: dict[str, Any] | None = None) -> str:
         r = self.r
@@ -273,10 +275,11 @@ class StationPickup:
                 return "retained_grasp_changed"
         return f"{stage}_partial_grasp:{held}"
 
-    def run(self, plan: Any, footprint: Any | None, prev_dir: np.ndarray | None, stage: str) -> tuple[bool, str, Any]:
+    def run(self, plan: Any, footprint: Any | None, prev_dir: np.ndarray | None, stage: str, *,
+            qualified_overlay: dict[str, Any] | None = None, reposition_m: float = 0.0) -> tuple[bool, str, Any]:
         r = self.r
         pk = r.params.get("pickup", {})
-        max_retries = 1 if not r.execute else max(1, int(pk.get("max_retries", 2)))
+        max_retries = 1 if not r.execute or reposition_m else max(1, int(pk.get("max_retries", 2)))
         enforced = self.active or bool(r.params.get("verification", {}).get("enforce_proof_lift", False))
         reobs_fn = (lambda: r._reobserve_towel(f"{stage}_ik_reobserve")) if r.execute else None
 
@@ -286,7 +289,9 @@ class StationPickup:
 
         cur_plan, cur_fp = plan, footprint
         for attempt in range(1, max_retries + 1):
-            if r.params["reach"].get("require_full_preview"):
+            if attempt == 1 and qualified_overlay is not None:
+                cpar, hj, reobs = qualified_overlay, None, False
+            elif r.params["reach"].get("require_full_preview"):
                 cur_plan, cpar, why = r.checks.pickup_plan(cur_fp, plan.fold_index, prev_dir)
                 if cur_plan is None:
                     return False, f"fold_path_unqualified:{why}", plan
@@ -322,6 +327,7 @@ class StationPickup:
             ok_a, why_a, cur_plan, legs, cur_fp = r._execute_approach(
                 cur_plan, legs, hj, cpar, _legs, footprint=cur_fp, fold_index=cur_plan.fold_index,
                 prev_dir=prev_dir, apply_reach_clamp=True, reobserve_fn=reobs_fn, already_reobserved=reobs, label=f"{stage}_approach_gather",
+                reposition_m=reposition_m,
             )
             if not ok_a:
                 return False, why_a, cur_plan

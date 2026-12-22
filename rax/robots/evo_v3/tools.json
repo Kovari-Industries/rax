@@ -232,6 +232,15 @@
               "minItems": 3,
               "maxItems": 3,
               "description": "Optional per-axis orientation tolerance [rx, ry, rz] in target palm local frame (radians, [0, pi])."
+            },
+            "contact_in_palm_m": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 3,
+              "maxItems": 3,
+              "description": "Local offset in metres. Control the point defined by the nominal palm pose while allowing wrist rotation. Keep constant throughout a path to enable joint branch search."
             }
           },
           "required": [
@@ -269,6 +278,15 @@
               "minItems": 3,
               "maxItems": 3,
               "description": "Optional per-axis orientation tolerance [rx, ry, rz] in target palm local frame (radians, [0, pi])."
+            },
+            "contact_in_palm_m": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 3,
+              "maxItems": 3,
+              "description": "Local offset in metres. Control the point defined by the nominal palm pose while allowing wrist rotation. Keep constant throughout a path to enable joint branch search."
             }
           },
           "required": [
@@ -461,6 +479,15 @@
                       "minItems": 3,
                       "maxItems": 3,
                       "description": "Optional per-axis orientation tolerance [rx, ry, rz] in target palm local frame (radians, [0, pi])."
+                    },
+                    "contact_in_palm_m": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 3,
+                      "maxItems": 3,
+                      "description": "Local offset in metres. Control the point defined by the nominal palm pose while allowing wrist rotation. Keep constant throughout a path to enable joint branch search."
                     }
                   },
                   "required": [
@@ -498,6 +525,15 @@
                       "minItems": 3,
                       "maxItems": 3,
                       "description": "Optional per-axis orientation tolerance [rx, ry, rz] in target palm local frame (radians, [0, pi])."
+                    },
+                    "contact_in_palm_m": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 3,
+                      "maxItems": 3,
+                      "description": "Local offset in metres. Control the point defined by the nominal palm pose while allowing wrist rotation. Keep constant throughout a path to enable joint branch search."
                     }
                   },
                   "required": [
@@ -694,6 +730,15 @@
                             "minItems": 3,
                             "maxItems": 3,
                             "description": "Optional per-axis orientation tolerance [rx, ry, rz] in target palm local frame (radians, [0, pi])."
+                          },
+                          "contact_in_palm_m": {
+                            "type": "array",
+                            "items": {
+                              "type": "number"
+                            },
+                            "minItems": 3,
+                            "maxItems": 3,
+                            "description": "Local offset in metres. Control the point defined by the nominal palm pose while allowing wrist rotation. Keep constant throughout a path to enable joint branch search."
                           }
                         },
                         "required": [
@@ -731,6 +776,15 @@
                             "minItems": 3,
                             "maxItems": 3,
                             "description": "Optional per-axis orientation tolerance [rx, ry, rz] in target palm local frame (radians, [0, pi])."
+                          },
+                          "contact_in_palm_m": {
+                            "type": "array",
+                            "items": {
+                              "type": "number"
+                            },
+                            "minItems": 3,
+                            "maxItems": 3,
+                            "description": "Local offset in metres. Control the point defined by the nominal palm pose while allowing wrist rotation. Keep constant throughout a path to enable joint branch search."
                           }
                         },
                         "required": [
@@ -909,6 +963,24 @@
                         "minItems": 3,
                         "maxItems": 3,
                         "description": "Optional per-axis orientation tolerance [rx, ry, rz] in target palm local frame (radians, [0, pi])."
+                      },
+                      "left_contact_in_palm_m": {
+                        "type": "array",
+                        "items": {
+                          "type": "number"
+                        },
+                        "minItems": 3,
+                        "maxItems": 3,
+                        "description": "Local offset in metres. Control the point defined by the nominal palm pose while allowing wrist rotation. Keep constant throughout a path to enable joint branch search."
+                      },
+                      "right_contact_in_palm_m": {
+                        "type": "array",
+                        "items": {
+                          "type": "number"
+                        },
+                        "minItems": 3,
+                        "maxItems": 3,
+                        "description": "Local offset in metres. Control the point defined by the nominal palm pose while allowing wrist rotation. Keep constant throughout a path to enable joint branch search."
                       }
                     },
                     "required": [
@@ -1188,6 +1260,15 @@
               "minItems": 3,
               "maxItems": 3,
               "description": "Optional per-axis orientation tolerance [rx, ry, rz] in target palm local frame (radians, [0, pi])."
+            },
+            "contact_in_palm_m": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 3,
+              "maxItems": 3,
+              "description": "Local offset in metres. Control the point defined by the nominal palm pose while allowing wrist rotation. Keep constant throughout a path to enable joint branch search."
             }
           },
           "required": [
@@ -1225,6 +1306,15 @@
               "minItems": 3,
               "maxItems": 3,
               "description": "Optional per-axis orientation tolerance [rx, ry, rz] in target palm local frame (radians, [0, pi])."
+            },
+            "contact_in_palm_m": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 3,
+              "maxItems": 3,
+              "description": "Local offset in metres. Control the point defined by the nominal palm pose while allowing wrist rotation. Keep constant throughout a path to enable joint branch search."
             }
           },
           "required": [
@@ -1466,6 +1556,15 @@
                     "minItems": 3,
                     "maxItems": 3,
                     "description": "Optional per-axis orientation tolerance [rx, ry, rz] in target palm local frame (radians, [0, pi])."
+                  },
+                  "contact_in_palm_m": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "description": "Local offset in metres. Control the point defined by the nominal palm pose while allowing wrist rotation. Keep constant throughout a path to enable joint branch search."
                   }
                 },
                 "required": [
@@ -1503,6 +1602,15 @@
                     "minItems": 3,
                     "maxItems": 3,
                     "description": "Optional per-axis orientation tolerance [rx, ry, rz] in target palm local frame (radians, [0, pi])."
+                  },
+                  "contact_in_palm_m": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "description": "Local offset in metres. Control the point defined by the nominal palm pose while allowing wrist rotation. Keep constant throughout a path to enable joint branch search."
                   }
                 },
                 "required": [
@@ -1681,6 +1789,24 @@
                 "minItems": 3,
                 "maxItems": 3,
                 "description": "Optional per-axis orientation tolerance [rx, ry, rz] in target palm local frame (radians, [0, pi])."
+              },
+              "left_contact_in_palm_m": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 3,
+                "maxItems": 3,
+                "description": "Local offset in metres. Control the point defined by the nominal palm pose while allowing wrist rotation. Keep constant throughout a path to enable joint branch search."
+              },
+              "right_contact_in_palm_m": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 3,
+                "maxItems": 3,
+                "description": "Local offset in metres. Control the point defined by the nominal palm pose while allowing wrist rotation. Keep constant throughout a path to enable joint branch search."
               }
             },
             "required": [

@@ -607,6 +607,7 @@ def test_contact_adjacent_motion_separates_retained_empty_and_drifting_observer(
     assert res_ok["valid"] is True and res_ok["retained"] is True and res_ok["verdict"] == "retained"
     assert ov_path.is_file()
     assert res_ok["tips_in_view"] and res_ok["new_foreground_fraction"] > 0.025
+    assert res_ok["retention_basis"] == "new_foreground" and res_ok["receding_edge"] is None
     np.testing.assert_allclose(res_ok["tip_in_palm_m"], [-0.01819465, 0, 0.04564])
 
     def check_lift(after, *, palm=tp1, observer=t_bc, **kwargs):
@@ -701,6 +702,74 @@ def test_contact_adjacent_motion_separates_retained_empty_and_drifting_observer(
         )
         assert res_ambig["retained"] is False
         assert res_ambig["exposure_ambiguity_fg"] > 10.0
+
+
+def test_receding_hem_requires_coherent_cloth_texture_and_a_visible_lift(monkeypatch):
+    from sdk.perception import measure_contact_adjacent_motion
+
+    # A receding lower edge exposes the table. The top stays in place as
+    # texture moves up the cloth, so there is no newly visible foreground.
+    h, w = 320, 480
+    k = _synthetic_intrinsics(w, h, f=400.0)
+    cam = np.eye(4)
+    cam[:3, :3] = [[1, 0, 0], [0, -0.6, 0.8], [0, -0.8, -0.6]]
+    cam[:3, 3] = [0, -0.4, 0.3]
+    lifted = np.eye(4)
+    lifted[2, 3] = 0.025
+    rng = np.random.default_rng(254)
+    bg = rng.integers(5, 95, (h, w), dtype=np.uint8)
+    cloth = cv2.GaussianBlur(rng.integers(105, 255, (h, w), dtype=np.uint8), (3, 3), 0.8)
+
+    def scene(fabric, bottom):
+        frame = bg.copy()
+        frame[110:bottom, 255:335] = fabric[110:bottom, 255:335]
+        return cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR)
+
+    def check(after, **kwargs):
+        return measure_contact_adjacent_motion(
+            scene(cloth, 205), after, k=k, camera_to_base=cam, working_palm_before=np.eye(4),
+            working_palm_after=lifted, tip_in_palm_m=(0, 0, 0), exclusion_boxes_in_palm=(),
+            foreground_hsv_bounds={"v_min": 100}, stride=1, **kwargs,
+        )
+
+    raised = scene(np.roll(cloth, -6, axis=0), 199)
+    proof = check(raised)
+    assert proof["verdict"] == "retained" and proof["retention_basis"] == "receding_edge"
+    assert proof["new_foreground_fraction"] == 0
+    evidence = proof["receding_edge"]
+    assert evidence["fraction"] == pytest.approx(6 / 95)
+    assert evidence["tracked_correlation"] > evidence["fixed_correlation"] + 0.2
+    assert check(raised, min_new_foreground_fraction=0.1)["verdict"] == "uncertain"
+    # Contrast must clear the full threshold on the original component, even
+    # when the brightest change has left the after mask.
+    receded = check(raised, change_threshold=45)
+    assert receded["min_plausible_diff_p95"] < 45 < receded["min_plausible_before_diff_p95"]
+    assert receded["retained"]
+    assert check(raised, change_threshold=255)["verdict"] == "uncertain"
+    moved = cam.copy()
+    moved[0, 3] += 0.008
+    assert check(raised, camera_to_base_after=moved)["verdict"] == "observer_moved"
+
+    # Identical disappearing border, with stationary or oppositely moving texture.
+    shadow = scene(cloth - 35, 199)
+    for frame in (shadow, scene(np.roll(cloth, 6, axis=0), 199)):
+        rejected = check(frame)
+        assert rejected["adjacent_diff_p95"] >= rejected["change_threshold"]
+        assert rejected["verdict"] == "uncertain" and not rejected["retained"]
+
+    # Even a convincing but erroneous optical flow field on a moving shadow
+    # cannot substitute for texture motion or turn an interior hole into a hem.
+    flow = np.zeros((h, w, 2), np.float32)
+    flow[..., 1] = -6
+    monkeypatch.setattr(cv2, "calcOpticalFlowFarneback", lambda *args: flow)
+    assert check(raised)["retained"]
+    assert check(shadow)["verdict"] == "uncertain"
+    hole = scene(np.roll(cloth, -6, axis=0), 205)
+    hole[150:160, 265:325] = 30
+    assert check(hole)["verdict"] == "uncertain"
+    monkeypatch.setattr(cv2, "findHomography", lambda *args: (None, None))
+    unaligned = check(raised)
+    assert not unaligned["ransac_aligned"] and unaligned["verdict"] == "uncertain"
 
 
 def test_material_hinge_tensioned_descent_and_outward_withdraw():

@@ -60,6 +60,7 @@ class FoldGeometryPlan:
     right_quat_xyzw: np.ndarray
     carry_yaw_deg: tuple[float, float] = (0.0, 0.0)
     side_hem: bool = False
+    selected_hover: dict[str, Any] | None = None
 
 
 def choose_fold_plan(
@@ -287,6 +288,8 @@ def _nip_pair_to_move_pair_waypoint(
         "separation": [round(float(v), 5) for v in separation],
         "left_quaternion_xyzw": [round(float(v), 6) for v in q_left],
         "right_quaternion_xyzw": [round(float(v), 6) for v in q_right],
+        "left_contact_in_palm_m": list(map(float, profile.nip_in_palm_m)),
+        "right_contact_in_palm_m": list(map(float, profile.nip_in_palm_m)),
     }
     if duration_s is not None:
         wp["duration_s"] = round(float(np.clip(duration_s, 0.1, 29.9)), 3)
@@ -377,7 +380,7 @@ def pickup_pinch_waypoints(
         speed_scale=lift_speed,
     )
     return {
-        "approach_and_gather": [wp_hover, wp_descend, wp_gather],
+        "approach_and_gather": [plan.selected_hover or wp_hover, wp_descend, wp_gather],
         "proof_lift": [wp_lift],
     }
 
@@ -808,7 +811,6 @@ def pre_pull_waypoints(
     params: Mapping[str, Any],
 ) -> dict[str, Any]:
     """Build pinch -> low-clearance pull-closer -> release-lift ``evo_move_pair`` legs."""
-    geom = _load_geometry()
     pk = params.get("pickup", {})
     rc = params.get("reach", {})
     hover_h = float(pk.get("hover_height_m", 0.050))
@@ -820,9 +822,7 @@ def pre_pull_waypoints(
 
     n_hat = table_plane.normal
     # Pull strictly toward -X along the tabletop tangent plane so both hands stay symmetric.
-    neg_x_tan = np.array([-1.0, 0.0, 0.0], dtype=np.float64)
-    neg_x_tan = neg_x_tan - float(neg_x_tan @ n_hat) * n_hat
-    pull_dir = geom.unit_vec3(neg_x_tan)
+    pull_dir = -table_plane.tangent_basis()[0]
     dist = max(0.0, float(pull_distance_m))
 
     pickup_legs = pickup_pinch_waypoints(plan, profile, table_plane, params)
@@ -871,10 +871,17 @@ def pre_pull_waypoints(
     )
     return {
         "approach_and_gather": pickup_legs["approach_and_gather"],
+        "proof_lift": pickup_legs["proof_lift"],
         "slide": [wp_lift_slide, wp_pulled, wp_settle],
         "lift_clear": [wp_clear],
         "pull_vector_base": (dist * pull_dir).tolist(),
     }
+
+
+def nominal_reposition_path(plan: FoldGeometryPlan, distance: float, profile: Any, plane: Any,
+                            params: Mapping[str, Any]) -> list[dict[str, Any]]:
+    legs = pre_pull_waypoints(plan, distance, profile, plane, params)
+    return legs["approach_and_gather"] + legs["proof_lift"] + legs["slide"] + legs["lift_clear"]
 
 
 def clamp_fold_plan_reach(

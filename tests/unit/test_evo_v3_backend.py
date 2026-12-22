@@ -172,11 +172,13 @@ def test_follow_path_checks_each_waypoint(tmp_path, name):
         path = {"frame": "base_link", "waypoints": list(waypoints)}
         return {"action": {"kind": "follow_path", **path}} if name == "evo_preview" else path
 
-    for waypoint in ({"duration_s": -1}, {"speed_scale": 1.1}, {"carriage_position_m": "bad"}):
+    for waypoint in ({"duration_s": -1}, {"speed_scale": 1.1}, {"carriage_position_m": "bad"},
+                     {"left": dict(pose, contact_in_palm_m=[0, 0])}):
         with pytest.raises(ValueError):
             client.call(name, arguments({"carriage_position_m": 0.1}, waypoint))
     client.lease.rpc.assert_not_called()
     for waypoint in ({"left": pose}, {"right": pose}, {"carriage_position_m": 0},
+                     {"left": dict(pose, contact_in_palm_m=[0, 0, .05])},
                      {"neck_yaw_pitch_rad": [0, 0]}, {"left": pose, "right": pose, "duration_s": 1.0}):
         client.validate(name, arguments(waypoint))
 

@@ -74,6 +74,7 @@ class FoldRunner:
         self.pickup = _load_bundle_module("pickup").StationPickup(self, _contact_stop)
         self.evo_sdk, self.contract = _import_sdk("evo"), _import_sdk("policy_contract")
         self.evo = self.evo_sdk.Evo(ctx)
+        self.contact_ik = _import_sdk("contact_ik")
 
         self.profile_name = str(self.params.get("gripper_profile", "openarm_fine_tip"))
         self.profile: Any = None
@@ -431,6 +432,7 @@ class FoldRunner:
         build_legs_fn: Callable[[Any, Mapping[str, Any]], tuple[dict[str, Any], list[dict[str, Any]]]], *,
         footprint: Any | None, fold_index: int, prev_dir: np.ndarray | None, apply_reach_clamp: bool,
         reobserve_fn: Callable[[], Any | None] | None, already_reobserved: bool, label: str,
+        reposition_m: float = 0.0,
     ) -> tuple[bool, str, Any, dict[str, Any], Any]:
         wps = list(legs["approach_and_gather"])
         if not wps:
@@ -509,10 +511,13 @@ class FoldRunner:
                 ref_wps = list(ref_legs["approach_and_gather"])
                 ok_ref, why_ref = self.checks.preview_post_hover(ref_wps[1:], f"{label}_refined")
                 if ok_ref and c_params["reach"].get("require_full_preview"):
-                    support = self.perc.plan_support(footprint, ref_plan, self.table_plane, c_params)
+                    support = self.perc.plan_support(footprint, ref_plan, self.table_plane, c_params, grasp_only=bool(reposition_m))
                     ok_ref, why_ref = support["ok"], support["reason"]
                     if ok_ref:
-                        path = self.traj.nominal_fold_path(ref_plan, self.profile, self.table_plane, c_params)
+                        if reposition_m:
+                            path = self.traj.nominal_reposition_path(ref_plan, reposition_m, self.profile, self.table_plane, c_params)
+                        else:
+                            path = self.traj.nominal_fold_path(ref_plan, self.profile, self.table_plane, c_params)
                         ok_ref, why_ref = self.preview_action({"kind": "move_pair", "waypoints": path[1:]}, f"{label}_refined_full", sag=self.use_sag)
                 if ok_ref:
                     plan, legs, wps = ref_plan, ref_legs, ref_wps
@@ -732,6 +737,48 @@ class FoldRunner:
         )
         return self.result(("fold2_complete" if self.execute else "preview_complete") if ok_f2 else "fold2_failed", ok_f2, why_f2, {"table_plane": self.table_plane.to_dict(), "appearance": self.appearance.to_dict(), "carry_distance_m": round(ho["carry_distance_m"], 4), **details})
 
+    def _reposition_half(self, flat: Any, half: Any, slide: Any) -> tuple[Any, str]:
+        """Move a verified half once, then discard every predicted Fold 2 target."""
+        ok, why, pickup = self.pickup.run(
+            slide.pickup, half, None, "reposition_pickup",
+            qualified_overlay=slide.overlay, reposition_m=slide.distance_m,
+        )
+        if not ok:
+            return None, why
+        legs = self.traj.pre_pull_waypoints(pickup, slide.distance_m, self.profile, self.table_plane, slide.overlay)
+        self.set_impedance("laydown_impedance_preset")
+        ok, why = self.preview_action({"kind": "move_pair", "waypoints": legs["slide"] + legs["lift_clear"]},
+                                      "reposition_from_lift", sag=self.use_sag)
+        if not ok:
+            return None, why or "reposition_preview_refused"
+        if error := self.grasp_error(self.read_status("reposition_before_slide")):
+            return None, error
+        for label, path in (("lower", legs["slide"][:1]), ("slide", legs["slide"][1:])):
+            _, _, receipt = self._pair(path, "reposition_" + label, sag=self.use_sag)
+            if error := self.check_laydown(receipt, path[-1]):
+                return None, error
+        self._grip(self.params["fold1"]["release_open_fraction"], "reposition_release")
+        status = self.read_status("reposition_released")
+        if (self.evo_sdk.check_station_ready(status) or status.get("retained_grips")
+                or not all(self.profile.opening_fraction_to_aperture_m(x) > self.params["verification"]["max_grasp_aperture_m"]
+                           for x in self.profile.read_openings(status))):
+            return None, "reposition_release_unconfirmed"
+        self._pair(legs["lift_clear"], "reposition_clear", sag=self.use_sag)
+        self._grip(self.params["pickup"]["full_open_fraction"], "reposition_full_open")
+        if not self.has_calibrated_base:
+            self.move_observe("reposition_verify_observe", final_only=True)
+        verified, moved = self.checks.verify_release("post_reposition", flat.area_m2, 0.50)
+        if verified["ok"] and moved is not None:
+            errors = [float(np.linalg.norm(moved.corners_base[k] - point - slide.offset))
+                      for k, point in half.corners_base.items()]
+            verified["corner_translation_errors_m"] = errors
+            if not all(e <= self.params["verification"]["max_settled_drift_m"] for e in errors):
+                verified.update(ok=False, reason="reposition_translation_mismatch")
+        self.trace.append({"event": "reposition_verify", **verified})
+        if not verified["ok"] or moved is None:
+            return None, verified.get("reason") or "reposition_unverified"
+        return moved, ""
+
     def _run_pre_pull(self, plan1: Any, fp_init: Any, pre_pull_m: float) -> tuple[bool, str, Any, Any, bool]:
         reobs_pp = (lambda: self._reobserve_towel("pre_pull_ik_reobserve")) if self.execute else None
 
@@ -800,7 +847,7 @@ class FoldRunner:
         if not ok_pk1:
             return self.result("fold1_pickup", False, why_pk1, {"initial_footprint": fp_init.to_dict()})
         if not self.execute and self.params["reach"].get("require_full_preview"):
-            return self.result("preview_complete", True, "", {"table_plane": self.table_plane.to_dict(), "initial_footprint": fp_init.to_dict(), "fold1_direction": plan1.direction_name, "fold1_carry_waypoints": int(self.params["fold1"].get("carry_waypoints", 14))})
+            return self.result("preview_complete", True, "", {"table_plane": self.table_plane.to_dict(), "initial_footprint": fp_init.to_dict(), "fold1_direction": plan1.direction_name, "fold1_carry_waypoints": int(self.params["fold1"].get("carry_waypoints", 14)), "predicted_reposition_m": self.checks.predicted_reposition_m})
 
         if self.execute:
             tl1, tr1, ql1, qr1 = self.read_palms()
@@ -851,7 +898,22 @@ class FoldRunner:
         plan2, clamp2 = self.traj.clamp_fold_plan_reach(self.traj.choose_fold_plan(fp_mid, 2, self.table_plane, self.params, previous_travel_dir_base=plan1.travel_dir_base), self.table_plane, self.params)
         if clamp2 is not None:
             self.trace.append({"event": "fold_reach_clamped", "fold": 2, **clamp2})
-        ok_pk2, why_pk2, plan2 = self.pickup.run(plan2, fp_mid, plan1.travel_dir_base, "fold2_pickup")
+        overlay, reposition_m = None, 0.0
+        if self.pickup.active and plan1.direction_name == "near_to_far" and mid_ver["ok"]:
+            direct, overlay, reason = self.checks.pickup_plan(fp_mid, 2, plan1.travel_dir_base)
+            if direct is not None:
+                plan2 = direct
+            else:
+                slide, why = self.checks.reposition_plan(fp_init, fp_mid, plan1, reason, predicted=False)
+                if slide is None:
+                    return self.result("fold2_pickup", False, f"fold_path_unqualified:{why}", {"mid_footprint": fp_mid.to_dict()})
+                moved, why = self._reposition_half(fp_init, fp_mid, slide)
+                if moved is None:
+                    return self.result("reposition_half", False, why, {"mid_footprint": fp_mid.to_dict()})
+                fp_mid, overlay, reposition_m = moved, None, slide.distance_m
+                self.appearance = moved.appearance
+                plan2 = self.traj.choose_fold_plan(moved, 2, self.table_plane, self.params, previous_travel_dir_base=plan1.travel_dir_base)
+        ok_pk2, why_pk2, plan2 = self.pickup.run(plan2, fp_mid, plan1.travel_dir_base, "fold2_pickup", qualified_overlay=overlay)
         if not ok_pk2:
             return self.result("fold2_pickup", False, why_pk2, {"initial_footprint": fp_init.to_dict(), "mid_footprint": fp_mid.to_dict()})
 
@@ -862,7 +924,7 @@ class FoldRunner:
         )
         return self.result(
             "quarter_fold_complete" if ok_f2 else "fold2_failed", ok_f2, why_f2,
-            {"table_plane": self.table_plane.to_dict(), "initial_footprint": fp_init.to_dict(), "mid_footprint": fp_mid.to_dict(), "fold1_verification": mid_ver, "fold1_direction": plan1.direction_name, "fold2_direction": plan2.direction_name, "pre_pull_executed": pre_pull_done, **f2_details},
+            {"table_plane": self.table_plane.to_dict(), "initial_footprint": fp_init.to_dict(), "mid_footprint": fp_mid.to_dict(), "fold1_verification": mid_ver, "fold1_direction": plan1.direction_name, "fold2_direction": plan2.direction_name, "pre_pull_executed": pre_pull_done, "reposition_m": reposition_m, **f2_details},
         )
 
 

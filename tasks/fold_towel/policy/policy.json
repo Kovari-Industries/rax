@@ -132,6 +132,9 @@
       "gather_sweep_m": 0.012,
       "grasp_pitch_down_deg": 15.0,
       "hover_height_m": 0.11,
+      "hover_variants": [[0.5, 0.75]],
+      "hover_orientation_tolerance_rad": [0.12, 0.12, 0.20],
+      "ik_contact_tolerance_m": 0.002,
       "hover_refine_allow_lateral": false,
       "hover_refine_enabled": true,
       "hover_refine_max_xy_m": 0.04,
@@ -185,12 +188,11 @@
       "pre_pull_clearance_m": 0.015,
       "pre_pull_lift_m": 0.015,
       "pre_pull_speed_scale": 0.75,
+      "preview_predicted_second_fold": true,
+      "reposition_half_distances_m": [0.04, 0.08, 0.12],
       "require_full_preview": true,
       "side_hem_max_fraction": 0.25,
-      "side_hem_yaw_deg": [
-        -30,
-        -10
-      ],
+      "side_hem_yaw_deg": [-30, -10],
       "wrist_yaw_step_deg": 5
     },
     "verification": {
@@ -221,8 +223,10 @@
     }
   },
   "provenance": {
+    "reposition_half_distances_m": "Search shortest first in thirds of the existing translation budget. Only use the space vacated by the first fold, with measured table support and independent verification after release. These are planning candidates pending station validation.",
     "embodiment_adapter": "evo@v3 OpenArm parallel-jaw (CAD profiles in sibling gripper_profiles.json)",
     "hem_support": "Paired wrist replay showed that smoothing can remove a measured strip beside a raised object. Retain measured near-plane foreground for contact checks. Reflected tabletop patches can pass the colour split, so borderline samples must be within the edge tolerance of high-contrast cloth.",
+    "contact_path": "Evo selects joint branches. Offline first-fold replay motivates a 2 mm model contact residual and an alternate hover offset along the table by half the measured hover height at three quarters height. Allow the SDK transit orientation tolerance only at hover. Preserve both station limits and the CAD-checked contact attitudes.",
     "jetson_orin_segmentation": "Zero-SAM CPU RGB-D tabletop plane fit + CIE Lab tabletop contrast + hover wrist refinement",
     "method": "sim_to_real_policy_transfer",
     "min_flat_cloth_fraction": "Stationary wrist replays showed sparse raised clutter shifting the outline. Require nine tenths of resolved foreground near the table before excluding height outliers from the paired fit. Preserve both independent registration masks.",
@@ -239,20 +243,16 @@
   "source_hashes": {
     "geometry.py": "173c0137439cc6082355fdef66205bb562df9063f23ed95264a25fcdf2918510",
     "gripper_profiles.json": "c26e7e49ff53240c29b5754fc43fb7d8c74588c991d5726c9755a4de96be471e",
-    "perception.py": "be0531fe9eaa87bf4534d295a642cf92f31199b0803bf44ec3a962a63138484d",
-    "pickup.py": "78d3a8fb387e29f914c35a085b93313373f63526acd7d8c6e39e9e282cf2f1fd",
-    "policy.py": "623aeec04f8c4e2a6a8baeddcfd50c4f0eca694454c12accdfa9ef865722aeac",
-    "qualification.py": "3730c900e975ae69f81301401c13f29cf35cfca48286493f76a759dfa97fc549",
-    "trajectories.py": "00ddcfc552b8719eab6e832a113985f36733878fa693ca291b5c206e119e0c54"
+    "perception.py": "62ada60b859b92ff900474bf5d67e2441a4276b118f9896b6a7f0afb1df43757",
+    "pickup.py": "a0f9d336a0b1b255ab51c3bfad67ca93f74c429cbec903ef7d7ecf3723d4ecc8",
+    "policy.py": "a9ece89bba29216e37d9008f9ca88a72473dd53cfd9334885576ec14df6c2110",
+    "qualification.py": "03a6a8e389e2715948722df066ba88c92519c265263de4848530db02c9d39c54",
+    "trajectories.py": "f52a091674d3ccf29551f98adb6030c524c8529e04a65a4c936a44d826031c9c"
   },
   "status": "rehearsed",
   "structure": {
-    "modes": [
-      "full_quarter_fold",
-      "fold1_only",
-      "fold2_only",
-      "observe_only"
-    ]
+    "planning_sources": ["geometry.py", "gripper_profiles.json", "perception.py", "qualification.py", "trajectories.py"],
+    "modes": ["full_quarter_fold", "fold1_only", "fold2_only", "observe_only"]
   },
   "task": "fold_towel"
 }

@@ -230,18 +230,11 @@ class CameraModel:
 
 
 @dataclass(frozen=True)
-class TablePlane:
-    """Measured tabletop surface in ``base_link`` with upward normal (``normal[2] > 0``)."""
+class TableFrame:
+    """Registered tabletop in base_link, independent of the source of the plane."""
 
     origin: np.ndarray
     normal: np.ndarray
-    mad_m: float
-    inlier_fraction: float
-    span_major_m: float
-    span_minor_m: float
-    broad_support: bool
-    camera: str
-    source: str = "rgbd_plane_fit"
 
     def height_above(self, pts_base: np.ndarray) -> np.ndarray:
         pts = np.asarray(pts_base, dtype=np.float64)
@@ -280,6 +273,19 @@ class TablePlane:
             + arr[..., 1:2] * v_hat
             + float(height_m) * self.normal
         )
+
+
+@dataclass(frozen=True)
+class TablePlane(TableFrame):
+    """Table frame with measured depth fit statistics."""
+
+    mad_m: float
+    inlier_fraction: float
+    span_major_m: float
+    span_minor_m: float
+    broad_support: bool
+    camera: str
+    source: str = "rgbd_plane_fit"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -1067,12 +1073,14 @@ def wrist_rgb_corners(
     return _order_rect_corners(box, plane.table_2d_to_base(box))
 
 
-def plan_support(fp: TowelFootprint, plan: Any, plane: TablePlane, params: Mapping[str, Any]) -> dict[str, Any]:
+def plan_support(fp: TowelFootprint, plan: Any, plane: TablePlane, params: Mapping[str, Any], *,
+                 grasp_only: bool = False) -> dict[str, Any]:
     """Check each proposed hem contact against the actual mask, including cutouts."""
     cfg = params["perception"]
     if fp.contour_2d is None:
         return {"ok": False, "reason": "missing_contour"}
-    keys = ("left_grasp", "right_grasp", "left_receive", "right_receive")
+    # A crease slide only touches the two grasp points. Its destination is bare table.
+    keys = ("left_grasp", "right_grasp") if grasp_only else ("left_grasp", "right_grasp", "left_receive", "right_receive")
     pts = plane.base_to_table_2d(np.vstack([getattr(plan, k + "_base") for k in keys]))
     distances = {k: float(cv2.pointPolygonTest(fp.contour_2d, tuple(pt), True)) for k, pt in zip(keys, pts)}
     why = ""

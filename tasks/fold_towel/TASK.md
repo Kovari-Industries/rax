@@ -9,8 +9,24 @@ into four aligned layers) and leave both hands open and clear. Use
 and edge alignment, and judge the final footprint relative to this towel's
 initial unfolded area (~1/4 of the starting area, flat within tabletop bounds).
 
-The end state is specified, not a prescribed motion script — choose the grasp,
-folding sequence, and primitives that work reliably from live observations.
+Default to an on-table grasp with a short inward gather and proof lift on each
+side. Keep the flat towel supported. Do not draw it over the lip for access.
+Preview the perpendicular fold on the expected half. If reach is limited, consider
+sliding the folded stack closer after the first release. Verify the settled half,
+try the direct path first and require clear tabletop under the entire proposed
+slide. Move both sides of the crease together. After any slide, remeasure and
+verify the intact stack before planning fresh pickups for the second fold.
+
+## Shared planner
+
+In an RGB session, start with `api.task_planner.qualification.preview_rgb`
+or the equivalent `bimanual-towel-fold-transfer.plan_from_rgb`. Pass the
+current head observation and the independently registered table origin and
+upward normal in `base_link`. Check its projected outline and both grasp
+points in current views. Use the returned pickup and full path for review.
+Keep approach, seating, closure, proof lift, carry and release separate.
+A preview cannot verify a grasp or authorize motion. After release, pass
+the first plan's `measured` record and fresh settled evidence to replan.
 
 ## Terminal criteria
 
@@ -27,9 +43,8 @@ folding sequence, and primitives that work reliably from live observations.
 - Read `robot-interface`, `whole-body-control`, `object-localization`,
   `visual-servoing`, and `cloth-handling` for pickup strategies, visual
   verification, and autonomous self-recovery.
-- Solve one complete physical quarter-fold manually first; once reliable, package
-  it into a dedicated policy bundle (`code/fold_towel_policy/`), verify with
-  `python -m api.check code/fold_towel_policy`, and regression-test offline with `api.policy_contract.replay_policy`.
+- Use the shared planner for both folds. Record the first failed check and the
+  matching observations for offline replay before changing the strategy.
 
 ## Result
 

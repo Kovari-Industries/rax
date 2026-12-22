@@ -61,7 +61,7 @@ flowchart LR
 | `AGENTS.md`, `START_PROMPT.md` | Rendered prompt templates | Refreshed |
 | `CLAUDE.md` | Claude entry point | Refreshed for Claude |
 | `.agents/skills/` | Selected [skill layers](../prompts/skills/README.md) flattened by name | Refreshed |
-| `api/` | Copy of the SDK | Refreshed |
+| `api/` | Copy of the SDK plus any hash-checked planning helpers declared by the task policy in `structure.planning_sources` under `api/task_planner/` | Refreshed |
 | `MCP_SESSION.md`, `MCP_CONTRACT.json` | [Generated summaries](../rax/workspace/contract_files.py) of configured tools, observation profile and joint restrictions | Regenerated |
 | `TASK.md` | Launcher writes the saved task description, including any mission goal | Retained |
 | `references/` | Copied from the task pack when available | Retained |
