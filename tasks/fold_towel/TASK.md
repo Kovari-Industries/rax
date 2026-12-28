@@ -17,8 +17,10 @@ Inspect the initial scene before planning Fold 1:
    then lift and retract both arms clear so the head view is unobstructed before
    measuring the towel.
 2. **Flatten and center first:** If the towel starts bunched, wrinkled,
-   partially folded, skewed, or close to a tabletop edge, spread it flat and
-   well inside the tabletop bounds before attempting Fold 1.
+   partially folded, skewed, or too close to a tabletop edge to grasp cleanly,
+   bring it flat and reachable inside tabletop bounds before attempting Fold 1
+   (skip centering if it is already flat with both grasp points safely
+   reachable).
 
 ## Task-specific bounds
 

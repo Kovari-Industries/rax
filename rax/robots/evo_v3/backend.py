@@ -203,7 +203,11 @@ class EvoV3Backend:
                 or not value["action_id"]
             ):
                 raise ValueError("invalid Evo action acceptance")
-            if changed:
+            if name in self.stop_tools:
+                # Evo's cancel/hold unconditionally clears retained grips; sync local tracking
+                # so explicit stop-and-recover flows never stay stuck on stale required_grips.
+                self._required_grips.clear()
+            elif changed:
                 # Require the exact accepted targets on the next motion. Evo tests
                 # them under its action lock, including after intervening idle stops.
                 if arguments.get("retain", False):

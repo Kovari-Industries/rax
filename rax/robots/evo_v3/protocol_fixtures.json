@@ -12,6 +12,26 @@
       "pitch_rad": 0.0
     }
   },
+  "fk_batch_request": {
+    "version": 1,
+    "id": "fk-batch",
+    "session_id": null,
+    "method": "fk",
+    "params": {
+      "states": [
+        {
+          "left_joint1": 0.1
+        },
+        {
+          "left_joint1": 0.2
+        }
+      ],
+      "links": [
+        "left_palm",
+        "right_palm"
+      ]
+    }
+  },
   "ik_carriage_request": {
     "version": 1,
     "id": "ik-carriage",

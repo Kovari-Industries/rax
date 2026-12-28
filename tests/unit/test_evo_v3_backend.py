@@ -258,9 +258,63 @@ def test_retention_survives_other_hand_retry_and_is_not_restored_after_a_stop(tm
     rpc.side_effect = None
     client.call("evo_hold", {})
     assert rpc.call_args.kwargs == {"timeout": .2}
+    assert not client._required_grips
     client.call("evo_set_grip", dict(release, side="right"))
     assert "required_grips" not in rpc.call_args.kwargs
     assert not client._required_grips
+
+
+def test_explicit_stop_clears_required_grips_for_both_hands_while_unexpected_loss_stays_locked(tmp_path):
+    client = EvoV3Backend(SimpleNamespace(root=tmp_path, backend_options={}))
+    client.lease.session_id = "test-session"
+    rpc = client.lease.rpc = Mock(return_value={"state": "accepted", "action_id": "a"})
+    client.call("evo_set_grip", {"side": "both", "position_rad": 0., "retain": True})
+    assert client._required_grips == {"left_finger_joint1": 0., "right_finger_joint1": 0.}
+    # Unexpected loss on Evo still fails closed before explicit stop/release.
+    rpc.side_effect = EvoRefused("missing or changed retained grip: left_finger_joint1")
+    with pytest.raises(EvoRefused, match="retained grip"):
+        client.call("evo_set_grip", {"side": "left", "position_rad": -0.3, "retain": False})
+    assert client._required_grips == {"left_finger_joint1": 0., "right_finger_joint1": 0.}
+    # Explicit evo_hold or evo_cancel clears local tracking so subsequent re-grasp/release works.
+    rpc.side_effect = None
+    client.call("evo_hold", {})
+    assert not client._required_grips
+    client.call("evo_set_grip", {"side": "left", "position_rad": -0.3, "retain": False})
+    assert "required_grips" not in rpc.call_args.kwargs
+    client.call("evo_set_grip", {"side": "both", "position_rad": 0., "retain": True})
+    assert "required_grips" not in rpc.call_args.kwargs
+    client.call("evo_cancel", {"action_id": "a"})
+    assert not client._required_grips
+
+
+def test_fk_batch_chunks_and_validates_schema(tmp_path):
+    from sdk.evo import Evo
+
+    client = EvoV3Backend(SimpleNamespace(root=tmp_path, backend_options={}))
+    client.validate("evo_fk", {"links": ["left_palm"], "states": [{"left_joint1": 0.1}, {"left_joint1": 0.2}]})
+    with pytest.raises(ValueError):
+        client.validate("evo_fk", {"links": ["left_palm"], "states": []})
+
+    calls = []
+
+    class FakeCtx:
+        def value(self, tool, **kwargs):
+            calls.append((tool, kwargs))
+            assert tool == "evo_fk"
+            return {
+                "frame": "base_link",
+                "states": [{"poses": {"left_palm": {"position": [s["left_joint1"], 0.0, 0.0]}}} for s in kwargs["states"]],
+            }
+
+    evo = Evo(FakeCtx())
+    assert evo.fk_batch(["left_palm"], []) == []
+    assert not calls
+    states = [{"left_joint1": i * 0.01} for i in range(130)]
+    out = evo.fk_batch(["left_palm"], states)
+    assert len(out) == 130
+    assert [len(c[1]["states"]) for c in calls] == [128, 2]
+    assert out[0]["left_palm"]["position"][0] == 0.0
+    assert out[129]["left_palm"]["position"][0] == pytest.approx(1.29)
 
 
 @pytest.mark.parametrize("last", [None, {"action_id": "prior"}, {"action_id": "old", "start_source_us": 1}])

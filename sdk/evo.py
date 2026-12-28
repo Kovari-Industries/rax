@@ -627,6 +627,23 @@ class Evo:
             self._verified_gripper_profiles.add(key)
         return err
 
+    def fk_batch(
+        self,
+        links: Sequence[str],
+        states: Sequence[Mapping[str, float]],
+    ) -> list[dict[str, Any]]:
+        """Evaluate forward kinematics for a sequence of joint maps in batched RPCs (<=128/call)."""
+        link_list = [str(link) for link in links]
+        state_list = [{str(k): float(v) for k, v in state.items()} for state in states]
+        if not state_list:
+            return []
+        poses_out: list[dict[str, Any]] = []
+        for start in range(0, len(state_list), 128):
+            chunk = state_list[start : start + 128]
+            resp = self.context.value("evo_fk", links=link_list, states=chunk)
+            poses_out.extend(item["poses"] for item in resp["states"])
+        return poses_out
+
     def run_sequence(
         self,
         steps: Mapping[str, Any] | Sequence[Mapping[str, Any]],
