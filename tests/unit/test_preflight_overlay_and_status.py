@@ -5,9 +5,10 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+from rax.robots.evo_v4.run_binding import bind_evo_run
 import pytest
 
-from rax.service import arming, operator_cli
+from rax.operator import arming, cli as operator_cli
 from rax.workspace.build import build
 from rax.workspace.recipes import recipe_for
 from rax.workspace.setup import Setup
@@ -199,6 +200,7 @@ def test_preflight_check_passes_clean_bundle_and_via_rax_cli(tmp_path, capsys):
     by_name = {c["name"]: c for c in report["checks"]}
     assert by_name["syntax"]["ok"] is True
     assert by_name["paradigm"]["ok"] is True
+    assert by_name["policy_hygiene"]["ok"] is True
     assert by_name["policy_hashes:clean_policy"]["ok"] is True
     assert by_name["policy_entrypoint:clean_policy"]["ok"] is True
     assert by_name["geometry"]["ok"] is True
@@ -350,7 +352,7 @@ def test_arming_live_status_surfaces_motion_blocked_and_degrades_offline(tmp_pat
     with owner_file.open("rb") as lock_fh:
         fcntl.flock(lock_fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
         try:
-            arming.bind_evo_run(session_root, evo_dir / "agent.sock", run_dir.name)
+            bind_evo_run(session_root, evo_dir / "agent.sock", run_dir.name)
             arming.arm_evo_session(session_root)
             assert arming.read(session_root)["armed"] is True
 
@@ -398,13 +400,7 @@ def test_arming_live_status_surfaces_motion_blocked_and_degrades_offline(tmp_pat
 
 
 def test_health_table_and_inspector_surface_motion_blocked():
-    import importlib.util
-
-    script_path = Path(__file__).resolve().parents[2] / "scripts" / "evo_health_check.py"
-    spec = importlib.util.spec_from_file_location("_evo_health_check_test", script_path)
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    from rax.operator import health as mod
 
     class _BlockedClient:
         def read(self, method, **_kw):
@@ -451,7 +447,7 @@ def test_workspace_renders_vision_latency_menu_conditionally_and_provisions_chec
     assert "local-vision/SKILL.md" in agents_on
     assert "vision_status" in agents_on
     assert "python -m api.check" in agents_on
-    assert "python -m api.perception overlay" in agents_on
+    assert "camera-inspection/SKILL.md#check-the-overlay" in agents_on
     assert (ws_on / "api" / "check.py").is_file()
     assert (ws_on / ".agents" / "skills" / "local-vision" / "SKILL.md").is_file()
 

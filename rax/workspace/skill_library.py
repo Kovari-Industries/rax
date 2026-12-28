@@ -60,7 +60,9 @@ checks the format and evidence and merges into `main`. The protocol is the agent
   `status`: draft | verified | deprecated, `robot`, `entry`: the code file, e.g.
   `code/run.py`) and has the sections {sections}.
 - The entry is Python defining `main(ctx, ...)` (ctx: `api.runtime.Context`) that returns
-  `{{"ok": bool, "measured": {{...}}, "why": str}}`.
+  `{{"ok": bool, "measured": {{...}}, "why": str}}`. Code is checked statically for RAX
+  confinement (no host/ROS/CAN/socket bypasses) and policy hygiene (no hardcoded poses,
+  joint target dicts, pixel literals, or open-loop motion without observation).
 - `evidence/runs.jsonl`: one JSON object per run of the code with {run_keys}; `images` are
   paths under `evidence/images/` (jpg / png, at most {image_kb} kB each).
 - `## Checks` holds a `### Perception checkpoints` table: for each checkpoint the step, the
@@ -257,6 +259,18 @@ def validate_skill(folder):
                 bad(f'entry {entry} does not compile: {str(exc)[:200]}')
             if not re.search(r'^def main\(\s*ctx\b', code.read_text(errors='replace'), re.M):
                 bad(f'entry {entry} must define main(ctx, ...)')
+    py_files = sorted(p for p in folder.rglob('*.py') if p.is_file())
+    if py_files:
+        from sdk.check import _check_syntax_and_paradigm
+        from sdk.policy_contract import audit_policy_source
+
+        syntax_res, paradigm_res = _check_syntax_and_paradigm(py_files)
+        for detail in syntax_res['details']:
+            bad(f'syntax error: {detail}')
+        for detail in paradigm_res['details']:
+            bad(f'paradigm violation: {detail}')
+        for detail in audit_policy_source(py_files):
+            bad(f'policy hygiene: {detail}')
     images = folder/'evidence'/'images'
     image_files = [p for p in images.glob('*') if p.suffix.lower() in ('.jpg', '.jpeg', '.png')] if images.is_dir() else []
     if not image_files:

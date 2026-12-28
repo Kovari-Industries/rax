@@ -12,9 +12,9 @@ import threading
 import time
 import uuid
 
-from rax.service.vision_files import new_output_directory, write_bytes
+from rax.workspace_files import new_output_directory, write_bytes
 
-from .backend import EvoRefused
+from .client import EvoRefused, MotionSession
 
 _NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _PNG_SIG = b"\x89PNG\r\n\x1a\n"
@@ -36,15 +36,16 @@ def _is_transient_refusal(error: EvoRefused) -> bool:
 
 
 class MappingRuntime:
-    def __init__(self, backend):
-        self.backend = backend
+    def __init__(self, motion: MotionSession, workspace):
+        self.motion = motion
+        self.workspace = workspace
         self._lock = threading.Lock()
         self._active = None  # (rax_ident, evo_action_id)
         self._native = {}    # rax_ident -> evo_action_id
         self._results = {}   # rax_ident -> cached terminal result
 
     def rpc(self, method, params, timeout=2.0):
-        return self.backend._rpc("mapping", {"operation": method, "params": params}, timeout=timeout)
+        return self.motion.rpc("mapping", {"operation": method, "params": params}, timeout=timeout)
 
     @property
     def active(self):
@@ -78,13 +79,13 @@ class MappingRuntime:
 
     def _unknown_motion_outcome(self, operation, error):
         failure = f"Evo mapping {operation} outcome unknown: {error or type(error).__name__}"
-        self.backend._failure = failure
-        self.backend._stop.set()  # Withdraw the lease even if the priority hold cannot reach Evo.
+        self.motion.withdraw(failure)  # Withdraw the lease even if the priority hold cannot reach Evo.
         try:
-            self.backend._rpc("hold", {}, timeout=0.2)
+            self.motion.rpc("hold", {}, timeout=0.2)
         except Exception as hold_error:
-            self.backend._failure = f"{failure}; priority hold failed: {hold_error}"
-        return ConnectionError(self.backend._failure + "; check the measured stop before a new session")
+            failure = f"{failure}; priority hold failed: {hold_error}"
+            self.motion.withdraw(failure)
+        return ConnectionError(failure + "; check the measured stop before a new session")
 
     def start(self, arguments):
         retarget = arguments.get("retarget", False)
@@ -148,15 +149,14 @@ class MappingRuntime:
             raise ValueError("unknown RAX mapping action")
 
         status = copy.deepcopy(
-            self.backend._rpc("action_status", {"action_id": evo_action_id}, timeout=1.0)
+            self.motion.rpc("action_status", {"action_id": evo_action_id}, timeout=1.0)
         )
         status["action_id"] = ident
         state = status.get("state")
         if state in _TERMINAL_STATES:
             stopped = status.get("physical_stop_verified") is True
             if not stopped:
-                self.backend._failure = "RAX mapping stop is unconfirmed"
-                self.backend._stop.set()
+                self.motion.withdraw("RAX mapping stop is unconfirmed")
             with self._lock:
                 self._results[ident] = status
                 if self._active is not None and self._active[0] == ident:
@@ -184,12 +184,12 @@ class MappingRuntime:
 
         try:
             res = copy.deepcopy(
-                self.backend._rpc("cancel", {"action_id": evo_action_id}, timeout=0.5)
+                self.motion.rpc("cancel", {"action_id": evo_action_id}, timeout=0.5)
             )
             res["action_id"] = active_ident
             return res
         except Exception:
-            self.backend._rpc("hold", {}, timeout=0.5)
+            self.motion.rpc("hold", {}, timeout=0.5)
             return self.result(active_ident)
 
     def _save_state_png(self, value):
@@ -202,7 +202,7 @@ class MappingRuntime:
         png = base64.b64decode(encoded, validate=True)
         if not 33 <= len(png) <= 8 * 1024 * 1024 or not png.startswith(_PNG_SIG):
             raise ValueError("invalid map PNG payload")
-        workspace = self.backend.config.root / "agent-workspace"
+        workspace = self.workspace
         root = workspace / "runtime" / "maps" / uuid.uuid4().hex
         with new_output_directory(workspace, root):
             target = root / "map.png"
@@ -232,7 +232,7 @@ class MappingRuntime:
         ):
             raise ValueError("invalid map export artifact payloads")
 
-        workspace = self.backend.config.root / "agent-workspace"
+        workspace = self.workspace
         workspace.mkdir(mode=0o700, parents=True, exist_ok=True)
         export_dir = workspace / "maps" / name
         pgm_path = export_dir / f"{name}.pgm"
@@ -289,4 +289,4 @@ class MappingRuntime:
             try:
                 self.cancel(active[0])
             except Exception:
-                self.backend._stop.set()
+                self.motion.withdraw()

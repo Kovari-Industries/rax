@@ -367,3 +367,47 @@ def test_capture_camera_and_jaw_tip_projection(name, link):
     del joints["right_joint7"]
     with pytest.raises(ValueError, match="Incomplete"):
         project_jaw_tip(Context(), obs, name, "right")
+
+
+def test_sdk_geometry_numpy_primitives_and_validators():
+    from sdk import geometry as geom
+
+    assert geom.is_finite_number(1.5) and geom.is_finite_number(np.float32(2.0))
+    assert not geom.is_finite_number(True)
+    assert not geom.is_finite_number(float("nan"))
+    assert not geom.is_finite_number(10**400)
+
+    # Quaternion rotation (+90 deg about Z maps +X -> +Y) and SE(3) inverse
+    q_z90 = [0.0, 0.0, np.sin(np.pi / 4), np.cos(np.pi / 4)]
+    rot = geom.quat_to_rotation_matrix(q_z90)
+    assert geom.validate_so3(rot)[0] is True
+    assert geom.rotate_vector([1.0, 0.0, 0.0], q_z90) == pytest.approx([0.0, 1.0, 0.0], abs=1e-9)
+
+    pose = geom.pose_to_se3({"position": [1.0, 2.0, 3.0], "quaternion_xyzw": q_z90})
+    assert geom.validate_se3(pose)[0] is True
+    assert geom.is_rigid_matrix(pose, 4)
+    assert pose @ geom.invert_se3(pose) == pytest.approx(np.eye(4), abs=1e-9)
+
+    # Improper reflection matrix (det = -1) is rejected by SO(3) / SE(3)
+    reflection = np.diag([1.0, 1.0, -1.0])
+    assert geom.validate_so3(reflection)[0] is False
+    bad_se3 = np.eye(4)
+    bad_se3[:3, :3] = reflection
+    assert not geom.is_rigid_matrix(bad_se3, 4)
+
+    # Triangulation and ray-plane intersection
+    tri = geom.triangulate(
+        {"frame": "base_link", "origin": [0.0, -1.0, 0.0], "direction": [1.0, 1.0, 0.0], "capture_us": 1_000_000},
+        {"frame": "base_link", "origin": [0.0, 1.0, 0.0], "direction": [1.0, -1.0, 0.0], "capture_us": 1_000_010},
+    )
+    assert tri["position"] == pytest.approx([1.0, 0.0, 0.0], abs=1e-9)
+    assert tri["residual_m"] == pytest.approx(0.0, abs=1e-9)
+
+    hit = geom.on_measured_plane(
+        {"frame": "base_link", "origin": [0.0, 0.0, 1.0], "direction": [0.0, 0.0, -1.0], "capture_us": 1_000_000},
+        [0.0, 0.0, 0.25],
+        [0.0, 0.0, 1.0],
+        verified_on_surface=True,
+    )
+    assert hit["position"] == pytest.approx([0.0, 0.0, 0.25], abs=1e-9)
+    assert hit["geometry_source"] == "measured_surface"

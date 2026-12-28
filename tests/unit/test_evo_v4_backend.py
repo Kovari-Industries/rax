@@ -11,10 +11,13 @@ import time
 from types import SimpleNamespace
 from unittest.mock import ANY, Mock, call, patch
 
+from rax.robots.evo_v4.run_binding import bind_evo_run
 import pytest
 from PIL import Image
 from conftest import camera_jpeg
-from rax.robots.evo_v4.backend import EvoV4Backend, EvoRefused, TOOLS
+from rax.robots.evo_v4.backend import EvoV4Backend
+from rax.robots.evo_v4.client import EvoRefused
+from rax.robots.evo_v4.contract import TOOLS
 
 
 @contextlib.contextmanager
@@ -103,7 +106,7 @@ def test_constructor_and_idle_close_do_not_connect(tmp_path):
     client = EvoV4Backend(SimpleNamespace(root=tmp_path, backend_options={}))
     client.close()
     client.close()
-    assert client.session_id is None
+    assert client.lease.session_id is None
     with pytest.raises(ValueError, match="unknown Evo options"):
         EvoV4Backend(
             SimpleNamespace(
@@ -122,9 +125,9 @@ def test_artifact_store_requires_a_real_workspace_directory(tmp_path, store):
     (runtime / store).symlink_to(other, target_is_directory=True)
     with pytest.raises(OSError):
         if store == "frames":
-            client._save_observation({"cameras": {}})
+            client.artifacts.save_observation({"cameras": {}})
         else:
-            client._save_sam({"state": "succeeded", "frame": {}})
+            client.artifacts.save_sam({"state": "succeeded", "frame": {}})
     assert not list(other.iterdir())
 
 
@@ -154,7 +157,7 @@ def test_invalid_request_is_rejected_before_rpc(tmp_path, monkeypatch, name, arg
     def unexpected_rpc(method, *args, **kwargs):
         pytest.fail(f"Invalid {name} request sent {method} to Evo")
 
-    monkeypatch.setattr(client, "_rpc", unexpected_rpc)
+    monkeypatch.setattr(client.lease, "rpc", unexpected_rpc)
     with pytest.raises(ValueError):
         client.call(name, args)
 
@@ -162,7 +165,7 @@ def test_invalid_request_is_rejected_before_rpc(tmp_path, monkeypatch, name, arg
 @pytest.mark.parametrize("name", ["evo_follow_path", "evo_preview"])
 def test_follow_path_requires_a_target_in_every_waypoint(tmp_path, name):
     client = EvoV4Backend(SimpleNamespace(root=tmp_path, backend_options={}))
-    client._rpc = Mock(side_effect=AssertionError("unexpected RPC"))
+    client.lease.rpc = Mock(side_effect=AssertionError("unexpected RPC"))
     pose = {"position": [0.2, 0.1, 0.3], "quaternion_xyzw": [0, 0, 0, 1]}
 
     def arguments(*waypoints):
@@ -172,7 +175,7 @@ def test_follow_path_requires_a_target_in_every_waypoint(tmp_path, name):
     for waypoint in ({}, {"duration_s": 1.0}, {"speed_scale": 0.5}, {"carriage_position_m": "bad"}):
         with pytest.raises(ValueError):
             client.call(name, arguments({"carriage_position_m": 0.1}, waypoint))
-    client._rpc.assert_not_called()
+    client.lease.rpc.assert_not_called()
     for waypoint in ({"left": pose}, {"right": pose}, {"carriage_position_m": 0},
                      {"neck_yaw_pitch_rad": [0, 0]}, {"left": pose, "right": pose, "duration_s": 1.0}):
         client.validate(name, arguments(waypoint))
@@ -206,9 +209,9 @@ def test_zero_duration_drive_sends_no_socket_request(tmp_path):
 )
 def test_tool_rpc_timeout(tmp_path, monkeypatch, name, args, rpc_kwargs):
     client = EvoV4Backend(SimpleNamespace(root=tmp_path, backend_options={}))
-    client.session_id = "test-session"
+    client.lease.session_id = "test-session"
     rpc = Mock(return_value={"state": "accepted", "action_id": "action-a"})
-    monkeypatch.setattr(client, "_rpc", rpc)
+    monkeypatch.setattr(client.lease, "rpc", rpc)
 
     client.call(name, args)
 
@@ -220,20 +223,20 @@ def test_tool_rpc_timeout(tmp_path, monkeypatch, name, args, rpc_kwargs):
 @pytest.mark.parametrize("last", [None, {"action_id": "prior"}, {"action_id": "old", "start_source_us": 1}])
 def test_motion_timeout_verified_idle(tmp_path, last):
     client = EvoV4Backend(SimpleNamespace(root=tmp_path, backend_options={}))
-    client.session_id = "test-session"
+    client.lease.session_id = "test-session"
     args = {"targets": {"left_joint1": 0}, "duration_s": 10}
-    client._rpc = Mock(return_value={"state": "accepted", "action_id": "prior"})
+    client.lease.rpc = Mock(return_value={"state": "accepted", "action_id": "prior"})
     if last and last["action_id"] == "prior":
         client.call("evo_move_body", args)
-        assert client._last_action_id == "prior"
-    client._rpc.side_effect = [TimeoutError(), dict(active_action=None, last_action=last,
+        assert client.lease.last_action_id == "prior"
+    client.lease.rpc.side_effect = [TimeoutError(), dict(active_action=None, last_action=last,
                                motion_blocked=False, feedback_fresh=True, state={"fault": None})]
     with pytest.raises(EvoRefused, match="robot verified idle"):
         client.call("evo_move_body", args)
-    motion, status = client._rpc.call_args_list[-2:]
+    motion, status = client.lease.rpc.call_args_list[-2:]
     assert status.args == ("status", {"discard_preparation": motion.kwargs["request_id"]})
     assert status.kwargs == {"timeout": 1.0}
-    assert client._failure is None and not client._stop.is_set()
+    assert client.lease._failure is None and not client.lease._stop.is_set()
 
 
 @pytest.mark.parametrize(("prior_id", "change"), [
@@ -249,15 +252,15 @@ def test_motion_timeout_verified_idle(tmp_path, last):
 ])
 def test_motion_timeout_unknown_or_fault_latches(tmp_path, prior_id, change):
     client = EvoV4Backend(SimpleNamespace(root=tmp_path, backend_options={}))
-    client.session_id = "test-session"
-    client._last_action_id = prior_id
+    client.lease.session_id = "test-session"
+    client.lease.last_action_id = prior_id
     status = dict(active_action=None, last_action=None, motion_blocked=False, feedback_fresh=True, state={})
     probe = status | change if isinstance(change, dict) else change
-    client._rpc = Mock(side_effect=[TimeoutError("motion timed out"), probe])
+    client.lease.rpc = Mock(side_effect=[TimeoutError("motion timed out"), probe])
     with pytest.raises(TimeoutError, match="motion timed out"):
         client.call("evo_move_body", {"targets": {"left_joint1": 0}, "duration_s": 10})
-    assert client._rpc.call_count == 2
-    assert client._failure and client._stop.is_set()
+    assert client.lease.rpc.call_count == 2
+    assert client.lease._failure and client.lease._stop.is_set()
 
 
 @pytest.mark.parametrize(("name", "params", "latches"), [
@@ -268,13 +271,13 @@ def test_motion_timeout_unknown_or_fault_latches(tmp_path, prior_id, change):
 ])
 def test_timeout_probe_is_only_for_motion(tmp_path, name, params, latches):
     client = EvoV4Backend(SimpleNamespace(root=tmp_path, backend_options={}))
-    client.session_id = "test-session"
-    client._rpc = Mock(side_effect=TimeoutError("timeout"))
+    client.lease.session_id = "test-session"
+    client.lease.rpc = Mock(side_effect=TimeoutError("timeout"))
     with pytest.raises(TimeoutError):
         client.call(name, params)
-    client._rpc.assert_called_once()
-    assert client._stop.is_set() is latches
-    assert bool(client._failure) is latches
+    client.lease.rpc.assert_called_once()
+    assert client.lease._stop.is_set() is latches
+    assert bool(client.lease._failure) is latches
 
 
 def test_motion_has_identity_and_independent_lease(tmp_path):
@@ -290,7 +293,7 @@ def test_motion_has_identity_and_independent_lease(tmp_path):
         ):
             time.sleep(0.01)
         actions = [r for r in received if r["method"] == "move_neck"]
-        assert len(actions) == 1 and actions[0]["session_id"] == client.session_id
+        assert len(actions) == 1 and actions[0]["session_id"] == client.lease.session_id
         assert sum(r["method"] == "heartbeat" for r in received) >= 2
         assert len({r["id"] for r in received}) == len(received)
 
@@ -303,7 +306,7 @@ def test_uncertain_motion_is_never_retried_and_lease_is_withdrawn(tmp_path, resp
     with service(tmp_path, lambda _: response) as (client, received):
         with pytest.raises((ConnectionError, ValueError)):
             client.call("evo_move_carriage", {"position_m": 0.2})
-        assert client._stop.is_set()
+        assert client.lease._stop.is_set()
         with pytest.raises(ConnectionError, match="start a new session"):
             client.call("evo_move_carriage", {"position_m": 0.2})
         assert sum(r["method"] == "move_carriage" for r in received) == 1
@@ -316,7 +319,7 @@ def test_confirmed_refusal_preserves_session(tmp_path):
     ):
         with pytest.raises(EvoRefused, match="joint limit"):
             client.call("evo_move_joints", {"targets": {"left_joint1": 99}})
-        assert not client._stop.is_set()
+        assert not client.lease._stop.is_set()
 
 
 def test_partial_observation_is_saved_without_invented_geometry(tmp_path):
@@ -338,7 +341,7 @@ def test_partial_observation_is_saved_without_invented_geometry(tmp_path):
     }
     with service(tmp_path, lambda _: observation) as (client, received):
         value, images = client.call("evo_observe", {})
-        assert not value["ok"] and len(images) == 1 and client.session_id is None
+        assert not value["ok"] and len(images) == 1 and client.lease.session_id is None
         metadata = (
             tmp_path
             / "agent-workspace/runtime/frames"
@@ -371,13 +374,13 @@ def test_native_wrist_rgbd_keeps_original_files_and_coordinates(tmp_path, limit,
     camera = {"width": 800, "height": 1280, "k": [100, 0, 400, 0, 100, 640, 0, 0, 1],
               "jpeg": base64.b64encode(jpeg).decode(), "depth_png": base64.b64encode(depth).decode()}
     backend = EvoV4Backend(SimpleNamespace(root=tmp_path, backend_options={"inline_image_max_dim": limit}))
-    backend._rpc = Mock(return_value={"observation_id": "wrist", "cameras": {"right_arm": camera}})
+    backend.lease.rpc = Mock(return_value={"observation_id": "wrist", "cameras": {"right_arm": camera}})
     with contextlib.closing(Frontend(SimpleNamespace(config=backend.config, audit=Mock(), close=Mock()), backend)) as frontend:
         reply = frontend.call("evo_observe", {"include_images": include_images})
     assert not reply.get("isError"), reply["content"][0]
     metadata, *images = reply["content"]
     obs = json.loads(metadata["text"])
-    backend._rpc.assert_called_once_with("observe", {})
+    backend.lease.rpc.assert_called_once_with("observe", {})
     saved = obs["cameras"]["right_arm"]
     assert (saved["width"], saved["height"], saved["k"]) == (800, 1280, camera["k"])
     workspace = tmp_path / "agent-workspace"
@@ -400,14 +403,14 @@ def test_native_wrist_rgbd_keeps_original_files_and_coordinates(tmp_path, limit,
 @pytest.mark.parametrize("include_images", [True, False])
 def test_observe_rejects_corrupt_original_before_publication(tmp_path, include_images):
     client = EvoV4Backend(SimpleNamespace(root=tmp_path, backend_options={}))
-    client._rpc = Mock(return_value={"cameras": {"base": {"jpeg": base64.b64encode(b"\xff\xd8bad\xff\xd9").decode()}}})
+    client.lease.rpc = Mock(return_value={"cameras": {"base": {"jpeg": base64.b64encode(b"\xff\xd8bad\xff\xd9").decode()}}})
     with pytest.raises(ValueError, match="camera JPEG"):
         client.call("evo_observe", {"include_images": include_images})
     assert not list((tmp_path / "agent-workspace/runtime/frames").iterdir())
-    client._rpc.reset_mock()
+    client.lease.rpc.reset_mock()
     with pytest.raises(ValueError, match="MCP"):
         client.read("observe", include_images=include_images)
-    client._rpc.assert_not_called()
+    client.lease.rpc.assert_not_called()
 
 
 @pytest.mark.parametrize("field,count", [("points", "point_count"), ("trajectory", "trajectory_count"),
@@ -420,11 +423,11 @@ def test_preview_preserves_summaries_and_offers_full_samples(tmp_path, field, co
     safety = {"valid": True, "min_duration_s": 2, "min_limit_margin_rad": 0.01, "tightest_joint": "left_joint1",
               "collision": {"points": [1, 2, 3]}, "endpoint": [1, 2, 3]}
     full = {**safety, "plan": {"duration_s": 4, "trajectory": {field: samples}}}
-    client._rpc = Mock(return_value=full)
+    client.lease.rpc = Mock(return_value=full)
     for options in ({}, {"include_trajectory": False}, {"include_trajectory": True}):
         args = {"action": action, **options}
         value, images = client.call("evo_preview", args)
-        client._rpc.assert_called_with("preview", {"action": action}, timeout=20.0)
+        client.lease.rpc.assert_called_with("preview", {"action": action}, timeout=20.0)
         assert args == {"action": action, **options} and images == []
         expected = {field: samples}
         if length > 2 and not options.get("include_trajectory"):
@@ -436,7 +439,7 @@ def test_preview_preserves_summaries_and_offers_full_samples(tmp_path, field, co
 def test_preview_keeps_reported_counts_and_segment_safety_data(tmp_path):
     backend = EvoV4Backend(SimpleNamespace(root=tmp_path, backend_options={}))
     segment = {"trajectory": {"samples": [0, 1, 2]}, "collision": {"points": [3, 4, 5]}}
-    backend._rpc = Mock(return_value={"plan": {"points": [0, 5, 10], "point_count": 101, "segments": [segment]}})
+    backend.lease.rpc = Mock(return_value={"plan": {"points": [0, 5, 10], "point_count": 101, "segments": [segment]}})
     value, _ = backend.call("evo_preview", {"action": {"kind": "move_joints", "targets": {"left_joint1": 0}}})
     assert value["plan"] == {"points": [0, 10], "point_count": 101, "segments": [
         {"trajectory": {"samples": [0, 2], "sample_count": 3}, "collision": {"points": [3, 4, 5]}}]}
@@ -808,7 +811,7 @@ def test_frontend_socket_stop_bypasses_slow_request(tmp_path, stop_tool, slow_to
                     r["method"] == stop_tool.removeprefix("evo_") for r in received
                 )
                 assert (
-                    not client._stop.is_set()
+                    not client.lease._stop.is_set()
                 ), "stop must reach Evo while its lease remains live"
             finally:
                 release.set()
@@ -881,7 +884,7 @@ def test_socket_stop_bypasses_status_and_audit(tmp_path, stop_tool, audit_fault)
             raise OSError("audit storage full")
 
     with service(tmp_path, lambda _: {"state": "stopping"}) as (client, received):
-        client._ensure_session()
+        client.lease.ensure()
         with frontend_socket(client, tmp_path, audit=audit) as path:
             with Context(str(path)) as status, Context(str(path)) as stopper:
                 with ThreadPoolExecutor() as pool:
@@ -909,15 +912,15 @@ def test_failed_stop_withdraws_lease_through_frontend_socket(
     from sdk.runtime import Context
 
     with service(tmp_path, lambda _: response) as (client, received):
-        client._ensure_session()
+        client.lease.ensure()
         with frontend_socket(client, tmp_path) as path, Context(str(path)) as context:
             args = {"action_id": "a"} if stop_tool == "evo_cancel" else {}
             with pytest.raises(Exception):
                 context.value(stop_tool, **args)
-            assert client._stop.is_set()
-            assert client._failure
+            assert client.lease._stop.is_set()
+            assert client.lease._failure
             with pytest.raises(ConnectionError):
-                client._ensure_session()
+                client.lease.ensure()
             assert (
                 len(
                     [
@@ -942,15 +945,15 @@ def test_socket_stop_timeout_withdraws_lease(tmp_path, stop_tool):
 
     with service(tmp_path, handler) as (client, received):
         client.options["socket_timeout_s"] = 30
-        client._ensure_session()
+        client.lease.ensure()
         with frontend_socket(client, tmp_path) as path, Context(str(path)) as context:
             context._socket.settimeout(1)
             try:
                 args = {"action_id": "a"} if stop_tool == "evo_cancel" else {}
                 with pytest.raises(Exception):
                     context.value(stop_tool, **args)
-                assert client._stop.is_set()
-                assert client._failure
+                assert client.lease._stop.is_set()
+                assert client.lease._failure
             finally:
                 release.set()
             assert (
@@ -970,7 +973,7 @@ def test_session_refuses_wrong_robot_before_motion(tmp_path):
         with pytest.raises(ValueError, match="unexpected Evo session contract"):
             client.call("evo_move_hip", {"pitch_rad": 0.03})
         assert [(r["method"], r["params"]["robot"]) for r in received] == [("open_session", "evo-v4")]
-        assert client.session_id is None
+        assert client.lease.session_id is None
 
 
 def test_cloth_action_fixtures_cross_the_adapter_with_session_ownership(tmp_path):
@@ -988,7 +991,7 @@ def test_cloth_action_fixtures_cross_the_adapter_with_session_ownership(tmp_path
             args = {k: v for k, v in action.items() if k != "kind"}
             assert any(r["method"] == "preview" and r["params"] == {"action": action} for r in received)
             assert any(r["method"] == action["kind"] and r["params"] == args
-                       and r["session_id"] == client.session_id for r in received)
+                       and r["session_id"] == client.lease.session_id for r in received)
 
 
 def test_sdk_sends_contract_actions_with_identical_preview_and_dispatch():
@@ -1056,7 +1059,7 @@ def test_image_history_retrieval_saves_artifact_and_keeps_capture_identity(tmp_p
 
 def test_operator_permission_follows_the_evo_run(tmp_path):
     import fcntl
-    from rax.service import arming
+    from rax.operator import arming
 
     directory = tmp_path / "private"
     directory.mkdir(mode=0o700)
@@ -1066,7 +1069,7 @@ def test_operator_permission_follows_the_evo_run(tmp_path):
     with (run / "owner").open("w") as owner:
         fcntl.flock(owner, fcntl.LOCK_EX)
         for root in (first, second):
-            arming.bind_evo_run(root, directory / "evo.sock", run.name)
+            bind_evo_run(root, directory / "evo.sock", run.name)
         arming.write(first, True, minutes=1)
         assert arming.read(second)["armed"]
         arming.write(second, False)
@@ -1076,11 +1079,11 @@ def test_operator_permission_follows_the_evo_run(tmp_path):
     with pytest.raises(FileNotFoundError):
         arming.write(first, True)
     with pytest.raises(ValueError):
-        arming.bind_evo_run(second, directory / "evo.sock", "../other")
+        bind_evo_run(second, directory / "evo.sock", "../other")
 
 
 def test_evo_operator_control_before_connection(tmp_path):
-    from rax.service import arming
+    from rax.operator import arming
 
     (tmp_path / "operator-input.json").write_text('{"robot":"evo-v4"}')
     assert not arming.read(tmp_path)["armed"]
@@ -1089,7 +1092,7 @@ def test_evo_operator_control_before_connection(tmp_path):
 
 
 def test_status_discovers_run_without_claiming_or_enabling_motion(tmp_path):
-    from rax.service import arming
+    from rax.operator import arming
 
     with service(tmp_path, lambda request: {"armed": False, "owner": None, "motion_run": "motion-run-test01"}) as (client, calls):
         reply, _ = client.call("evo_status", {})
@@ -1102,13 +1105,13 @@ def test_status_discovers_run_without_claiming_or_enabling_motion(tmp_path):
 @pytest.mark.parametrize("old_run_state", ["missing", "unlocked"])
 def test_status_rebinds_ended_run_without_claiming_or_enabling_motion(tmp_path, old_run_state):
     import fcntl
-    from rax.service import arming
+    from rax.operator import arming
 
     old_run = tmp_path / "motion-run-test00"
     old_run.mkdir(mode=0o700)
     with (old_run / "owner").open("w") as owner:
         fcntl.flock(owner, fcntl.LOCK_EX)
-        arming.bind_evo_run(tmp_path, tmp_path / "evo.sock", old_run.name)
+        bind_evo_run(tmp_path, tmp_path / "evo.sock", old_run.name)
     if old_run_state == "missing":
         (old_run / "owner").unlink()
         old_run.rmdir()
@@ -1127,19 +1130,19 @@ def test_status_rebinds_ended_run_without_claiming_or_enabling_motion(tmp_path, 
 def test_delayed_heartbeat_ack_uses_send_cadence(monkeypatch, tmp_path):
     backend = EvoV4Backend(SimpleNamespace(root=tmp_path, backend_options={}))
     clock = iter([0., .24, .24, .25])
-    monkeypatch.setattr("rax.robots.evo_v4.backend.time.monotonic", lambda: next(clock))
+    monkeypatch.setattr("rax.robots.evo_v4.lease.time.monotonic", lambda: next(clock))
     delays = []
-    monkeypatch.setattr(backend._stop, "wait", delays.append)
+    monkeypatch.setattr(backend.lease._stop, "wait", delays.append)
     def rpc(method, args, *, timeout):
         assert method == "heartbeat"
         assert .24 < timeout < .5
         if args["sequence"] == 2:
-            backend._stop.set()
+            backend.lease._stop.set()
         return {"lease_s": .5}
-    monkeypatch.setattr(backend, "_rpc", rpc)
-    backend._heartbeat()
+    monkeypatch.setattr(backend.lease, "rpc", rpc)
+    backend.lease._heartbeat()
     assert delays == pytest.approx([0., .09])
-    assert backend._failure is None
+    assert backend.lease._failure is None
 
 
 def test_heartbeat_recovers_from_single_timeout_when_evo_confirms_lease(monkeypatch, tmp_path):
@@ -1150,12 +1153,12 @@ def test_heartbeat_recovers_from_single_timeout_when_evo_confirms_lease(monkeypa
         calls.append(args["sequence"])
         if len(calls) == 1:
             raise TimeoutError("timed out")
-        backend._stop.set()
+        backend.lease._stop.set()
         return {"lease_s": .5}
-    monkeypatch.setattr(backend, "_rpc", rpc)
-    backend._heartbeat()
+    monkeypatch.setattr(backend.lease, "rpc", rpc)
+    backend.lease._heartbeat()
     assert calls == [1, 2]
-    assert backend._failure is None
+    assert backend.lease._failure is None
 
 
 def test_ik_forwards_requested_joint_clearance(tmp_path):
@@ -1168,18 +1171,18 @@ def test_ik_forwards_requested_joint_clearance(tmp_path):
 
 
 def test_heartbeat_lease_loss_auto_reconnects_when_robot_verified_idle(monkeypatch, tmp_path):
-    monkeypatch.setattr("rax.service.arming.bind_evo_run", lambda *args, **kwargs: None)
+    monkeypatch.setattr("rax.robots.evo_v4.run_binding.bind_evo_run", lambda *args, **kwargs: None)
     backend = EvoV4Backend(SimpleNamespace(root=tmp_path, backend_options={"control_socket": str(tmp_path / "evo.sock")}))
-    backend.session_id = "old-session"
-    backend._motion_run = "motion-run-test01"
-    backend._last_action_id = "a-1"
+    backend.lease.session_id = "old-session"
+    backend.lease._motion_run = "motion-run-test01"
+    backend.lease.last_action_id = "a-1"
     # Simulate both heartbeat attempts failing -> marks _lease_lost without latching fatal _failure.
-    monkeypatch.setattr(backend, "_rpc", Mock(side_effect=TimeoutError("timed out")))
-    backend._heartbeat()
-    assert backend._failure is None
-    assert backend._lease_lost is not None
-    assert backend.session_id is None and backend._stop_owner == "old-session"
-    assert backend._stop.is_set()
+    monkeypatch.setattr(backend.lease, "rpc", Mock(side_effect=TimeoutError("timed out")))
+    backend.lease._heartbeat()
+    assert backend.lease._failure is None
+    assert backend.lease._lease_lost is not None
+    assert backend.lease.session_id is None and backend.lease._stop_owner == "old-session"
+    assert backend.lease._stop.is_set()
 
     # Next motion call probes status, verifies idle + armed + verified stop, and opens a fresh session.
     open_ids = []
@@ -1199,7 +1202,7 @@ def test_heartbeat_lease_loss_auto_reconnects_when_robot_verified_idle(monkeypat
             open_ids.append(params["session_id"])
             return {"robot": "evo-v4", "session_id": params["session_id"], "lease_s": 0.5, "motion_run": "motion-run-test01"}
         if method == "heartbeat":
-            backend._stop.set()
+            backend.lease._stop.set()
             return {"lease_s": 0.5}
         if method == "set_grip":
             return {"action_id": "a-2", "state": "accepted"}
@@ -1207,13 +1210,13 @@ def test_heartbeat_lease_loss_auto_reconnects_when_robot_verified_idle(monkeypat
             return {}
         raise AssertionError(f"unexpected rpc {method}")
 
-    monkeypatch.setattr(backend, "_rpc", rpc)
+    monkeypatch.setattr(backend.lease, "rpc", rpc)
     res, _ = backend.call("evo_set_grip", {"side": "left", "position_rad": -0.5, "retain": False})
     backend.close()
     assert res == {"action_id": "a-2", "state": "accepted"}
     assert len(open_ids) == 1
-    assert backend._lease_lost is None
-    assert backend._failure is None
+    assert backend.lease._lease_lost is None
+    assert backend.lease._failure is None
 
 
 @pytest.mark.parametrize("bad_status", [
@@ -1230,10 +1233,10 @@ def test_heartbeat_lease_loss_auto_reconnects_when_robot_verified_idle(monkeypat
 ])
 def test_heartbeat_lease_loss_refuses_reconnect_until_safe(monkeypatch, tmp_path, bad_status):
     backend = EvoV4Backend(SimpleNamespace(root=tmp_path, backend_options={"control_socket": str(tmp_path / "evo.sock")}))
-    backend._motion_run = "motion-run-test01"
-    backend._last_action_id = "a-1"
-    backend._lease_lost = "timed out"
-    backend._stop.set()
+    backend.lease._motion_run = "motion-run-test01"
+    backend.lease.last_action_id = "a-1"
+    backend.lease._lease_lost = "timed out"
+    backend.lease._stop.set()
     base_status = {
         "motion_run": "motion-run-test01",
         "active_action": None,
@@ -1244,20 +1247,20 @@ def test_heartbeat_lease_loss_refuses_reconnect_until_safe(monkeypatch, tmp_path
         "state": {"fault": None},
         "last_action": {"action_id": "a-1", "physical_stop_verified": True},
     }
-    monkeypatch.setattr(backend, "_rpc", lambda method, params=None, **kw: base_status | bad_status)
+    monkeypatch.setattr(backend.lease, "rpc", lambda method, params=None, **kw: base_status | bad_status)
     with pytest.raises(ConnectionError, match="cannot reconnect yet"):
-        backend._ensure_session()
-    assert backend._failure is None
-    assert backend._lease_lost == "timed out"
+        backend.lease.ensure()
+    assert backend.lease._failure is None
+    assert backend.lease._lease_lost == "timed out"
 
 
 @pytest.mark.parametrize(("tool", "params"), [("evo_hold", {}), ("evo_cancel", {"action_id": "a-1"})])
 def test_lost_heartbeat_preserves_priority_stop(tmp_path, tool, params):
     with service(tmp_path, lambda req: {"state": "stopping", "action_id": "a-1"}) as (backend, received):
-        backend.session_id = "old-session"
-        with patch.object(backend, "_rpc", side_effect=TimeoutError()):
-            backend._heartbeat()
-        assert backend._lease_lost and backend.session_id is None
+        backend.lease.session_id = "old-session"
+        with patch.object(backend.lease, "rpc", side_effect=TimeoutError()):
+            backend.lease._heartbeat()
+        assert backend.lease._lease_lost and backend.lease.session_id is None
         result, _ = backend.call(tool, params)
         assert result["state"] == "stopping"
         assert [(r["method"], r["session_id"]) for r in received] == [(tool.removeprefix("evo_"), "old-session")]
@@ -1265,10 +1268,10 @@ def test_lost_heartbeat_preserves_priority_stop(tmp_path, tool, params):
 
 def test_failed_reopen_rechecks_status_before_retry(monkeypatch, tmp_path):
     backend = EvoV4Backend(SimpleNamespace(root=tmp_path, backend_options={}))
-    backend._lease_lost = "timeout"
-    backend._stop.set()
-    backend._motion_run = "motion-run-test01"
-    status = {"motion_run": backend._motion_run, "active_action": None, "owner": None, "armed": True,
+    backend.lease._lease_lost = "timeout"
+    backend.lease._stop.set()
+    backend.lease._motion_run = "motion-run-test01"
+    status = {"motion_run": backend.lease._motion_run, "active_action": None, "owner": None, "armed": True,
               "feedback_fresh": True, "motion_blocked": False, "state": {"fault": None}, "last_action": None}
     calls = []
 
@@ -1279,30 +1282,30 @@ def test_failed_reopen_rechecks_status_before_retry(monkeypatch, tmp_path):
         assert method == "open_session"
         raise EvoRefused("already owned")
 
-    monkeypatch.setattr(backend, "_rpc", rpc)
+    monkeypatch.setattr(backend.lease, "rpc", rpc)
     with pytest.raises(EvoRefused):
-        backend._ensure_session()
+        backend.lease.ensure()
     status["owner"] = "other"
     with pytest.raises(ConnectionError, match="owned"):
-        backend._ensure_session()
+        backend.lease.ensure()
     assert calls == ["status", "open_session", "status"]
-    assert backend._lease_lost and backend._stop.is_set()
+    assert backend.lease._lease_lost and backend.lease._stop.is_set()
 
 
 def test_no_active_session_refusal_triggers_lease_recovery_on_next_call(monkeypatch, tmp_path):
     backend = EvoV4Backend(SimpleNamespace(root=tmp_path, backend_options={"control_socket": str(tmp_path / "evo.sock")}))
-    backend.session_id = "stale-session"
+    backend.lease.session_id = "stale-session"
     monkeypatch.setattr(
-        backend,
-        "_rpc",
+        backend.lease,
+        "rpc",
         Mock(side_effect=EvoRefused('Evo refused operation: {"code": "refused", "message": "no active session"}')),
     )
     with pytest.raises(EvoRefused, match="no active session"):
         backend.call("evo_set_grip", {"side": "left", "position_rad": 0.0, "retain": False})
-    assert backend._failure is None
-    assert backend._lease_lost is not None
-    assert backend.session_id is None
-    assert backend._stop.is_set()
+    assert backend.lease._failure is None
+    assert backend.lease._lease_lost is not None
+    assert backend.lease.session_id is None
+    assert backend.lease._stop.is_set()
 
 
 def test_fixed_sim_joints_refuses_simulated_carriage_and_neck_commands(tmp_path):
@@ -1315,7 +1318,7 @@ def test_fixed_sim_joints_refuses_simulated_carriage_and_neck_commands(tmp_path)
             },
         )
     )
-    backend._rpc = Mock(side_effect=AssertionError("should be refused before RPC"))
+    backend.lease.rpc = Mock(side_effect=AssertionError("should be refused before RPC"))
 
     with pytest.raises(EvoRefused, match="hip_pitch_joint"):
         backend.call("evo_move_hip", {"pitch_rad": 0.15})
@@ -1391,7 +1394,7 @@ def test_fixed_sim_joints_blocks_drivetrain_and_joint_bounds_enforced_and_advert
             },
         )
     )
-    backend._rpc = Mock(side_effect=AssertionError("should be refused before RPC"))
+    backend.lease.rpc = Mock(side_effect=AssertionError("should be refused before RPC"))
 
     with pytest.raises(EvoRefused, match="drivetrain"):
         backend.call("evo_drive", {"velocity": [0.1, 0.0, 0.0], "duration_s": 0.2})
@@ -1413,7 +1416,7 @@ def test_fixed_sim_joints_blocks_drivetrain_and_joint_bounds_enforced_and_advert
     with pytest.raises(EvoRefused, match="joint_bounds.*left_joint2"):
         backend.call("evo_preview", {"action": {"kind": "move_body", "targets": {"left_joint2": 0.4}}})
 
-    backend._rpc = Mock(return_value={"robot": "evo-v4", "allowed_actions": ["move_body", "drive"]})
+    backend.lease.rpc = Mock(return_value={"robot": "evo-v4", "allowed_actions": ["move_body", "drive"]})
     caps, _ = backend.call("evo_capabilities", {})
     assert caps["fixed_sim_joints"] == ["drivetrain"]
     assert caps["joint_bounds"]["hip_pitch_joint"] == [0.0, 0.3]
@@ -1430,7 +1433,7 @@ def test_fixed_sim_joints_blocks_drivetrain_and_joint_bounds_enforced_and_advert
 
 def test_allowed_actions_and_unconfigured_extensions_filter_tools_and_refuse_calls(tmp_path):
     backend = EvoV4Backend(SimpleNamespace(root=tmp_path, backend_options={"control_socket": str(tmp_path / "evo.sock")}))
-    backend._rpc = Mock(
+    backend.lease.rpc = Mock(
         return_value={
             "robot": "evo-v4",
             "allowed_actions": ["drive"],
@@ -1449,7 +1452,7 @@ def test_allowed_actions_and_unconfigured_extensions_filter_tools_and_refuse_cal
     for hidden in ("evo_move_joints", "evo_move_body", "evo_move_hip", "evo_move_neck", "evo_set_grip", "rax_scene", "rax_move_base", "evo_sam_segment"):
         assert hidden not in tool_names
 
-    backend._rpc = Mock(side_effect=AssertionError("disallowed call must not reach RPC"))
+    backend.lease.rpc = Mock(side_effect=AssertionError("disallowed call must not reach RPC"))
     with pytest.raises(EvoRefused, match="not permitted.*allowed_actions"):
         backend.call("evo_move_joints", {"targets": {"left_joint1": 0.0}})
     with pytest.raises(EvoRefused, match="not permitted.*allowed_actions"):
@@ -1463,23 +1466,23 @@ def test_allowed_actions_and_unconfigured_extensions_filter_tools_and_refuse_cal
 @pytest.mark.parametrize("failure", ["run_changed", "bind_failed"])
 def test_recovery_stays_pending_if_new_session_cannot_bind(tmp_path, monkeypatch, failure):
     backend = EvoV4Backend(SimpleNamespace(root=tmp_path, backend_options={}))
-    backend._lease_lost = "timed out"
-    backend._motion_run = "motion-run-test01"
-    backend._stop.set()
-    status = {"motion_run": backend._motion_run, "active_action": None, "owner": None, "armed": True,
+    backend.lease._lease_lost = "timed out"
+    backend.lease._motion_run = "motion-run-test01"
+    backend.lease._stop.set()
+    status = {"motion_run": backend.lease._motion_run, "active_action": None, "owner": None, "armed": True,
               "feedback_fresh": True, "motion_blocked": False, "state": {"fault": None}, "last_action": None}
 
     def rpc(method, params, **kw):
         if method == "status":
             return status
         assert method == "open_session"
-        run = "motion-run-other1" if failure == "run_changed" else backend._motion_run
+        run = "motion-run-other1" if failure == "run_changed" else backend.lease._motion_run
         return {"robot": "evo-v4", "session_id": params["session_id"], "lease_s": .5, "motion_run": run}
 
     bind = Mock(side_effect=OSError("run binding failed"))
-    monkeypatch.setattr(backend, "_rpc", rpc)
-    monkeypatch.setattr("rax.service.arming.bind_evo_run", bind)
+    monkeypatch.setattr(backend.lease, "rpc", rpc)
+    monkeypatch.setattr("rax.robots.evo_v4.run_binding.bind_evo_run", bind)
     with pytest.raises(OSError):
-        backend._ensure_session()
+        backend.lease.ensure()
     assert bind.call_count == (failure == "bind_failed")
-    assert backend.session_id is None and backend._lease_lost and backend._stop.is_set()
+    assert backend.lease.session_id is None and backend.lease._lease_lost and backend.lease._stop.is_set()

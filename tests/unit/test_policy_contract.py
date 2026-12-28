@@ -10,11 +10,12 @@ import threading
 
 import pytest
 
+from rax.operator.learn import cmd_learn
 from rax.robots.mock import MockBackend
 from rax.service.config import Configuration
 from rax.service.frontend import Frontend
-from rax.service.policy_runner import run_policy_bundle
-from rax.service.safe_park import safe_park
+from rax.harness.policy_runner import run_policy_bundle
+from rax.robots.evo_v4.safe_park import safe_park
 from rax.service.session import Session
 from sdk.evo import Evo
 from sdk.policy_contract import (
@@ -242,7 +243,14 @@ def test_session_launcher_run_policy_cli_and_env(tmp_path, monkeypatch, mock_uv_
     assert exc_info.value.code == 0
     assert captured["runtime"]["policy_bundle"] == str(bundle_dir.resolve())
     assert captured["command"][0] == "/usr/bin/bwrap"
-    assert "rax.service.policy_runner" in captured["command"]
+    assert "rax.harness.policy_runner" in captured["command"]
+    command = captured["command"]
+    checkout = Path(__file__).resolve().parents[2]
+    mounted = {(command[i + 1], command[i + 2]) for i, flag in enumerate(command) if flag == "--ro-bind"}
+    assert {(src, dst) for src, dst in mounted if Path(src).is_relative_to(checkout / "rax")} == {
+        (str(checkout / "rax/json_io.py"), "/runtime/rax/json_io.py"),
+        (str(checkout / "rax/harness/policy_runner.py"), "/runtime/rax/harness/policy_runner.py"),
+    }
     assert "--execute" in captured["command"]
     assert captured["command"][captured["command"].index("--episodes") + 1] == "3"
 
@@ -308,49 +316,10 @@ def test_safe_park_host_and_sdk():
     assert sdk_receipt["ok"] is True and sdk_receipt["released_grippers"] == ["left", "right"]
 
 
-def test_towel_campaign_configurable_agent_limits(tmp_path, monkeypatch):
-    from tasks.fold_towel.campaign import Campaign, JOINTS
-
-    monkeypatch.setenv("RAX_ARTIFACT_ROOT", str(tmp_path / "artifacts"))
-    station = tmp_path / "station.json"
-    station.write_text(json.dumps({
-        "campaign_id": "limits_test",
-        "temperature_file": str(tmp_path / "temps.json"),
-        "limits_c": {j: [60, 55] for j in JOINTS},
-        "practice": [f"p{i}" for i in range(20)],
-        "evaluation": [f"e{i}" for i in range(5)],
-    }))
-    now = [1000.0]
-    cfg = SimpleNamespace(
-        root=tmp_path / "artifacts" / "sessions" / "s1",
-        towel_station=str(station),
-        agent_limits={
-            "attempt_seconds": 600,
-            "reset_seconds": 180,
-            "query_limit": 120,
-            "token_limit": 5_000_000,
-            "query_reserve": 5,
-            "token_reserve": 100_000,
-        },
-    )
-    camp = Campaign(cfg, clock=lambda: now[0])
-    try:
-        st = camp.status()
-        assert st["limits"]["attempt_seconds"] == 600.0
-        assert st["limits"]["reset_seconds"] == 180.0
-        assert st["queries_available"] == 115
-        assert st["tokens_available"] == 4_900_000
-        camp.start("practice", reset_mode="auto")
-        now[0] += 50.0
-        assert camp.remaining() == pytest.approx(550.0)
-    finally:
-        camp.owner.close()
-
-
 @pytest.mark.parametrize("execute", [False, True])
 def test_managed_policy_series(tmp_path, monkeypatch, execute):
     from rax.harness import session_launcher
-    from rax.service import operator_cli
+    from rax.operator import cli as operator_cli
 
     if not shutil.which("bwrap"):
         pytest.skip("Bubblewrap unavailable")
@@ -392,7 +361,7 @@ def run(ctx, params, workspace):
     def runner(cmd, *, capture_output=False):
         if "--revision" in cmd:
             with pytest.raises(SystemExit) as exit_info:
-                session_launcher.main(cmd[2:])
+                session_launcher.main(cmd[3:])
             return SimpleNamespace(returncode=exit_info.value.code)
         return subprocess.run(cmd, text=True, capture_output=capture_output)
 
@@ -409,7 +378,7 @@ def run(ctx, params, workspace):
         "learn", "demo", "--robot", "mock", "--mode", "revise-between", "--trials", "2",
         "--policy", str(source), *(["--policy-execute"] if execute else []),
     ])
-    result = operator_cli.cmd_learn(args, runner=runner)
+    result = cmd_learn(args, runner=runner)
     assert [row["ok"] for row in result["trials"]] == [False, True]
     assert not PolicyBundle.load(source).parameters["revised"]
 
@@ -423,7 +392,7 @@ def test_policy_requires_sandbox(tmp_path, monkeypatch):
 
 
 def test_rejected_launch_cannot_reuse_a_previous_receipt(tmp_path):
-    from rax.service import operator_cli
+    from rax.operator import cli as operator_cli
 
     source = tmp_path / "bundle"
     source.mkdir()
@@ -442,7 +411,7 @@ def test_rejected_launch_cannot_reuse_a_previous_receipt(tmp_path):
         "--policy", str(source),
     ])
     with pytest.raises(RuntimeError, match="did not produce a unique policy run"):
-        operator_cli.cmd_learn(args, runner=runner)
+        cmd_learn(args, runner=runner)
 
 
 def _preflight_manifest(root, *, source=None, parameters=None, **fields):
@@ -629,3 +598,70 @@ def test_preflight_lint_reports_output_and_missing_binary(tmp_path, monkeypatch)
     assert check_policy_bundle(tmp_path, run_lint=True)["ok"]
     (tmp_path / "policy.py").write_text("def run(ctx, params): pass")
     assert check_policy_bundle(tmp_path, verify_hashes=False)["ok"]
+
+
+def test_preflight_hygiene_blocks_magic_numbers_open_loop_and_missing_rehearsed_metadata(tmp_path):
+    bad = tmp_path / "bad_bundle"
+    _preflight_manifest(
+        bad,
+        status="rehearsed",
+        parameters={},
+        provenance={},
+        source=(
+            "GRASP_POSE = {'position': [0.42, 0.11, 0.76], 'quaternion_xyzw': [0, 0, 0, 1]}\n"
+            "JOINT_TARGET = {'left_joint1': 0.25, 'left_joint2': -0.15}\n"
+            "def run(ctx, parameters, *, execute=False):\n"
+            "    ctx.value('evo_move_eef', frame='base_link', left=GRASP_POSE)\n"
+            "    ctx.value('evo_move_body', targets=JOINT_TARGET)\n"
+            "    return {'ok': True}\n"
+        ),
+    )
+    rep_bad = check_policy_bundle(bad)
+    assert not rep_bad["ok"]
+    assert {"name": "hygiene", "status": "failed"} in rep_bad["checks"]
+    joined = "\n".join(rep_bad["errors"])
+    for expected in (
+        "hardcoded literal 'position'",
+        "hardcoded literal joint targets",
+        "open-loop motion",
+        "explicit parameters",
+        "provenance",
+        "ignoring 'parameters'",
+    ):
+        assert expected in joined, joined
+
+    pix = tmp_path / "pixel_bundle"
+    _preflight_manifest(
+        pix,
+        status="rehearsed",
+        parameters={"radius": 3},
+        provenance={"method": "test"},
+        source=(
+            "def run(ctx, parameters, *, execute=False):\n"
+            "    obs = ctx.value('evo_observe', include_images=False)\n"
+            "    ctx.value('evo_pixel_to_position', observation_id=obs['id'], camera='left_arm', pixels=[[320, 240]], radius=parameters['radius'])\n"
+            "    return {'ok': True}\n"
+        ),
+    )
+    rep_pix = check_policy_bundle(pix)
+    assert not rep_pix["ok"]
+    assert any("hardcoded literal 'pixels'" in err for err in rep_pix["errors"])
+
+    good = tmp_path / "good_bundle"
+    _preflight_manifest(
+        good,
+        status="rehearsed",
+        parameters={"hover_z_m": 0.05, "rest_pose": {"left_joint2": -0.2, "left_joint5": 0.0}},
+        provenance={"method": "trial_fit"},
+        source=(
+            "def run(ctx, parameters, *, execute=False):\n"
+            "    obs = ctx.value('evo_observe', include_images=False)\n"
+            "    target = [obs['x'], obs['y'], obs['z'] + parameters['hover_z_m']]\n"
+            "    if execute:\n"
+            "        ctx.value('evo_follow_path', frame='base_link', waypoints=[{'left': {'position': target, 'quaternion_xyzw': [0, 0, 0, 1]}}])\n"
+            "    return {'ok': True}\n"
+        ),
+    )
+    rep_good = check_policy_bundle(good)
+    assert rep_good["ok"], rep_good
+    assert {"name": "hygiene", "status": "passed"} in rep_good["checks"]

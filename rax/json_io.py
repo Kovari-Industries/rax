@@ -8,6 +8,13 @@ from typing import Any
 import uuid
 
 
+def read_json_object(path: Path) -> dict:
+    value = json.loads(path.read_text())
+    if not isinstance(value, dict):
+        raise ValueError(f'{path.name} must contain a JSON object')
+    return value
+
+
 def jsonable(value: Any) -> Any:
     """Convert numpy scalars/arrays, paths and other values into JSON-safe values.
 

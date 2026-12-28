@@ -205,3 +205,39 @@ def test_sync_rejects_linked_git_directory(tmp_path):
     (clone/'.git').symlink_to(moved, target_is_directory=True)
     with pytest.raises(OSError):
         lib.sync(config, workspace)
+
+
+def test_merge_rejects_paradigm_bypass_and_brittle_magic_number_skills(tmp_path):
+    config, workspace, _ = session(tmp_path, 'S1')
+    clone = workspace/'skill-library'
+    write_skill(
+        clone,
+        slug='bad-skill',
+        entry=(
+            "import rclpy\n"
+            "def main(ctx):\n"
+            "    ctx.value('evo_follow_path', frame='base_link', waypoints=[{'left': {'position': [0.45, 0.1, 0.75], 'quaternion_xyzw': [0, 0, 0, 1]}}])\n"
+            "    return {'ok': True, 'measured': {}, 'why': ''}\n"
+        ),
+    )
+    commit(clone)
+    result = lib.merge(config, workspace, 'brittle')
+    assert not result['merged']
+    joined = '\n'.join(result['problems'])
+    assert 'paradigm violation' in joined and 'rclpy' in joined
+    assert "hardcoded literal 'position'" in joined
+    assert 'open-loop motion' in joined
+
+    write_skill(
+        clone,
+        slug='bad-skill',
+        entry=(
+            "def main(ctx, offset_z=0.05):\n"
+            "    obs = ctx.value('evo_observe', include_images=False)\n"
+            "    pos = [obs['x'], obs['y'], obs['z'] + offset_z]\n"
+            "    ctx.value('evo_follow_path', frame='base_link', waypoints=[{'left': {'position': pos, 'quaternion_xyzw': [0, 0, 0, 1]}}])\n"
+            "    return {'ok': True, 'measured': {}, 'why': ''}\n"
+        ),
+    )
+    commit(clone)
+    assert lib.merge(config, workspace, 'clean closed-loop')['merged']

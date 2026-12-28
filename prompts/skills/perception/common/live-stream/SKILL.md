@@ -1,6 +1,7 @@
 ---
 name: live-stream
 description: Read bounded Evo state and image history. Use a fresh observation to inspect the current scene.
+requires: [stream]
 ---
 # Evo observations and recent history
 

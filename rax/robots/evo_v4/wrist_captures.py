@@ -17,7 +17,7 @@ from pathlib import Path
 import time
 from typing import Any
 
-from rax.service.vision_files import write_bytes, write_output
+from rax.workspace_files import write_bytes, write_output
 from sdk.evo_wrist_capture import decode_evr1, parse_evr1_header
 
 from .camera_images import inline_jpeg

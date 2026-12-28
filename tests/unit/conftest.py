@@ -38,12 +38,12 @@ def running_http_server(server):
             thread.join()
 
 
-def configuration(base, *, provider='anthropic', **overrides):
+def configuration(base, **overrides):
     """A mock-robot session configuration under `base` (which must be in the artifact root)."""
     from rax.service.config import Configuration
     return Configuration(**{'root': Path(base)/'session', 'task': 'stack_cups', 'robot': 'mock',
                             'task_description': 'Stack the red cup on the blue cup.',
-                            'agent_provider': provider, **overrides})
+                            **overrides})
 
 
 def frontend(base, gemini=None):

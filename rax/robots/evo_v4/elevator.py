@@ -7,17 +7,19 @@ import threading
 import time
 import uuid
 
+from .client import MotionSession
+
 
 class ElevatorRuntime:
-    def __init__(self, backend):
-        self.backend = backend
+    def __init__(self, motion: MotionSession):
+        self.motion = motion
         self._lock = threading.Lock()
         self._active = None
         self._results = {}
         self._thread = None
 
     def rpc(self, method, params, timeout=0.5):
-        return self.backend._rpc("elevator", {"operation": method, "params": params}, timeout=timeout)
+        return self.motion.rpc("elevator", {"operation": method, "params": params}, timeout=timeout)
 
     @property
     def active(self):
@@ -52,7 +54,7 @@ class ElevatorRuntime:
                 raise ValueError("RAX base action is not active")
             event.set()  # Set before I/O, including while a pulse request is pending.
             self._results[active] = {"action_id": active, "state": "stopping"}
-        self.backend._rpc("hold", {}, timeout=0.2)
+        self.motion.rpc("hold", {}, timeout=0.2)
         return self.result(active)
 
     def _result_unlocked(self, ident):
@@ -65,9 +67,9 @@ class ElevatorRuntime:
         stop_sent = False
         while time.monotonic() < deadline:
             if cancelled.is_set() and not stop_sent:
-                self.backend._rpc("hold", {}, timeout=0.2)
+                self.motion.rpc("hold", {}, timeout=0.2)
                 stop_sent = True
-            result = self.backend._rpc("action_status", {"action_id": action_id}, timeout=0.2)
+            result = self.motion.rpc("action_status", {"action_id": action_id}, timeout=0.2)
             if result.get("state") in ("succeeded", "failed", "cancelled"):
                 return result
             time.sleep(0.02)
@@ -103,7 +105,7 @@ class ElevatorRuntime:
                 if set(command) != {"velocity", "duration_s", "valid_until_us"}:
                     raise RuntimeError("invalid drive pulse")
                 stopped = False
-                accepted = self.backend._rpc("drive", command, timeout=0.5)
+                accepted = self.motion.rpc("drive", command, timeout=0.5)
                 if accepted.get("state") != "accepted" or not isinstance(accepted.get("action_id"), str):
                     raise RuntimeError("invalid Evo pulse acceptance")
                 pulses.append(accepted["action_id"])
@@ -118,14 +120,13 @@ class ElevatorRuntime:
             try:
                 # Reconcile any in-flight dispatch before publishing a terminal
                 # result. The absolute Evo deadline also bounds a lost response.
-                hold = self.backend._rpc("hold", {}, timeout=0.2)
+                hold = self.motion.rpc("hold", {}, timeout=0.2)
                 stop = self._wait_pulse(hold["action_id"], threading.Event())
                 stopped = stop.get("physical_stop_verified") is True
             except Exception:
                 stopped = False
             if not stopped:
-                self.backend._failure = "RAX base stop is unconfirmed"
-                self.backend._stop.set()  # Evo's independent lease watchdog stops.
+                self.motion.withdraw("RAX base stop is unconfirmed")  # Evo's independent lease watchdog stops.
             result = {"action_id": ident, "state": "cancelled" if cancelled.is_set() and stopped else "failed",
                       "reason": str(error), "physical_stop_verified": stopped, "pulse_actions": pulses}
         finally:
@@ -147,6 +148,6 @@ class ElevatorRuntime:
             try:
                 self.cancel()
             except Exception:
-                self.backend._stop.set()
+                self.motion.withdraw()
             if self._thread:
                 self._thread.join(timeout=4)

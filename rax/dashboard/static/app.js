@@ -105,7 +105,7 @@ function renderDetail() {
       el('tr', {}, el('td', {}, 'status'), el('td', {}, badgeFor(s.status, s.running),
         s.returncode !== undefined && s.returncode !== null ? ` returncode ${s.returncode}` : '',
         s.process ? ` pid ${s.process.pid} (${s.process.source})` : '')),
-      el('tr', {}, el('td', {}, 'model'), el('td', {}, [s.model, s.provider, `effort ${s.effort}`, s.service_tier].filter(Boolean).join(' · '))),
+      el('tr', {}, el('td', {}, 'model'), el('td', {}, [s.model, s.cli, `effort ${s.effort}`, s.service_tier].filter(Boolean).join(' · '))),
       el('tr', {}, el('td', {}, 'budget'), el('td', {}, `${s.session_hours} h · ${s.observation_profile} · attempts ${s.attempts}`)),
       el('tr', {}, el('td', {}, 'times'), el('td', {}, `created ${when(s.created)} · started ${when(s.started_at)} · finished ${when(s.finished_at)}`)),
       el('tr', {}, el('td', {}, 'usage'), el('td', {},
@@ -261,8 +261,6 @@ async function loadOptions() {
     const effortSel = $('effort');
     effortSel.replaceChildren(...opts.efforts.map((e) => el('option', { value: e }, e)));
     effortSel.value = opts.default_efforts[opts.default_cli] || opts.efforts[0] || '';
-    const provSel = $('provider');
-    provSel.replaceChildren(...opts.providers.map((p) => el('option', { value: p }, p)));
     const modelList = $('agent-models');
     modelList.replaceChildren(...Object.entries(opts.presets).map(([name, spec]) => {
       const parts = [name, spec.cli, spec.effort, spec.service_tier].filter(Boolean);

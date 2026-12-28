@@ -1,6 +1,7 @@
 ---
 name: autonomous-control
 description: Run and debug Python robot control, then turn what worked by hand into a modular, closed-loop controller with causal state, reliable perception checks, and stable execution, and test it on the real scene with operator resets. Use for closed-loop scripts, switching between your script and direct control, and test runs.
+uses: [continual-learning]
 ---
 # Autonomous control
 
@@ -24,30 +25,20 @@ Turn a working manual run into a modular, closed-loop controller under `code/<pr
 ## Perception checkpoints
 {% if subagent_cap %}
 
-{% if agent_cli == 'agy' %}
-Use Antigravity's `invoke_subagent` with `research` for read-only analysis of saved frames.
-{% elif agent_cli == 'claude' %}
-Delegate visual checks to read-only subagents (`Agent` tool): `haiku` for structured checks (yes/no, pixel, clearance) and `sonnet`/`opus` for open-ended diagnosis.
-{% else %}
-Use Codex subagents for read-only analysis of saved frames.
-{% endif %}
-Keep one agent commanding the robot at a time and verify subagent claims against measured geometry. Return a `checkpoint` dict (`{"viewer": "fast", "frames": [...], "question": ..., "pass_if": ..., "on_fail": ...}`) from decisive steps and list checkpoints in `code/<project>/README.md`.
-{% else %}
-{% if towel_campaign %}
-Record observation IDs and measured cloth travel for asynchronous development review; have decisive steps return `frames` alongside `{ok, measured, why}`.
+{{ block("agents.subagents") }}
+Verify subagent claims against measured geometry, return a `checkpoint` dict (`{"viewer": "fast", "frames": [...], "question": ..., "pass_if": ..., "on_fail": ...}`) from decisive steps, and list checkpoints in `code/<project>/README.md`.
 {% else %}
 This session has no subagents: inspect decisive step `frames` directly{% if gemini %} or with Gemini{% endif %} and note checks in `code/<project>/README.md`.
 {% endif %}
-{% endif %}
 
-## Compiled policy bundles (`--run-policy`)
+## Compiled policy bundles
 
 When promoting a verified controller for unattended zero-LLM-latency runs or `revise-between` learning:
 
 1. **Dedicated directory:** Put `policy.json`, `policy.py`, `fit.py`, and `structure.json` inside `code/<project>_policy/` (never workspace root — enforced by `python -m api.check`).
 2. **Zero magic numbers:** Fit thresholds/offsets via `api.policy_contract.fit_bundle(...)` in `fit.py` (recording `provenance`, `structure`, and SHA-256 `source_hashes`).
 3. **Entrypoint:** Implement `policy.py:run(ctx, parameters, *, workspace=None, execute=False, output_dir=None)` returning `PolicyStepResult`; observe and preview in both modes, command motion only when `execute=True`.
-4. **Pre-flight & replay:** Run `python -m api.check <bundle_dir>` (or `python -m api.policy_contract check <bundle_dir> --live`), `python -m api.perception overlay` before dispatch, and `api.policy_contract.replay_policy(...)` offline before touching hardware. After a failure, inspect `failure.json` / `digest.json`, refit, replay, and re-test.
+4. **Pre-flight & replay:** Run `python -m api.check <bundle_dir>` (or `python -m api.policy_contract check <bundle_dir> --live`), {% if robot.cameras %}[the camera overlay check](../camera-inspection/SKILL.md#check-the-overlay){% else %}the applicable model checks{% endif %} before dispatch, and `api.policy_contract.replay_policy(...)` offline before touching hardware. After a failure, inspect `failure.json` / `digest.json`, refit, replay, and re-test.
 
 ## Ordinary Python and end-to-end testing
 
@@ -68,4 +59,4 @@ if __name__ == "__main__":
 ```
 
 - Pass `ctx` down; run one controller at a time and redirect logs under `output/runs/<timestamp>/`. Interrupting Python does not cancel an in-flight motion — check `{{ robot.status }}` and re-observe.
-- **Pressure-test across layouts:** Move to neutral ({{ robot.neutral }}), request a scene reset (`request_operator` kind `reset`), commit `code/<project>/`, run unattended across varied layouts, and log every run in `memory/RUNS.md` (code version, layout, outcome, failure cause). Do not hand-finish a run and count it as autonomous success. Reserve `request_operator` kind `help` for genuine external blocks.
+- **Pressure-test across layouts:** Move to neutral ({{ robot.neutral }}), commit `code/<project>/`, run unattended across varied layouts, and log every run in `memory/RUNS.md` (code version, layout, outcome, failure cause). Do not hand-finish a run and count it as autonomous success; follow the `request_operator` reset and escalation rules in `AGENTS.md`.

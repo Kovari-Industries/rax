@@ -11,7 +11,10 @@ import cv2
 import numpy as np
 import pytest
 
-from rax.service import operator_cli
+from rax.operator.learn import cmd_learn
+from rax.operator.digest import build_digest
+from rax.operator.capture import cmd_capture
+from rax.operator import cli as operator_cli
 from sdk import perception
 
 
@@ -213,7 +216,7 @@ def test_agent_perception_cli_sam(capsys):
 
 
 # ---------------------------------------------------------------------------
-# 2. Host operator CLI (`scripts/rax` / `rax.service.operator_cli`)
+# 2. Host operator CLI (`scripts/rax` / `rax.operator.cli`)
 # ---------------------------------------------------------------------------
 
 def test_rax_cli_run_dry_run_interactive_and_policy(tmp_path, capsys):
@@ -253,7 +256,8 @@ def test_configure_session_composes_goal_with_base_navigate_task_file(tmp_path, 
     proc = subprocess.run(
         [
             sys.executable,
-            str(project / "scripts" / "configure_session.py"),
+            "-m",
+            "rax.operator.configure",
             "--task",
             "navigate",
             "--task-file",
@@ -287,7 +291,7 @@ def test_rax_cli_learn_revise_between_full_loop(tmp_path, capsys):
 
     def fake_runner(cmd, *, capture_output=False):
         commands_seen.append(list(cmd))
-        if any("configure_session.py" in str(c) for c in cmd):
+        if any("rax.operator.configure" in str(c) for c in cmd):
             return SimpleNamespace(returncode=0, stdout=str(cfg_file) + "\n", stderr="")
         if "--run-policy" in cmd:
             park_calls.append(cmd[cmd.index("--park-after-policy") + 1])
@@ -314,7 +318,7 @@ def test_rax_cli_learn_revise_between_full_loop(tmp_path, capsys):
         "--policy", str(policy_dir),
         "--policy-execute", "--rest-targets", str(rest_file),
     ])
-    summary = operator_cli.cmd_learn(
+    summary = cmd_learn(
         args,
         runner=fake_runner,
     )
@@ -379,7 +383,7 @@ def test_rax_cli_capture_reference_with_host_wrists(tmp_path):
         "--cameras", "base", "left_arm",
         "--wrist-captures", str(wrist_cfg),
     ])
-    res = operator_cli.cmd_capture(args, client=FakeReader(), project_root=tmp_path)
+    res = cmd_capture(args, client=FakeReader(), project_root=tmp_path)
     assert res["ok"] is True
     ref_dir = tmp_path / "tasks" / "fold_towel" / "references"
     assert (ref_dir / "goal_check.jpg").is_file()
@@ -407,7 +411,7 @@ def test_rax_cli_digest_health_and_passthroughs(tmp_path, capsys):
         json.dumps({"effort": {"left_joint1": 1.25, "left_joint4": -2.4}}) + "\n"
     )
 
-    dig = operator_cli.build_digest(session_dir)
+    dig = build_digest(session_dir)
     assert dig["ok"] is True
     assert dig["frame_count"] == 2
     assert dig["ecc_diff"]["valid"] is True and dig["ecc_diff"]["change_detected"] is True
@@ -434,16 +438,20 @@ def test_rax_cli_digest_health_and_passthroughs(tmp_path, capsys):
 
     def stub_runner(cmd, *, capture_output=False):
         seen.append(cmd)
-        if any("evo_health_check.py" in str(c) for c in cmd):
+        if any("rax.operator.health" in str(c) for c in cmd):
             return SimpleNamespace(returncode=0, stdout=json.dumps(sample_health), stderr="")
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     assert operator_cli.main(["health"], runner=stub_runner) == 0
     assert "EVO HEALTH: OK" in capsys.readouterr().out
     assert operator_cli.main(["status"], runner=stub_runner) == 0
-    assert any("rax-operator" in str(c) for c in seen[-1])
-    assert operator_cli.main(["dashboard"], runner=stub_runner) == 0
-    assert any("run_dashboard.sh" in str(c) for c in seen[-1])
+    assert "rax.operator.controls" in seen[-1] and "status" in seen[-1]
+    assert operator_cli.main(["ship", "--dry-run"], runner=stub_runner) == 0
+    assert "rax.operator.controls" in seen[-1] and seen[-1][-2:] == ["ship", "--dry-run"]
+    assert operator_cli.main(["start", "--config", str(tmp_path / "operator-input.json")], runner=stub_runner) == 0
+    assert "rax.harness.session_launcher" in seen[-1] and "--config" in seen[-1]
+    assert operator_cli.main(["dashboard", "--port", "9000"], runner=stub_runner) == 0
+    assert "rax.dashboard.server" in seen[-1] and "--port" in seen[-1]
 
 
 def test_scripts_rax_wrapper_help_smoke():
@@ -455,5 +463,32 @@ def test_scripts_rax_wrapper_help_smoke():
         check=False,
     )
     assert proc.returncode == 0
-    for cmd in ("run", "learn", "capture", "digest", "health", "arm", "disarm", "dashboard"):
+    for cmd in ("run", "learn", "configure", "start", "capture", "digest", "health", "arm", "disarm", "ship", "dashboard"):
         assert cmd in proc.stdout
+
+
+def test_operator_controls_requests_reply_and_configure_subcommand(tmp_path, monkeypatch, capsys):
+    from rax.operator import controls
+    from rax.service import requests as operator_requests
+
+    monkeypatch.setenv("RAX_ARTIFACT_ROOT", str(tmp_path / "artifacts"))
+    assert operator_cli.main([
+        "configure",
+        "--task", "inspect",
+        "--task-text", "Check status.",
+        "--robot", "evo-v4",
+    ]) == 0
+    cfg_path = Path(capsys.readouterr().out.strip().splitlines()[-1])
+    assert cfg_path.is_file()
+    session_root = cfg_path.parent
+
+    req = operator_requests.open_request(session_root, "help", "Confirm table is clear.")
+    assert controls.main(["requests"]) == 0
+    assert "Confirm table is clear." in capsys.readouterr().out
+
+    assert controls.main(["reply", "Table", "is", "clear."]) == 0
+    assert req["id"] in capsys.readouterr().out
+    assert operator_requests.pending(session_root) == []
+
+    assert controls.main(["status"]) == 0
+    assert session_root.name in capsys.readouterr().out

@@ -1,15 +1,12 @@
 import hashlib
 import json
-from pathlib import Path
 import struct
-import sys
 
 import cv2
 import numpy as np
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-from evo_trial_views import at_capture, render
+from scripts.tools.evo_trial_views import at_capture, render
 
 
 def test_frame_identity_and_corruption(tmp_path):

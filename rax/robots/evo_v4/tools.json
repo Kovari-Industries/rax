@@ -145,7 +145,6 @@
         "joint_margin_rad": {
           "type": "number",
           "minimum": 0,
-          "maximum": 0.25,
           "description": "Optional inward joint-limit safety margin in radians (defaults to the configured arm soft margin; may not be smaller than it)."
         }
       },

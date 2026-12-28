@@ -5,7 +5,7 @@ import zipfile
 
 import pytest
 
-from rax.service import runtime_ship
+from rax.operator import shipping as runtime_ship
 
 
 def session(root, name, status='exited'):
@@ -37,7 +37,7 @@ def remote(tmp_path, monkeypatch):
 def test_finished_session_is_zipped_shipped_and_deleted_without_secrets(artifact_root, remote):
     root = session(artifact_root, 's1')
     (root/'agent-workspace/uv.lock').write_text('test lock')
-    for name in ('agent-workspace/.venv', 'agent-workspace/tmp/uv-cache', 'frozen-envs/digest'):
+    for name in ('agent-workspace/.venv', 'agent-workspace/tmp/uv-cache', 'frozen-envs/digest', 'opencode-home'):
         (root/name).mkdir(parents=True)
         (root/name/'wheel-data').write_bytes(b'installed')
     assert runtime_ship.ship(root, runtime_ship.settings())

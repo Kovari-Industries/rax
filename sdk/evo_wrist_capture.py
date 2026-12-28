@@ -10,18 +10,19 @@ import time
 EVR1_MAGIC = 0x31525645
 
 
-def parse_evr1_header(raw):
+def parse_evr1_header(raw, *, label=""):
     """Validate an atomic EVR1 binary header and return ``(meta, offset, rgb_size, depth_size)``."""
+    prefix = f"{label} " if label else ""
     if len(raw) < 16:
-        raise ValueError("Incomplete EVR1 wrist frame")
+        raise ValueError(f"Incomplete {prefix}EVR1 header")
     magic, meta_size, rgb_size, depth_size = struct.unpack_from("<4I", raw)
     offset = 16 + meta_size
     if magic != EVR1_MAGIC or not 0 < meta_size < 65536 or len(raw) != offset + rgb_size + depth_size:
-        raise ValueError("Incomplete EVR1 wrist frame")
+        raise ValueError(f"Incomplete {prefix}EVR1 wrist frame")
     meta = json.loads(raw[16:offset])
     height, width = meta["height"], meta["width"]
     if rgb_size != 2 * height * width or depth_size != rgb_size:
-        raise ValueError("Unexpected EVR1 plane dimensions")
+        raise ValueError(f"Unexpected {prefix}EVR1 plane dimensions")
     return meta, offset, rgb_size, depth_size
 
 
@@ -57,14 +58,7 @@ def record_wrist_pair(trial, phase, *, left, right, head_observation_id, head_ca
             raise ValueError("Stale wrist snapshot for head observation")
         received = time.monotonic_ns()
         receipt_wall_ns = time.time_ns()
-        if len(raw) < 16:
-            raise ValueError(f"Incomplete {side} EVR1 header")
-        magic, size, color, depth = struct.unpack_from("<4I", raw)
-        if magic != 0x31525645 or not 0 < size < 65536 or len(raw) != 16 + size + color + depth:
-            raise ValueError(f"Incomplete {side} EVR1 frame")
-        meta = json.loads(raw[16:16 + size])
-        if color != depth or color != 2 * meta["width"] * meta["height"]:
-            raise ValueError(f"Unexpected {side} plane dimensions")
+        meta, _, _, _ = parse_evr1_header(raw, label=side)
         name = f"wrist_{phase}-{side}.evr"
         frame = {k: meta[k] for k in ("serial", "sequence", "capture_ns", "registered", "color_us", "depth_us")}
         frames[side] = dict(frame, path=name, sha256=digest,

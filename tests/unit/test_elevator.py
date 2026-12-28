@@ -452,7 +452,7 @@ def test_elevator_api_and_scene_reads_reach_generated_workspace(tmp_path):
     assert (workspace / "api/base.py").is_file()
     assert not (workspace / "api/elevator.py").exists()
     contract = json.loads((workspace / "MCP_CONTRACT.json").read_text())
-    from rax.robots.evo_v4.backend import CLIENT_TOOLS
+    from rax.robots.evo_v4.contract import CLIENT_TOOLS
     from rax.workspace import ROBOT_FACTS
 
     names = {tool["name"] for tool in CLIENT_TOOLS}

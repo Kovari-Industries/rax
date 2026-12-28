@@ -1,0 +1,60 @@
+default_cli = "codex"
+[cli_defaults]
+codex = "sol"
+agy = "neon"
+claude = "opus"
+opencode = "opencode"
+
+[presets.sol]
+cli = "codex"
+model = "gpt-6.2-sol"
+effort = "xhigh"
+service_tier = "ultrafast"
+
+[presets.astra]
+cli = "codex"
+model = "gpt-6.2-astra"
+effort = "xhigh"
+service_tier = "fast"
+
+[presets.neon]
+cli = "agy"
+model = "gemini-4-neon-high"
+effort = "high"
+
+[presets.opus]
+cli = "claude"
+model = "claude-opus-5-5"
+effort = "xhigh"
+
+[presets.opencode]
+cli = "opencode"
+model = "Qwen/Qwen3.5-4B"
+effort = "none"
+
+[aliases]
+qwen = "opencode"
+
+[local]
+port = 8000
+input_tokens = 65536
+output_tokens = 8192
+
+# Model-specific capabilities and chat-template defaults, keyed by preset or alias.
+[local_models.qwen]
+vision = true
+chat_template_kwargs = { enable_thinking = false }
+
+# These settings describe the optional Thor export of the qwen preset's model.
+[thor]
+revision = "851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a"
+edge_version = "0.11.1"
+tool_call_parser = "qwen3_xml"
+max_image_tokens = 1024
+max_image_tokens_per_image = 512
+
+# HTTP timeouts (in seconds) for the local OpenCode model relay.
+[relay]
+request_timeout = 120
+local_readiness_timeout = 5
+local_inference_timeout = 300

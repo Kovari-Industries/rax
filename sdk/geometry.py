@@ -1,108 +1,310 @@
-"""Metric geometry from calibrated camera rays and measured surfaces."""
+"""NumPy-backed metric geometry, rigid-transform helpers, and geometric validators."""
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping, Sequence
 import math
+from typing import Any
+
+import numpy as np
 
 
-def _vector(value, size=3):
-    value = tuple(value)
-    if len(value) != size or any(
-        type(v) not in (int, float) or not math.isfinite(v) for v in value
-    ):
+def is_finite_number(value: Any) -> bool:
+    """Return True for non-boolean real ints/floats (including NumPy scalars) that are finite."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, np.integer, np.floating)):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:
+        return False
+
+
+def positive_number(value: Any, name: str) -> float:
+    """Validate and return a finite positive float."""
+    if not is_finite_number(value) or float(value) <= 0.0:
+        raise ValueError(f"{name} must be finite and positive")
+    return float(value)
+
+
+def _reject_booleans(value: Any) -> None:
+    if isinstance(value, np.ndarray):
+        if value.dtype == np.bool_ or value.dtype == object:
+            for item in value.flat:
+                if not is_finite_number(item):
+                    raise ValueError("expected finite numbers")
+        return
+    if isinstance(value, (str, bytes, bytearray, Mapping)):
+        raise ValueError("expected a numeric sequence")
+
+
+def as_vector(value: Any, size: int = 3) -> np.ndarray:
+    """Validate and return a finite 1-D float64 NumPy vector of length ``size``."""
+    _reject_booleans(value)
+    if isinstance(value, np.ndarray):
+        if value.ndim != 1 or value.shape[0] != size:
+            raise ValueError(f"expected {size} finite coordinates")
+        if value.dtype == np.bool_ or not np.issubdtype(value.dtype, np.number):
+            raise ValueError(f"expected {size} finite coordinates")
+        arr = value.astype(np.float64, copy=False)
+    else:
+        if not isinstance(value, Iterable):
+            raise ValueError(f"expected {size} finite coordinates")
+        items = tuple(value)
+        if len(items) != size or not all(is_finite_number(v) for v in items):
+            raise ValueError(f"expected {size} finite coordinates")
+        arr = np.asarray(items, dtype=np.float64)
+    if not np.isfinite(arr).all():
         raise ValueError(f"expected {size} finite coordinates")
-    return value
+    return arr
 
 
-def _add(a, b):
-    return tuple(x + y for x, y in zip(a, b))
+def as_matrix(value: Any, rows: int, cols: int) -> np.ndarray:
+    """Validate and return a finite 2-D float64 NumPy matrix of shape ``(rows, cols)``."""
+    _reject_booleans(value)
+    if isinstance(value, np.ndarray):
+        if value.shape != (rows, cols) or value.dtype == np.bool_ or not np.issubdtype(value.dtype, np.number):
+            raise ValueError(f"expected a finite {rows}x{cols} matrix")
+        arr = value.astype(np.float64, copy=False)
+    else:
+        if not isinstance(value, (list, tuple)) or len(value) != rows:
+            raise ValueError(f"expected a finite {rows}x{cols} matrix")
+        parsed_rows = []
+        for row in value:
+            if not isinstance(row, (list, tuple, np.ndarray)):
+                raise ValueError(f"expected a finite {rows}x{cols} matrix")
+            parsed_rows.append(as_vector(row, cols))
+        arr = np.vstack(parsed_rows) if rows else np.empty((0, cols), dtype=np.float64)
+    if not np.isfinite(arr).all():
+        raise ValueError(f"expected a finite {rows}x{cols} matrix")
+    return arr
 
 
-def _sub(a, b):
-    return tuple(x - y for x, y in zip(a, b))
-
-
-def _scale(a, factor):
-    return tuple(x * factor for x in a)
-
-
-def _norm(a):
-    return math.sqrt(sum(x * x for x in a))
-
-
-def _unit(a):
-    length = _norm(a)
-    if length < 1e-8:
+def unit_vector(value: Any, size: int = 3, *, tol: float = 1e-8) -> np.ndarray:
+    """Validate and normalize a finite vector to unit Euclidean length."""
+    arr = as_vector(value, size)
+    length = float(np.linalg.norm(arr))
+    if length < tol:
         raise ValueError("direction has zero length")
-    return _scale(a, 1 / length)
+    return arr / length
 
 
-def _dot(a, b):
-    return sum(x * y for x, y in zip(a, b))
+def validate_unit_vector(value: Any, size: int, *, tol: float = 1e-3, label: str = "vector") -> tuple[bool, str]:
+    """Check that ``value`` is a finite vector of length ``size`` with Euclidean norm ~1."""
+    try:
+        arr = as_vector(value, size)
+    except ValueError:
+        return False, f"expected {size} finite numbers for {label}"
+    norm = float(np.linalg.norm(arr))
+    if abs(norm - 1.0) > tol:
+        return False, f"{label} is not unit length (norm = {norm:.6f})"
+    return True, "ok"
 
 
-def _ray(value):
+def validate_so3(value: Any, *, tol: float = 1e-3) -> tuple[bool, str]:
+    """Check that ``value`` is a proper right-handed 3x3 SO(3) rotation matrix."""
+    try:
+        rot = as_matrix(value, 3, 3)
+    except ValueError:
+        return False, "expected a finite 3x3 matrix"
+    max_ortho = float(np.max(np.abs(rot.T @ rot - np.eye(3))))
+    if max_ortho > tol:
+        return False, f"not orthogonal (max |R^T R - I| = {max_ortho:.4g} > {tol})"
+    det = float(np.linalg.det(rot))
+    if abs(det - 1.0) > tol:
+        return False, f"not proper right-handed SO(3) (det(R) = {det:+.4f}, expected +1)"
+    return True, "ok"
+
+
+def validate_se3(value: Any, *, tol: float = 1e-3, bottom_tol: float = 1e-6) -> tuple[bool, str]:
+    """Check that ``value`` is a valid 4x4 SE(3) homogeneous transform."""
+    try:
+        mat = as_matrix(value, 4, 4)
+    except ValueError:
+        return False, "expected a finite 4x4 matrix"
+    ok_r, msg_r = validate_so3(mat[:3, :3], tol=tol)
+    if not ok_r:
+        return False, f"upper-left 3x3 {msg_r}"
+    bottom_err = float(np.max(np.abs(mat[3] - np.array([0.0, 0.0, 0.0, 1.0]))))
+    if bottom_err > bottom_tol:
+        return False, f"bottom row must be [0, 0, 0, 1] (got {mat[3].tolist()})"
+    return True, "ok"
+
+
+def is_rigid_matrix(value: Any, size: int, *, tol: float = 1e-3, bottom_tol: float = 1e-8) -> bool:
+    """Return True if ``value`` is a proper 3x3 SO(3) or 4x4 SE(3) matrix (Frobenius orthogonality check)."""
+    if size not in (3, 4):
+        return False
+    try:
+        mat = as_matrix(value, size, size)
+    except ValueError:
+        return False
+    if size == 4 and float(np.max(np.abs(mat[3] - np.array([0.0, 0.0, 0.0, 1.0])))) > bottom_tol:
+        return False
+    rot = mat[:3, :3]
+    ortho_err = float(np.linalg.norm(rot.T @ rot - np.eye(3)))
+    return float(np.linalg.det(rot)) > 0.99 and ortho_err <= tol
+
+
+def validate_intrinsics(raw: Any) -> tuple[bool, str] | None:
+    """Validate a 3x3 or flat 9-element upper-triangular camera matrix K.
+
+    Returns ``None`` if ``raw`` does not look like a 3x3 or length-9 numeric array.
+    """
+    mat: np.ndarray | None = None
+    try:
+        mat = as_matrix(raw, 3, 3)
+    except ValueError:
+        try:
+            mat = as_vector(raw, 9).reshape(3, 3)
+        except ValueError:
+            return None
+    fx, fy = float(mat[0, 0]), float(mat[1, 1])
+    if fx <= 0.0 or fy <= 0.0:
+        return False, f"focal lengths must be positive (fx={fx}, fy={fy})"
+    if (
+        abs(float(mat[1, 0])) > 1e-6
+        or abs(float(mat[2, 0])) > 1e-6
+        or abs(float(mat[2, 1])) > 1e-6
+        or abs(float(mat[2, 2]) - 1.0) > 1e-6
+    ):
+        return False, "expected upper-triangular camera matrix with bottom row [0, 0, 1]"
+    return True, "ok"
+
+
+def as_intrinsics(k: Any) -> np.ndarray:
+    """Parse a strict pinhole 3x3 (or flat 9) camera intrinsics matrix."""
+    arr = np.asarray(k, dtype=np.float64)
+    if arr.shape not in ((9,), (3, 3)):
+        raise ValueError("Expected a 3x3 camera matrix")
+    arr = arr.reshape(3, 3)
+    if arr[0, 1] != 0 or arr[1, 0] != 0 or not np.array_equal(arr[2], [0, 0, 1]):
+        raise ValueError("Unsupported pinhole camera matrix")
+    if not np.isfinite(arr).all() or min(float(arr[0, 0]), float(arr[1, 1])) <= 0:
+        raise ValueError("Invalid camera intrinsics matrix k")
+    return arr
+
+
+def quat_to_rotation_matrix(quaternion_xyzw: Any, *, tol: float = 1e-3) -> np.ndarray:
+    """Convert a unit XYZW quaternion into a 3x3 SO(3) rotation matrix."""
+    q = as_vector(quaternion_xyzw, 4)
+    norm = float(np.linalg.norm(q))
+    if abs(norm - 1.0) > tol:
+        raise ValueError("Expected a unit quaternion_xyzw")
+    qx, qy, qz, qw = (q / norm).tolist()
+    return np.array(
+        [
+            [1.0 - 2.0 * (qy * qy + qz * qz), 2.0 * (qx * qy - qz * qw), 2.0 * (qx * qz + qy * qw)],
+            [2.0 * (qx * qy + qz * qw), 1.0 - 2.0 * (qx * qx + qz * qz), 2.0 * (qy * qz - qx * qw)],
+            [2.0 * (qx * qz - qy * qw), 2.0 * (qy * qz + qx * qw), 1.0 - 2.0 * (qx * qx + qy * qy)],
+        ],
+        dtype=np.float64,
+    )
+
+
+def rotate_vector(vector_xyz: Any, quaternion_xyzw: Any) -> np.ndarray:
+    """Rotate a 3-D vector by a unit XYZW quaternion."""
+    return quat_to_rotation_matrix(quaternion_xyzw) @ as_vector(vector_xyz, 3)
+
+
+def pose_to_se3(pose: Mapping[str, Any] | np.ndarray | Sequence[Any]) -> np.ndarray:
+    """Convert a 4x4 SE(3) matrix or Evo pose dict ``{position, quaternion_xyzw}`` to a 4x4 float64 array."""
+    if isinstance(pose, Mapping):
+        pos = as_vector(pose["position"], 3)
+        rot = quat_to_rotation_matrix(pose["quaternion_xyzw"])
+        mat = np.eye(4, dtype=np.float64)
+        mat[:3, :3] = rot
+        mat[:3, 3] = pos
+        return mat
+    return as_matrix(pose, 4, 4)
+
+
+def invert_se3(transform: Any) -> np.ndarray:
+    """Return the exact rigid inverse of a 4x4 SE(3) homogeneous transform."""
+    mat = as_matrix(transform, 4, 4)
+    rot_t = mat[:3, :3].T
+    inv = np.eye(4, dtype=np.float64)
+    inv[:3, :3] = rot_t
+    inv[:3, 3] = -(rot_t @ mat[:3, 3])
+    return inv
+
+
+def _ray(value: Mapping[str, Any]) -> tuple[np.ndarray, np.ndarray, int]:
     if value.get("frame") != "base_link":
         raise ValueError("ray must use base_link")
-    origin = _vector(value["origin"])
-    direction = _unit(_vector(value["direction"]))
+    origin = as_vector(value["origin"], 3)
+    direction = unit_vector(value["direction"], 3)
     stamp = value.get("capture_us")
-    if (not isinstance(stamp, int) or isinstance(stamp, bool)) or stamp <= 0:
+    if not isinstance(stamp, int) or isinstance(stamp, bool) or stamp <= 0:
         raise ValueError("ray must have a capture timestamp")
     return origin, direction, stamp
 
 
 def triangulate(
-    first, second, *, max_skew_s=0.1, max_residual_m=0.02, min_angle_rad=0.05
-):
+    first: Mapping[str, Any],
+    second: Mapping[str, Any],
+    *,
+    max_skew_s: float = 0.1,
+    max_residual_m: float = 0.02,
+    min_angle_rad: float = 0.05,
+) -> dict[str, Any]:
     """Intersect matching pixels from two calibrated cameras in one capture.
 
     The residual is a consistency check, not a calibrated uncertainty estimate.
     The caller must verify correspondence and estimate position uncertainty.
     """
     limits = (max_skew_s, max_residual_m, min_angle_rad)
-    if (
-        any(not math.isfinite(v) or v <= 0 for v in limits)
-        or min_angle_rad >= math.pi / 2
-    ):
+    if any(not is_finite_number(v) or float(v) <= 0 for v in limits) or min_angle_rad >= math.pi / 2:
         raise ValueError("invalid triangulation bounds")
     a, u, ta = _ray(first)
     b, v, tb = _ray(second)
     if abs(ta - tb) / 1e6 > max_skew_s:
         raise ValueError("camera captures are not synchronized")
-    cosine = _dot(u, v)
-    denominator = 1 - cosine * cosine
+    cosine = float(np.dot(u, v))
+    denominator = 1.0 - cosine * cosine
     if denominator < math.sin(min_angle_rad) ** 2:
         raise ValueError("rays have insufficient triangulation angle")
-    w = _sub(a, b)
-    d, e = _dot(u, w), _dot(v, w)
+    w = a - b
+    d = float(np.dot(u, w))
+    e = float(np.dot(v, w))
     along_a = (cosine * e - d) / denominator
     along_b = (e - cosine * d) / denominator
-    if min(along_a, along_b) <= 0:
+    if min(along_a, along_b) <= 0.0:
         raise ValueError("intersection is behind a camera")
-    p, q = _add(a, _scale(u, along_a)), _add(b, _scale(v, along_b))
-    residual = _norm(_sub(p, q))
+    p = a + u * along_a
+    q = b + v * along_b
+    residual = float(np.linalg.norm(p - q))
     if residual > max_residual_m:
         raise ValueError("matching rays do not intersect within tolerance")
+    midpoint = 0.5 * (p + q)
     return {
-        "position": _scale(_add(p, q), 0.5),
+        "position": tuple(float(x) for x in midpoint.tolist()),
         "residual_m": residual,
         "capture_us": min(ta, tb),
         "geometry_source": "calibrated_triangulation",
     }
 
 
-def on_measured_plane(ray, point, normal, *, verified_on_surface):
+def on_measured_plane(
+    ray: Mapping[str, Any],
+    point: Any,
+    normal: Any,
+    *,
+    verified_on_surface: bool,
+) -> dict[str, Any]:
     """Intersect a calibrated ray with a measured plane containing the observed feature."""
     if verified_on_surface is not True:
         raise ValueError("the feature must be verified on the measured surface")
     origin, direction, stamp = _ray(ray)
-    point, normal = _vector(point), _unit(_vector(normal))
-    denominator = _dot(direction, normal)
+    plane_point = as_vector(point, 3)
+    plane_normal = unit_vector(normal, 3)
+    denominator = float(np.dot(direction, plane_normal))
     if abs(denominator) < 0.1:
         raise ValueError("ray is too close to parallel with the surface")
-    distance = _dot(_sub(point, origin), normal) / denominator
-    if distance <= 0:
+    distance = float(np.dot(plane_point - origin, plane_normal)) / denominator
+    if distance <= 0.0:
         raise ValueError("surface is behind the camera")
+    hit = origin + direction * distance
     return {
-        "position": _add(origin, _scale(direction, distance)),
+        "position": tuple(float(x) for x in hit.tolist()),
         "capture_us": stamp,
         "geometry_source": "measured_surface",
     }

@@ -1,8 +1,8 @@
-"""Unit tests for scripts/check_markdown_links.py and the docs-links CI workflow."""
+"""Unit tests for scripts/ci/check_markdown_links.py and the docs-links CI workflow."""
 from pathlib import Path
 import yaml
 
-from scripts import check_markdown_links as checker
+from scripts.ci import check_markdown_links as checker
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -57,5 +57,5 @@ def test_docs_links_workflow_and_markdownlint_config_are_valid():
     steps = workflow["jobs"]["markdown-links"]["steps"]
     assert any("markdownlint-cli2-action@" in str(s.get("uses", "")) for s in steps)
     assert any(s.get("run") == "uv sync --locked --group test" for s in steps)
-    assert any("scripts/check_markdown_links.py" in str(s.get("run", "")) for s in steps)
+    assert any("scripts/ci/check_markdown_links.py" in str(s.get("run", "")) for s in steps)
     assert (ROOT / ".markdownlint-cli2.jsonc").is_file()

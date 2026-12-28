@@ -1,11 +1,12 @@
 ---
 name: experience-memory
 description: Save successful {{ robot.name }} action tips and retrieve them for future similar actions with matching observable conditions within this task.
+uses: [continual-learning]
 ---
 
 # Experience memory
 
-Memory under `{{ vocab.memory }}/` belongs to this task and persists across sessions.
+Memory under `{{ vocab.memory }}/` stays in this workspace when you resume it. A fresh session has its own memory. Share reusable procedures across sessions through the persistent skill library.
 Retrieve matching tips when controlling the robot or building automation. At start or
 after compaction, read `{{ vocab.memory }}/INDEX.md` if present and retrieve only
 matching learned skills. Open linked evidence when applicability or outcome is

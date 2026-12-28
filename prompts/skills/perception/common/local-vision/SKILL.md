@@ -1,6 +1,7 @@
 ---
 name: local-vision
 description: Run locally staged GPU TensorRT vision models (RF-DETR detection, SAM 2.1 segmentation, DINOv3 dense correspondence) over RAX MCP or api.vision without network access.
+requires: [local_vision]
 ---
 # Local GPU vision models
 

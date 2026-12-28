@@ -4,7 +4,7 @@ description: Use Evo v4 sensing, model queries, motion tools, and measured stop 
 ---
 # Evo v4 robot interface
 
-Kovari Evo v4.3 on `jetson-112` has a swerve base, hip pitch, single-stage carriage, v4.5 hybrid arms, OpenArm grippers, and an AX-12A neck. Use the registered MCP tools (or `api.runtime.Context` / `api.evo.Evo`). Live schemas give exact arguments; `evo_capabilities` reports live `model.limits`, `joint_limits`, `workspace`, `base_velocity_limits`, `allowed_actions`, `fixed_sim_joints`, and `joint_bounds` (all enforced in code).
+The reference Evo v4 embodiment has a swerve base, hip pitch, single-stage carriage, v4.5 hybrid arms, OpenArm grippers, and an AX-12A neck. Core tools (`evo_capabilities`, `evo_status`, `evo_observe`, `evo_history`, `evo_hold`, `evo_cancel`, `rax_wait_action`) are in eager MCP `tools/list`; discover and invoke other session tools on demand via `python -m api.tool --help` (see `MCP_SESSION.md`) or `api.runtime.Context` / `api.evo.Evo`. `evo_capabilities` reports live `model.limits`, `joint_limits`, `workspace`, `base_velocity_limits`, `allowed_actions`, `fixed_sim_joints`, and `joint_bounds` (all enforced in code).
 
 ## Frames and units
 
@@ -38,7 +38,7 @@ Optional lidar navigation and button detection appear under `evo_capabilities.sc
 
 ## SAM perception
 
-When `evo_capabilities.sam.configured` is true, use `evo_sam_segment` (single frame) or `evo_sam_track` (up to 64 frames, <= 10 s), fetch frames with `evo_sam_result` (or `api.sam.Sam(ctx)`), and cancel with `evo_sam_cancel`. Overlays/masks save under `runtime/sam/`. For `space="rectified"`, map pixels back to captured coordinates with the returned transform before calling ray/depth tools.
+When `evo_capabilities.sam.configured` is true, use `evo_sam_segment` (single frame) or `evo_sam_track` (up to 64 frames, <= 10 s), fetch frames with `evo_sam_result` (or `api.vision.Sam(ctx)`), and cancel with `evo_sam_cancel`. Overlays/masks save under `runtime/sam/`. For `space="rectified"`, map pixels back to captured coordinates with the returned transform before calling ray/depth tools.
 
 ## Related skills
 

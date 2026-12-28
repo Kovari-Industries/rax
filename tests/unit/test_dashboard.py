@@ -10,6 +10,7 @@ import sys
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from rax.robots.evo_v4 import run_binding
 import pytest
 
 from conftest import running_http_server
@@ -17,7 +18,7 @@ from rax.dashboard import sessions as sessions_module
 from rax.dashboard.server import COOKIE, make_server
 from rax.dashboard.sessions import Sessions
 from rax.service.config import Configuration
-from rax.service import arming
+from rax.operator import arming
 
 PROJECT = Path(__file__).resolve().parents[2]
 
@@ -34,7 +35,7 @@ def bind_evo_run(tmp_path):
             owner = resources.enter_context((run/'owner').open('wb'))
             fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
             for root in roots:
-                arming.bind_evo_run(root, runtime/'evo.sock', run.name)
+                run_binding.bind_evo_run(root, runtime/'evo.sock', run.name)
 
         yield bind
 
@@ -108,7 +109,7 @@ def test_post_requires_json_content_type(dashboard):
 
 def test_configure_and_list(dashboard, artifact_root):
     base, token, _ = dashboard
-    from rax.service.config import dashboard_options
+    from rax.service.harnesses import dashboard_options
 
     status, options = call(base, '/api/options')
     assert status == 200 and options == dashboard_options()
@@ -118,7 +119,7 @@ def test_configure_and_list(dashboard, artifact_root):
 
     value = configure(base)
     config = json.loads(Path(value['config_path']).read_text())
-    assert config['agent_cli'] == 'codex' and config['agent_effort'] == 'xhigh' and config['agent_provider'] == 'claude-login'
+    assert config['agent_cli'] == 'codex' and config['agent_effort'] == 'xhigh'
     assert config['task'] == 'fold_towel' and config['observation_profile'] == 'rgb-only'
     assert config['robot'] == 'evo-v4'
     assert value['commands']['interactive'].endswith(f"--config {value['config_path']}")
@@ -196,8 +197,8 @@ def test_operator_controls_in_a_mixed_session_directory(dashboard):
     os.utime(other/'operator-input.json', (future, future))
 
     def cli(command):
-        return subprocess.run([PROJECT/'scripts/rax-operator', command], capture_output=True, text=True,
-                              env={**os.environ, 'RAX_PYTHON': sys.executable}, start_new_session=True)
+        return subprocess.run([sys.executable, '-m', 'rax.operator.controls', command], capture_output=True, text=True,
+                              env=dict(os.environ), start_new_session=True)
 
     assert sessions.roots() == [evo]
     assert call(base, '/api/session/other/arm', {'estop_confirmed': True})[0] == 404
@@ -335,7 +336,7 @@ def test_configured_cli_partial_frame_and_depth(tmp_path):
     assert config.agent_cli == 'agy' and config.observation_profile == 'rgb-only' and config.agent_effort == 'high'
     summary = sessions.summary(root)
     assert summary['cli'] == 'agy' and summary['model'] == 'gemini-4-neon-high'
-    assert 'start_session.sh' in sessions.commands(root)['resume']
+    assert 'scripts/rax start --config' in sessions.commands(root)['resume'] and '--resume' in sessions.commands(root)['resume']
     for ident, stamp in [('aa', 100), ('bb', 200)]:
         frame = sessions.frames_dir(root)/ident
         frame.mkdir(parents=True)
@@ -369,7 +370,7 @@ def test_telemetry_uses_only_read_calls(monkeypatch, tmp_path):
     calls = []
     def read(client, method):
         calls.append(method)
-        assert client.session_id is None and client.options['socket_timeout_s'] == .5
+        assert not hasattr(client, 'lease') and client.options['socket_timeout_s'] == .5
         if method == 'status':
             return {'state': {'positions': {'j': .1}}, 'armed': False, 'feedback_fresh': True,
                     'recording': True, 'owner': None, 'active_action': None}

@@ -4,6 +4,7 @@ import json
 import math
 
 from .evo import Evo
+from .geometry import as_vector
 
 
 def execute_step(trial, step, *, movement, observe, cancelled=None):
@@ -85,9 +86,12 @@ def execute_step(trial, step, *, movement, observe, cancelled=None):
             raise ValueError("post-motion observation did not advance")
         residual = None
         if after.get("tip_m") is not None:
-            if len(after["tip_m"]) != 3 or len(step["position_m"]) != 3:
-                raise ValueError("expected a 3-D fingertip")
-            residual = [a - b for a, b in zip(after["tip_m"], step["position_m"])]
+            try:
+                tip_after = as_vector(after["tip_m"], 3)
+                tip_target = as_vector(step["position_m"], 3)
+            except ValueError as exc:
+                raise ValueError("expected a 3-D fingertip") from exc
+            residual = (tip_after - tip_target).tolist()
         report = dict(
             before=before,
             action_id=result["action_id"],

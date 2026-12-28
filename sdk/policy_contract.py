@@ -1,9 +1,9 @@
 """Pixel-Code-Policy standard bundle contract for compiled pure-code policies.
 
 Usable both inside the RAX repository (``sdk.policy_contract``) and inside
-generated agent workspaces (``api.policy_contract``). Uses stdlib only so
-policy bundles can be loaded, verified, fitted, replayed offline, and diagnosed
-without pulling in host-side services or model SDKs.
+generated agent workspaces (``api.policy_contract``). Uses stdlib and NumPy
+geometry validators so policy bundles can be loaded, verified, fitted, replayed
+offline, and diagnosed without pulling in host-side services or model SDKs.
 
 Core principles:
 - Parameters live as explicit data in ``policy.json`` (never scattered magic numbers).
@@ -33,8 +33,372 @@ import sys
 import time
 from typing import Any, Callable
 
+from .geometry import is_finite_number, is_rigid_matrix, validate_unit_vector
+
 BUNDLE_SCHEMA = "rax.policy-bundle/1"
 POLICY_STATUSES = ("draft", "rehearsed", "frozen")
+
+_EVO_JOINT_KEYS = frozenset(
+    {
+        *(f"{side}_joint{idx}" for side in ("left", "right") for idx in range(1, 8)),
+        "carriage_joint",
+        "hip_pitch_joint",
+        "neck_yaw_joint",
+        "neck_pitch_joint",
+    }
+)
+_MOTION_TOOLS = frozenset(
+    {
+        "evo_move_joints",
+        "evo_move_body",
+        "evo_follow_path",
+        "evo_move_pair",
+        "evo_move_eef",
+        "evo_move_carriage",
+        "evo_move_hip",
+        "evo_move_neck",
+        "evo_set_grip",
+        "evo_gripper",
+        "evo_drive",
+        "evo_normal_slide",
+        "rax_move_base",
+        "rax_map_move",
+        "mock_move",
+    }
+)
+_POSE_MOTION_TOOLS = frozenset({"evo_follow_path", "evo_move_eef", "evo_move_pair"})
+_JOINT_MOTION_TOOLS = frozenset({"evo_move_body", "evo_move_joints"})
+_PIXEL_TOOLS = frozenset(
+    {"evo_pixel_to_position", "evo_camera_ray", "rax_camera_ray", "evo_sam_segment", "evo_sam_track"}
+)
+_METHOD_TO_TOOL = {
+    "move_joints": "evo_move_joints",
+    "move_body": "evo_move_body",
+    "follow_path": "evo_follow_path",
+    "move_pair": "evo_move_pair",
+    "move_eef": "evo_move_eef",
+    "move_carriage": "evo_move_carriage",
+    "move_hip": "evo_move_hip",
+    "move_neck": "evo_move_neck",
+    "set_grip": "evo_set_grip",
+    "normal_slide": "evo_normal_slide",
+    "move_base": "rax_move_base",
+    "pixel_to_position": "evo_pixel_to_position",
+    "camera_ray": "evo_camera_ray",
+}
+_OBSERVATION_TOOLS = frozenset(
+    {
+        "evo_observe",
+        "evo_status",
+        "evo_history",
+        "evo_capabilities",
+        "evo_pixel_to_position",
+        "evo_camera_ray",
+        "evo_camera_geometry",
+        "evo_dynamics",
+        "evo_fk",
+        "evo_ik",
+        "evo_sam_segment",
+        "evo_sam_track",
+        "evo_sam_result",
+        "rax_scene",
+        "rax_detect_buttons",
+        "rax_camera_ray",
+        "rax_map_state",
+        "mock_observe",
+        "status",
+    }
+)
+_OBSERVATION_CALL_NAMES = frozenset(
+    {
+        "observe",
+        "status",
+        "state",
+        "capabilities",
+        "history",
+        "detect",
+        "segment",
+        "localize",
+        "plane_fit",
+        "pixel_to_position",
+        "camera_ray",
+        "load_skill",
+        "RoomMap",
+        "Sam",
+        "TableFold",
+        "move_until",
+        "execute_step",
+    }
+)
+
+
+def _is_numeric_literal(node: ast.AST) -> bool:
+    if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+        return True
+    if (
+        isinstance(node, ast.UnaryOp)
+        and isinstance(node.op, (ast.UAdd, ast.USub))
+        and isinstance(node.operand, ast.Constant)
+        and type(node.operand.value) in (int, float)
+    ):
+        return True
+    return False
+
+
+def _is_numeric_sequence(node: ast.AST, sizes: tuple[int, ...]) -> bool:
+    if not isinstance(node, (ast.List, ast.Tuple)):
+        return False
+    return len(node.elts) in sizes and all(_is_numeric_literal(elt) for elt in node.elts)
+
+
+def _is_pixel_literal_arg(key: str, node: ast.AST) -> bool:
+    if key in ("pixel",):
+        return _is_numeric_sequence(node, (2,))
+    if key in ("box", "roi"):
+        return _is_numeric_sequence(node, (4,))
+    if key == "pixels":
+        return (
+            isinstance(node, (ast.List, ast.Tuple))
+            and bool(node.elts)
+            and all(_is_numeric_sequence(elt, (2,)) for elt in node.elts)
+        )
+    if key == "points":
+        if not isinstance(node, (ast.List, ast.Tuple)) or not node.elts:
+            return False
+        for elt in node.elts:
+            if not isinstance(elt, ast.Dict):
+                return False
+            for k, v in zip(elt.keys, elt.values):
+                if isinstance(k, ast.Constant) and k.value == "pixel" and _is_numeric_sequence(v, (2,)):
+                    return True
+    return False
+
+
+def _resolve_expr(node: ast.AST, bindings: dict[str, ast.AST], depth: int = 0) -> ast.AST:
+    if depth >= 4 or not isinstance(node, ast.Name):
+        return node
+    bound = bindings.get(node.id)
+    if bound is None:
+        return node
+    return _resolve_expr(bound, bindings, depth + 1)
+
+
+def _find_hardcoded_poses(node: ast.AST, bindings: dict[str, ast.AST], hits: list[str], depth: int = 0) -> None:
+    if depth > 6:
+        return
+    resolved = _resolve_expr(node, bindings)
+    if isinstance(resolved, ast.Dict):
+        for k, v in zip(resolved.keys, resolved.values):
+            if isinstance(k, ast.Constant) and k.value in ("position", "midpoint"):
+                val = _resolve_expr(v, bindings)
+                if _is_numeric_sequence(val, (3,)):
+                    hits.append(str(k.value))
+            else:
+                _find_hardcoded_poses(v, bindings, hits, depth + 1)
+    elif isinstance(resolved, (ast.List, ast.Tuple)):
+        for elt in resolved.elts:
+            _find_hardcoded_poses(elt, bindings, hits, depth + 1)
+
+
+def _find_hardcoded_joint_dicts(node: ast.AST, bindings: dict[str, ast.AST], hits: list[list[str]], depth: int = 0) -> None:
+    if depth > 6:
+        return
+    resolved = _resolve_expr(node, bindings)
+    if isinstance(resolved, ast.Dict):
+        literal_joints = [
+            str(k.value)
+            for k, v in zip(resolved.keys, resolved.values)
+            if isinstance(k, ast.Constant)
+            and isinstance(k.value, str)
+            and k.value in _EVO_JOINT_KEYS
+            and _is_numeric_literal(_resolve_expr(v, bindings))
+        ]
+        if len(literal_joints) >= 2:
+            hits.append(sorted(literal_joints))
+        for v in resolved.values:
+            _find_hardcoded_joint_dicts(v, bindings, hits, depth + 1)
+    elif isinstance(resolved, (ast.List, ast.Tuple)):
+        for elt in resolved.elts:
+            _find_hardcoded_joint_dicts(elt, bindings, hits, depth + 1)
+
+
+def _call_tool_name(call: ast.Call) -> str | None:
+    func = call.func
+    if isinstance(func, ast.Attribute):
+        if func.attr in ("value", "call", "execute"):
+            if call.args and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str):
+                return call.args[0].value
+            for kw in call.keywords:
+                if kw.arg in ("tool", "name") and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                    return kw.value.value
+        if func.attr in _METHOD_TO_TOOL:
+            return _METHOD_TO_TOOL[func.attr]
+    elif isinstance(func, ast.Name) and func.id in _METHOD_TO_TOOL:
+        return _METHOD_TO_TOOL[func.id]
+    return None
+
+
+def _is_observation_call(call: ast.Call, tool_name: str | None) -> bool:
+    if tool_name is not None and (tool_name in _OBSERVATION_TOOLS or tool_name.startswith("vision_")):
+        return True
+    func = call.func
+    if isinstance(func, ast.Attribute) and func.attr in _OBSERVATION_CALL_NAMES:
+        return True
+    if isinstance(func, ast.Name) and func.id in _OBSERVATION_CALL_NAMES:
+        return True
+    return False
+
+
+def _collect_simple_bindings(tree: ast.AST) -> dict[str, ast.AST]:
+    bindings: dict[str, ast.AST] = {}
+    rebound: set[str] = set()
+    for node in ast.walk(tree):
+        target_name: str | None = None
+        value: ast.AST | None = None
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            target_name = node.targets[0].id
+            value = node.value
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value is not None:
+            target_name = node.target.id
+            value = node.value
+        if target_name is None or value is None:
+            continue
+        if target_name in bindings:
+            rebound.add(target_name)
+        else:
+            bindings[target_name] = value
+    for name in rebound:
+        bindings.pop(name, None)
+    return bindings
+
+
+def _entrypoint_ignores_parameters(bundle: PolicyBundle) -> str | None:
+    if bundle.bundle_dir is None:
+        return None
+    try:
+        entry_path, fn_name = bundle.entrypoint_path()
+    except (OSError, ValueError):
+        return None
+    try:
+        tree = ast.parse(entry_path.read_text(encoding="utf-8"), filename=str(entry_path))
+    except (OSError, SyntaxError, UnicodeDecodeError):
+        return None
+    fn_node = next(
+        (node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == fn_name),
+        None,
+    )
+    if fn_node is None:
+        return None
+    positional = list(fn_node.args.posonlyargs) + list(fn_node.args.args)
+    if len(positional) < 2:
+        return None
+    param_name = positional[1].arg
+    used = any(
+        isinstance(node, ast.Name) and node.id == param_name and isinstance(node.ctx, ast.Load)
+        for node in ast.walk(fn_node)
+    )
+    return None if used else param_name
+
+
+def audit_policy_source(
+    py_files: Sequence[Path],
+    *,
+    bundle: PolicyBundle | None = None,
+) -> list[str]:
+    """Static anti-magic-number and closed-loop hygiene checks for policies and robot skills.
+
+    Catches hardcoded Cartesian coordinates, hardcoded multi-joint target dicts,
+    hardcoded pixel/ROI literals in localization/vision calls, open-loop motion
+    scripts that never observe fresh state, and unused/missing PolicyBundle
+    parameters or provenance.
+    """
+    errors: list[str] = []
+    motion_tools_seen: list[str] = []
+    saw_observation = False
+
+    for path in py_files:
+        try:
+            text = path.read_text(encoding="utf-8")
+            tree = ast.parse(text, filename=str(path))
+        except (OSError, UnicodeDecodeError, SyntaxError):
+            continue
+        bindings = _collect_simple_bindings(tree)
+        label = path.name
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            tool_name = _call_tool_name(node)
+            if _is_observation_call(node, tool_name):
+                saw_observation = True
+            if tool_name in _MOTION_TOOLS:
+                motion_tools_seen.append(tool_name)
+
+            # 1. Hardcoded Cartesian pose coordinates in path/EEF/pair motion calls.
+            if tool_name in _POSE_MOTION_TOOLS:
+                pose_hits: list[str] = []
+                for arg in node.args:
+                    _find_hardcoded_poses(arg, bindings, pose_hits)
+                for kw in node.keywords:
+                    if kw.arg in ("position", "midpoint") and _is_numeric_sequence(
+                        _resolve_expr(kw.value, bindings), (3,)
+                    ):
+                        pose_hits.append(kw.arg)
+                    else:
+                        _find_hardcoded_poses(kw.value, bindings, pose_hits)
+                for key in sorted(set(pose_hits)):
+                    errors.append(
+                        f"{label}:{node.lineno}: hardcoded literal {key!r} coordinate in {tool_name}; "
+                        "compute targets from fresh observations and explicit parameters"
+                    )
+
+            # 2. Hardcoded multi-joint target dicts in joint/body motion calls.
+            if tool_name in _JOINT_MOTION_TOOLS:
+                joint_hits: list[list[str]] = []
+                for arg in node.args:
+                    _find_hardcoded_joint_dicts(arg, bindings, joint_hits)
+                for kw in node.keywords:
+                    _find_hardcoded_joint_dicts(kw.value, bindings, joint_hits)
+                if joint_hits:
+                    sample = ", ".join(joint_hits[0][:4])
+                    errors.append(
+                        f"{label}:{node.lineno}: hardcoded literal joint targets ({sample}) in {tool_name}; "
+                        "move postures/offsets into policy.json parameters or solve from live observations"
+                    )
+
+            # 3. Hardcoded pixel/box literals in localization or segmentation calls.
+            if tool_name in _PIXEL_TOOLS:
+                for kw in node.keywords:
+                    if kw.arg and _is_pixel_literal_arg(kw.arg, _resolve_expr(kw.value, bindings)):
+                        errors.append(
+                            f"{label}:{node.lineno}: hardcoded literal {kw.arg!r} pixel/box in {tool_name}; "
+                            "derive image coordinates from live perception"
+                        )
+
+    if motion_tools_seen and not saw_observation:
+        tools_csv = ", ".join(sorted(set(motion_tools_seen)))
+        errors.append(
+            f"open-loop motion without fresh observation/state read (calls {tools_csv} without observing live state)"
+        )
+
+    if bundle is not None:
+        if bundle.status in ("rehearsed", "frozen"):
+            if not bundle.parameters:
+                errors.append(
+                    f"{bundle.status} PolicyBundle must declare explicit parameters in policy.json"
+                )
+            if not bundle.provenance:
+                errors.append(
+                    f"{bundle.status} PolicyBundle must record fitting/trial provenance in policy.json"
+                )
+        if motion_tools_seen:
+            ignored = _entrypoint_ignores_parameters(bundle)
+            if ignored is not None:
+                errors.append(
+                    f"entrypoint {bundle.entrypoint!r} invokes robot motion while ignoring {ignored!r}; "
+                    "read tuned offsets/thresholds from policy.json parameters"
+                )
+
+    return errors
 
 
 def file_sha256(path: str | Path) -> str:
@@ -460,24 +824,8 @@ def _entrypoint_signature(bundle, verify_hashes):
     raise ValueError(f"Cyclic entrypoint import for {name!r}")
 
 
-def _number(value):
-    return type(value) in (int, float) and math.isfinite(value)
-
-
 def _vector(value, size):
-    return isinstance(value, (list, tuple)) and len(value) == size and all(_number(v) for v in value)
-
-
-def _rigid_matrix(value, size):
-    if not isinstance(value, list) or len(value) != size or not all(_vector(row, size) for row in value):
-        return False
-    if size == 4 and any(abs(a - b) > 1e-8 for a, b in zip(value[3], (0, 0, 0, 1))):
-        return False
-    a, b, c = (row[:3] for row in value[:3])
-    det = (a[0] * (b[1]*c[2] - b[2]*c[1]) - a[1] * (b[0]*c[2] - b[2]*c[0])
-           + a[2] * (b[0]*c[1] - b[1]*c[0]))
-    residuals = [sum(row[i]*row[j] for row in (a, b, c)) - (i == j) for i in range(3) for j in range(3)]
-    return det > 0.99 and math.hypot(*residuals) <= 1e-3
+    return isinstance(value, (list, tuple)) and len(value) == size and all(is_finite_number(v) for v in value)
 
 
 def _bounds(pair, path):
@@ -534,15 +882,16 @@ def _check_parameters(parameters, caps, summary, errors, warnings):
             errors.append(f"{path}: non-finite number")
         if key.endswith(("quaternion_xyzw", "quat_xyzw")):
             q = [value.get(axis) for axis in "xyzw"] if isinstance(value, dict) and len(value) == 4 else value
-            if not _vector(q, 4) or abs(math.hypot(*q) - 1) > 1e-3:
+            ok_q, _ = validate_unit_vector(q, 4, tol=1e-3, label="quaternion")
+            if not ok_q:
                 errors.append(f"{path}: expected a unit XYZW quaternion")
         if key in ("rotation", "R", "transform", "t_cam_from_world") or key.startswith("T_"):
             size = 3 if key in ("rotation", "R") else 4
-            if not _rigid_matrix(value, size):
+            if not is_rigid_matrix(value, size):
                 errors.append(f"{path}: invalid rigid {size}x{size} matrix")
-        if key in limits and not _number(value):
+        if key in limits and not is_finite_number(value):
             errors.append(f"{path}: expected a finite joint position")
-        if key in limits and _number(value):
+        if key in limits and is_finite_number(value):
             lo, hi = limits[key]
             margin = min(value - lo, hi - value)
             if not math.isfinite(margin):
@@ -648,6 +997,18 @@ def check_policy_bundle(bundle_path, *, capabilities=None, verify_hashes=True, r
             signature = _entrypoint_signature(bundle, verify_hashes)
             _bind_policy(signature, None, bundle, workspace=root, execute=False, output_dir=root)
             report["checks"].append({"name": stage, "status": "passed"})
+
+            stage = "hygiene"
+            if bundle.status == "draft" and not bundle.provenance:
+                report["warnings"].append("policy.json provenance is empty (record calibration/trial source)")
+            bundle_py_files = [
+                _bundle_file(root, str(p.relative_to(root)))
+                for p in sorted(root.rglob("*.py"))
+                if p.is_file()
+            ]
+            hygiene_errors = audit_policy_source(bundle_py_files, bundle=bundle)
+            report["errors"].extend(hygiene_errors)
+            report["checks"].append({"name": stage, "status": "failed" if hygiene_errors else "passed"})
         if run_lint:
             stage = "lint"
             _check_lint(root, report)
@@ -658,7 +1019,7 @@ def check_policy_bundle(bundle_path, *, capabilities=None, verify_hashes=True, r
     return report
 
 
-def main(argv=None) -> int:
+def build_cli_parser():
     parser = argparse.ArgumentParser(prog="python -m api.policy_contract")
     sub = parser.add_subparsers(dest="command", required=True)
     check = sub.add_parser("check", help="Check a policy bundle without calling its entrypoint.")
@@ -668,7 +1029,11 @@ def main(argv=None) -> int:
     source.add_argument("--live", action="store_true", help="Read capabilities from the managed session")
     check.add_argument("--no-verify-hashes", action="store_true")
     check.add_argument("--lint", action="store_true")
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv=None) -> int:
+    args = build_cli_parser().parse_args(argv)
     try:
         caps = None
         if args.live:
