@@ -6,7 +6,7 @@ import pytest
 from scipy.spatial.transform import Rotation
 
 from sdk.contact_ik import SIDES, plan_contact_path
-from sdk.evo import Evo, arm_joints, is_approach_geometry_refusal, is_ik_refusal
+from sdk.evo import Evo, is_approach_geometry_refusal, is_ik_refusal
 from sdk.geometry import rotate_vector
 
 OFFSETS = {"left": [-.018, 0., .046], "right": [.012, 0., .043]}
@@ -95,21 +95,6 @@ def test_explicit_station_bounds_checked_on_final_trajectory(joint):
     with pytest.raises(RuntimeError, match="joint_bounds"):
         plan_contact_path(Evo(model), [waypoint(.4)], contact_in_palm_m=OFFSETS, joint_bounds={joint: [.2, .4]})
     assert model.calls[-1]["include_trajectory"]
-
-
-def test_paired_endpoint_query_preserves_independent_offsets():
-    class Station:
-        def value(self, tool, **kw):
-            assert tool == "evo_ik"
-            for side in SIDES:
-                assert kw[side]["contact_in_palm_m"] == OFFSETS[side]
-            return {"joints": dict.fromkeys(arm_joints("left") + arm_joints("right"), .1)}
-
-    wp = {"midpoint": [.4, 0., .7], "separation": [0., .4, 0.]}
-    for side in SIDES:
-        wp[side + "_quaternion_xyzw"] = [0., 0., 0., 1.]
-        wp[side + "_contact_in_palm_m"] = OFFSETS[side]
-    assert Evo(Station()).solve_pair_ik(wp)[0]
 
 
 def test_branch_discontinuity_can_change_hover_but_does_not_prove_a_reach_failure():

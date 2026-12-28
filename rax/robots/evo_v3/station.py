@@ -2,7 +2,7 @@
 import copy
 
 from .client import EvoRefused
-from .contract import BY_NAME, OPTIONAL_DYNAMICS, MOTION, slim_tool_schema
+from .contract import BY_NAME, MOTION, OPTIONAL_CAPABILITY_TOOLS, slim_tool_schema
 
 
 class StationProfile:
@@ -37,8 +37,10 @@ class StationProfile:
         return True
 
     def tools(self):
+        schema_actions = frozenset(name.removeprefix("evo_") for name in self.schemas if name in MOTION)
+        allowed = schema_actions if self._allowed_actions is None else (self._allowed_actions & schema_actions)
         return [
-            slim_tool_schema(tool, allowed_actions=self._allowed_actions)
+            slim_tool_schema(tool, allowed_actions=allowed)
             for tool in self.schemas.values()
             if self._tool_allowed(tool["name"])
         ]
@@ -69,10 +71,24 @@ class StationProfile:
             targets = arguments.get("targets")
             if isinstance(targets, dict):
                 blocked |= set(targets) & self._fixed_sim_joints
+        elif name in ("evo_probe_surface", "evo_normal_slide"):
+            side = arguments.get("side")
+            if side in ("left", "right"):
+                blocked |= {f"{side}_joint{i}" for i in range(1, 8)} & self._fixed_sim_joints
+        elif name == "evo_move_eef":
+            for side in ("left", "right"):
+                if arguments.get(side) is not None:
+                    blocked |= {f"{side}_joint{i}" for i in range(1, 8)} & self._fixed_sim_joints
         elif name in ("evo_follow_path", "evo_move_pair"):
+            if name == "evo_move_pair":
+                blocked |= {f"{side}_joint{i}" for side in ("left", "right") for i in range(1, 8)} & self._fixed_sim_joints
             for wp in arguments.get("waypoints") or ():
                 if not isinstance(wp, dict):
                     continue
+                if name == "evo_follow_path":
+                    for side in ("left", "right"):
+                        if wp.get(side) is not None:
+                            blocked |= {f"{side}_joint{i}" for i in range(1, 8)} & self._fixed_sim_joints
                 if "carriage_position_m" in wp and "carriage_joint" in self._fixed_sim_joints:
                     blocked.add("carriage_joint")
                 if "neck_yaw_pitch_rad" in wp and ({"neck_yaw_joint", "neck_pitch_joint"} & self._fixed_sim_joints):
@@ -139,23 +155,30 @@ class StationProfile:
             )
 
     def merge_ik_joint_bounds(self, arguments):
-        """Intersect caller ``evo_ik`` ``joint_bounds`` with configured station bounds."""
+        """Intersect caller ``evo_ik``/``evo_move_eef`` ``joint_bounds`` with active-arm station bounds."""
         caller = arguments.get("joint_bounds")
         if not self._joint_bounds:
             return caller
-        merged = {k: [lo, hi] for k, (lo, hi) in self._joint_bounds.items()}
+        active_sides = tuple(side for side in ("left", "right") if arguments.get(side) is not None)
+        active_joints = {f"{side}_joint{i}" for side in active_sides for i in range(1, 8)} if active_sides else None
+        merged = {
+            k: [lo, hi]
+            for k, (lo, hi) in self._joint_bounds.items()
+            if active_joints is None or k in active_joints
+        }
         if isinstance(caller, dict):
             for joint, bounds in caller.items():
                 lo, hi = float(bounds[0]), float(bounds[1])
-                if joint in merged:
-                    lo = max(lo, merged[joint][0])
-                    hi = min(hi, merged[joint][1])
+                if joint in self._joint_bounds:
+                    slo, shi = self._joint_bounds[joint]
+                    lo = max(lo, slo)
+                    hi = min(hi, shi)
                     if not lo < hi:
                         raise EvoRefused(
                             f"{joint} joint_bounds intersection with station bounds is empty"
                         )
                 merged[joint] = [lo, hi]
-        return merged
+        return merged or None
 
     def _check_allowed_actions(self, name, arguments):
         if name == "evo_preview" and self._allowed_actions is not None:
@@ -180,11 +203,11 @@ class StationProfile:
             raise EvoRefused(f"{name} is not configured on this station profile")
 
     def apply_capabilities(self, value):
-        schemas = {name: tool for name, tool in BY_NAME.items() if name not in OPTIONAL_DYNAMICS}
+        schemas = {name: tool for name, tool in BY_NAME.items() if name not in OPTIONAL_CAPABILITY_TOOLS}
         for tool in value.get("tools", ()):
             if isinstance(tool, str):
                 tool = BY_NAME.get(tool)
-            if (isinstance(tool, dict) and tool.get("name") in OPTIONAL_DYNAMICS
+            if (isinstance(tool, dict) and tool.get("name") in OPTIONAL_CAPABILITY_TOOLS
                     and tool.get("inputSchema", {}).get("type") == "object"):
                 schemas[tool["name"]] = copy.deepcopy(tool)
         self.schemas = schemas

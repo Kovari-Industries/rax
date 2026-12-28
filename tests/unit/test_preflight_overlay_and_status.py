@@ -14,7 +14,6 @@ from rax.workspace.recipes import recipe_for
 from rax.workspace.setup import Setup
 from sdk import check as preflight_check
 from sdk import perception
-from sdk.policy_contract import fit_bundle
 
 
 def _synthetic_intrinsics(w=160, h=120, f=160.0):
@@ -151,18 +150,16 @@ def test_overlay_surfaces_plane_warnings_on_narrow_support(tmp_path):
 # 2. One-command pre-flight check CLI (`sdk.check` + `scripts/rax check`)
 # ---------------------------------------------------------------------------
 
-def _make_clean_bundle(bdir: Path) -> Path:
+def _make_clean_helper_dir(bdir: Path) -> Path:
     bdir.mkdir(parents=True, exist_ok=True)
-    (bdir / "policy.py").write_text(
-        '"""Clean sample policy."""\n'
+    (bdir / "helper.py").write_text(
+        '"""Clean sample helper."""\n'
         "def run(ctx, parameters, *, execute=False):\n"
-        '    return {"ok": True, "execute": execute, "keys": sorted(parameters)}\n'
+        '    obs = ctx.value("evo_observe")\n'
+        '    return {"ok": bool(obs), "execute": execute, "keys": sorted(parameters)}\n'
     )
-    fit_bundle(
-        bdir,
-        task="fold_towel",
-        entrypoint="policy.py:run",
-        fit_fn=lambda _: (
+    (bdir / "calibration.json").write_text(
+        json.dumps(
             {
                 "table_normal": [0.0, 0.0, 1.0],
                 "grasp_quaternion_xyzw": [0.0, 0.0, 0.0, 1.0],
@@ -181,17 +178,14 @@ def _make_clean_bundle(bdir: Path) -> Path:
                     "carriage_joint": 0.25,
                 },
                 "joint_deltas": {"right_joint2": 0.50},  # ignored because parent is a delta dict
-            },
-            {"method": "unit_test"},
-        ),
-        fit_inputs=None,
-        structure={"steps": ["observe", "grasp", "fold"]},
+            }
+        )
     )
     return bdir
 
 
-def test_preflight_check_passes_clean_bundle_and_via_rax_cli(tmp_path, capsys):
-    bdir = _make_clean_bundle(tmp_path / "clean_policy")
+def test_preflight_check_passes_clean_helper_and_via_rax_cli(tmp_path, capsys):
+    bdir = _make_clean_helper_dir(tmp_path / "clean_helper")
     rc = preflight_check.main([str(bdir), "--skip-lint", "--skip-types", "--json"])
     assert rc == 0
     report = json.loads(capsys.readouterr().out)
@@ -201,8 +195,6 @@ def test_preflight_check_passes_clean_bundle_and_via_rax_cli(tmp_path, capsys):
     assert by_name["syntax"]["ok"] is True
     assert by_name["paradigm"]["ok"] is True
     assert by_name["policy_hygiene"]["ok"] is True
-    assert by_name["policy_hashes:clean_policy"]["ok"] is True
-    assert by_name["policy_entrypoint:clean_policy"]["ok"] is True
     assert by_name["geometry"]["ok"] is True
     assert by_name["joint_limits"]["ok"] is True
 
@@ -213,15 +205,16 @@ def test_preflight_check_passes_clean_bundle_and_via_rax_cli(tmp_path, capsys):
     assert "RAX PRE-FLIGHT CHECK: PASS" in out_text
 
 
-def test_preflight_check_catches_geometry_limits_hashes_and_paradigm(tmp_path):
-    bdir = _make_clean_bundle(tmp_path / "broken_policy")
+def test_preflight_check_catches_geometry_limits_hygiene_and_paradigm(tmp_path):
+    bdir = _make_clean_helper_dir(tmp_path / "broken_helper")
 
-    # 1. Tamper policy.py to trigger SHA-256 hash mismatch + paradigm bypass import.
-    (bdir / "policy.py").write_text(
+    # 1. Paradigm bypass import + contact-only impedance violation (evo_set_impedance paired with evo_probe_surface).
+    (bdir / "helper.py").write_text(
         "import rclpy\n"
         'SOCK = "~/.local/evo/agent/agent.sock"\n'
-        "def run(ctx, params, *, execute=False):\n"
-        "    return {'ok': True}\n"
+        "def run(ctx):\n"
+        '    ctx.value("evo_set_impedance", side="left", preset="compliant_surface")\n'
+        '    ctx.value("evo_probe_surface", side="left", contact_in_palm_m=[0.0, 0.0, -0.04])\n'
     )
     # 2. Write bad calibration/geometry JSON (non-unit quat, reflection R, bad SE3, mirrored right_joint2, soft margin).
     bad_json = bdir / "calibration.json"
@@ -256,12 +249,112 @@ def test_preflight_check_catches_geometry_limits_hashes_and_paradigm(tmp_path):
     assert by_name["paradigm"]["ok"] is False
     assert any("rclpy" in d for d in by_name["paradigm"]["details"])
     assert any(".local/evo/agent" in d for d in by_name["paradigm"]["details"])
-    assert by_name["policy_hashes:broken_policy"]["ok"] is False
+    assert by_name["policy_hygiene"]["ok"] is False
+    assert any("evo_set_impedance" in d for d in by_name["policy_hygiene"]["details"])
     assert by_name["geometry"]["ok"] is False
     assert len(by_name["geometry"]["details"]) >= 5
     assert by_name["joint_limits"]["ok"] is False
     assert any("right_joint2" in d and "hard limit" in d for d in by_name["joint_limits"]["details"])
     assert any("left_joint2" in d and "soft-limit margin" in d for d in by_name["joint_limits"]["details"])
+
+
+def test_preflight_contact_only_impedance_respects_statement_order(tmp_path):
+    # 1. Valid multi-phase helper: free-space move_eef + probe_surface, then confirmed-contact impedance + follow_path, then free-space withdraw.
+    ok_py = tmp_path / "sequential_ok.py"
+    ok_py.write_text(
+        "def run(ctx, hover, gather_wps, withdraw):\n"
+        "    ctx.value('evo_observe', include_images=False)\n"
+        "    ctx.value('evo_move_eef', frame='base_link', left=hover)\n"
+        "    ctx.value('evo_probe_surface', side='left', max_descent_m=0.05, contact_in_palm_m=[0.0, 0.0, -0.04])\n"
+        "    ctx.value('evo_set_impedance', side='left', preset='compliant_surface', valid_for_s=10.0)\n"
+        "    ctx.value('evo_follow_path', frame='base_link', waypoints=gather_wps)\n"
+        "    ctx.value('evo_move_eef', frame='base_link', left=withdraw)\n"
+    )
+    ok_rep = preflight_check.run_preflight_checks([ok_py], skip_lint=True, skip_types=True)
+    assert ok_rep["ok"] is True, ok_rep
+
+    # 2. Invalid bypass cases: free-space impedance before guarded_touchdown, nominal before probe,
+    # unconfirmed hover follow_path / move_pair / move_body, and helper leaving impedance active.
+    invalid_scripts = {
+        "bad_touchdown.py": (
+            "def run(ctx, evo, pose, plane, profile):\n"
+            "    ctx.value('evo_observe', include_images=False)\n"
+            "    ctx.value('evo_set_impedance', side='left', preset='compliant_surface', valid_for_s=10.0)\n"
+            "    guarded_touchdown(evo, 'left', pose, [0, 0, 0, 1], plane, profile)\n"
+        ),
+        "nominal_before_probe.py": (
+            "def run(ctx):\n"
+            "    ctx.value('evo_observe', include_images=False)\n"
+            "    ctx.value('evo_set_impedance', side='left', preset='nominal', valid_for_s=5.0)\n"
+            "    ctx.value('evo_probe_surface', side='left', max_descent_m=0.05, contact_in_palm_m=[0.0, 0.0, -0.04])\n"
+        ),
+        "hover_follow_path.py": (
+            "def run(ctx, wps):\n"
+            "    ctx.value('evo_observe', include_images=False)\n"
+            "    ctx.value('evo_set_impedance', side='left', preset='compliant_surface')\n"
+            "    ctx.value('evo_follow_path', frame='base_link', waypoints=wps)\n"
+        ),
+        "withdraw_move_pair.py": (
+            "def run(ctx, wps):\n"
+            "    ctx.value('evo_observe', include_images=False)\n"
+            "    ctx.value('evo_set_impedance', side='left', preset='compliant_surface')\n"
+            "    ctx.value('evo_move_pair', frame='base_link', waypoints=wps)\n"
+        ),
+        "imp_before_move_body.py": (
+            "def run(ctx, targets):\n"
+            "    ctx.value('evo_observe', include_images=False)\n"
+            "    ctx.value('evo_probe_surface', side='left', contact_in_palm_m=[0.0, 0.0, -0.04])\n"
+            "    ctx.value('evo_set_impedance', side='left', preset='compliant_surface')\n"
+            "    ctx.value('evo_move_body', targets=targets)\n"
+        ),
+        "dangling_helper_imp.py": (
+            "def enable(ctx):\n"
+            "    ctx.value('evo_observe', include_images=False)\n"
+            "    ctx.value('evo_probe_surface', side='left', contact_in_palm_m=[0.0, 0.0, -0.04])\n"
+            "    ctx.value('evo_set_impedance', side='left', preset='compliant_surface')\n"
+        ),
+    }
+    for fname, code in invalid_scripts.items():
+        path = tmp_path / fname
+        path.write_text(code)
+        rep = preflight_check.run_preflight_checks([path], skip_lint=True, skip_types=True)
+        assert rep["ok"] is False, f"{fname} should have been rejected"
+
+    # 3. run_sequence & guarded_touchdown open-loop/hardcoded checks, observation ordering, and per-file scoping.
+    open_seq = tmp_path / "open_seq.py"
+    open_seq.write_text(
+        "def run(evo):\n"
+        "    evo.run_sequence([{'kind': 'move_body', 'targets': {'left_joint1': 0.1, 'left_joint2': 0.2}}])\n"
+    )
+    rep_seq = preflight_check.run_preflight_checks([open_seq], skip_lint=True, skip_types=True)
+    assert rep_seq["ok"] is False
+    seq_details = "\n".join({c["name"]: c for c in rep_seq["checks"]}["policy_hygiene"]["details"])
+    assert "hardcoded literal joint targets" in seq_details and "open-loop motion" in seq_details
+
+    open_td = tmp_path / "open_td.py"
+    open_td.write_text(
+        "def run(evo, plane, profile):\n"
+        "    guarded_touchdown(evo, 'left', [0.5, 0.1, 0.7], [0, 0, 0, 1], plane, profile)\n"
+    )
+    rep_td = preflight_check.run_preflight_checks([open_td], skip_lint=True, skip_types=True)
+    assert rep_td["ok"] is False
+    td_details = "\n".join({c["name"]: c for c in rep_td["checks"]}["policy_hygiene"]["details"])
+    assert "hardcoded literal 'palm_position'" in td_details and "open-loop motion" in td_details
+
+    late_obs = tmp_path / "late_obs.py"
+    late_obs.write_text(
+        "def run(ctx, pose):\n"
+        "    ctx.value('evo_move_eef', frame='base_link', left=pose)\n"
+        "    ctx.value('evo_observe', include_images=False)\n"
+    )
+    assert preflight_check.run_preflight_checks([late_obs], skip_lint=True, skip_types=True)["ok"] is False
+
+    # Cross-file isolation: an observation in sibling obs.py must not excuse open-loop move.py.
+    pair_dir = tmp_path / "pair_scope"
+    pair_dir.mkdir()
+    (pair_dir / "obs.py").write_text("def check(ctx):\n    return ctx.value('evo_observe')\n")
+    (pair_dir / "move.py").write_text("def go(ctx, targets):\n    return ctx.value('evo_move_body', targets=targets)\n")
+    assert preflight_check.run_preflight_checks([pair_dir], skip_lint=True, skip_types=True)["ok"] is False
 
 
 def test_preflight_check_live_limits_reads_evo_capabilities(tmp_path):
@@ -295,7 +388,7 @@ def test_preflight_check_live_limits_reads_evo_capabilities(tmp_path):
     assert any("left_joint1" in d and "0.020 rad" in d for d in jl["details"])
 
 
-def test_preflight_check_enforces_fixed_sim_joints_joint_bounds_and_bundle_layout(tmp_path):
+def test_preflight_check_enforces_fixed_sim_joints_and_joint_bounds(tmp_path):
     ws = tmp_path / "agent-workspace"
     ws.mkdir()
     (ws / "MCP_CONTRACT.json").write_text(
@@ -306,26 +399,13 @@ def test_preflight_check_enforces_fixed_sim_joints_joint_bounds_and_bundle_layou
             }
         )
     )
-    # 1. Policy bundle placed directly at workspace root must fail policy_layout.
-    _make_clean_bundle(ws)
-    root_report = preflight_check.run_preflight_checks([ws], skip_lint=True, skip_types=True)
-    assert root_report["ok"] is False
-    by_name = {c["name"]: c for c in root_report["checks"]}
-    assert by_name["policy_layout:agent-workspace"]["ok"] is False
-    assert "subdirectory" in by_name["policy_layout:agent-workspace"]["message"]
-
-    # 2. Bundle in a clean subdirectory inherits MCP_CONTRACT.json guards.
-    (ws / "policy.json").unlink()
-    (ws / "policy.py").unlink()
-    sub = _make_clean_bundle(ws / "policies" / "fold")
+    sub = _make_clean_helper_dir(ws / "code" / "fold")
     (sub / "calibration.json").write_text(
         json.dumps({"targets": {"carriage_joint": 0.25, "left_joint1": 0.50}})
     )
     sub_report = preflight_check.run_preflight_checks([sub], skip_lint=True, skip_types=True)
     assert sub_report["ok"] is False
     sub_checks = {c["name"]: c for c in sub_report["checks"]}
-    assert not any(k.startswith("policy_layout:") for k in sub_checks)
-    assert sub_checks["policy_hashes:fold"]["ok"] is True
     assert sub_checks["joint_limits"]["ok"] is False
     assert any("carriage_joint" in d and "fixed_sim_joints" in d for d in sub_checks["joint_limits"]["details"])
     assert any("left_joint1" in d and "configured joint_bounds" in d for d in sub_checks["joint_limits"]["details"])

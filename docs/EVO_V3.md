@@ -8,7 +8,7 @@ model validation, action execution, and measured stops.
 
 ## Station hardware
 
-Evo v3 has a vertical carriage, mirrored seven-joint arms, two Yubi hands, a swerve base, and a two-axis neck. The `base` camera and wrist streams support registered depth when configured. Sessions default to `rgbd`. Read active bounds and fixed joints from the station contract.
+Evo v3 has a vertical carriage, mirrored seven-joint arms, two parallel-jaw hands (OpenArm default; Yubi optional), a swerve base, and a two-axis neck. The `base` camera and wrist streams support registered depth when configured. Sessions default to `rgbd`. Read active bounds and fixed joints from the station contract.
 
 ## Operator options, arming, and lease recovery
 
@@ -56,12 +56,8 @@ bare table points. Reserve distinct captures for replay at both high and low pos
 
 ```bash
 .venv/bin/python -m rax.harness.wrist_registration /path/to/meta.json landmarks.json > registration.json
-.venv/bin/python scripts/tools/replay_learn_series.py /path/to/session tasks/fold_towel/policy --wrist-registration registration.json
 ```
 
-Configure the [native shadow model](ARCHITECTURE.md#offline-revision-checks) first.
-The replay applies the proposed transforms to temporary copies and checks the
-native model's direction signs against the recorded model. It leaves recorded frames and live settings unchanged.
 Raw landmark errors include depth noise. A relative fit cannot identify a common
 base-frame error. Before activating a profile, validate both mounts against a fixed,
 independently measured reference across different wrist orientations and check
@@ -128,9 +124,9 @@ Set `include_trajectory` to `true` to inspect every sample.
 - **Offline inspection & dynamics helpers:**
   - `scripts/tools/evo_trial_views.py` renders synchronized head + wrist RGB-D and joint/torque
     panels from a `TrialContext` recording (`sdk/evo_wrist_capture.py`).
-  - `sdk/evo_table.py` (`execute_step`, `TableFold`, `move_until`) journals versioned
-    table-frame pickup/carry/release steps (`fold.jsonl`).
-  - `rax/robots/evo_v3/dynamics.py` (`query_dynamics`), `sdk/dynamics_impedance.py`, and
+  - `sdk/gripper.py` and `sdk/tabletop.py` provide CAD whole-hand clearance and nominal-gain
+    guarded tabletop seating helpers (`TablePlane`, `seating_target`, `guarded_touchdown`).
+  - `rax/robots/evo_v3/dynamics.py` (`query_dynamics`), `rax/robots/evo_v3/dynamics_impedance.py`, and
     `scripts/tools/evo_dynamics_audit.py` expose Cartesian stiffness/damping, gravity/friction
     wrench estimation, and offline MCAP audits.
 

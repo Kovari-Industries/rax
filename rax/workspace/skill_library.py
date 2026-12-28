@@ -261,8 +261,7 @@ def validate_skill(folder):
                 bad(f'entry {entry} must define main(ctx, ...)')
     py_files = sorted(p for p in folder.rglob('*.py') if p.is_file())
     if py_files:
-        from sdk.check import _check_syntax_and_paradigm
-        from sdk.policy_contract import audit_policy_source
+        from sdk.check import _check_syntax_and_paradigm, audit_policy_source
 
         syntax_res, paradigm_res = _check_syntax_and_paradigm(py_files)
         for detail in syntax_res['details']:

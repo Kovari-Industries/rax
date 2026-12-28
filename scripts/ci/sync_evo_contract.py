@@ -187,6 +187,26 @@ def check_contract_dir(
                         fixture_actions += 1
                     except ValueError as exc:
                         errors.append(f"{FIXTURE_TARGET}: cloth_actions[{idx}] failed preview schema: {exc}")
+            ik_req = fixtures.get("ik_carriage_request")
+            ik_tool = by_name.get("evo_ik")
+            if isinstance(ik_req, dict) and ik_tool:
+                params = ik_req.get("params")
+                if not isinstance(params, dict):
+                    errors.append(f"{FIXTURE_TARGET}: ik_carriage_request missing params object")
+                else:
+                    try:
+                        validate_value(params, ik_tool["inputSchema"])
+                    except ValueError as exc:
+                        errors.append(f"{FIXTURE_TARGET}: ik_carriage_request failed evo_ik schema: {exc}")
+            probe_resps = fixtures.get("probe_surface_responses")
+            if probe_resps is not None:
+                if not isinstance(probe_resps, dict):
+                    errors.append(f"{FIXTURE_TARGET}: probe_surface_responses must be an object")
+                else:
+                    for key in ("qualified_contact", "insufficient_travel", "completed_no_contact"):
+                        ps = probe_resps.get(key)
+                        if not isinstance(ps, dict) or not isinstance(ps.get("contact_qualified"), bool) or not isinstance(ps.get("min_travel_met"), bool):
+                            errors.append(f"{FIXTURE_TARGET}: probe_surface_responses.{key} missing valid probe_surface payload")
         elif fixtures is not None:
             errors.append(f"{FIXTURE_TARGET}: expected a JSON object")
 

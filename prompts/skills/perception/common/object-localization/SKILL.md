@@ -51,5 +51,5 @@ The standard Evo v3 head and wrist streams supply RGB. Use `python -m api.percep
 
 ## Panel point-cloud depth and freshness
 
-- When `evo_capabilities.scene.configured` is true, `rax_detect_buttons` and `rax_camera_ray` project panel pixels onto local lidar depth ([elevator-button-pressing](../elevator-button-pressing/SKILL.md)).
-- After any base move or object shift, discard prior `base_link` estimates and re-localize from a fresh `evo_observe`.
+{% if navigation %}- When `evo_capabilities.scene.configured` is true, `rax_detect_buttons` and `rax_camera_ray` project panel pixels onto local lidar depth ([elevator-button-pressing](../elevator-button-pressing/SKILL.md)).
+{% endif %}- After any base move or object shift, discard prior `base_link` estimates and re-localize from a fresh `evo_observe`.

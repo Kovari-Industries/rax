@@ -112,19 +112,15 @@ def test_configure_session_auto_compact_flag_preserves_other_limits(tmp_path):
     assert (config['robot'], config['observation_profile']) == ('evo-v3', 'rgbd')
 
 
-@pytest.mark.parametrize('command', ['run', 'learn'])
 @pytest.mark.parametrize('limit', [None, 72_000, 0])
-def test_auto_compact_limit_from_operator_cli_to_codex(tmp_path, command, limit):
+def test_auto_compact_limit_from_operator_cli_to_codex(tmp_path, limit):
     from rax.service.config import Configuration
     from rax.operator.cli import build_parser
-    from rax.operator.learn import cmd_learn
     from rax.operator.run import cmd_run
 
-    flags = ['--trials', '2'] if command == 'learn' else []
-    if limit is not None:
-        flags += ['--codex-auto-compact-tokens', str(limit)]
-    args = build_parser().parse_args([command, 'inspect', '--robot', 'mock', '--dry-run', *flags])
-    commands = (cmd_learn if command == 'learn' else cmd_run)(args)
+    flags = ['--codex-auto-compact-tokens', str(limit)] if limit is not None else []
+    args = build_parser().parse_args(['run', 'inspect', '--robot', 'mock', '--dry-run', *flags])
+    commands = cmd_run(args)
     proc = subprocess.run(commands['configure_cmd'], check=True, text=True, capture_output=True)
     config = Configuration.load(proc.stdout.strip())
     session.main(['--config', proc.stdout.strip(), '--no-gemini', '--prepare-only'])
@@ -138,18 +134,15 @@ def test_auto_compact_limit_from_operator_cli_to_codex(tmp_path, command, limit)
         assert values == ([f'{key}={toml[key]}'] if key in toml else [])
 
 
-@pytest.mark.parametrize('command', ['run', 'learn'])
-def test_agent_effort_override_from_operator_cli_to_codex(tmp_path, command):
+def test_agent_effort_override_from_operator_cli_to_codex(tmp_path):
     from rax.service.config import Configuration
     from rax.operator.cli import build_parser
-    from rax.operator.learn import cmd_learn
     from rax.operator.run import cmd_run
 
-    flags = ['--trials', '2'] if command == 'learn' else []
     args = build_parser().parse_args([
-        command, 'inspect', '--robot', 'mock', '--preset', 'sol', '--agent-effort', 'medium', '--dry-run', *flags,
+        'run', 'inspect', '--robot', 'mock', '--preset', 'sol', '--agent-effort', 'medium', '--dry-run',
     ])
-    commands = (cmd_learn if command == 'learn' else cmd_run)(args)
+    commands = cmd_run(args)
     env = {**os.environ, 'RAX_ARTIFACT_ROOT': str(tmp_path)}
     proc = subprocess.run(commands['configure_cmd'], check=True, text=True, capture_output=True, env=env)
     config = Configuration.load(proc.stdout.strip())
@@ -292,46 +285,26 @@ def test_prepared_claude_launch_without_transcript(tmp_path, monkeypatch, legacy
         assert resumed.value.code == 0 and launched[-1]['session_id'] == runtime['session_id']
 
 
-def test_native_claude_interoperates_with_run_policy_and_revision(tmp_path, monkeypatch):
+def test_native_claude_resume_revision_rotates_session_id(tmp_path, monkeypatch):
     monkeypatch.setenv('RAX_SHIP', '0')
     config, path = input_file(tmp_path, 'claude')
     binary = tmp_path/'claude'
     binary.touch(mode=0o700)
     monkeypatch.setenv('PATH', str(tmp_path)+':'+os.environ['PATH'])
-    bundle = tmp_path/'bundle'
-    bundle.mkdir()
-    (bundle/'policy.json').write_text('{}')
-
-    # 1. Prepared native Claude session -> --run-policy -> --resume --revision (learn revise-between flow).
-    session.main(['--config', str(path), '--prepare-only', '--no-gemini'])
-    first_sid = json.loads((config.root/'session-runtime.json').read_text())['session_id']
-    monkeypatch.setattr(session, 'launch', lambda *a, **kw: 0)
-    monkeypatch.setattr(session.policy_sandbox, 'command', lambda *a, **kw: ['echo', 'policy'])
-    with pytest.raises(SystemExit) as exit_policy:
-        session.main(['--config', str(path), '--run-policy', str(bundle), '--no-gemini'])
-    assert exit_policy.value.code == 0
-    assert json.loads((config.root/'session-runtime.json').read_text())['session_id'] == first_sid
 
     launched = []
     monkeypatch.setattr(launcher, 'launch', lambda cfg, dep, **kw: launched.append(dep) or 0)
+    with pytest.raises(SystemExit) as first:
+        session.main(['--config', str(path), '--no-gemini', '--non-interactive', '--exec-prompt', 'start'])
+    assert first.value.code == 0
+    first_sid = json.loads((config.root/'session-runtime.json').read_text())['session_id']
+
+    launched.clear()
     with pytest.raises(SystemExit) as exit_rev:
         session.main(['--config', str(path), '--resume', '--revision', '--non-interactive', '--exec-prompt', 'revise'])
     assert exit_rev.value.code == 0
     assert launched and launched[0]['session_id'] != first_sid and launched[0]['resume_session'] is None
-
-    # 2. Fresh --run-policy on a Claude config -> subsequent Claude --resume creates claude-home cleanly.
-    config2 = configuration(tmp_path/'second', agent_cli='claude', subagents=0)
-    config2.root.mkdir(parents=True)
-    path2 = config2.root/'operator-input.json'
-    path2.write_text(json.dumps(config2.to_dict()))
-    with pytest.raises(SystemExit) as exit_fresh:
-        session.main(['--config', str(path2), '--run-policy', str(bundle), '--no-gemini'])
-    assert exit_fresh.value.code == 0
-    launched.clear()
-    with pytest.raises(SystemExit) as exit_resume:
-        session.main(['--config', str(path2), '--resume', '--non-interactive', '--exec-prompt', 'continue'])
-    assert exit_resume.value.code == 0
-    assert launched and (config2.root/'claude-home/settings.json').is_file() and (config2.root/'claude-home/mcp.json').is_file()
+    assert (config.root/'claude-home/settings.json').is_file() and (config.root/'claude-home/mcp.json').is_file()
 
 
 def test_launch_lock_and_protected_roots(tmp_path, monkeypatch):
@@ -467,19 +440,6 @@ def test_codex_astra_and_neon_allow_network_settings(tmp_path, monkeypatch):
     assert 'web_search' not in toml2
 
 
-@pytest.mark.parametrize('args,reason', [
-    (['--policy-execute'], '--policy-execute and --policy-episodes require --run-policy'),
-    (['--policy-episodes', '2'], '--policy-execute and --policy-episodes require --run-policy'),
-    (['--run-policy', 'bundle.json', '--policy-episodes', '0'], '--policy-episodes must be >= 1'),
-])
-def test_launcher_rejects_invalid_run_policy_args(tmp_path, capsys, args, reason):
-    _, path = input_file(tmp_path, 'codex')
-    with pytest.raises(SystemExit) as invalid:
-        session.main(['--config', str(path), *args])
-    assert invalid.value.code == 2
-    assert reason in capsys.readouterr().err
-
-
 def test_codex_gpu_sandbox_and_vision_models_paths(tmp_path, monkeypatch):
     models = tmp_path/'vision-models'
     models.mkdir()
@@ -532,3 +492,18 @@ def test_neon_included_quota_only_with_host_key_and_legacy_resume(tmp_path, monk
         instructions = (skill/'SKILL.md').read_text()
         assert 'included quota' in instructions.lower() and 'gemini_generate' not in instructions
         assert not (skill/'scripts/vlm.py').exists() and not (skill/'references/api.md').exists()
+
+
+@pytest.mark.parametrize('retired_line', [
+    'Descend one hand at a time under `compliant_surface` with contact_stop.',
+    'Use `api.policy_contract` to execute the compiled policy.',
+    'Run `bimanual-towel-fold-transfer.plan_from_rgb` for pickup.',
+])
+def test_resume_rejects_incompatible_retired_task_instructions(tmp_path, retired_line):
+    config, path = input_file(tmp_path, 'codex')
+    args = session.build_parser().parse_args(['--config', str(path), '--no-gemini'])
+    session.prepare(config, args)
+    ws = config.root / 'agent-workspace'
+    (ws / 'TASK.md').write_text(f'# Task: fold_towel\n\n{retired_line}\n', encoding='utf-8')
+    with pytest.raises(ValueError, match='Cannot resume session.*Start a fresh session instead'):
+        session.prepare(config, args, reattach=True)

@@ -5,6 +5,7 @@ import math
 from pathlib import Path
 
 OPTIONAL_DYNAMICS = {"evo_dynamics", "evo_set_impedance"}
+OPTIONAL_CAPABILITY_TOOLS = OPTIONAL_DYNAMICS | frozenset({"evo_probe_surface"})
 
 
 def contract_tools():
@@ -46,6 +47,7 @@ MOTION = frozenset(
         "move_pair",
         "set_grip",
         "normal_slide",
+        "probe_surface",
     )
 )
 ACTION_KINDS = tuple(sorted(name.removeprefix("evo_") for name in MOTION))

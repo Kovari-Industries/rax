@@ -28,7 +28,7 @@
         "include_images": {
           "type": "boolean",
           "default": true,
-          "description": "Include inline RGB previews. Use the saved full-resolution files for pixel coordinates. Files and metadata are available in either mode."
+          "description": "RAX client option: attach inline JPEG image blocks to this reply (frames are always saved to the workspace regardless)."
         }
       },
       "required": [],
@@ -301,6 +301,10 @@
           "maximum": 0.25,
           "description": "Optional inward joint-limit safety margin in radians (defaults to the configured arm soft margin; may not be smaller than it)."
         },
+        "carriage_position_m": {
+          "type": "number",
+          "description": "Read-only IK at this absolute carriage joint position in meters. Uses the model limits and collision geometry at that height. Does not plan or execute a carriage move."
+        },
         "seed_joints": {
           "type": "object",
           "additionalProperties": {
@@ -312,7 +316,7 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 12,
-          "description": "Optional number of distinct collision-free IK branches to sample (default 1). When > 1, returns a 'candidates' array ranked by distance from current joints with min_limit_margin_rad and gravity_torque_norm_nm."
+          "description": "Optional number of distinct collision-free IK branches to sample (defaults to 4 when preference is set, otherwise 1). When > 1, returns a 'candidates' array with min_limit_margin_rad, gravity_torque_norm_nm, min_singular_value, and manipulability, ordered closest-first unless preference is set."
         },
         "joint_bounds": {
           "type": "object",
@@ -324,7 +328,18 @@
             "minItems": 2,
             "maxItems": 2
           },
-          "description": "Optional per-joint [lo, hi] radian bounds intersected with URDF limits during IK solving."
+          "description": "Optional per-joint [lo, hi] radian bounds for requested arm joints, intersected with URDF limits during IK solving."
+        },
+        "preference": {
+          "type": "string",
+          "enum": [
+            "balanced",
+            "closest",
+            "margin",
+            "low_torque",
+            "manipulability"
+          ],
+          "description": "Optional server-side candidate ranking objective (balanced, closest, margin, low_torque, or manipulability). When set, defaults max_candidates to 4, reorders candidates, and promotes the top branch to joints."
         }
       },
       "required": [
@@ -545,6 +560,42 @@
                 "sag_compensation": {
                   "type": "boolean",
                   "default": false
+                },
+                "speed_scale": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "maximum": 1
+                },
+                "joint_margin_rad": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 0.25
+                },
+                "joint_bounds": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 2,
+                    "maxItems": 2
+                  }
+                },
+                "max_candidates": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 12
+                },
+                "preference": {
+                  "type": "string",
+                  "enum": [
+                    "balanced",
+                    "closest",
+                    "margin",
+                    "low_torque",
+                    "manipulability"
+                  ]
                 }
               },
               "required": [
@@ -1183,13 +1234,93 @@
                 "target_n"
               ],
               "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "probe_surface"
+                },
+                "side": {
+                  "enum": [
+                    "left",
+                    "right"
+                  ]
+                },
+                "max_descent_m": {
+                  "type": "number",
+                  "minimum": 0.005,
+                  "maximum": 0.15
+                },
+                "normal_base": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "minItems": 3,
+                  "maxItems": 3,
+                  "default": [
+                    0,
+                    0,
+                    -1
+                  ],
+                  "description": "Nonzero descent and positive-force direction in base_link (default [0, 0, -1])."
+                },
+                "max_normal_n": {
+                  "type": "number",
+                  "minimum": 0.5,
+                  "maximum": 25,
+                  "default": 4.0
+                },
+                "min_z_score": {
+                  "type": "number",
+                  "minimum": 1,
+                  "maximum": 20,
+                  "default": 3.5
+                },
+                "debounce_ticks": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 10,
+                  "default": 3
+                },
+                "speed_scale": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "maximum": 0.35,
+                  "default": 0.2
+                },
+                "min_travel_m": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 0.15,
+                  "default": 0.001,
+                  "description": "Minimum travel along normal_base (< max_descent_m) required to qualify contact_stop."
+                },
+                "contact_in_palm_m": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "minItems": 3,
+                  "maxItems": 3,
+                  "description": "Nonzero fingertip/contact point offset in the palm frame."
+                }
+              },
+              "required": [
+                "kind",
+                "side",
+                "max_descent_m",
+                "contact_in_palm_m"
+              ],
+              "additionalProperties": false
             }
           ]
         },
         "include_trajectory": {
           "type": "boolean",
           "default": false,
-          "description": "Return all trajectory samples. By default, dense sample lists contain the first and last samples and have an adjacent count."
+          "description": "RAX client option: include the full per-sample trajectory instead of the compact endpoint summary."
         }
       },
       "required": [
@@ -1326,6 +1457,42 @@
         "sag_compensation": {
           "type": "boolean",
           "default": false
+        },
+        "speed_scale": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1
+        },
+        "joint_margin_rad": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 0.25
+        },
+        "joint_bounds": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
+        "max_candidates": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 12
+        },
+        "preference": {
+          "type": "string",
+          "enum": [
+            "balanced",
+            "closest",
+            "margin",
+            "low_torque",
+            "manipulability"
+          ]
         }
       },
       "required": [
@@ -2208,6 +2375,86 @@
         "travel_m",
         "duration_s",
         "target_n"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "evo_probe_surface",
+    "description": "Slow guarded nominal-gain Cartesian descent along normal_base using 50 Hz calibrated contact_stop, synchronous trigger FK, and min_travel_m qualification. Refuses non-nominal impedance and never enables compliant impedance.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "side": {
+          "enum": [
+            "left",
+            "right"
+          ]
+        },
+        "max_descent_m": {
+          "type": "number",
+          "minimum": 0.005,
+          "maximum": 0.15
+        },
+        "normal_base": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "default": [
+            0,
+            0,
+            -1
+          ],
+          "description": "Nonzero descent and positive-force direction in base_link (default [0, 0, -1])."
+        },
+        "max_normal_n": {
+          "type": "number",
+          "minimum": 0.5,
+          "maximum": 25,
+          "default": 4.0
+        },
+        "min_z_score": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 20,
+          "default": 3.5
+        },
+        "debounce_ticks": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10,
+          "default": 3
+        },
+        "speed_scale": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 0.35,
+          "default": 0.2
+        },
+        "min_travel_m": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 0.15,
+          "default": 0.001,
+          "description": "Minimum travel along normal_base (< max_descent_m) required to qualify contact_stop."
+        },
+        "contact_in_palm_m": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "description": "Nonzero fingertip/contact point offset in the palm frame."
+        }
+      },
+      "required": [
+        "side",
+        "max_descent_m",
+        "contact_in_palm_m"
       ],
       "additionalProperties": false
     }

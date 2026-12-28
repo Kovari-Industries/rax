@@ -39,10 +39,10 @@ def subcommands(parser):
 
 
 def ownership():
-    """Public long options across scripts/rax subcommands (run, learn, configure, start)."""
+    """Public long options across scripts/rax subcommands (run, configure, start)."""
     commands = subcommands(parsers()["scripts/rax"])
     result = {}
-    for name in ("run", "learn", "configure", "start"):
+    for name in ("run", "configure", "start"):
         parser = commands[name]
         for action in parser._actions:
             if action.help == argparse.SUPPRESS or isinstance(action, argparse._HelpAction):
@@ -60,14 +60,14 @@ def check_table(text):
         if not line.startswith("| `--"):
             continue
         cells = [s.strip() for s in line.strip("|").split("|")]
-        if len(cells) != 6:
-            yield n, "expected option, four ownership columns and usage"
+        if len(cells) != 5:
+            yield n, "expected option, three ownership columns and usage"
             continue
         for flag in re.findall(r"`(--[\w-]+)`", cells[0]):
             if flag in seen:
                 yield n, f"duplicate option {flag}"
             seen.add(flag)
-            actual = dict(zip(("run", "learn", "configure", "start"), cells[1:5], strict=True))
+            actual = dict(zip(("run", "configure", "start"), cells[1:4], strict=True))
             wanted = expected.get(flag, {})
             if not wanted or any(v != wanted.get(k, "—") for k, v in actual.items()):
                 yield n, f"{flag} expected {wanted}"

@@ -1,42 +1,45 @@
 ---
 name: cloth-handling
-description: Pick up, fold, release, and autonomously recover or flatten towels and other cloth on Evo v3 using live head and wrist images and bimanual control.
+description: Pick up, flatten, fold, release, and autonomously recover cloth on Evo v3 using live head and wrist images, nominal-gain free-space control, and bimanual coordination.
 uses: [grasping, visual-servoing, object-localization, camera-inspection]
 ---
 # Towels and other cloth
 
 Prioritize **fold quality** (flat layers, square edges, aligned hems) over speed. Keep contact approaches conservative, preserve full acceptance criteria, and check [the camera overlay](../camera-inspection/SKILL.md#check-the-overlay) before tight contact ([object-localization](../object-localization/SKILL.md)).
 
+## Contact-only impedance rule
+
+- **Use default Evo position control in all free-space motion** (transit, hover, approach, guarded descent/probing, lift, carry, and withdrawal). **Never call `evo_set_impedance` before free-space moves or surface probes.**
+- **Surface probing at nominal gains:** Use native `evo_probe_surface` (`Evo(ctx).probe_surface(..., contact_in_palm_m=...)`) or `evo_follow_path(..., contact_stop=...)` at default position gains to measure tabletop Z safely (`evo_probe_surface` is single-phase, fails closed if the arm is not at nominal gains, and stops at contact without automatic backoff). Check `contact_qualified` (`min_travel_met`): if a free-space stop triggers before `min_travel_m` (`reason: "insufficient_travel_before_contact"`), treat it as a protective stop rather than a tabletop measurement, re-observe, and retry or step down visually. After a qualified probe, read live `evo_fk` and compute `profile.hand_min_table_clearance(...)` before passing a measured seat into `api.tabletop.gather_pose` (or retract slightly via `evo_follow_path` if clearance is tight).
+- **Confirmed contact only:** Call `evo_set_impedance` **only** immediately before a confirmed cloth/tabletop contact move (such as a seated inward gather or on-table slide) when compliance is explicitly needed, and only after fresh contact confirmation on that hand. Evo resets impedance back to default automatically when the action finishes.
+
+## Start-state clearing and flattening
+
+- **Clearing parked arms:** Before localizing cloth, inspect `evo_status` (`retained_grips`) and fresh head/wrist views. If arms are parked over the cloth with no retained grips, confirm the jaws are open and clear of fabric, lift vertically away from the table first, then retract clear using `evo_move_eef(..., preference="balanced")` or `evo_move_body` so the head view is unobstructed.
+- **Flattening and centering first:** When cloth starts bunched, wrinkled, folded, or near a table edge, put it flat and centered well inside the tabletop before starting folds: anchor one edge and sweep wrinkles outward, pinch two corners and draw taut together, or lift two separated edges clear and drape-flatten onto the center of the table. Record the unfolded baseline footprint once flat (`towel-tabletop-footprint` in `skill-library/`).
+
 ## Observation, clearance, and retention
 
-- Localize hems from `evo_observe` using calibrated RGB (`api.perception` `ray-plane` / `triangulate`) or registered depth (`plane-fit`, `diff`) when available. **Persist through cross-camera / depth Z disagreement (20–50 mm is normal across left wrist, right wrist, and head):** use vision for XY edge placement and a conservative safe hover ceiling (`max(z_estimates) + 50–80 mm`), then resolve each arm's own tabletop Z via compliant contact below.
-- Reacquire the table and cloth after any carriage or neck move, and use the free wrist as a side observer when the working jaw hides an edge.
-- Cartesian targets command the palms; check both toes, pads and mounts over the opening sweep against the table and opposite hand.
-- **Verify grasp retention visually via a proof lift**, never from Evo's gripper obstruction flag alone (thin fabric routinely misses obstruction detection). Check cloth co-motion adjacent to the fingertips while excluding the moving gripper (`api.perception.measure_contact_adjacent_motion` or the `cloth-proof-lift-check` skill).
+- Localize hems from `evo_observe` using calibrated RGB (`api.perception` `ray-plane` / `triangulate`) or registered depth (`plane-fit`, `diff`) when available. **Persist through cross-camera / depth Z disagreement (20–50 mm is normal across left wrist, right wrist, and head):** use vision for XY edge placement and a conservative safe hover ceiling (`max(z_estimates) + 50–80 mm`), then resolve each arm's own tabletop Z with `evo_probe_surface` or visually gated steps.
+- Reacquire the table and cloth after any carriage or neck move, and use an empty wrist camera as a side observer when the working jaw hides an edge.
+- Cartesian targets command the palms; use `api.gripper.load_gripper_profile()` (verified against Evo's URDF via `Evo.ensure_gripper_urdf`) and `api.tabletop.seating_target` / `seating_endpoint` to check pads, finger metal, and housing clearance across the opening sweep against the table, and verify opposite-hand clearance separately.
+- **Verify grasp retention visually via a proof lift**, never from Evo's gripper obstruction flag alone (thin fabric routinely misses obstruction detection). Check cloth co-motion adjacent to the fingertips while excluding the moving gripper (`api.perception.measure_contact_adjacent_motion` or `cloth-proof-lift-check` in `skill-library/`).
 
-## Flat-cloth pickup with bulky OpenArm jaws
+## Flat-cloth pickup with OpenArm jaws
 
-1. **Start with two open hands on the same supported hem.** Check the [fingertips](../grasping/SKILL.md), distal edges and mounts throughout the opening sweep. Keep the head fixed. Use the wrist views to check toe clearance and seating.
-2. **Descend independently.** Renew `compliant_surface` for each descent and gather. Use the moving hand's `contact_stop` when available. Preserve its measured clearance for its inward gather. A motion shortfall or a normal path completion alone cannot verify contact. Stop on an unexpected contact or loss of a monitor in use.
-3. **Close and proof-lift together.** Inspect both seats after gathering and preview the lift from the actual poses. Close with retention only if both seats pass. Use the stationary registered head view to prove each grip from distinct before and after captures. Stop on ambiguity, missing retention or loss of support.
-4. **Recover on the table.** Retry only a visibly empty hand, preserving the other grip. Reassess and re-stage after two empty pinches per hand. Do not automatically draw the hem over the lip. Pivot a holding wrist around its measured cloth contact with `api.geometry.pivot_pose_about_point`.
+1. **Stage two open hands on the same supported hem.** Choose two separated grasp points along the moving hem, check whole-hand CAD clearance ([grasping](../grasping/SKILL.md)), and keep the head fixed through pickup and proof lift. Use wrist views to confirm toe clearance and alignment.
+2. **Descend independently at default position gains.** Use `evo_probe_surface` or `api.tabletop.guarded_touchdown` (default position control with `contact_stop` when `evo_capabilities.calibrated_force` is true) one hand at a time — see [visual-servoing](../visual-servoing/SKILL.md) for explicit vision-gated positioning when force monitoring is unavailable upfront vs. stopping to recover on a mid-descent monitor loss. A normal path completion or tracking lag alone does not establish contact.
+3. **Gather while seated and verify cloth in jaws.** Preserve each hand's measured clearance for its inward gather (`api.tabletop.gather_pose`), optionally enabling confirmed-contact compliance only for that seated gather segment. Visually confirm cloth sits between both open jaw pairs and both hands are clear of the table lip before closing.
+4. **Commit to close and proof-lift together.** Preview the proof-lift path (`evo_preview`) from the seated poses before closing. Once open jaws are verified clear of the table/lip and aligned over the hem or flap, cap pre-close positioning adjustments at **2–3 attempts** and commit to `evo_set_grip(..., retain=True)` plus a 30–50 mm proof lift—on cleared jaws, closing and proof-lifting is the ground-truth retention test. Confirm cloth co-motion for both hands in distinct before/after views before starting the carry.
+5. **Recover on the table.** Retry only a visibly empty hand while keeping a proven grip intact. Reassess and re-stage after two empty pinches per hand. Never drag the hem over the table lip or route wrists/elbows below `table_z`. Pivot a holding wrist around its measured cloth contact with `api.geometry.pivot_pose_about_point`.
 
-### Stage-by-stage pickup checks
+## Bimanual folding, repositioning, and release
 
-For RGB folding, use `bimanual-towel-fold-transfer.plan_from_rgb(..., pickup_only=True)` and give its accepted result to `towel-lip-overhang-pinch.PickupGuard` as `fold_preview`. Share the guard and live review callback across both hands and retries. Call `main(ctx, guard=guard, execute=True)` without a side for the default `paired_tabletop` pickup. Inspect fresh images for stable support (> 80% of flat-stage area), a stationary far hem and clear jaws throughout. If the housing occludes the far pad, confirm fabric between the jaws and toe clearance in another current view before closing.
-
-## Plan carry and second fold from live state
-
-Preview pickup and proof before closure. After both grips pass, use the current contact geometry to preview carry, laydown and withdrawal.
-
-- **First fold** can proceed with an accepted pickup preview even when a full-fold prediction fails. Reobserve and try alternate supported points or wrist angles if pickup fails.
-- **Second fold:** After release and withdrawal, verify a flat, aligned, settled half in independent views and plan Fold 2 from the freshly measured corners. If Fold 2 reach is limited, verify a clear tabletop strip toward the robot, preview a supported bimanual crease slide, regrasp at two separated points with proof lifts, translate both hands equally with the stack supported, release, verify all four corners moved together, and replan from fresh observations. After any head move, re-establish the camera pose, table registration, and area reference before relying on the head view.
-
-## Bimanual folding and release
-
-- **Independent landing targets:** Locate both receiving corners from fresh views and compute independent left/right landing positions rather than applying one rigid shift that preserves skew. Maintain controlled hand separation during carry and check alignment before release.
+- **Stage-by-stage planning:** Preview pickup + proof lift before closing. After both grips pass visual verification, preview carry, laydown, and withdrawal from live measured poses (a full-fold preview refusal need not block pickup; adapt grasp points, wrist `orientation_tolerance_rad`, or carriage height).
+- **Independent landing targets:** Locate both receiving corners from fresh views (e.g., `wrist-hem-alignment` in `skill-library/` or calibrated head rays) and compute independent left/right landing positions rather than applying one rigid shift that preserves skew. Maintain controlled hand separation during carry and check alignment before release.
+- **Supported repositioning between folds:** After release and withdrawal, verify the flat settled state in fresh views before planning the next fold. If reach for a subsequent fold is limited, verify a clear tabletop strip toward the robot, regrasp two separated points on the crease with proof lifts, translate both hands equally with the stack supported on the table, release, confirm all layers moved together, and replan from fresh views.
 - **Clean release:** Support the folded cloth on the table, partially open to unload without pressing the lower jaw into the tabletop, withdraw clear away from the cloth, then open fully. Confirm the cloth stays flat and stationary across two consecutive views.
-- **Multi-layer folds:** Establish a flat, straight, accessible double-layer edge with both grasp locations verified before either pickup. Strongly prefer bimanual control over single-handed transfers (which rotate free corners): explore alternative wrist orientations (`orientation_tolerance_rad`), grasp points, and intermediate poses, and record the exact IK/reach constraint if bimanual transfer is infeasible.
+- **Multi-layer folds:** Establish a flat, straight, accessible multi-layer edge with both grasp locations verified before pickup. Strongly prefer bimanual control over single-handed transfers (which rotate free corners).
 - **Slip recovery:** Evo clears retained grips after force/sensor stops or timeouts; support slipped fabric and verify each edge in fresh views before re-grasping.
 
 ## Bounded autonomous recovery

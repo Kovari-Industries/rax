@@ -104,7 +104,7 @@ class EvoV3Backend:
         # The frontend probes on startup. Never gate status, cancellation or hold.
         if self._model_error and name in {
             "evo_move_joints", "evo_move_body", "evo_move_eef", "evo_follow_path", "evo_move_pair",
-            "evo_normal_slide", "evo_fk", "evo_ik", "evo_preview", "evo_dynamics", "evo_observe",
+            "evo_normal_slide", "evo_probe_surface", "evo_fk", "evo_ik", "evo_preview", "evo_dynamics", "evo_observe",
             "evo_pixel_to_position", "evo_camera_ray", "evo_camera_geometry",
         }:
             raise EvoRefused(self._model_error)
@@ -187,7 +187,12 @@ class EvoV3Backend:
                 params = {k: v for k, v in arguments.items() if k != "include_images"}
             elif name == "evo_preview":
                 params = {k: v for k, v in arguments.items() if k != "include_trajectory"}
-            elif name == "evo_ik":
+                action = params.get("action")
+                if isinstance(action, dict) and action.get("kind") == "move_eef":
+                    merged_bounds = self.station.merge_ik_joint_bounds(action)
+                    if merged_bounds:
+                        params = {**params, "action": {**action, "joint_bounds": merged_bounds}}
+            elif name in ("evo_ik", "evo_move_eef"):
                 merged_bounds = self.station.merge_ik_joint_bounds(arguments)
                 if merged_bounds:
                     params = {**arguments, "joint_bounds": merged_bounds}

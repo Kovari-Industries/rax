@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from .evo import Evo, call_with_busy_retry
+from .evo import Evo
 from .geometry import as_vector, is_finite_number, palm_position_from_contact_target, positive_number, quat_to_rotation_matrix
 
 SIDES = ("left", "right")
@@ -51,8 +51,7 @@ def resolve_contact_path(
     offsets = {s: as_vector(contact_in_palm_m[s]) for s in SIDES}
     targets = [wp | {s: dict(wp[s], contact_in_palm_m=offsets[s].tolist()) for s in SIDES} for wp in waypoints]
     action = {"kind": "follow_path", "frame": "base_link", "waypoints": targets}
-    reply = call_with_busy_retry(lambda: evo.context.value("evo_preview", action=action),
-                                 label="contact_path", trace=trace)
+    reply = evo.context.value("evo_preview", action=action)
     if reply.get("valid") is not True:
         raise RuntimeError(reply.get("reason") or "Contact preview refused")
     poses = (reply.get("plan") or {}).get("ik_waypoints")

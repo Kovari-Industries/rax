@@ -11,7 +11,6 @@ import cv2
 import numpy as np
 import pytest
 
-from rax.operator.learn import cmd_learn
 from rax.operator.digest import build_digest
 from rax.operator.capture import cmd_capture
 from rax.operator import cli as operator_cli
@@ -217,6 +216,8 @@ def test_agent_perception_cli_sam_and_dynamics(capsys):
             "gravity_nm": [0.5, 1.2, 0.3, 0.8, 0.1, 0.05, 0.02],
             "wrench_base": [0.1, -0.2, -3.5, 0.0, 0.0, 0.0],
             "normal_force_n": 3.5,
+            "min_singular_value": 0.16,
+            "manipulability": 0.012,
         },
     })
 
@@ -230,9 +231,15 @@ def test_agent_perception_cli_sam_and_dynamics(capsys):
     dyn_out = json.loads(capsys.readouterr().out)
     assert dyn_out["ok"] is True and dyn_out["source"] == "evo_dynamics"
     assert dyn_out["normal_force_n"] == pytest.approx(3.5)
-    assert len(dyn_out["stiffness_n_m"]) == 3 and len(dyn_out["sag_mm"]) == 3
-    assert dyn_out["stiffness_source"] == "offline_estimate:jetson105_live_gains"
-    assert dyn_out["sag_source"] == "offline_estimate:jetson105_live_gains"
+    assert dyn_out["min_singular_value"] == pytest.approx(0.16)
+    assert dyn_out["manipulability"] == pytest.approx(0.012)
+    assert "stiffness_n_m" not in dyn_out and "sag_mm" not in dyn_out
+
+    # Clean unavailable report when evo_dynamics is not advertised.
+    no_dyn_ctx = _FakeCtx({"evo_capabilities": {"tools": []}})
+    rc_unavail = perception.main(["dynamics", "--side", "left"], context_factory=lambda: no_dyn_ctx)
+    assert rc_unavail == 1
+    assert json.loads(capsys.readouterr().out)["source"] == "unavailable"
 
     # When Evo provides native gravity_sag, stiffness, wrench, and gain provenance,
     # cli_dynamics passes them through directly without overwriting with hardcoded gains.
@@ -265,12 +272,24 @@ def test_agent_perception_cli_sam_and_dynamics(capsys):
     assert live_out["telemetry_stamp_us"] == 1797540269900302
     assert live_out["wrench_base"][:3] == [-51.46, 0.37, 203.18]
 
+    # Invalid / non-SPD / negative stiffness payloads are rejected cleanly instead of returning ok=True.
+    from sdk.perception.cli import cli_dynamics
+    for bad_dyn in (
+        {"translational_stiffness_3x3": [[-10.0, 0.0, 0.0], [0.0, 100.0, 0.0], [0.0, 0.0, 100.0]]},
+        {"translational_stiffness_3x3": [[100.0, 50.0, 0.0], [0.0, 100.0, 0.0], [0.0, 0.0, 100.0]]},
+        {"translational_stiffness_diagonal": [100.0, -5.0, 100.0]},
+        {"translational_stiffness_diagonal": [100.0, True, 100.0]},
+    ):
+        bad_ctx = _FakeCtx({"evo_capabilities": {"tools": ["evo_dynamics"]}, "evo_dynamics": bad_dyn})
+        with pytest.raises(ValueError, match="translational_stiffness"):
+            cli_dynamics(bad_ctx, side="left")
+
 
 # ---------------------------------------------------------------------------
 # 2. Host operator CLI (`scripts/rax` / `rax.operator.cli`)
 # ---------------------------------------------------------------------------
 
-def test_rax_cli_run_dry_run_interactive_and_policy(tmp_path, capsys):
+def test_rax_cli_run_dry_run_interactive_and_goal(tmp_path, capsys):
     # Interactive default preset (sol) + allow-network
     rc = operator_cli.main(["run", "fold_towel", "--allow-network", "--dry-run"])
     assert rc == 0
@@ -279,14 +298,6 @@ def test_rax_cli_run_dry_run_interactive_and_policy(tmp_path, capsys):
     assert "--preset" in res["configure_cmd"] and "sol" in res["configure_cmd"]
     assert "--allow-network" in res["configure_cmd"]
     assert any("tasks/fold_towel/TASK.md" in arg for arg in res["configure_cmd"])
-
-    # Compiled --policy mode
-    bundle = tmp_path / "policy.json"
-    bundle.write_text("{}")
-    rc = operator_cli.main(["run", "fold_towel", "--policy", str(bundle), "--policy-execute", "--dry-run"])
-    assert rc == 0
-    res = json.loads(capsys.readouterr().out)
-    assert "--run-policy" in res["start_cmd"] and "--policy-execute" in res["start_cmd"]
 
     # Built-in fold_towel task composed with a custom --goal
     rc = operator_cli.main(["run", "fold_towel", "--goal", "Verify the folded footprint", "--dry-run"])
@@ -325,67 +336,6 @@ def test_configure_session_composes_goal_with_base_fold_towel_task_file(tmp_path
     assert cfg.task_description.startswith("## Mission goal\n\nVerify the folded footprint\n\n---\n\n")
     assert "# Fold a towel" in cfg.task_description
     assert "cloth-handling" in cfg.task_description
-
-
-def test_rax_cli_learn_revise_between_full_loop(tmp_path, capsys, monkeypatch):
-    monkeypatch.setattr("rax.operator.learn._validate_revised_policy", lambda *a, **kw: {"ok": True, "status": "passed"})
-    session_root = tmp_path / "session-learn"
-    session_root.mkdir()
-    cfg_file = session_root / "operator-input.json"
-    cfg_file.write_text("{}")
-    policy_dir = tmp_path / "my_policy"
-    policy_dir.mkdir()
-    rest_file = tmp_path / "rest.json"
-    rest_file.write_text(json.dumps({"left": {"left_joint1": 0.0}}))
-
-    commands_seen = []
-    park_calls = []
-
-    def fake_runner(cmd, *, capture_output=False):
-        commands_seen.append(list(cmd))
-        if any("rax.operator.configure" in str(c) for c in cmd):
-            return SimpleNamespace(returncode=0, stdout=str(cfg_file) + "\n", stderr="")
-        if "--run-policy" in cmd:
-            park_calls.append(cmd[cmd.index("--park-after-policy") + 1])
-            # First trial fails (rc=1), second trial succeeds (rc=0)
-            policy_runs = sum(1 for c in commands_seen if "--run-policy" in c)
-            run_dir = session_root / "policy-runs" / f"run-{policy_runs}"
-            run_dir.mkdir(parents=True, exist_ok=True)
-            run_dir.with_suffix(".park.json").write_text(json.dumps({"parked": True}))
-            (run_dir / "result.json").write_text(json.dumps({"ok": policy_runs >= 2, "episodes_completed": 1}))
-            return SimpleNamespace(returncode=0 if policy_runs >= 2 else 1, stdout="", stderr="")
-        if "--resume" in cmd:
-            return SimpleNamespace(returncode=0, stdout="", stderr="")
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
-
-    args = operator_cli.build_parser().parse_args([
-        "learn", "fold_towel",
-        "--trials", "2",
-        "--mode", "revise-between",
-        "--reset-mode", "auto",
-        "--preset", "neon",
-        "--allow-network",
-        "--max-trial-min", "12",
-        "--thermal-trip-c", "58",
-        "--policy", str(policy_dir),
-        "--policy-execute", "--rest-targets", str(rest_file),
-    ])
-    summary = cmd_learn(
-        args,
-        runner=fake_runner,
-    )
-    assert summary["ok"] is True
-    assert summary["trials_completed"] == 2 and summary["trials_passed"] == 1
-    assert summary["agent_limits"]["attempt_seconds"] == 720
-    assert summary["agent_limits"]["thermal_trip_c"] == 58.0
-    trials = [cmd for cmd in commands_seen if "--run-policy" in cmd]
-    assert ["--resume" in cmd for cmd in trials] == [False, True]
-    assert len(park_calls) == 2
-    # Trial 1 triggered a between-trial revision; Trial 2 passed so no revision after it.
-    assert summary["trials"][0]["revision"] is not None
-    assert summary["trials"][1]["revision"] is None
-    assert (session_root / "learn-summary.json").is_file()
-    assert any("--resume" in cmd and "--non-interactive" in cmd for cmd in commands_seen)
 
 
 def test_rax_cli_capture_reference_with_host_wrists(tmp_path):
@@ -583,7 +533,7 @@ def test_scripts_rax_wrapper_help_smoke():
         check=False,
     )
     assert proc.returncode == 0
-    for cmd in ("run", "learn", "configure", "start", "capture", "digest", "health", "arm", "disarm", "ship", "dashboard"):
+    for cmd in ("run", "configure", "start", "capture", "digest", "health", "arm", "disarm", "ship", "dashboard"):
         assert cmd in proc.stdout
 
 
@@ -614,46 +564,17 @@ def test_operator_controls_requests_reply_and_configure_subcommand(tmp_path, mon
     assert session_root.name in capsys.readouterr().out
 
 
-def test_policy_contract_rehash_cli_and_sdk_station_helpers(tmp_path, capsys):
+def test_sdk_station_helpers():
     from sdk import evo as evo_sdk
-    from sdk.policy_contract import PolicyBundle, file_sha256, main as contract_main, rehash_bundle
 
-    bdir = tmp_path / "demo_policy"
-    bdir.mkdir()
-    pol_py = bdir / "policy.py"
-    pol_py.write_text("def run(ctx, parameters):\n    return {'ok': True}\n", encoding="utf-8")
-    manifest = {
-        "schema": "rax.policy-bundle/1",
-        "task": "demo",
-        "status": "draft",
-        "entrypoint": "policy.py:run",
-        "parameters": {"k": 1},
-        "provenance": {"origin": "test"},
-        "source_hashes": {"policy.py": file_sha256(pol_py)},
-    }
-    (bdir / "policy.json").write_text(json.dumps(manifest), encoding="utf-8")
-
-    # Mutate policy.py so hash becomes stale, then refresh via CLI.
-    pol_py.write_text("def run(ctx, parameters):\n    return {'ok': bool(parameters.get('k'))}\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="hash mismatch"):
-        PolicyBundle.load(bdir).verify_sources()
-
-    assert contract_main(["rehash", str(bdir)]) == 0
-    out = json.loads(capsys.readouterr().out)
-    assert out["ok"] is True and "policy.py" in out["updated"]
-    assert PolicyBundle.load(bdir).verify_sources()["policy.py"] == file_sha256(pol_py)
-    assert rehash_bundle(bdir)["updated"] == []
-
-    # Verify new sdk.evo helpers.
     assert evo_sdk.check_station_ready({"feedback_fresh": True, "armed": True, "motion_blocked": False, "state": {"fault": None}, "active_action": None}) is None
     assert evo_sdk.check_station_ready({"feedback_fresh": True, "armed": False, "motion_blocked": False}) == "robot_not_armed"
     assert evo_sdk.extract_workspace_xy({"workspace": {"frame": "base_link", "min": [0.1, -0.5, 0.2], "max": [0.9, 0.5, 1.2]}}) == ((0.1, 0.9), (-0.5, 0.5))
     assert evo_sdk.station_supports_tool({"tools": [{"name": "evo_ik"}]}, "evo_ik") is True
 
 
-def test_digest_keyframe_overlays_and_learn_triggers_on_gate_bypassed_and_always_revise(tmp_path, monkeypatch):
-    monkeypatch.setattr("rax.operator.learn._validate_revised_policy", lambda *a, **kw: {"ok": True, "status": "passed"})
-    # 1. Verify build_digest renders observe/hover/post_lift/post_fold overlays and summarizes trace.json.
+def test_digest_keyframe_overlays_and_trace_summary(tmp_path):
+    # Verify build_digest renders observe/hover/post_lift/post_fold overlays and summarizes trace.json.
     trial_dir = tmp_path / "trial_evidence"
     ws = trial_dir / "agent-workspace"
     bgr = _textured_bgr(120, 160, seed=7)
@@ -724,83 +645,15 @@ def test_digest_keyframe_overlays_and_learn_triggers_on_gate_bypassed_and_always
     assert len(ts["planned_vs_actual_palms"]) == 1
     assert len(ts["hover_refinements"]) == 1
 
-    # 2. Verify learn --mode revise-between wakes LLM when ok=True but gate_bypassed is non-empty!
-    session_root = tmp_path / "sess_bypass"
-    session_root.mkdir()
-    cfg_file = session_root / "operator-input.json"
-    cfg_file.write_text("{}")
-    policy_dir = tmp_path / "pol_bypass"
-    policy_dir.mkdir()
-    rev_prompts: list[str] = []
-
-    def bypass_runner(cmd, *, capture_output=False):
-        if any("rax.operator.configure" in str(c) for c in cmd):
-            return SimpleNamespace(returncode=0, stdout=str(cfg_file) + "\n", stderr="")
-        if "--run-policy" in cmd:
-            run_idx = len([p for p in (session_root / "policy-runs").glob("run-*")]) + 1 if (session_root / "policy-runs").exists() else 1
-            run_dir = session_root / "policy-runs" / f"run-{run_idx}"
-            (run_dir / "episode-001").mkdir(parents=True, exist_ok=True)
-            (run_dir / "result.json").write_text(json.dumps({"ok": True, "episodes_completed": 1}))
-            # Trial 1 bypasses proof_lift (bring-up ok=True, goal_achieved=False); Trial 2 achieves goal.
-            tr = {"measured": {"mode": "fold1_only"}, "trace": [{"event": "gate_bypassed", "gate": "proof_lift", "stage": "fold1", "reason": "missed"}]} if run_idx == 1 else {"measured": {"mode": "fold1_only", "execute": True, "fold1_verification": {"ok": True}}, "trace": []}
-            (run_dir / "episode-001" / "trace.json").write_text(json.dumps(tr))
-            return SimpleNamespace(returncode=0, stdout="", stderr="")
-        if "--revision" in cmd:
-            rev_prompts.append(cmd[cmd.index("--exec-prompt") + 1])
-            return SimpleNamespace(returncode=0, stdout="", stderr="")
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
-
-    args = operator_cli.build_parser().parse_args([
-        "learn", "fold_towel", "--trials", "2", "--mode", "revise-between",
-        "--policy", str(policy_dir), "--stop-on-success",
-    ])
-    summary = cmd_learn(args, runner=bypass_runner)
-    assert summary["trials_completed"] == 2
-    assert summary["trials"][0]["ok"] is True and summary["trials"][0]["goal_achieved"] is False
-    assert summary["trials"][0]["revision"] is not None
-    assert "api.policy_contract rehash" in rev_prompts[0]
-    assert "api.check" in rev_prompts[0]
-    assert "proof_lift" in rev_prompts[0]
-    assert summary["trials"][1]["goal_achieved"] is True and summary["trials"][1]["revision"] is None
-
-    # 3. Verify --always-revise wakes LLM even when Trial 1 is fully ok + goal_achieved.
-    session_root2 = tmp_path / "sess_always"
-    session_root2.mkdir()
-    cfg_file2 = session_root2 / "operator-input.json"
-    cfg_file2.write_text("{}")
-    always_revs = {"n": 0}
-
-    def always_runner(cmd, *, capture_output=False):
-        if any("rax.operator.configure" in str(c) for c in cmd):
-            return SimpleNamespace(returncode=0, stdout=str(cfg_file2) + "\n", stderr="")
-        if "--run-policy" in cmd:
-            run_idx = len([p for p in (session_root2 / "policy-runs").glob("run-*")]) + 1 if (session_root2 / "policy-runs").exists() else 1
-            run_dir = session_root2 / "policy-runs" / f"run-{run_idx}"
-            run_dir.mkdir(parents=True, exist_ok=True)
-            (run_dir / "result.json").write_text(json.dumps({"ok": True, "episodes_completed": 1}))
-            return SimpleNamespace(returncode=0, stdout="", stderr="")
-        if "--revision" in cmd:
-            always_revs["n"] += 1
-            return SimpleNamespace(returncode=0, stdout="", stderr="")
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
-
-    args_always = operator_cli.build_parser().parse_args([
-        "learn", "fold_towel", "--trials", "2", "--mode", "revise-between",
-        "--policy", str(policy_dir), "--always-revise", "--stop-on-success",
-    ])
-    summary2 = cmd_learn(args_always, runner=always_runner)
-    assert summary2["trials_completed"] == 2 and always_revs["n"] == 1
-    assert summary2["always_revise"] is True
-
 
 def test_cli_rejects_empty_and_directory_backend_options(tmp_path, capsys):
     from rax.operator import configure as operator_configure
-    from rax.operator.learn import cmd_learn
+    from rax.operator.run import cmd_run
 
     # Empty string (e.g. unset $BACKEND_OPTS) fails at parse time instead of becoming Path('.').
     with pytest.raises(SystemExit) as exc:
         operator_cli.build_parser().parse_args([
-            "learn", "fold_towel", "--trials", "1", "--backend-options", "",
+            "run", "fold_towel", "--backend-options", "",
         ])
     assert exc.value.code == 2
     assert "cannot be empty" in capsys.readouterr().err
@@ -814,7 +667,7 @@ def test_cli_rejects_empty_and_directory_backend_options(tmp_path, capsys):
     assert "expected a JSON file, got directory" in capsys.readouterr().err
 
     args_dir = operator_cli.build_parser().parse_args([
-        "learn", "fold_towel", "--trials", "1", "--backend-options", str(tmp_path),
+        "run", "fold_towel", "--backend-options", str(tmp_path),
     ])
     with pytest.raises(ValueError, match="expected a JSON file, got directory"):
-        cmd_learn(args_dir)
+        cmd_run(args_dir)

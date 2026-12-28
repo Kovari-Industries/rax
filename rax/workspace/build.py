@@ -5,7 +5,6 @@ use, renders every markdown source against the setup, and writes the tool contra
 Callers add the session's extras (TASK.md, CLI entry files) around it.
 """
 import hashlib
-import json
 from pathlib import Path
 import shutil
 
@@ -120,34 +119,6 @@ def manifest(recipe, setup, workspace, blocks, skills=None):
     return payload
 
 
-def _install_task_planner(bundle, workspace):
-    """Copy only the task's declared planning helpers. Never import a policy on the host."""
-    manifest = bundle / 'policy.json'
-    if not manifest.is_file():
-        return
-    _no_link(bundle, 'task policy')
-    _no_link(manifest, 'policy manifest')
-    policy = json.loads(manifest.read_text())
-    sources = policy.get('structure', {}).get('planning_sources', [])
-    if not sources:
-        return
-    target = workspace / 'api' / 'task_planner'
-    _no_link(target, 'task planner')
-    target.mkdir()
-    (target / '__init__.py').write_text('"""Task-specific planning helpers."""\n')
-    for name in sources:
-        if (Path(name).name != name or Path(name).suffix not in ('.py', '.json')
-                or name == policy['entrypoint'].split(':')[0]):
-            raise ValueError(f'Invalid task planner source {name!r}')
-        source = bundle / name
-        _no_link(source, 'task planner source')
-        data = source.read_bytes()
-        if hashlib.sha256(data).hexdigest() != policy['source_hashes'].get(name):
-            raise ValueError(f'Unverified task planner source {name!r}')
-        (target / name).write_bytes(data)
-    (target / 'parameters.json').write_text(json.dumps(policy['parameters']))
-
-
 def build(recipe, setup, workspace, *, copy_template=True):
     """Generate the workspace for `setup` into `workspace` (created if needed)."""
     workspace = Path(workspace)
@@ -167,12 +138,18 @@ def build(recipe, setup, workspace, *, copy_template=True):
             shutil.copytree(recipe.template, workspace, dirs_exist_ok=True, ignore=TEMPLATE_IGNORE)
         if setup.task:
             task = PROJECT / 'tasks' / setup.task
-            if recipe.sdk is not None and task.parent == PROJECT / 'tasks':
+            if task.exists() or task.is_symlink():
                 _no_link(task, 'task')
-                _install_task_planner(task / 'policy', workspace)
             refs = task / 'references'
-            if refs.is_dir() and not refs.is_symlink():
-                shutil.copytree(refs, workspace / 'references', dirs_exist_ok=True, ignore=IGNORE)
+            if refs.exists() or refs.is_symlink():
+                _no_link(refs, 'task references')
+                if refs.is_dir():
+                    tasks_root = (PROJECT / 'tasks').resolve()
+                    if not refs.resolve().is_relative_to(tasks_root):
+                        raise ValueError('Task references must remain inside tasks/')
+                    for item in refs.rglob('*'):
+                        _no_link(item, 'task references')
+                    shutil.copytree(refs, workspace / 'references', dirs_exist_ok=True, ignore=IGNORE)
     skill_meta = apply_role(recipe, setup, workspace)
     blocks = render_sources(recipe, setup, workspace)
     write_contract(workspace, setup)

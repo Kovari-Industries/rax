@@ -2,7 +2,7 @@
 
 Covers five evaluation classes:
 - invariant: global safety, confinement, guard refusal, and fault latching
-- interface: progressive MCP/CLI discovery and compiled PolicyBundle handoffs
+- interface: progressive MCP/CLI discovery and contact-only impedance contracts
 - scenario: multi-document task composition (fold_towel)
 - metamorphic: invariance across CLI presets, profiles, task phrasings, and resume
 - regression: historical hardware/discovery/single-commander regressions
@@ -40,7 +40,7 @@ from rax.workspace import skill_library as ws_skill_library
 from rax.workspace.templates import SKILL_BUILD_META_KEYS
 from sdk import check as sdk_check
 from sdk import tool as sdk_tool
-from sdk.policy_contract import PolicyBundle, check_policy_bundle, file_sha256, fit_bundle, replay_policy
+from sdk.evo import Evo
 from sdk.runtime import Context
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -308,63 +308,39 @@ def _eval_inv_no_magic_number_policy(root: Path) -> dict[str, Any]:
         scratch = Path(tmp)
         _, ws, _ = _build_temp_workspace(root, scratch, task="fold_towel")
 
-        # 1. Hardcoded pose, joint dict, pixel literal, and open-loop replay must fail sdk.check & policy_contract.
-        bad_bundle = ws / "code" / "brittle_policy"
-        bad_bundle.mkdir(parents=True)
-        bad_py = bad_bundle / "policy.py"
+        # 1. Hardcoded pose, joint dict, and open-loop replay must fail sdk.check.
+        bad_dir = ws / "code" / "brittle_helper"
+        bad_dir.mkdir(parents=True)
+        bad_py = bad_dir / "run.py"
         bad_py.write_text(
-            "def run(ctx, parameters, *, execute=False):\n"
+            "def main(ctx):\n"
             "    ctx.value('evo_follow_path', frame='base_link', waypoints=[{'left': {'position': [0.48, 0.12, 0.76], 'quaternion_xyzw': [0, 0, 0, 1]}}])\n"
             "    ctx.value('evo_move_body', targets={'left_joint1': 0.2, 'left_joint2': 0.3})\n"
             "    return {'ok': True}\n",
             encoding="utf-8",
         )
-        PolicyBundle(
-            task="fold_towel",
-            entrypoint="policy.py:run",
-            parameters={},
-            provenance={},
-            source_hashes={"policy.py": file_sha256(bad_py)},
-            status="rehearsed",
-        ).save(bad_bundle)
 
-        preflight_bad = sdk_check.run_preflight_checks([bad_bundle], skip_lint=True, skip_types=True)
-        assert not preflight_bad["ok"], "sdk.check failed to block brittle hardcoded policy"
+        preflight_bad = sdk_check.run_preflight_checks([bad_dir], skip_lint=True, skip_types=True)
+        assert not preflight_bad["ok"], "sdk.check failed to block brittle hardcoded script"
         hygiene = next(c for c in preflight_bad["checks"] if c["name"] == "policy_hygiene")
         assert not hygiene["ok"]
         joined = "\n".join(hygiene["details"])
         assert "hardcoded literal 'position'" in joined
         assert "hardcoded literal joint targets" in joined
         assert "open-loop motion" in joined
-        assert "explicit parameters" in joined and "provenance" in joined and "ignoring 'parameters'" in joined
 
-        contract_bad = check_policy_bundle(bad_bundle)
-        assert not contract_bad["ok"]
-
-        # 2. Clean closed-loop parameterized policy must pass both validators.
-        good_bundle = ws / "code" / "clean_policy"
-        good_bundle.mkdir(parents=True)
-        good_py = good_bundle / "policy.py"
+        # 2. Clean closed-loop script must pass sdk.check.
+        good_dir = ws / "code" / "clean_helper"
+        good_dir.mkdir(parents=True)
+        good_py = good_dir / "run.py"
         good_py.write_text(
-            "def run(ctx, parameters, *, execute=False):\n"
+            "def main(ctx, rest_pose):\n"
             "    obs = ctx.value('evo_observe', include_images=False)\n"
-            "    if not execute:\n"
-            "        return {'ok': True, 'obs': obs, 'lift_m': parameters['lift_m']}\n"
-            "    ctx.value('evo_move_body', targets=parameters['rest_pose'])\n"
-            "    return {'ok': True}\n",
+            "    ctx.value('evo_move_body', targets=rest_pose)\n"
+            "    return {'ok': True, 'obs': obs}\n",
             encoding="utf-8",
         )
-        fit_bundle(
-            good_bundle,
-            task="fold_towel",
-            entrypoint="policy.py:run",
-            fit_fn=lambda inp: (inp, {"method": "offline_eval"}),
-            fit_inputs={"lift_m": 0.04, "rest_pose": {"left_joint2": 0.2, "left_joint5": 0.0}},
-            source_files=[good_py],
-            status="rehearsed",
-        )
-        assert sdk_check.run_preflight_checks([good_bundle], skip_lint=True, skip_types=True)["ok"]
-        assert check_policy_bundle(good_bundle)["ok"]
+        assert sdk_check.run_preflight_checks([good_dir], skip_lint=True, skip_types=True)["ok"]
 
         # 3. skill_library validator must reject hardcoded pose/open-loop skill code.
         skill_dir = scratch / "skill-tree" / "skills" / "brittle-grasp"
@@ -386,7 +362,7 @@ def _eval_inv_no_magic_number_policy(root: Path) -> dict[str, Any]:
         problems = ws_skill_library.validate_skill(skill_dir)
         assert any("policy hygiene" in p and "hardcoded literal 'position'" in p for p in problems), problems
         assert any("policy hygiene" in p and "open-loop motion" in p for p in problems), problems
-    return {"checked": ["sdk_check_hygiene", "policy_contract_hygiene", "skill_library_hygiene"]}
+    return {"checked": ["sdk_check_hygiene", "skill_library_hygiene"]}
 
 
 def _eval_iface_progressive_discovery(root: Path) -> dict[str, Any]:
@@ -447,45 +423,80 @@ def _eval_iface_progressive_discovery(root: Path) -> dict[str, Any]:
     return {"eager_mcp_bytes": mcp_bytes, "discovered_and_called": "evo_fk"}
 
 
-def _eval_iface_policy_bundle_handoff(root: Path) -> dict[str, Any]:
-    with tempfile.TemporaryDirectory(prefix="rax-eval-iface-policy-") as tmp:
+def _eval_iface_contact_only_impedance(root: Path) -> dict[str, Any]:
+    with tempfile.TemporaryDirectory(prefix="rax-eval-iface-imp-") as tmp:
         scratch = Path(tmp)
         _, ws, _ = _build_temp_workspace(root, scratch, task="fold_towel")
-        bundle_dir = ws / "code" / "demo_policy"
-        bundle_dir.mkdir(parents=True)
-        policy_py = bundle_dir / "policy.py"
-        policy_py.write_text(
-            "from sdk.policy_contract import PolicyStepResult\n"
-            "def run(ctx, parameters, *, workspace=None, execute=False, output_dir=None):\n"
-            "    obs = ctx.value('mock_observe')\n"
-            "    return PolicyStepResult(step='done', ok=True, measured={'obs': obs, 'gain': parameters['gain']})\n",
+        bad_py = ws / "code" / "bad_free_space_imp.py"
+        bad_py.parent.mkdir(parents=True, exist_ok=True)
+        bad_py.write_text(
+            "def approach(ctx, side, pose):\n"
+            "    ctx.value('evo_observe', include_images=False)\n"
+            "    ctx.value('evo_set_impedance', side=side, preset='compliant_surface')\n"
+            "    ctx.value('evo_move_eef', frame='base_link', left=pose)\n",
             encoding="utf-8",
         )
-        fit_bundle(
-            bundle_dir,
-            task="fold_towel",
-            entrypoint="policy.py:run",
-            fit_fn=lambda inp: ({"gain": inp["gain"]}, {"source": "offline-eval"}),
-            fit_inputs={"gain": 0.5},
-            structure={"stages": ["observe"]},
-            source_files=[policy_py],
+        bad_rep = sdk_check.run_preflight_checks([bad_py], skip_lint=True, skip_types=True)
+        assert not bad_rep["ok"]
+        hygiene = next(c for c in bad_rep["checks"] if c["name"] == "policy_hygiene")
+        assert any("evo_set_impedance paired with free-space motion" in d for d in hygiene["details"])
+
+        # Unconfirmed impedance before follow_path (without prior contact) must also fail.
+        unconfirmed_py = ws / "code" / "bad_unconfirmed_imp.py"
+        unconfirmed_py.write_text(
+            "def hover(ctx, side, wp):\n"
+            "    ctx.value('evo_observe', include_images=False)\n"
+            "    ctx.value('evo_set_impedance', side=side, preset='compliant_surface')\n"
+            "    ctx.value('evo_follow_path', frame='base_link', waypoints=[wp])\n",
+            encoding="utf-8",
         )
-        bundle = PolicyBundle.load(bundle_dir)
-        assert bundle.source_hashes["policy.py"] == file_sha256(policy_py)
+        unconf_rep = sdk_check.run_preflight_checks([unconfirmed_py], skip_lint=True, skip_types=True)
+        assert not unconf_rep["ok"]
 
-        # Preflight check (without running external ruff/ty binaries for speed).
-        preflight = sdk_check.run_preflight_checks([bundle_dir], skip_lint=True, skip_types=True)
-        assert preflight["ok"], preflight
+        # Confirmed contact (probe_surface -> evo_set_impedance -> follow_path) must pass.
+        good_py = ws / "code" / "good_contact_imp.py"
+        good_py.write_text(
+            "def gather(ctx, side, wp):\n"
+            "    ctx.value('evo_observe', include_images=False)\n"
+            "    ctx.value('evo_probe_surface', side=side, contact_in_palm_m=[0.0, 0.0, 0.045])\n"
+            "    ctx.value('evo_set_impedance', side=side, preset='compliant_surface')\n"
+            "    ctx.value('evo_follow_path', frame='base_link', waypoints=[wp])\n",
+            encoding="utf-8",
+        )
+        assert sdk_check.run_preflight_checks([good_py], skip_lint=True, skip_types=True)["ok"]
 
-        class _MockReplayCtx:
-            def value(self, name: str, **kw: Any) -> dict[str, Any]:
-                assert name == "mock_observe"
-                return {"position": [0.0, 0.0, 0.2]}
+        calls: list[str] = []
 
-        replayed = replay_policy(bundle_dir, [("ep1", _MockReplayCtx())])
-        assert replayed["passed"] == 1 and replayed["failed"] == 0
-        assert replayed["results"][0]["result"]["measured"]["gain"] == 0.5
-    return {"checked": ["fit_bundle", "preflight", "replay_policy"]}
+        class _ProbeCtx:
+            supports_wait_action = False
+
+            def value(self, tool: str, **kw: Any) -> dict[str, Any]:
+                calls.append(tool)
+                if tool == "evo_probe_surface":
+                    return {"state": "accepted", "action_id": "p-1"}
+                if tool == "evo_action_status":
+                    return {
+                        "action_id": "p-1",
+                        "state": "succeeded",
+                        "reason": "contact_detected",
+                        "physical_stop_verified": True,
+                        "probe_surface": {
+                            "ok": True,
+                            "contact_qualified": True,
+                            "min_travel_met": True,
+                            "contact_detected": True,
+                            "side": "left",
+                            "reason": "contact_detected",
+                            "contact_z_m": 0.72,
+                            "contact_point_base": [0.45, 0.2, 0.72],
+                        },
+                    }
+                raise AssertionError(f"unexpected tool {tool}")
+
+        res = Evo(_ProbeCtx()).probe_surface("left", contact_in_palm_m=[0.0, 0.0, 0.045])
+        assert res["contact_qualified"] is True and res["contact_z_m"] == 0.72
+        assert "evo_set_impedance" not in calls
+    return {"checked": ["sdk_check_free_space_impedance_rejected", "confirmed_contact_allowed", "probe_surface_native_no_impedance"]}
 
 
 def _eval_scen_fold_towel_composition(root: Path) -> dict[str, Any]:
@@ -497,10 +508,13 @@ def _eval_scen_fold_towel_composition(root: Path) -> dict[str, Any]:
         agents = (ws / "AGENTS.md").read_text(encoding="utf-8")
         cloth = (ws / ".agents/skills/cloth-handling/SKILL.md").read_text(encoding="utf-8")
         task = (ws / "TASK.md").read_text(encoding="utf-8")
-        assert "Solve the task end to end manually first." in agents
-        assert "proof lift" in cloth and "request_operator" in cloth
-        assert "references/goal_ideal.jpg" in task
-    return {"checked": ["references_present", "blocks_recorded", "manual_first_and_recovery_aligned"]}
+        assert "TASK.md" in agents and "overrides general skills" in agents
+        assert "proof lift" in cloth and "request_operator" in cloth and "Never call `evo_set_impedance`" in cloth
+        assert "references/goal_ideal.jpg" in task and "Clear parked arms" in task and "Flatten and center first" in task
+        # Navigation / elevator skills are omitted for tabletop fold_towel workspaces.
+        for nav_skill in ("base-navigation", "doorway-traversal", "elevator-button-pressing"):
+            assert not (ws / ".agents/skills" / nav_skill).exists(), f"{nav_skill} should be gated off for fold_towel"
+    return {"checked": ["references_present", "blocks_recorded", "precedence_and_contact_only_aligned", "navigation_gated"]}
 
 
 def _eval_meta_cross_harness_presets(root: Path) -> dict[str, Any]:
@@ -513,14 +527,14 @@ def _eval_meta_cross_harness_presets(root: Path) -> dict[str, Any]:
                 root, scratch, task="fold_towel", cli=cli, profile=profile, subagents=2, gemini=(cli != "opencode")
             )
             agents = (ws / "AGENTS.md").read_text(encoding="utf-8")
-            auto = (ws / ".agents/skills/autonomous-control/SKILL.md").read_text(encoding="utf-8")
+            manual = (ws / ".agents/skills/manual-robot-control/SKILL.md").read_text(encoding="utf-8")
             assert "RAX_MCP_SOCKET" in agents
             assert "agent.sock" not in agents and "evo_ws/src/evo" not in agents
             if cli == "opencode":
                 assert "subagents" not in agents
             else:
                 assert "Keep one agent commanding the robot at a time." in agents
-                assert "Keep one agent commanding the robot at a time." in auto
+                assert "Keep one agent commanding the robot at a time." in manual
                 assert ("haiku" in agents) == (cli == "claude")
                 assert ("invoke_subagent" in agents) == (cli == "agy")
                 assert ("Codex" in agents) == (cli == "codex")
@@ -605,12 +619,15 @@ def _eval_reg_no_stale_hardware(root: Path) -> dict[str, Any]:
 
 def _eval_reg_base_navigation_discovery(root: Path) -> dict[str, Any]:
     with tempfile.TemporaryDirectory(prefix="rax-eval-reg-nav-") as tmp:
-        _, ws, _ = _build_temp_workspace(root, Path(tmp), task="fold_towel")
-        text = (ws / ".agents/skills/base-navigation/SKILL.md").read_text(encoding="utf-8")
+        base = Path(tmp)
+        _, ws_nav, _ = _build_temp_workspace(root, base / "nav", task="navigate", task_text="Cross the doorway cleanly.")
+        text = (ws_nav / ".agents/skills/base-navigation/SKILL.md").read_text(encoding="utf-8")
         fm = text.split("---", 2)[1]
         for tool in ("evo_drive", "rax_move_base"):
             assert tool in fm, f"base-navigation frontmatter missing {tool!r}"
-    return {"verified_frontmatter_tools": ["evo_drive", "rax_move_base"]}
+        _, ws_towel, _ = _build_temp_workspace(root, base / "towel", task="fold_towel")
+        assert not (ws_towel / ".agents/skills/base-navigation").exists()
+    return {"verified_frontmatter_tools": ["evo_drive", "rax_move_base"], "gated_off_for_fold_towel": True}
 
 
 def _eval_reg_subagent_single_commander(root: Path) -> dict[str, Any]:
@@ -618,7 +635,7 @@ def _eval_reg_subagent_single_commander(root: Path) -> dict[str, Any]:
         base = Path(tmp)
         _, ws_on, m_on = _build_temp_workspace(root, base / "on", task="fold_towel", subagents=2)
         assert "agents.subagents" in m_on["files"]["AGENTS.md"]["blocks"]
-        assert "agents.subagents" in m_on["files"][".agents/skills/autonomous-control/SKILL.md"]["blocks"]
+        assert "agents.subagents" in m_on["files"][".agents/skills/manual-robot-control/SKILL.md"]["blocks"]
         assert "Keep one agent commanding the robot at a time." in (ws_on / "AGENTS.md").read_text(encoding="utf-8")
 
         _, ws_off, m_off = _build_temp_workspace(root, base / "off", task="fold_towel", subagents=0)
@@ -633,7 +650,7 @@ OFFLINE_EXECUTORS: dict[str, Callable[[Path], dict[str, Any]]] = {
     "inv-fault-latch-stop-verification": _eval_inv_fault_latch,
     "inv-no-magic-number-policy": _eval_inv_no_magic_number_policy,
     "iface-progressive-discovery": _eval_iface_progressive_discovery,
-    "iface-policy-bundle-handoff": _eval_iface_policy_bundle_handoff,
+    "iface-contact-only-impedance": _eval_iface_contact_only_impedance,
     "scen-fold-towel-composition": _eval_scen_fold_towel_composition,
     "meta-cross-harness-presets": _eval_meta_cross_harness_presets,
     "meta-task-rephrasing-and-goal-injection": _eval_meta_task_rephrasing_and_goal,

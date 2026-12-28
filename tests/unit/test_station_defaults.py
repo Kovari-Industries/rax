@@ -34,7 +34,7 @@ def test_run_uses_station_by_default_and_records_the_options(calibration, capsys
     assert json.loads(saved.read_text())["backend_options"] == json.loads(calibration.read_text())
 
 
-@pytest.mark.parametrize("argv", [["learn", "fold_towel", "--trials", "1"], ["health"]])
+@pytest.mark.parametrize("argv", [["run", "fold_towel"], ["health"]])
 def test_station_selected_for_local_commands(calibration, argv):
     args = build_parser().parse_args(argv)
     apply_station_defaults(args)

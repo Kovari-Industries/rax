@@ -22,14 +22,15 @@ under exclusive Evo control. Inspect tools outside the core MCP list with `pytho
 | Purpose | Tool(s) | Arming | Notes |
 |---|---|---|---|
 | Sense & history | `evo_capabilities`, `evo_status`, `evo_action_status`, `rax_wait_action`, `evo_observe`, `evo_history`, `evo_camera_ray`, `evo_pixel_to_position`, `evo_camera_geometry` | No | Read live limits (`model.limits`, `joint_limits`, `workspace`, `base_velocity_limits`, `fixed_sim_joints`, `joint_bounds`). |
-| Kinematics & dry run | `evo_fk`, `evo_ik`, `evo_preview` | No | `evo_ik` accepts optional `seed_joints`, `max_candidates` (returns distinct collision-free branches with `min_limit_margin_rad` and `gravity_torque_norm_nm`), `joint_bounds`, and per-axis `orientation_tolerance_rad: [rx, ry, rz]` (`[0, π]` in target palm frame; also accepted on `Pose`/`PairWaypoint` in `evo_follow_path`, `evo_move_eef`, `evo_move_pair`, and `evo_preview` to relax non-critical wrist attitude near reach/joint limits). IK refusals report per-side position/orientation error and limiting joint diagnostics — read them before retrying. `evo_preview` runs the same robot-model checks as dispatch (does not check scene obstacles); omit `include_trajectory` unless inspecting per-sample checks, and do not re-call `evo_preview` right before dispatch. |
-| Straight palm path | `evo_follow_path` | Yes | Linear translation + shortest quaternion; interior waypoints blend. Optional 50 Hz calibrated `contact_stop` (backed by the station's `dynamics_overlay` or `micro_dynamics`; supply the actual touching fingertip offset for `Evo(ctx).probe_surface(..., contact_in_palm_m=...)` and use its height only on confirmed contact). |
-| Open-space endpoint | `evo_move_eef` | Yes | Endpoint IK + joint-space trajectory (palm path can curve); prefer over single-segment `evo_follow_path` for large transits from rest. |
+| Kinematics & dry run | `evo_fk`, `evo_ik`, `evo_dynamics`, `evo_preview` | No | `evo_ik` accepts optional `seed_joints`, `carriage_position_m`, `max_candidates`, `preference` (`balanced` / `closest` / `margin` / `low_torque` / `manipulability`; omitted preserves closest-first order), `joint_bounds`, and per-axis `orientation_tolerance_rad: [rx, ry, rz]`, returning collision-free candidates with `min_limit_margin_rad`, `gravity_torque_norm_nm`, `min_singular_value`, and `manipulability`. `evo_dynamics` also reports analytical `min_singular_value` and `manipulability`. IK refusals report per-side position/orientation error and limiting joint diagnostics — read them before retrying. `evo_preview` runs the same robot-model checks as dispatch (does not check scene obstacles); omit `include_trajectory` unless inspecting per-sample checks, and do not re-call `evo_preview` right before dispatch. |
+| Straight palm path | `evo_follow_path` | Yes | Linear translation + shortest quaternion; interior waypoints blend. Optional 50 Hz calibrated `contact_stop` (backed by `dynamics_overlay` or `micro_dynamics`). |
+| Surface probe | `evo_probe_surface` | Yes | Slow single-phase straight descent along `normal_base` at **default Evo position gains** (fails closed if the arm has non-nominal impedance) with 50 Hz `contact_stop`, trigger-time FK, and `min_travel_m` filtering (`contact_qualified`, `min_travel_met`, `contact_z_m`, `contact_point_base`). |
+| Open-space endpoint | `evo_move_eef` | Yes | Server-side endpoint IK (`speed_scale`, `joint_margin_rad`, `joint_bounds`, `max_candidates`, `preference`; omitted preserves closest-first order) + joint-space trajectory (palm path can curve); prefer over single-segment `evo_follow_path` for large transits from rest. |
 | Coordinated two-hand path | `evo_move_pair` | Yes | Interpolates `midpoint` and nonzero `separation` (`left - right`); add an intermediate waypoint for 180° flips. |
 | Joint-space moves | `evo_move_body`, `evo_move_joints`, `evo_move_carriage`, `evo_move_neck` | Yes | `evo_move_body` coordinates arms/carriage/neck (omit `duration_s` for auto timing; optional `speed_scale`). `evo_move_joints` is arm joints only. |
 | Gripper | `evo_set_grip`, `evo_gripper` | Yes | Use `evo_set_grip(retain=True)` to grasp (holds across moves and succeeds when blocked by an object). |
-| Base | `evo_drive`, `rax_move_base` | Yes | Open-loop velocity (`evo_drive`) or lidar-monitored `[dx, dy, yaw]` (`rax_move_base`). |
-| Fixture slide | `evo_normal_slide` | Yes | Bounded surface slide after verified `contact_stop` touchdown on calibrated setups. |
+{% if navigation %}| Base | `evo_drive`, `rax_move_base` | Yes | Open-loop velocity (`evo_drive`) or lidar-monitored `[dx, dy, yaw]` (`rax_move_base`). |
+{% endif %}| Fixture slide | `evo_normal_slide` | Yes | Bounded surface slide after verified `contact_stop` touchdown on calibrated setups. |
 | Always-allowed stops | `evo_cancel`, `evo_hold` | No | Bypass dispatch locks and audit I/O. Poll until `physical_stop_verified: true`. |
 
 ## Execution, concurrency lanes, and recovery
@@ -43,11 +44,11 @@ under exclusive Evo control. Inspect tools outside the core MCP list with `pytho
 4. **Refusals vs stops:** On model/limit/workspace refusals, read the error, re-observe, and adjust. If `physical_stop_verified: false`, `motion_blocked` is latched, a hardware fault occurs, or the lease drops after an ambiguous motion RPC, stop and notify the operator.
 5. For retention and release behavior, see [grasping](../grasping/SKILL.md).
 
-## Elevator primitives
+{% if navigation %}## Elevator primitives
 
 Optional local lidar navigation and button detection (`rax_scene`, `rax_base_preview`, `rax_detect_buttons`, `rax_camera_ray`, `rax_move_base`) are reported under `evo_capabilities.scene`. See [base-navigation](../base-navigation/SKILL.md), [elevator-button-pressing](../elevator-button-pressing/SKILL.md), and [doorway-traversal](../doorway-traversal/SKILL.md).
 
-## SAM perception
+{% endif %}## SAM perception
 
 Check `evo_capabilities.sam`. Use `evo_sam_segment` (single image) or `evo_sam_track` (up to 64 ordered frames, ≤ 10 s), polling via `evo_sam_result` or `api.vision.Sam(ctx)` (`evo_sam_cancel` discards pending jobs). Overlays/masks save under `runtime/sam/`. Map `space="rectified"` pixels back with the returned transform before calling `evo_pixel_to_position` or `evo_camera_ray`.
 
@@ -55,4 +56,5 @@ Check `evo_capabilities.sam`. Use `evo_sam_segment` (single image) or `evo_sam_t
 
 - [whole-body-control](../whole-body-control/SKILL.md) · [grasping](../grasping/SKILL.md) · [cloth-handling](../cloth-handling/SKILL.md)
 - [object-localization](../object-localization/SKILL.md) · [visual-servoing](../visual-servoing/SKILL.md) · [live-stream](../live-stream/SKILL.md)
-- [base-navigation](../base-navigation/SKILL.md) · [doorway-traversal](../doorway-traversal/SKILL.md) · [elevator-button-pressing](../elevator-button-pressing/SKILL.md)
+{% if navigation %}- [base-navigation](../base-navigation/SKILL.md) · [doorway-traversal](../doorway-traversal/SKILL.md) · [elevator-button-pressing](../elevator-button-pressing/SKILL.md)
+{% endif %}
