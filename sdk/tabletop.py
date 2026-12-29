@@ -14,13 +14,24 @@ from typing import Any
 import numpy as np
 
 from .evo import Evo
-from .geometry import as_vector, is_finite_number, slerp_quaternion, unit_vector
+from .geometry import (
+    as_vector,
+    is_finite_number,
+    quat_to_rotation_matrix,
+    rotation_matrix_to_quat_xyzw,
+    slerp_quaternion,
+    unit_vector,
+)
 from .gripper import OpenArmProfile
 
 DEFAULT_LATERAL_LIMIT_M = 0.010
 DEFAULT_SEATING_NORMAL_ABOVE_M = 0.025
 DEFAULT_CLEARANCE_FLOOR_M = 0.004
 DEFAULT_TOUCHDOWN_SPEED_SCALE = 0.20
+DEFAULT_PROBE_DESCENT_M = 0.060
+DEFAULT_PROBE_MIN_TRAVEL_M = 0.006
+DEFAULT_PROBE_SPEED_SCALE = 0.18
+DEFAULT_PER_ARM_PLANE_DIVERGENCE_DEG = 1.5
 
 
 @dataclass(frozen=True)
@@ -65,6 +76,57 @@ class TablePlane:
             raise ValueError("Ray does not intersect tabletop plane in front of camera")
         return r0 + t * rd
 
+    def z_at(self, x: float, y: float, *, height_above_plane_m: float = 0.0) -> float:
+        """Return ``base_link`` Z on the plane (plus ``height_above_plane_m`` along normal) at ``(x, y)``."""
+        if not (is_finite_number(x) and is_finite_number(y) and is_finite_number(height_above_plane_m)):
+            raise ValueError("x, y, and height_above_plane_m must be finite")
+        nz = float(self.normal[2])
+        if abs(nz) < 1e-6:
+            raise ValueError("Plane is vertical; z_at(x, y) is undefined")
+        d = float(np.dot(self.origin, self.normal)) + float(height_above_plane_m)
+        return float((d - float(self.normal[0]) * float(x) - float(self.normal[1]) * float(y)) / nz)
+
+    def inward_normal(self) -> list[float]:
+        """Unit vector pointing into the tabletop (``-self.normal``), for probes and contact stops."""
+        return [round(float(-v), 6) for v in self.normal]
+
+    def tilt_rad(self) -> float:
+        """Angle in radians between ``base_link`` +Z and ``self.normal``."""
+        return float(math.acos(min(1.0, max(-1.0, float(self.normal[2])))))
+
+    def tilt_rotation_matrix(self) -> np.ndarray:
+        """Minimal-arc 3x3 SO(3) rotation mapping level ``[0, 0, 1]`` onto ``self.normal``."""
+        nx, ny, nz = (float(self.normal[0]), float(self.normal[1]), float(self.normal[2]))
+        # Since __post_init__ guarantees nz >= 0, 1 + nz >= 1 (singularity-free Rodrigues form).
+        vx = np.array(
+            [
+                [0.0, 0.0, nx],
+                [0.0, 0.0, ny],
+                [-nx, -ny, 0.0],
+            ],
+            dtype=np.float64,
+        )
+        return np.eye(3, dtype=np.float64) + vx + (vx @ vx) / (1.0 + nz)
+
+    def align_quaternion(self, level_quaternion_xyzw: Any) -> np.ndarray:
+        """Rotate a level-tabletop palm quaternion ``[x, y, z, w]`` into this tilted plane frame."""
+        rot = self.tilt_rotation_matrix() @ quat_to_rotation_matrix(level_quaternion_xyzw)
+        return np.asarray(rotation_matrix_to_quat_xyzw(rot), dtype=np.float64)
+
+    def anchored_at_contact(self, contact_point_base: Any, *, surface_offset_m: float = 0.0) -> TablePlane:
+        """Shift ``origin`` strictly along ``normal`` so ``contact_point_base`` sits at ``surface_offset_m``."""
+        if not is_finite_number(surface_offset_m):
+            raise ValueError("surface_offset_m must be finite")
+        pt = as_vector(contact_point_base, 3)
+        delta = float(self.height_above(pt)) - float(surface_offset_m)
+        return TablePlane(origin=self.origin + delta * self.normal, normal=self.normal)
+
+    def normal_divergence_deg(self, other: TablePlane) -> float:
+        """Angle in degrees between ``self.normal`` and ``other.normal``."""
+        if not isinstance(other, TablePlane):
+            raise TypeError("other must be a TablePlane")
+        return float(math.degrees(math.acos(min(1.0, max(-1.0, float(np.dot(self.normal, other.normal)))))))
+
     @classmethod
     def from_points(cls, points: Any) -> TablePlane:
         """Fit a least-squares plane from >= 3 non-collinear 3-D points in ``base_link``."""
@@ -85,9 +147,11 @@ class TablePlane:
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> TablePlane:
+        origin = data["origin_base_m"] if "origin_base_m" in data else data["origin"]
+        normal = data["normal_base"] if "normal_base" in data else data["normal"]
         return cls(
-            origin=np.asarray(data["origin"], dtype=np.float64),
-            normal=np.asarray(data["normal"], dtype=np.float64),
+            origin=np.asarray(origin, dtype=np.float64),
+            normal=np.asarray(normal, dtype=np.float64),
         )
 
 
@@ -223,6 +287,88 @@ def gather_pose(
     tangent = delta - plane.normal * float(delta @ plane.normal)
     position = as_vector(palm["position"]) + tangent
     return position, as_vector(palm["quaternion_xyzw"], 4), float(height)
+
+
+def probe_surface_spec(
+    side: str,
+    plane: TablePlane,
+    profile: OpenArmProfile,
+    *,
+    max_descent_m: float = DEFAULT_PROBE_DESCENT_M,
+    min_travel_m: float = DEFAULT_PROBE_MIN_TRAVEL_M,
+    max_normal_n: float = 4.0,
+    min_z_score: float = 3.2,
+    debounce_ticks: int = 3,
+    speed_scale: float = DEFAULT_PROBE_SPEED_SCALE,
+) -> dict[str, Any]:
+    """Build tilt-aware ``evo_probe_surface`` kwargs descending along ``-plane.normal``."""
+    if side not in ("left", "right"):
+        raise ValueError(f"side must be 'left' or 'right', got {side!r}")
+    if not isinstance(plane, TablePlane):
+        raise TypeError("plane must be a TablePlane")
+    if not is_finite_number(max_descent_m) or not 0.005 <= float(max_descent_m) <= 0.15:
+        raise ValueError("max_descent_m must be in [0.005, 0.15]")
+    if not is_finite_number(min_travel_m) or not 0.0 <= float(min_travel_m) < float(max_descent_m):
+        raise ValueError("min_travel_m must be in [0, max_descent_m)")
+    if not is_finite_number(speed_scale) or not 0.0 < float(speed_scale) <= 0.35:
+        raise ValueError("speed_scale must be in (0, 0.35]")
+    guard = contact_stop_spec(
+        side,
+        plane.normal,
+        max_normal_n=max_normal_n,
+        min_z_score=min_z_score,
+        debounce_ticks=debounce_ticks,
+    )
+    return {
+        **guard,
+        "max_descent_m": float(max_descent_m),
+        "min_travel_m": float(min_travel_m),
+        "speed_scale": float(speed_scale),
+        "contact_in_palm_m": [float(v) for v in profile.nip_in_palm_m],
+    }
+
+
+def anchor_plane_from_probe(
+    plane: TablePlane,
+    probe_or_receipt: Mapping[str, Any],
+    *,
+    surface_offset_m: float = 0.0,
+) -> tuple[TablePlane, float]:
+    """Anchor ``plane`` along ``plane.normal`` to a qualified ``evo_probe_surface`` contact.
+
+    Accepts either the raw ``evo_action_status`` receipt (containing ``probe_surface``) or
+    the dict returned by ``Evo.probe_surface(...)``. Raises ``ValueError`` if contact was
+    not qualified (e.g. premature ``insufficient_travel_before_contact`` or no contact).
+    Returns ``(anchored_plane, normal_shift_m)``.
+    """
+    if not isinstance(plane, TablePlane):
+        raise TypeError("plane must be a TablePlane")
+    if not isinstance(probe_or_receipt, Mapping):
+        raise ValueError("probe_or_receipt must be a mapping")
+    if "probe_surface" in probe_or_receipt:
+        if (
+            probe_or_receipt.get("state") != "succeeded"
+            or probe_or_receipt.get("physical_stop_verified") is not True
+        ):
+            raise ValueError("probe receipt is not a verified physical stop")
+        probe = probe_or_receipt.get("probe_surface")
+        if not isinstance(probe, Mapping):
+            raise ValueError("missing probe_surface payload")
+    else:
+        probe = probe_or_receipt
+    if (
+        probe.get("ok") is not True
+        or probe.get("contact_qualified") is not True
+        or probe.get("min_travel_met") is not True
+    ):
+        reason = probe.get("reason") or "unqualified_probe"
+        raise ValueError(f"probe contact not qualified: {reason}")
+    contact_pt = probe.get("contact_point_base")
+    if contact_pt is None:
+        raise ValueError("qualified probe missing contact_point_base")
+    anchored = plane.anchored_at_contact(contact_pt, surface_offset_m=surface_offset_m)
+    shift_m = float((anchored.origin - plane.origin) @ plane.normal)
+    return anchored, shift_m
 
 
 def contact_stop_spec(

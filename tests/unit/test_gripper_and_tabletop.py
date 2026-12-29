@@ -10,9 +10,11 @@ from sdk.evo import Evo
 from sdk.gripper import build_grasp_palm_quat, load_gripper_profile
 from sdk.tabletop import (
     TablePlane,
+    anchor_plane_from_probe,
     contact_stop_spec,
     gather_pose,
     guarded_touchdown,
+    probe_surface_spec,
     seating_endpoint,
     seating_target,
     verify_contact_receipt,
@@ -302,3 +304,74 @@ def test_gather_preserves_measured_pose_on_slope_and_rejects_bad_clearance():
     for value in (None, float("nan"), float("inf"), True, .001):
         with pytest.raises(ValueError, match="invalid_seated_clearance"):
             gather_pose(dict(seat, hand_clearance_m=value), [.01, 0, 0], plane)
+
+
+def test_tilted_table_plane_alignment_z_at_probe_and_contact_anchoring():
+    from sdk.geometry import quat_to_rotation_matrix
+
+    # Representative tilted plane from a right-leaning chassis (4.5 deg pitch, 2.4 deg roll).
+    fit = {
+        "origin_base_m": [0.6582, -0.1946, 0.7662],
+        "normal_base": [-0.0784, 0.0424, 0.9960],
+    }
+    plane = TablePlane.from_dict(fit)
+    assert plane.tilt_rad() == pytest.approx(math.acos(plane.normal[2]), abs=1e-9)
+    assert math.degrees(plane.tilt_rad()) > 5.0
+
+    # z_at satisfies (p - origin) . n == height_above_plane_m across the workspace.
+    for x, y, h in ((0.50, 0.15, 0.0), (0.85, -0.22, 0.035)):
+        z = plane.z_at(x, y, height_above_plane_m=h)
+        assert plane.height_above([x, y, z]) == pytest.approx(h, abs=1e-9)
+    assert plane.z_at(0.65, -0.20) > plane.z_at(0.65, 0.20)
+
+    # align_quaternion tilts a level palm orientation so its horizontal axes stay tangent to the plane.
+    profile = load_gripper_profile("openarm_fine_tip")
+    q_level = build_grasp_palm_quat([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], pitch_down_rad=math.radians(22.0))
+    q_tilted = plane.align_quaternion(q_level)
+    rot_level = quat_to_rotation_matrix(q_level)
+    rot_tilted = quat_to_rotation_matrix(q_tilted)
+    # Jaw opening axis (local +Y) stays strictly perpendicular to the tilted tabletop normal.
+    assert abs(float(rot_tilted[:, 1] @ plane.normal)) < 1e-9
+    # Palm approach axis retains the exact same pitch angle relative to the tilted normal as on a level table.
+    assert float(rot_tilted[:, 2] @ plane.normal) == pytest.approx(float(rot_level[:, 2] @ np.array([0.0, 0.0, 1.0])), abs=1e-9)
+
+    # Normal divergence detects per-arm plane disagreement (>1.5 deg).
+    left_plane = TablePlane.from_dict({"origin_base_m": [0.707, 0.149, 0.728], "normal_base": [-0.010, 0.016, 0.9998]})
+    assert plane.normal_divergence_deg(left_plane) > 4.0
+    assert plane.normal_divergence_deg(plane) == pytest.approx(0.0, abs=1e-6)
+
+    # probe_surface_spec descends strictly along -plane.normal with profile nip offset.
+    spec = probe_surface_spec("right", plane, profile, max_descent_m=0.06, min_travel_m=0.006)
+    assert spec["side"] == "right"
+    assert np.allclose(spec["normal_base"], -plane.normal, atol=1e-5)
+    assert np.allclose(spec["contact_in_palm_m"], profile.nip_in_palm_m)
+
+    # anchor_plane_from_probe shifts plane origin purely along normal to match physical contact.
+    phys_contact = np.array([0.66, -0.20, plane.z_at(0.66, -0.20) - 0.014])
+    qualified_receipt = {
+        "state": "succeeded",
+        "physical_stop_verified": True,
+        "probe_surface": {
+            "ok": True,
+            "contact_qualified": True,
+            "min_travel_met": True,
+            "contact_point_base": phys_contact.tolist(),
+        },
+    }
+    anchored, shift_m = anchor_plane_from_probe(plane, qualified_receipt)
+    assert shift_m == pytest.approx(-0.014 * float(plane.normal[2]), abs=1e-5)
+    assert anchored.height_above(phys_contact) == pytest.approx(0.0, abs=1e-9)
+    assert np.allclose(anchored.normal, plane.normal, atol=1e-12)
+
+    # Also accepts unwrapped Evo.probe_surface(...) dict and supports surface_offset_m.
+    anchored_cloth, _ = anchor_plane_from_probe(plane, qualified_receipt["probe_surface"], surface_offset_m=0.002)
+    assert anchored_cloth.height_above(phys_contact) == pytest.approx(0.002, abs=1e-9)
+
+    # Premature or unverified probes are refused.
+    with pytest.raises(ValueError, match="not qualified"):
+        anchor_plane_from_probe(
+            plane,
+            {"ok": False, "contact_qualified": False, "min_travel_met": False, "reason": "insufficient_travel_before_contact"},
+        )
+    with pytest.raises(ValueError, match="verified physical stop"):
+        anchor_plane_from_probe(plane, {**qualified_receipt, "physical_stop_verified": False})
