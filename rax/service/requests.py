@@ -5,8 +5,10 @@ Files live in the session root, outside the agent's writable workspace:
     <session>/operator/requests/<id>.json         written by the robot service
     <session>/operator/requests/<id>.reply.json   written by the operator tools
 
-The `request_operator` tool blocks until the reply file appears or the wait times out;
-the robot does nothing meanwhile (the arm holds its last pose).
+The `request_operator` tool blocks until the reply file appears or the wait times out
+(or in interactive sessions, records `status: "interactive_chat"` and returns immediately
+so the agent writes its escalation directly in chat); the robot does nothing meanwhile
+(the arm holds its last pose).
 """
 import json
 import os
@@ -18,6 +20,7 @@ import uuid
 from rax.json_io import write_private_json
 
 KINDS = ('help', 'reset')
+INITIAL_STATUSES = ('pending', 'interactive_chat')
 REQUEST_ID = re.compile(r'[0-9a-f]{12}')
 
 
@@ -36,9 +39,11 @@ def _read(path):
         return None
 
 
-def open_request(session_root, kind, message):
+def open_request(session_root, kind, message, *, status='pending'):
     if kind not in KINDS:
         raise ValueError(f'kind must be one of {KINDS}')
+    if status not in INITIAL_STATUSES:
+        raise ValueError(f'status must be one of {INITIAL_STATUSES}')
     if not isinstance(message, str) or not message.strip() or len(message) > 4000:
         raise ValueError('message: 1..4000 characters')
     request = {
@@ -46,7 +51,7 @@ def open_request(session_root, kind, message):
         'kind': kind,
         'message': message.strip(),
         'created': time.time(),
-        'status': 'pending',
+        'status': status,
     }
     _write(directory(session_root) / f"{request['id']}.json", request)
     return request

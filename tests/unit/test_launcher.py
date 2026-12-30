@@ -249,3 +249,23 @@ def test_launch_prompt_informs_non_interactive_sessions(tmp_path):
     assert launcher.launch_prompt(tmp_path, interactive=False, exec_prompt='finish fold') == (
         f'{launcher.NON_INTERACTIVE_PROMPT}\nfinish fold'
     )
+
+
+@pytest.mark.parametrize('interactive', [True, False])
+def test_claude_launch_forwards_interactive_flag_to_robot_service(tmp_path, monkeypatch, interactive):
+    monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.delenv('CLAUDE_CONFIG_DIR', raising=False)
+    binary = tmp_path / 'claude'
+    binary.write_text('#!/bin/sh\nexit 0\n')
+    binary.chmod(0o700)
+    config = configuration(tmp_path / f'run-{interactive}', agent_cli='claude')
+    d = launcher.deploy(config, claude=binary)
+    seen = []
+
+    def fake_start(cfg, deployed, log, **kwargs):
+        seen.append(dict(deployed))
+        return None
+
+    monkeypatch.setattr(launcher, 'start_robot_service', fake_start)
+    assert launcher.launch(config, d, prompt='go', interactive=interactive) == 0
+    assert seen and seen[-1]['interactive'] is interactive

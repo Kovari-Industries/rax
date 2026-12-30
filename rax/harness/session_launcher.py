@@ -327,8 +327,12 @@ def agent_environment(config, binary, workspace, sock):
 def launch(config, runtime, command, seconds):
     workspace = config.root/launcher.WORKSPACE_NAME
     sock = launcher.socket_path(config.root)
-    deployed = {'socket': sock, 'configuration': config.root/'configuration.json',
-                'read_only': runtime.get('revision', False)}
+    deployed = {
+        'socket': sock,
+        'configuration': config.root/'configuration.json',
+        'read_only': runtime.get('revision', False),
+        'interactive': bool(runtime.get('interactive')),
+    }
     deadline = time.monotonic() + seconds
     local = config.agent_cli == 'opencode'
     context = opencode.worker(config, runtime, command[-1]) if local else nullcontext((command, None))
@@ -383,6 +387,7 @@ def main(argv=None):
         workspace = config.root/launcher.WORKSPACE_NAME
         resume_chat = args.resume and not args.revision
         interactive = not args.non_interactive and args.exec_prompt is None
+        runtime['interactive'] = interactive
         prompt = launcher.launch_prompt(
             workspace, interactive=interactive, resume=resume_chat, exec_prompt=args.exec_prompt
         )

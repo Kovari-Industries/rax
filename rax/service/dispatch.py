@@ -131,6 +131,7 @@ class ToolDispatcher:
         vision=None,
         started_at=None,
         read_only=False,
+        interactive=False,
         mcp_surface='core',
     ):
         if mcp_surface not in MCP_SURFACES:
@@ -139,6 +140,7 @@ class ToolDispatcher:
                              and getattr(session.config, 'robot', None) == 'evo-v3'
                              and getattr(session.config, 'task', None) == 'fold_towel' else None)
         self.read_only = read_only
+        self.interactive = bool(interactive)
         self.permitted = PREVIEW_TOOLS
         self.mcp_surface = mcp_surface
         self.s, self.backend, self.gemini = session, backend, gemini
@@ -266,10 +268,37 @@ class ToolDispatcher:
             raise ValueError('timeout_s must be 30..3600')
         if self.plugin:
             self.plugin.on_operator_request()
-        request = operator_requests.open_request(self.s.config.root, arguments.get('kind'), arguments.get('message'))
-        print(f"OPERATOR REQUEST [{request['kind']}] {request['message']}", file=sys.stderr, flush=True)
-        failure['stage'] = 'operator_wait'
-        value = operator_requests.wait(self.s.config.root, request, timeout)
+        if self.interactive:
+            request = operator_requests.open_request(
+                self.s.config.root,
+                arguments.get('kind'),
+                arguments.get('message'),
+                status='interactive_chat',
+            )
+            print(
+                f"OPERATOR REQUEST [{request['kind']}] (interactive chat) {request['message']}",
+                file=sys.stderr,
+                flush=True,
+            )
+            value = {
+                'status': 'ask_in_chat',
+                'id': request['id'],
+                'kind': request['kind'],
+                'reply': None,
+                'waited_s': 0.0,
+                'note': (
+                    'This session is running interactively: the operator cannot see or '
+                    'answer blocking request_operator calls in chat. Write your request clearly in '
+                    'your assistant chat message and end your turn so the operator can read it and '
+                    'reply directly in chat. After they reply, re-observe and check live robot status '
+                    'before moving.'
+                ),
+            }
+        else:
+            request = operator_requests.open_request(self.s.config.root, arguments.get('kind'), arguments.get('message'))
+            print(f"OPERATOR REQUEST [{request['kind']}] {request['message']}", file=sys.stderr, flush=True)
+            failure['stage'] = 'operator_wait'
+            value = operator_requests.wait(self.s.config.root, request, timeout)
         try:
             value['robot_status'] = self.backend.status()
         except Exception as exc:

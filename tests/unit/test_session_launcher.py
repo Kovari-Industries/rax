@@ -507,3 +507,82 @@ def test_resume_rejects_incompatible_retired_task_instructions(tmp_path, retired
     (ws / 'TASK.md').write_text(f'# Task: fold_towel\n\n{retired_line}\n', encoding='utf-8')
     with pytest.raises(ValueError, match='Cannot resume session.*Start a fresh session instead'):
         session.prepare(config, args, reattach=True)
+
+
+@pytest.mark.parametrize(('deployed_extra', 'expect_flag'), [
+    ({'interactive': True}, True),
+    ({'interactive': False}, False),
+    ({}, False),
+])
+def test_start_robot_service_passes_interactive_flag_only_for_interactive_chat(
+    tmp_path, monkeypatch, deployed_extra, expect_flag,
+):
+    config, path = input_file(tmp_path, 'codex')
+    sock = tmp_path / 'sock-dir' / 'robot.sock'
+    seen = []
+
+    class FakeProc:
+        def poll(self):
+            return None
+
+    def fake_popen(args, **kwargs):
+        seen.append(list(args))
+        sock.write_text('')
+        return FakeProc()
+
+    monkeypatch.setattr(launcher.subprocess, 'Popen', fake_popen)
+    deployed = {'socket': sock, 'configuration': path, **deployed_extra}
+    with (tmp_path / 'frontend.log').open('ab') as log:
+        launcher.start_robot_service(config, deployed, log, started_at=0.0, timeout=1.0, runtime={})
+    assert len(seen) == 1
+    assert ('--interactive' in seen[0]) is expect_flag
+
+
+def test_session_launcher_marks_interactive_mode_in_runtime(tmp_path, monkeypatch):
+    config, path = input_file(tmp_path, 'codex')
+    monkeypatch.setenv('RAX_SHIP', '0')
+    seen_interactive = []
+
+    def fake_launch(cfg, runtime, command, seconds):
+        seen_interactive.append(runtime.get('interactive'))
+        return 0
+
+    monkeypatch.setattr(session, 'launch', fake_launch)
+    args = ['--config', str(path), '--no-gemini']
+    session.main([*args, '--prepare-only'])
+    for extra, expected in (
+        ([], True),
+        (['--resume', '--non-interactive'], False),
+        (['--resume', '--exec-prompt', 'status'], False),
+    ):
+        with pytest.raises(SystemExit) as exc:
+            session.main([*args, *extra])
+        assert exc.value.code == 0
+        assert seen_interactive[-1] is expected
+
+
+@pytest.mark.parametrize('interactive', [True, False])
+def test_session_launch_forwards_interactive_flag_to_robot_service(tmp_path, monkeypatch, interactive):
+    config, path = input_file(tmp_path, 'codex')
+    monkeypatch.setenv('RAX_SHIP', '0')
+    session.main(['--config', str(path), '--no-gemini', '--prepare-only'])
+    seen_deployed = []
+
+    class FakeProc:
+        returncode = 0
+
+        def poll(self):
+            return 0
+
+        def wait(self, timeout=None):
+            return 0
+
+    def fake_start(cfg, deployed, log, **kwargs):
+        seen_deployed.append(dict(deployed))
+        return FakeProc()
+
+    monkeypatch.setattr(launcher, 'start_robot_service', fake_start)
+    monkeypatch.setattr(session.shutil, 'which', lambda cmd: '/bin/true')
+    monkeypatch.setattr(session.subprocess, 'Popen', lambda *a, **kw: FakeProc())
+    assert session.launch(config, {'interactive': interactive}, ['true'], 10.0) == 0
+    assert seen_deployed and seen_deployed[-1]['interactive'] is interactive
