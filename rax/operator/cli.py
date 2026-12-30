@@ -6,6 +6,7 @@ Composes RAX operator workflows cleanly without touching Evo's workspace:
   - ``start``     Launch or resume a saved ``operator-input.json`` configuration
   - ``capture``   Read-only host capture saved directly to ``tasks/<task>/references/<label>.jpg``
   - ``digest``    Unified offline multimodal review/failure bundle (RGB-D + ECC diff + telemetry)
+  - ``review``    Compact offline session scorecard (actions, probes, grasps, caller provenance, contact sheet)
   - ``health``    Multimodal stream & calibration summary table (``rax.operator.health``)
   - ``check``     Fast ground-truth-free pre-flight validator (``sdk.check``)
   - ``task``      Scaffold or validate reusable task packs under ``tasks/<task>/``
@@ -137,13 +138,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_cap.add_argument("--wrist-captures", type=non_empty_path, help="Optional JSON config for host EVR1 wrist captures")
     p_cap.add_argument("--output-dir", type=non_empty_path, help="Override output directory (default tasks/<task>/references)")
 
-    # 5. digest
+    # 5. digest & review
     p_dig = sub.add_parser("digest", help="Build unified multimodal review/failure digest from a trial or session.")
     p_dig.add_argument("target", type=non_empty_path, help="Trial, policy-run, or session directory")
     p_dig.add_argument("--mcap", type=non_empty_path, help="Closed MCAP to audit (defaults to a recording under target)")
     p_dig.add_argument("--output", type=non_empty_path, help="Output directory (default <target>/digest)")
     p_dig.add_argument("--camera", choices=CAMERAS, help="Preferred camera for ECC diff")
     p_dig.add_argument("--json", action="store_true", help="Print full digest JSON")
+
+    p_rev = sub.add_parser(
+        "review",
+        help="Summarize a running or finished session (actions, probes, grasps, callers, Evo warnings, contact sheet).",
+    )
+    p_rev.add_argument("target", nargs="?", default="latest", help="Session directory or 'latest' (default: latest)")
+    p_rev.add_argument("--output", type=non_empty_path, help="Optional directory to write review.md, review.json, and review_strip.jpg")
+    p_rev.add_argument("--evo-log", type=non_empty_path, help="Explicit Evo orchestrator.log to cross-link")
+    p_rev.add_argument("--no-evo-log", action="store_true", help="Skip auto-matching ~/.local/evo/logs/*/orchestrator.log")
+    p_rev.add_argument("--no-strip", action="store_true", help="Skip rendering review_strip.jpg when --output is set")
+    p_rev.add_argument("--json", action="store_true", help="Print structured JSON instead of Markdown")
 
     # 6. health
     p_health = sub.add_parser("health", help="Show multimodal stream & calibration table via rax.operator.health.")
@@ -236,6 +248,22 @@ def main(argv: list[str] | None = None, *, runner=default_exec, project_root: Pa
                 "has_telemetry": bool(result["telemetry"]),
             }
             print(json.dumps(compact, indent=2, sort_keys=True))
+        return 0
+
+    if cmd == "review":
+        from .review import format_review_markdown, review_session
+
+        report = review_session(
+            args.target,
+            evo_log=args.evo_log,
+            include_evo_log=not args.no_evo_log,
+            output_dir=args.output,
+            include_strip=not args.no_strip,
+        )
+        if args.json:
+            print(json.dumps(report, indent=2, sort_keys=True, default=str))
+        else:
+            print(format_review_markdown(report), end="")
         return 0
 
     if cmd == "health":

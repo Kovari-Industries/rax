@@ -8,7 +8,7 @@ description: Read, run and grow the persistent skill library in skill-library/ t
 
 ## 1. Read and reuse
 
-1. Read `skill-library/INDEX.md` (after resume, run `git -C skill-library merge origin/main`). Open only skills whose **When to use** matches your task (plus their `uses:`). Prefer `verified` over `draft`; ignore `deprecated` except as failure history.
+1. Read `skill-library/INDEX.md` (after resume, run `git -C skill-library merge origin/main`). Open only skills whose **When to use** matches your task (plus their `uses:`). Reuse `verified` skills directly, treat `draft` skills as reference only rather than replaying unverified drafts before solving the live task, and ignore `deprecated` except as failure history.
 2. Check **Preconditions**, tested ranges, and tool compatibility against fresh observations. Load and run with `api.runtime.load_skill` (reuse instead of copying):
    ```python
    import json

@@ -75,7 +75,7 @@ A new session starts with its own memory. Publish reusable skills through the li
 ## CLI ownership
 
 - **Sandboxed agent CLIs (inside `<session>/agent-workspace` over `RAX_MCP_SOCKET`):** `python -m api.tool --help`, `python -m api.evo --help`, `python -m api.perception --help`, `python -m api.vision --help`, `python -m api.check --help`.
-- **Host operator CLI (human-only on host):** `scripts/rax --help` (`rax/operator/cli.py`) provides `run`, `configure`, `start`, `capture`, `digest`, `health`, `check`, `task`, `arm`/`disarm`/`status`/`requests`/`reply`/`ship`, and `dashboard`.
+- **Host operator CLI (human-only on host):** `scripts/rax --help` (`rax/operator/cli.py`) provides `run`, `configure`, `start`, `capture`, `digest`, `review`, `health`, `check`, `task`, `arm`/`disarm`/`status`/`requests`/`reply`/`ship`, `prune-envs`, and `dashboard`.
 
 Use **run** for a single agent mission; it loads the task pack by default. Use **configure** (`scripts/rax configure`) to save advanced settings, then **start** (`scripts/rax start`) with the printed path. When configuring directly, supply the task file or text explicitly. See the [quickstart](../README.md#operator-cli--launch-options) and [provider examples](AGENT_HARNESSES.md).
 

@@ -33,6 +33,26 @@ MCP_SURFACES = ('core', 'full')
 TERMINAL_ACTION_STATES = frozenset({'succeeded', 'blocked', 'failed', 'cancelled'})
 
 
+def _sanitize_caller(raw):
+    """Bound optional caller provenance attached via MCP `_meta.caller` before auditing."""
+    if not isinstance(raw, dict):
+        return None
+    out = {}
+    for key, limit in (('script', 160), ('function', 80), ('helper', 160)):
+        val = raw.get(key)
+        if isinstance(val, str) and val.strip():
+            out[key] = val.strip()[:limit]
+    line = raw.get('line')
+    if type(line) is int and line >= 0:
+        out['line'] = line
+    argv = raw.get('argv')
+    if isinstance(argv, list):
+        cleaned = [str(tok)[:80] for tok in argv[:8] if isinstance(tok, (str, int, float))]
+        if cleaned:
+            out['argv'] = cleaned
+    return out or None
+
+
 class FoldPreview:
     """Require a valid pickup/proof-lift or fold preview before retaining a grip."""
 
@@ -357,7 +377,7 @@ class ToolDispatcher:
             return self._call_backend(name, arguments, failure)
         raise PermissionError('Unknown tool')
 
-    def call(self, name, arguments):
+    def call(self, name, arguments, *, meta=None):
         """One tools/call; returns an MCP CallToolResult."""
         call_id = uuid.uuid4().hex
         failure = {'stage': 'request'}
@@ -365,6 +385,7 @@ class ToolDispatcher:
         interrupt_request = lane in ('stop', 'cancel')
         wait_request = lane == 'wait'
         plugin_request = self.plugin is not None and isinstance(name, str) and self.plugin.handles(name)
+        caller = _sanitize_caller(meta.get('caller') if isinstance(meta, dict) else None)
         dispatch = (
             nullcontext()
             if (interrupt_request or wait_request)
@@ -382,7 +403,10 @@ class ToolDispatcher:
                     raise ValueError('Arguments must be an object')
                 # Backend interruptions must not wait for frontend audit I/O.
                 if not interrupt_request:
-                    self.s.audit({'event': 'mcp_request', 'call_id': call_id, 'tool': name, 'arguments': arguments})
+                    req_audit = {'event': 'mcp_request', 'call_id': call_id, 'tool': name, 'arguments': arguments}
+                    if caller is not None:
+                        req_audit['caller'] = caller
+                    self.s.audit(req_audit)
                 value, images = self._dispatch_tool(
                     name, arguments, failure, wait_request=wait_request, plugin_request=plugin_request
                 )
