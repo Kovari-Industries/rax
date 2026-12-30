@@ -18,8 +18,10 @@ import sdk
 
 @lru_cache
 def parsers():
+    operator_parser = operator_cli.build_parser()
     result = {
-        "scripts/rax": operator_cli.build_parser(),
+        "rax": operator_parser,
+        "scripts/rax": operator_parser,
     }
     sdk_root = Path(sdk.__file__).parent
     for path in sorted(sdk_root.iterdir()):
@@ -39,8 +41,8 @@ def subcommands(parser):
 
 
 def ownership():
-    """Public long options across scripts/rax subcommands (run, configure, start)."""
-    commands = subcommands(parsers()["scripts/rax"])
+    """Public long options across rax subcommands (run, configure, start)."""
+    commands = subcommands(parsers()["rax"])
     result = {}
     for name in ("run", "configure", "start"):
         parser = commands[name]
@@ -79,7 +81,7 @@ def command_error(example, counts, *, reference=False, inline=False):
     # Parse arguments only. Never invoke a CLI handler, shell or example.
     match = re.match(
         r"(?:(?:python3?|bash)\s+)?(?:-m\s+)?(?:\./)?"
-        r"(scripts/rax|api\.\w+)(?=\s|$)",
+        r"(scripts/rax|rax|api\.\w+)(?=\s|$)",
         example,
     )
     if not match:
@@ -87,8 +89,8 @@ def command_error(example, counts, *, reference=False, inline=False):
     name = match[1]
     if name.startswith("api.") and "-m " not in match[0]:
         return
-    if name.startswith("scripts/") and example == name:
-        return  # A path, not an invocation.
+    if name in ("rax", "scripts/rax") and example == name:
+        return  # A bare repo/path name, not an invocation.
     counts["commands"] += 1
     parser = parsers().get(name)
     if not parser:
@@ -97,14 +99,14 @@ def command_error(example, counts, *, reference=False, inline=False):
         args = shlex.split(example[match.end() :], comments=True)
     except ValueError as exc:
         return str(exc)
-    # A parenthetical alternative (or bare inline `scripts/rax <subcommand>` mention) checks subcommand existence.
-    if (reference or (inline and name == "scripts/rax")) and len(args) == 1 and args[0] in subcommands(parser):
+    # A parenthetical alternative (or bare inline `rax <subcommand>` mention) checks subcommand existence.
+    if (reference or (inline and name in ("rax", "scripts/rax"))) and len(args) == 1 and args[0] in subcommands(parser):
         return
     # argparse exits immediately on --help, even if earlier options were invalid.
     if "--help" in args or "-h" in args:
         if args[-1] not in ("--help", "-h") or (args[:-1] and (len(args) != 2 or args[0] not in subcommands(parser))):
             return "use a command or subcommand followed by --help"
-    if name == "scripts/rax" and args[:1] == ["check"]:
+    if name in ("rax", "scripts/rax") and args[:1] == ["check"]:
         parser, args = parsers()["api.check"], args[1:]
     errors = StringIO()
     try:
@@ -214,7 +216,7 @@ def examples(text, root: Path, *, tools=None, counts=None, skills=()):
         if not inline:
             continue
         if tools is not None and re.match(
-            r"(?:bash |python3? )?(?:\./)?scripts/(?:rax\b|models/|tools/|ci/|start_session\.sh|configure_session\.py)",
+            r"(?:bash |python3? )?(?:\./)?(?:rax\s+|scripts/(?:rax\b|models/|tools/|ci/|start_session\.sh|configure_session\.py))",
             code,
         ):
             yield line, "host command unavailable in the agent workspace"

@@ -1,6 +1,6 @@
 # Evo agent harnesses and model providers
 
-All agent harnesses launch through `scripts/rax start` (or the `run` or `learn` subcommand of `scripts/rax`) and reach Evo exclusively through the RAX tool interface ([AGENTS.md](../AGENTS.md)). Sessions default to `evo-v3` and `rgbd` under `$RAX_ARTIFACT_ROOT/sessions` (default `~/.local/share/rax/sessions`, outside this checkout and Evo's private runtime).
+All agent harnesses launch through `rax start` (or `rax run`) and reach Evo exclusively through the RAX tool interface ([AGENTS.md](../AGENTS.md)). Sessions default to `evo-v3` and `rgbd` under `$RAX_ARTIFACT_ROOT/sessions` (default `~/.local/share/rax/sessions`, outside this checkout and Evo's private runtime).
 
 | Harness | CLI | Auth |
 |---|---|---|
@@ -11,7 +11,7 @@ All agent harnesses launch through `scripts/rax start` (or the `run` or `learn` 
 
 ## Coding agent harness models
 
-Canonical presets, local model limits and relay timeouts live in [harnesses.toml](../rax/service/harnesses.toml) (printed dynamically by `scripts/rax configure --help` and `scripts/rax --help`; verified in CI). See [CLI ownership](ARCHITECTURE.md#cli-ownership) for configuration and launch examples. Set defaults with `--agent-model` and `--agent-effort` on the configuration command; `--model` and `--effort` on `scripts/rax start` override at launch and persist for `--resume`.
+Canonical presets, local model limits and relay timeouts live in [harnesses.toml](../rax/service/harnesses.toml) (printed dynamically by `rax configure --help` and `rax --help`; verified in CI). See [CLI ownership](ARCHITECTURE.md#cli-ownership) for configuration and launch examples. Set defaults with `--agent-model` and `--agent-effort` on the configuration command; `--model` and `--effort` on `rax start` override at launch and persist for `--resume`.
 
 | Preset (`--preset`) | CLI (`--cli`) | Model ID | Effort | Speed tier |
 |---|---|---|---|---|
@@ -26,12 +26,12 @@ Canonical presets, local model limits and relay timeouts live in [harnesses.toml
 Run `./scripts/setup.sh --opencode` once. Keep your inference server running on the host and use its exact model ID. It must list that ID at `GET /v1/models` and support streaming and function calls at `POST /v1/chat/completions`. The server stays warm across browser turns and RAX sessions. To use an existing native OpenCode v2 executable, set `RAX_OPENCODE_BIN` to its absolute path.
 
 ```bash
-scripts/rax run fold_towel --preset opencode --agent-model my-local-model --local-model-port 8080
+rax run fold_towel --preset opencode --agent-model my-local-model --local-model-port 8080
 ```
 
 The launcher prints the path of a private, temporary file containing the browser pairing URL and fallback credentials. Open the URL from that file. Over SSH, use the exact port-forward printed by the launcher first. The chat uses its own loopback address. Select the existing RAX conversation in the session list to continue the starter prompt. Keep the launcher running while chatting. To run unattended, add `--non-interactive`. A normal `--resume` reopens the same OpenCode conversation. A legacy Qwen session keeps its workspace and starts a new chat.
 
-OpenCode and its tools run inside Bubblewrap. The sandbox gets the workspace, the session's robot MCP socket, and a model relay limited to that session. It has no host networking or GPU devices. The relay meters calls across restarts, streams the response and records token counts when the server supplies them. If the model server requires a bearer key, set `RAX_LOCAL_MODEL_API_KEY` in the operator's environment. Defaults in `harnesses.toml` allocate `65536` input and `8192` output tokens (well within Qwen 3.5 4B's 256K native window); to match another deployed server's limits, pass e.g. `--agent-limits '{"local_input_tokens":32768,"local_output_tokens":4096}'` to `scripts/rax configure`.
+OpenCode and its tools run inside Bubblewrap. The sandbox gets the workspace, the session's robot MCP socket, and a model relay limited to that session. It has no host networking or GPU devices. The relay meters calls across restarts, streams the response and records token counts when the server supplies them. If the model server requires a bearer key, set `RAX_LOCAL_MODEL_API_KEY` in the operator's environment. Defaults in `harnesses.toml` allocate `65536` input and `8192` output tokens (well within Qwen 3.5 4B's 256K native window); to match another deployed server's limits, pass e.g. `--agent-limits '{"local_input_tokens":32768,"local_output_tokens":4096}'` to `rax configure`.
 
 ## Local Qwen on Thor
 
@@ -42,7 +42,7 @@ scripts/models/export_qwen_thor.sh
 scripts/models/serve_qwen_thor.sh
 ```
 
-Launch with `scripts/rax run fold_towel --preset qwen` on the configured station. The preset enables vision and disables thinking for this Qwen model. Rebuild after changing GPU, TensorRT or engine profile. Use `RAX_QWEN_HOME` to override the export directory.
+Launch with `rax run fold_towel --preset qwen` on the configured station. The preset enables vision and disables thinking for this Qwen model. Rebuild after changing GPU, TensorRT or engine profile. Use `RAX_QWEN_HOME` to override the export directory.
 
 ### Bubblewrap namespace setup
 
@@ -108,4 +108,4 @@ On the first reattach of a workspace created by the older Claude relay, RAX star
 
 ## Optional `gemini_generate` tool
 
-Set these options on `scripts/rax start`. For Neon, the optional API tool requires an explicit `--gemini-key-file`. The launcher remembers that choice on resume. Legacy Neon sessions without a recorded opt-in require the key path again. Other eligible harnesses can use the default OpenRouter key. API calls share a $10 session reservation ledger. Subscription quota and credits are separate. The tool uses Gemini 4 Neon via OpenRouter (`~/.config/rax/openrouter.key`, model `google/gemini-4-neon`) or Google (`--gemini-provider google --gemini-key-file ...`, model `gemini-4-neon`); omit with `--no-gemini`. Keys stay on the host frontend with a separate session budget. Google's [OpenAI-compatible endpoint](https://ai.google.dev/gemini-api/docs/openai) does not report billed USD here. RAX retains the full estimated reservation for each Google call. The local ledger cannot enforce an account-wide invoice cap.
+Set these options on `rax start`. For Neon, the optional API tool requires an explicit `--gemini-key-file`. The launcher remembers that choice on resume. Legacy Neon sessions without a recorded opt-in require the key path again. Other eligible harnesses can use the default OpenRouter key. API calls share a $10 session reservation ledger. Subscription quota and credits are separate. The tool uses Gemini 4 Neon via OpenRouter (`~/.config/rax/openrouter.key`, model `google/gemini-4-neon`) or Google (`--gemini-provider google --gemini-key-file ...`, model `gemini-4-neon`); omit with `--no-gemini`. Keys stay on the host frontend with a separate session budget. Google's [OpenAI-compatible endpoint](https://ai.google.dev/gemini-api/docs/openai) does not report billed USD here. RAX retains the full estimated reservation for each Google call. The local ledger cannot enforce an account-wide invoice cap.

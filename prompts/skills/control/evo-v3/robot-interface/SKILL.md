@@ -54,7 +54,8 @@ Check `evo_capabilities.sam`. Use `evo_sam_segment` (single image) or `evo_sam_t
 
 ## Related skills
 
-- [whole-body-control](../whole-body-control/SKILL.md) · [grasping](../grasping/SKILL.md) · [cloth-handling](../cloth-handling/SKILL.md)
+- [whole-body-control](../whole-body-control/SKILL.md) · [grasping](../grasping/SKILL.md) · [tabletop-contact](../tabletop-contact/SKILL.md)
+- [cloth-handling](../cloth-handling/SKILL.md) · [cloth-folding](../cloth-folding/SKILL.md)
 - [object-localization](../object-localization/SKILL.md) · [visual-servoing](../visual-servoing/SKILL.md) · [live-stream](../live-stream/SKILL.md)
 {% if navigation %}- [base-navigation](../base-navigation/SKILL.md) · [doorway-traversal](../doorway-traversal/SKILL.md) · [elevator-button-pressing](../elevator-button-pressing/SKILL.md)
 {% endif %}

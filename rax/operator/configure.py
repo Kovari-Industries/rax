@@ -1,7 +1,7 @@
 """Write a new session configuration under the artifact root; starts nothing.
 
-    scripts/rax configure --task fold_towel --task-file tasks/fold_towel/TASK.md
-    scripts/rax start --config <printed path>
+    rax configure --task fold_towel --task-file tasks/fold_towel/TASK.md
+    rax start --config <printed path>
 """
 from __future__ import annotations
 
@@ -115,7 +115,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
     return parser
 
 
-def build_parser(*, prog: str = 'scripts/rax configure') -> argparse.ArgumentParser:
+def build_parser(*, prog: str = 'rax configure') -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=prog,
         description=__doc__,

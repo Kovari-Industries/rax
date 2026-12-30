@@ -46,6 +46,6 @@ Cartesian tools (`evo_follow_path`, `evo_move_eef`, `evo_move_pair`) target `lef
 
 ## Specialized helpers
 
-- **Gripper geometry & tabletop seating:** Use `api.gripper.load_gripper_profile()` (CAD pad/finger/housing clearance) and `api.tabletop` (`TablePlane`, `seating_target`, `seating_endpoint`, `guarded_touchdown` at default position gains).
+- **Gripper geometry & tabletop seating:** Use `api.gripper.load_gripper_profile()` (CAD pad/finger/housing clearance) and `api.tabletop` (`TablePlane`, `seating_target`, `seating_endpoint`, `guarded_touchdown`) — see [tabletop-contact](../tabletop-contact/SKILL.md) for per-arm tilted planes, nominal-gain surface probing, and contact-only impedance.
 - **Calibrated table slide:** `evo_normal_slide` applies a bounded table-normal correction when an operator-calibrated fixture and arm setup are configured.
-- **Cloth:** See [cloth-handling](../cloth-handling/SKILL.md) for bimanual flattening, folding, and recovery craft.
+- **Cloth:** See [cloth-handling](../cloth-handling/SKILL.md) for flattening, thin-cloth pickup, and recovery, and [cloth-folding](../cloth-folding/SKILL.md) for multi-stage folding choreography.

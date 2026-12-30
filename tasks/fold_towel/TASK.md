@@ -49,9 +49,9 @@ Inspect the initial scene before planning Fold 1:
 ## Skills
 
 Read `robot-interface`, `whole-body-control`, `object-localization`,
-`visual-servoing`, and `cloth-handling` for kinematic planning, surface
-probing, contact-only impedance rules, visual verification, and bimanual cloth
-craft.
+`visual-servoing`, `tabletop-contact`, `cloth-handling`, and `cloth-folding`
+for kinematic planning, surface probing, contact-only impedance rules, visual
+verification, cloth pickup/recovery, and multi-stage folding craft.
 
 ## Result
 

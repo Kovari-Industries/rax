@@ -28,6 +28,9 @@ if ! command -v uv >/dev/null; then
     UV_UNMANAGED_INSTALL="$HOME/.local/bin" sh "$tmp/install-uv.sh"
 fi
 uv sync --locked --group test
+mkdir -p "$HOME/.local/bin"
+ln -sfn "$PWD/scripts/rax" "$HOME/.local/bin/rax"
+ln -sfn "$PWD/scripts/rax" "$PWD/.venv/bin/rax"
 if "$local_cli"; then
     case "$(uname -m)" in aarch64|arm64) arch=arm64 ;; x86_64) arch=x64 ;; *) echo "Unsupported OpenCode architecture" >&2; exit 1 ;; esac
     pkg="cli-linux-$arch"
@@ -42,4 +45,4 @@ if "$local_cli"; then
     fi
 fi
 .venv/bin/python -m rax.harness.bwrap
-echo 'Ready. Activate with: source .venv/bin/activate'
+echo 'Ready. Run `rax --help` (ensure ~/.local/bin is on PATH, or activate with: source .venv/bin/activate).'

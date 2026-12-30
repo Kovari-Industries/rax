@@ -50,9 +50,11 @@ def test_task_entry_names(tmp_path):
         ("`vision_detect`", "unavailable MCP tool"),
         ('`ctx.value("new_missing_tool")`', "unavailable MCP tool"),
         ("`local-vision`", "unavailable skill"),
+        ("`rax run demo --gemini-provider google`", "unrecognized arguments"),
         ("`scripts/rax run demo --gemini-provider google`", "unrecognized arguments"),
         ("```bash\npython -m api.perception overlay\n```", "required"),
         ("`python -m api.perception removed`", "invalid choice"),
+        ("`rax run demo --session-hours many`", "invalid float"),
         ("`scripts/rax run demo --session-hours many`", "invalid float"),
     ],
 )

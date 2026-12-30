@@ -1,7 +1,7 @@
 """Fast, ground-truth-free pre-flight validator CLI for RAX controllers and scripts.
 
 Usable both inside generated agent workspaces (``python -m api.check``) and on the
-host (``scripts/rax check`` / ``python -m sdk.check``). Uses stdlib, NumPy, and
+host (``rax check`` / ``python -m sdk.check``). Uses stdlib, NumPy, and
 relative SDK imports only, with zero robot motion.
 
 Checks performed in one deterministic pass:

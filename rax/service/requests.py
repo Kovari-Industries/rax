@@ -1,4 +1,4 @@
-"""Agent -> operator requests (help, scene reset) answered from the dashboard or `scripts/rax reply`.
+"""Agent -> operator requests (help, scene reset) answered from the dashboard or `rax reply`.
 
 Files live in the session root, outside the agent's writable workspace:
 

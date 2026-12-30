@@ -99,6 +99,6 @@ Run these directly from the host repo checkout instead of spending agent turns o
 .venv/bin/python scripts/ci/run_evals.py
 
 # Scaffold or validate reusable task packs offline:
-scripts/rax task init <task> --with-references
-scripts/rax task check
+rax task init <task> --with-references
+rax task check
 ```

@@ -1,4 +1,4 @@
-"""Lightweight CLI argument definitions shared by the session launcher and `scripts/rax start`."""
+"""Lightweight CLI argument definitions shared by the session launcher and `rax start`."""
 from __future__ import annotations
 
 import argparse

@@ -307,7 +307,14 @@
       "palm_travel_m": 0.038,
       "normal_force_n": 4.4,
       "uncertainty_n": 0.8,
-      "z_score": 5.5
+      "z_score": 5.5,
+      "detection_mode": "differential",
+      "baseline_normal_force_n": 0.9,
+      "baseline_samples": 12,
+      "samples_observed": 48,
+      "peak_normal_force_n": 4.4,
+      "peak_z_score": 5.5,
+      "uncertainty_at_peak_n": 0.8
     },
     "insufficient_travel": {
       "ok": false,
@@ -336,24 +343,38 @@
       "palm_travel_m": -0.0012,
       "normal_force_n": 6.9,
       "uncertainty_n": 1.8,
-      "z_score": 3.83
+      "z_score": 3.83,
+      "detection_mode": "absolute",
+      "baseline_normal_force_n": null,
+      "baseline_samples": 0,
+      "samples_observed": 3,
+      "peak_normal_force_n": 6.9,
+      "peak_z_score": 3.83,
+      "uncertainty_at_peak_n": 1.8
     },
     "completed_no_contact": {
       "ok": false,
       "contact_detected": false,
       "contact_qualified": false,
-      "min_travel_met": false,
+      "min_travel_met": true,
       "side": "right",
       "reason": "completed",
       "contact_z_m": null,
       "contact_point_base": null,
-      "palm_z_m": null,
+      "palm_z_m": 0.785,
       "contact_pose_base": null,
-      "travel_m": null,
-      "palm_travel_m": null,
+      "travel_m": 0.06,
+      "palm_travel_m": 0.06,
       "normal_force_n": null,
       "uncertainty_n": null,
-      "z_score": null
+      "z_score": null,
+      "detection_mode": "differential",
+      "baseline_normal_force_n": 0.6,
+      "baseline_samples": 14,
+      "samples_observed": 120,
+      "peak_normal_force_n": 1.9,
+      "peak_z_score": 2.1,
+      "uncertainty_at_peak_n": 0.9
     }
   },
   "sam_requests": [

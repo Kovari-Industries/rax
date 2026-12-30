@@ -506,10 +506,15 @@ def _eval_scen_fold_towel_composition(root: Path) -> dict[str, Any]:
         assert (ws / "references/goal_ideal.jpg").is_file()
         assert "operator.escalation" in manifest["files"]["AGENTS.md"]["blocks"]
         agents = (ws / "AGENTS.md").read_text(encoding="utf-8")
+        tabletop = (ws / ".agents/skills/tabletop-contact/SKILL.md").read_text(encoding="utf-8")
         cloth = (ws / ".agents/skills/cloth-handling/SKILL.md").read_text(encoding="utf-8")
+        folding = (ws / ".agents/skills/cloth-folding/SKILL.md").read_text(encoding="utf-8")
         task = (ws / "TASK.md").read_text(encoding="utf-8")
         assert "TASK.md" in agents and "overrides general skills" in agents
-        assert "proof lift" in cloth and "request_operator" in cloth and "Never call `evo_set_impedance`" in cloth
+        assert "Never call `evo_set_impedance`" in tabletop and "evo_probe_surface" in tabletop
+        assert "proof lift" in cloth and "request_operator" in cloth
+        assert "Fold 1" in folding and "Fold 2" in folding
+        assert "tabletop-contact" in task and "cloth-handling" in task and "cloth-folding" in task
         assert "references/goal_ideal.jpg" in task and "Clear parked arms" in task and "Flatten and center first" in task
         # Navigation / elevator skills are omitted for tabletop fold_towel workspaces.
         for nav_skill in ("base-navigation", "doorway-traversal", "elevator-button-pressing"):

@@ -95,7 +95,10 @@ def test_generated_workspace_links_and_cli_guidance(tmp_path, cli, profile, robo
     assert not (ws/'.agents/skills/autonomous-control').exists()
     assert (ws/'.agents/skills/camera-inspection/SKILL.md').is_file() == (robot == 'evo-v3')
     assert (ws/'.agents/skills/visual-servoing/SKILL.md').is_file() == (robot == 'evo-v3')
-    assert 'cloth-handling' not in dict(setup.context()['robot']['first_reads'])
+    assert (ws/'.agents/skills/tabletop-contact/SKILL.md').is_file() == (robot == 'evo-v3')
+    assert (ws/'.agents/skills/cloth-folding/SKILL.md').is_file() == (robot == 'evo-v3')
+    first_reads = dict(setup.context()['robot']['first_reads'])
+    assert 'cloth-handling' not in first_reads and 'cloth-folding' not in first_reads
     instructions = (ws/'AGENTS.md').read_text()
     assert ('haiku' in instructions) == (cli == 'claude')
     assert ('invoke_subagent' in instructions) == (cli == 'agy')
@@ -173,16 +176,20 @@ def test_evo_v3_workspace_has_valid_links_no_outside_paths_and_observation_profi
 def test_cloth_pickup_and_autonomous_persistence_guidance(workspace_for):
     ws = workspace_for(Setup('evo-v3', cli='codex', observation_profile='rgbd', task='fold_towel'))
     agents = ' '.join((ws/'AGENTS.md').read_text().split())
+    tabletop = (ws/'.agents/skills/tabletop-contact/SKILL.md').read_text()
     cloth = (ws/'.agents/skills/cloth-handling/SKILL.md').read_text()
+    folding = (ws/'.agents/skills/cloth-folding/SKILL.md').read_text()
     visual = (ws/'.agents/skills/visual-servoing/SKILL.md').read_text()
     assert 'Instruction precedence:' in agents and 'Unconditional safety rules above always take precedence' in agents and 'TASK.md' in agents
     assert 'Contact-only impedance:' in agents
     assert 'Do not give up or stop the session' in agents
-    assert 'Never call `evo_set_impedance` before free-space moves or surface probes.' in cloth
+    assert 'Never call `evo_set_impedance` before free-space moves or surface probes.' in tabletop
+    assert 'evo_probe_surface' in tabletop and 'TablePlane' in tabletop
     assert 'evo_probe_surface' in cloth and 'proof lift' in cloth
     assert 'Clearing parked arms' in cloth and 'Flattening and centering first' in cloth
     assert 'Descend independently' in cloth and 'contact_stop' in cloth
-    assert '../cloth-handling/SKILL.md' in visual
+    assert 'Fold 1' in folding and 'Fold 2' in folding and 'anchor' in folding
+    assert '../tabletop-contact/SKILL.md' in visual and '../cloth-handling/SKILL.md' in visual
 
 
 def test_setup_propagates_station_guards_to_session_contract_and_sdk_loaders(tmp_path):

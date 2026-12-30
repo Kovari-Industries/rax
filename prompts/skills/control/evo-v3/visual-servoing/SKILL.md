@@ -10,9 +10,8 @@ Assume robot kinematics and cameras reporting `geometry_validated: true` are pre
 ## 1. Check contact capabilities first (contact-only impedance)
 
 Inspect `evo_capabilities` and `python -m api.perception dynamics --side left`:
-- **Contact-only impedance (per `AGENTS.md`):** Keep all free-space motion and surface
-  probes at default Evo position gains; reserve `evo_set_impedance` strictly for
-  confirmed contact segments (such as seated cloth gathers or on-table slides).
+- Follow [tabletop-contact](../tabletop-contact/SKILL.md) for nominal-gain surface probing,
+  per-arm tilted tabletop planes, and contact-only impedance rules.
 - Use `evo_probe_surface` (`Evo(ctx).probe_surface`) or `contact_stop` /
   `evo_normal_slide` only when `evo_capabilities.calibrated_force` is true and effort
   feedback is fresh. If force monitoring is unavailable upfront, pass
@@ -60,4 +59,4 @@ arms to low-torque rest poses via `Evo(ctx).safe_park(rest_targets, release_grip
 (which opens grippers with `retain=False` and moves via one `evo_move_body` request,
 compatible with guarded cooldown safe-park).
 
-See [object-localization](../object-localization/SKILL.md), [grasping](../grasping/SKILL.md), and [cloth-handling](../cloth-handling/SKILL.md).
+See [object-localization](../object-localization/SKILL.md), [grasping](../grasping/SKILL.md), [tabletop-contact](../tabletop-contact/SKILL.md), and [cloth-handling](../cloth-handling/SKILL.md).

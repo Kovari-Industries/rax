@@ -1,4 +1,4 @@
-"""Host operator controls for Evo sessions (`scripts/rax arm|disarm|status|requests|reply|ship`).
+"""Host operator controls for Evo sessions (`rax arm|disarm|status|requests|reply|ship`).
 
 Commands:
     arm [minutes]       enable the run bound to the newest Evo session (asks to confirm e-stop)
@@ -17,7 +17,7 @@ from rax.operator import arming, shipping
 from rax.service import requests as operator_requests
 from rax.storage_root import artifact_root
 
-USAGE = 'usage: scripts/rax arm [minutes] | disarm | status | requests | reply [text] | ship [--dry-run]'
+USAGE = 'usage: rax arm [minutes] | disarm | status | requests | reply [text] | ship [--dry-run]'
 
 
 def _ask(prompt: str) -> str:
