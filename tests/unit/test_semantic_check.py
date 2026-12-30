@@ -61,6 +61,8 @@ def test_transitive_impact_analysis_is_precise():
     )
     assert "prompts/skills/navigation/evo-v3/doorway-traversal/SKILL.md" in nav["transitively_impacted"]
     assert "prompts/skills/manipulation/evo-v3/cloth-handling/SKILL.md" not in nav["transitively_impacted"]
+    assert "prompts/skills/manipulation/evo-v3/cloth-folding/SKILL.md" not in nav["transitively_impacted"]
+    assert "prompts/skills/control/evo-v3/tabletop-contact/SKILL.md" not in nav["transitively_impacted"]
 
     block = semantic_check.impacted_documents(graph, ["prompts/blocks/agents/subagents.md"])
     assert "prompts/AGENTS.md" in block["directly_impacted"]

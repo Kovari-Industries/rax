@@ -681,11 +681,12 @@ def test_registry_workspace_and_python_helpers(tmp_path):
     for name in ("robot-interface", "whole-body-control", "live-stream"):
         assert f"(.agents/skills/{name}/SKILL.md)" in agents
     assert ".agents/skills/cloth-handling/" not in agents
+    assert ".agents/skills/cloth-folding/" not in agents
     skills = workspace / ".agents/skills"
     for name in (
-        "robot-interface", "whole-body-control", "grasping", "base-navigation",
-        "elevator-button-pressing", "doorway-traversal", "cloth-handling",
-        "object-localization", "live-stream",
+        "robot-interface", "whole-body-control", "grasping", "tabletop-contact",
+        "base-navigation", "elevator-button-pressing", "doorway-traversal",
+        "cloth-handling", "cloth-folding", "object-localization", "live-stream",
     ):
         assert (skills / name / "SKILL.md").is_file()
     assert not (skills / "towel-perception-trials").exists()

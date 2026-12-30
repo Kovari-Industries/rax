@@ -110,10 +110,12 @@ and the original count (`point_count`, `sample_count`, or `trajectory_count`).
 Set `include_trajectory` to `true` to inspect every sample.
 
 - **General control & cloth skills:** Live tool schemas (`tools.json`), units/frames,
-  execution, retained grips, and cloth/towel routines are documented in
-  [agent skills](../prompts/skills/README.md) (notably
-  [robot-interface](../prompts/skills/control/evo-v3/robot-interface/SKILL.md) and
-  [cloth-handling](../prompts/skills/manipulation/evo-v3/cloth-handling/SKILL.md)).
+  execution, retained grips, tabletop surface probing, and cloth/towel routines are
+  documented in [agent skills](../prompts/skills/README.md) (notably
+  [robot-interface](../prompts/skills/control/evo-v3/robot-interface/SKILL.md),
+  [tabletop-contact](../prompts/skills/control/evo-v3/tabletop-contact/SKILL.md),
+  [cloth-handling](../prompts/skills/manipulation/evo-v3/cloth-handling/SKILL.md), and
+  [cloth-folding](../prompts/skills/manipulation/evo-v3/cloth-folding/SKILL.md)).
   Optional lidar scene/elevator tools are covered in
   [Elevator primitives](evo/ELEVATOR_PRIMITIVES.md).
 - **SAM 3.1 (`api.vision.Sam`):** Inference runs in Evo's GPU process; RAX validates PNG
