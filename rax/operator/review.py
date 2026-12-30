@@ -578,6 +578,11 @@ def review_session(
                 "uncertainty_n": ps.get("uncertainty_n")
                 if ps.get("uncertainty_n") is not None
                 else cs.get("uncertainty_n"),
+                "detection_mode": ps.get("detection_mode"),
+                "baseline_normal_force_n": ps.get("baseline_normal_force_n"),
+                "peak_normal_force_n": ps.get("peak_normal_force_n"),
+                "peak_z_score": ps.get("peak_z_score"),
+                "uncertainty_at_peak_n": ps.get("uncertainty_at_peak_n"),
             }
         )
 
@@ -794,13 +799,20 @@ def format_review_markdown(report: Mapping[str, Any]) -> str:
             )
 
     if probes["items"]:
-        lines.extend(["", "## Surface probes", "| # | Time | Side | max_d (m) | min_z | Qualified | Travel (m) | z / sigma | Reason |", "|---:|---|---|---:|---:|---|---:|---|---|"])
+        lines.extend(["", "## Surface probes", "| # | Time | Side | max_d (m) | min_z | Qualified | Travel (m) | z / sigma (peak) | Mode | Reason |", "|---:|---|---|---:|---:|---|---:|---|---|---|"])
         for p in probes["items"]:
-            zs = f"{p['z_score']:.2f} / {p['uncertainty_n']:.2f}" if isinstance(p.get("z_score"), (int, float)) and isinstance(p.get("uncertainty_n"), (int, float)) else "-"
+            if isinstance(p.get("z_score"), (int, float)) and isinstance(p.get("uncertainty_n"), (int, float)):
+                zs = f"{p['z_score']:.2f} / {p['uncertainty_n']:.2f}"
+            elif isinstance(p.get("peak_z_score"), (int, float)) and isinstance(p.get("uncertainty_at_peak_n"), (int, float)):
+                pk_f = f" ({p['peak_normal_force_n']:.1f} N)" if isinstance(p.get("peak_normal_force_n"), (int, float)) else ""
+                zs = f"peak {p['peak_z_score']:.2f} / {p['uncertainty_at_peak_n']:.2f}{pk_f}"
+            else:
+                zs = "-"
             tr = f"{p['travel_m']:.4f}" if isinstance(p.get("travel_m"), (int, float)) else "-"
             md = f"{p['max_descent_m']:.3f}" if isinstance(p.get("max_descent_m"), (int, float)) else "-"
+            mode = str(p.get("detection_mode") or "-")
             lines.append(
-                f"| {p['action_num']} | {p['time']} | {p['side']} | {md} | {p['min_z_score']} | {p['qualified']} | {tr} | {zs} | {p['reason']} |"
+                f"| {p['action_num']} | {p['time']} | {p['side']} | {md} | {p['min_z_score']} | {p['qualified']} | {tr} | {zs} | {mode} | {p['reason']} |"
             )
 
     if grasps["items"]:

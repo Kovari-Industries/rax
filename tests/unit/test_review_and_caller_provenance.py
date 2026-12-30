@@ -118,11 +118,15 @@ def test_review_session_and_cli_scorecard(tmp_path, capsys):
     mcp_rows = [
         {"time": 1700000010.0, "event": "mcp_request", "call_id": "c0", "tool": "evo_observe", "arguments": {}, "caller": caller},
         {"time": 1700000011.0, "event": "mcp_result", "call_id": "c0", "tool": "evo_observe", "result": json.dumps({"ok": True, "cameras": {"base": {"path": "runtime/frames/frame001/base.jpg"}}})},
-        # Probe #1 qualified
+        # Probe #1 qualified + Probe #4 unqualified with peak diagnostics
         {"time": 1700000020.0, "event": "mcp_request", "call_id": "c1", "tool": "evo_probe_surface", "arguments": {"side": "left", "max_descent_m": 0.06, "min_z_score": 3.5}, "caller": caller},
         {"time": 1700000021.0, "event": "mcp_result", "call_id": "c1", "tool": "evo_probe_surface", "result": json.dumps({"action_id": "run-1"})},
         {"time": 1700000023.0, "event": "mcp_request", "call_id": "c2", "tool": "rax_wait_action", "arguments": {"action_id": "run-1"}},
-        {"time": 1700000024.0, "event": "mcp_result", "call_id": "c2", "tool": "rax_wait_action", "result": json.dumps({"action_id": "run-1", "state": "succeeded", "reason": "contact_detected", "probe_surface": {"contact_qualified": True, "travel_m": 0.022, "contact_z_m": 0.742, "z_score": 4.2, "uncertainty_n": 2.1, "reason": "contact_detected"}})},
+        {"time": 1700000024.0, "event": "mcp_result", "call_id": "c2", "tool": "rax_wait_action", "result": json.dumps({"action_id": "run-1", "state": "succeeded", "reason": "contact_detected", "probe_surface": {"contact_qualified": True, "travel_m": 0.022, "contact_z_m": 0.742, "z_score": 4.2, "uncertainty_n": 0.8, "detection_mode": "differential", "reason": "contact_detected"}})},
+        {"time": 1700000025.0, "event": "mcp_request", "call_id": "c1b", "tool": "evo_probe_surface", "arguments": {"side": "right", "max_descent_m": 0.06, "min_z_score": 3.5}, "caller": caller},
+        {"time": 1700000026.0, "event": "mcp_result", "call_id": "c1b", "tool": "evo_probe_surface", "result": json.dumps({"action_id": "run-4"})},
+        {"time": 1700000027.0, "event": "mcp_request", "call_id": "c2b", "tool": "rax_wait_action", "arguments": {"action_id": "run-4"}},
+        {"time": 1700000028.0, "event": "mcp_result", "call_id": "c2b", "tool": "rax_wait_action", "result": json.dumps({"action_id": "run-4", "state": "succeeded", "reason": "completed", "probe_surface": {"contact_qualified": False, "travel_m": 0.059, "z_score": None, "uncertainty_n": None, "detection_mode": "differential", "peak_normal_force_n": 2.4, "peak_z_score": 2.7, "uncertainty_at_peak_n": 0.89, "reason": "completed"}})},
         # Grasp #2 retain=True + Lift #3
         {"time": 1700000030.0, "event": "mcp_request", "call_id": "c3", "tool": "evo_set_grip", "arguments": {"side": "left", "position_rad": 0.0, "retain": True}, "caller": caller},
         {"time": 1700000031.0, "event": "mcp_result", "call_id": "c3", "tool": "evo_set_grip", "result": json.dumps({"action_id": "run-2"})},
@@ -165,10 +169,12 @@ def test_review_session_and_cli_scorecard(tmp_path, capsys):
 
     out_dir = tmp_path / "review_out"
     report = review_session(sess, evo_log=evo_log, output_dir=out_dir)
-    assert report["actions"]["succeeded"] == 3
+    assert report["actions"]["succeeded"] == 4
     assert len(report["actions"]["reversed_contact_guards"]) == 1
     assert report["actions"]["reversed_contact_guards"][0]["action_num"] == 3
-    assert report["probes"]["qualified"] == 1 and report["probes"]["total"] == 1
+    assert report["probes"]["qualified"] == 1 and report["probes"]["total"] == 2
+    assert report["probes"]["items"][1]["peak_z_score"] == 2.7
+    assert report["probes"]["items"][1]["detection_mode"] == "differential"
     assert report["grasps"]["retain_attempts"] == 1
     g0 = report["grasps"]["items"][0]
     assert g0["measured_rad"] == {"left": -0.021}
@@ -189,7 +195,9 @@ def test_review_session_and_cli_scorecard(tmp_path, capsys):
 
     md = format_review_markdown(report)
     assert "code/fold2_helper.py:plan_fold2" in md
-    assert "1/1 qualified" in md
+    assert "1/2 qualified" in md
+    assert "peak 2.70 / 0.89 (2.4 N)" in md
+    assert "differential" in md
     assert "cm_overruns=1" in md
     assert "upward contact guards" in md
 
