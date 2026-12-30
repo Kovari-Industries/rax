@@ -95,21 +95,6 @@ def test_registration_rejects_legacy_maps():
         fit_pair(obs, marks)
 
 
-def test_shadow_rejects_offsets_before_loading_native_library(tmp_path):
-    from rax.harness.shadow_check import NativeAgentModel, StationShadowContext
-
-    model = {"arm_joint_calibration": RULES}
-    with pytest.raises(ValueError, match="offset"):
-        NativeAgentModel("missing.so", "robot.urdf", recorded_model=model)
-    snapshot = {"root": tmp_path, "capabilities": {"model": model}, "status": {}, "observation": {}}
-    with pytest.raises(ValueError, match="offset"):
-        StationShadowContext(snapshot, workspace=tmp_path)
-    snapshot["capabilities"] = {}
-    snapshot["observation"] = {"cameras": {"left_arm": {"fk_joint_map": RULES}}}
-    with pytest.raises(ValueError, match="legacy wrist"):
-        StationShadowContext(snapshot, workspace=tmp_path)
-
-
 def test_mounted_wrist_passes_encoder_angles_unchanged(tmp_path, monkeypatch):
     cfg = {"left": {"file": str(tmp_path/"camera.evr"), "serial": "fixture",
                     "camera_in_palm": IDENTITY}}

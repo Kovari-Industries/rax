@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
-from sdk import dynamics_impedance as dyn
+from rax.robots.evo_v3 import dynamics_impedance as dyn
 from sdk.evo import Evo, EvoActionFailed
 from rax.robots.evo_v3.backend import EvoV3Backend
 from rax.robots.evo_v3.dynamics import finite_difference_jacobian, query_dynamics
@@ -396,22 +396,6 @@ def test_native_impedance_rejects_invalid_matrices(bad):
         dyn.native_impedance_matrix({"translational_stiffness_3x3": bad}, "translational_stiffness", 3)
 
 
-def test_effective_speed_scale_and_slowdown_never_exceed_requested():
-    from sdk.evo import effective_speed_scale, scale_pair_waypoints, slow_down_pair_waypoints
-
-    limits = {"left_joint1": 0.30, "right_joint1": 0.075}
-    assert effective_speed_scale(0.15, limits) == pytest.approx(0.15)
-    assert effective_speed_scale(0.03, limits) == pytest.approx(0.03)
-    assert effective_speed_scale(1.5, limits) == pytest.approx(1.0)
-    with pytest.raises(ValueError):
-        effective_speed_scale(0.0, limits)
-    wps = scale_pair_waypoints([{"speed_scale": 0.15}, {"speed_scale": 0.55}], limits)
-    assert [wp["speed_scale"] for wp in wps] == [0.15, 0.55]
-    # Rate-limit slowdown must never raise a speed already below min_speed_scale.
-    slower = slow_down_pair_waypoints([{"speed_scale": 0.10}], speed_factor=0.65, min_speed_scale=0.15)
-    assert slower[0]["speed_scale"] == pytest.approx(0.10)
-
-
 @pytest.mark.parametrize("gravity", [
     {"tau_gravity": [2.] * 7},
     {"gravity_nm": None, "tau_gravity": [2.] * 7},
@@ -455,90 +439,6 @@ def test_digest_estimates_from_torques_without_inventing_sag_measurements():
     assert digest["Fz_N"] == [4.,4.] and digest["T_c"] == [62.,8.]
     assert digest["sag_mm"] == [[0.,0.,0.],None] and digest["modes"] == "PPMMMMM"
     assert digest["peak_event_stamp_s"] == 2
-
-
-def test_sample_ik_and_select_ik_candidate_respect_bounds_and_preferences():
-    from sdk.evo import select_ik_candidate
-
-    cands = [
-        {"joints": {"left_joint6": 0.82, "left_joint4": 1.2}, "min_limit_margin_rad": 0.02, "distance_from_current_rad": 0.1, "gravity_torque_norm_nm": 4.0, "seed_label": "primary"},
-        {"joints": {"left_joint6": 0.20, "left_joint4": 1.0}, "min_limit_margin_rad": 0.35, "distance_from_current_rad": 0.4, "gravity_torque_norm_nm": 9.5, "seed_label": "swivel_1"},
-        {"joints": {"left_joint6": -0.10, "left_joint4": 0.9}, "min_limit_margin_rad": 0.25, "distance_from_current_rad": 0.5, "gravity_torque_norm_nm": 3.2, "seed_label": "swivel_2"},
-    ]
-    ctx = Mock()
-    ctx.value.return_value = {"joints": cands[0]["joints"], "candidates": cands}
-    got = Evo(ctx).sample_ik(
-        left={"position": [0.55, 0.15, 0.80], "quaternion_xyzw": [0, 0, 0, 1]},
-        seed_joints={"left_joint3": 0.2},
-        max_candidates=6,
-        joint_bounds={"left_joint6": [-0.8, 0.75]},
-    )
-    assert len(got) == 3
-    ctx.value.assert_called_once_with(
-        "evo_ik",
-        frame="base_link",
-        left={"position": [0.55, 0.15, 0.80], "quaternion_xyzw": [0, 0, 0, 1]},
-        seed_joints={"left_joint3": 0.2},
-        max_candidates=6,
-        joint_bounds={"left_joint6": [-0.8, 0.75]},
-    )
-    # Filtering out left_joint6=0.82 > 0.75 leaves swivel_1 and swivel_2.
-    bounds = {"left_joint6": (-0.8, 0.75)}
-    assert select_ik_candidate(got, preference="closest", joint_bounds=bounds)["seed_label"] == "swivel_1"
-    assert select_ik_candidate(got, preference="margin", joint_bounds=bounds)["seed_label"] == "swivel_1"
-    assert select_ik_candidate(got, preference="low_torque", joint_bounds=bounds)["seed_label"] == "swivel_2"
-    assert select_ik_candidate(got, preference="balanced", joint_bounds=bounds)["seed_label"] == "swivel_2"
-
-
-def test_set_impedance_preset_forwards_per_side_gain_and_stiffness_overrides():
-    calls = []
-    def value(tool, **kw):
-        calls.append((tool, kw))
-        return {"ok": True, "side": kw["side"], "valid_for_s": kw["valid_for_s"]}
-    trace = []
-    Evo(SimpleNamespace(value=value)).set_impedance_preset(
-        "compliant_surface",
-        required=True,
-        sides=("left", "right"),
-        valid_for_s=20.0,
-        kp_scale={"left_joint4": 1.15, "right_joint4": 1.10},
-        kd_scale={"left_joint4": 1.25},
-        target_stiffness_xyz_n_m=[450.0, 450.0, 120.0],
-        trace=trace,
-    )
-    assert len(calls) == 2
-    assert calls[0][1]["kp_scale"] == {"left_joint4": 1.15}
-    assert calls[0][1]["kd_scale"] == {"left_joint4": 1.25}
-    assert calls[0][1]["target_stiffness_xyz_n_m"] == [450.0, 450.0, 120.0]
-    assert calls[1][1]["kp_scale"] == {"right_joint4": 1.10}
-    assert "kd_scale" not in calls[1][1]
-    assert trace[0]["target_stiffness_xyz_n_m"] == [450.0, 450.0, 120.0]
-
-
-def test_solve_pair_ik_forwards_orientation_tolerance_and_joint_bounds():
-    calls = []
-    joints = {f"{s}_joint{i}": 0.1 for s in ("left", "right") for i in range(1, 8)}
-
-    def value(tool, **kw):
-        calls.append((tool, kw))
-        return {"joints": joints}
-
-    wp = {
-        "midpoint": [0.55, 0.0, 0.80],
-        "separation": [0.0, 0.30, 0.0],
-        "left_quaternion_xyzw": [0.0, 0.0, 0.0, 1.0],
-        "right_quaternion_xyzw": [0.0, 0.0, 0.0, 1.0],
-        "left_orientation_tolerance_rad": [0.05, 0.55, 0.05],
-        "right_orientation_tolerance_rad": [0.05, 0.45, 0.05],
-    }
-    sol, err, _ = Evo(SimpleNamespace(value=value)).solve_pair_ik(
-        wp, joint_bounds={"left_joint6": [-0.8, 0.75], "right_joint7": [-1.57, 1.12]}
-    )
-    assert err == "" and sol is not None
-    assert calls[0][0] == "evo_ik"
-    assert calls[0][1]["left"]["orientation_tolerance_rad"] == [0.05, 0.55, 0.05]
-    assert calls[0][1]["right"]["orientation_tolerance_rad"] == [0.05, 0.45, 0.05]
-    assert calls[0][1]["joint_bounds"] == {"left_joint6": [-0.8, 0.75], "right_joint7": [-1.57, 1.12]}
 
 
 def test_camera_aim_geometry_and_rotation_matrix_roundtrip():
@@ -585,177 +485,7 @@ def test_camera_aim_geometry_and_rotation_matrix_roundtrip():
         assert tol[2] > 1.0  # optical Z roll freedom maps strongly onto palm Z
 
 
-def test_parse_ik_failure_solve_ik_retry_and_aim_wrist_camera():
-    import json
-    from sdk.evo import DEFAULT_IK_ORIENTATION_TOL_RAD, parse_ik_failure
-
-    # 1) Parse structured EvoRefused + MCP wrapper + legacy plain string.
-    structured_err = {
-        "code": "refused",
-        "message": "model: IK target unreachable within tolerance and joint margin (left: pos_err=0.4mm[ok], ori_excess=0.280rad, limiting=left_joint6@upper)",
-        "details": {
-            "kind": "ik_unreachable",
-            "joint_margin_rad": 0.04,
-            "sides": {
-                "left": {
-                    "position_err_m": 0.0004,
-                    "orientation_err_rad": [0.28, -0.01, 0.02],
-                    "orientation_excess_rad": 0.28,
-                    "position_ok": True,
-                    "orientation_ok": False,
-                    "limiting_joint": "left_joint6",
-                    "limit_side": "upper",
-                    "margin_to_bound_rad": 0.0,
-                    "at_limit": True,
-                }
-            },
-        },
-    }
-    parsed = parse_ik_failure(RuntimeError("Evo refused operation: " + json.dumps(structured_err)))
-    assert parsed["kind"] == "ik_unreachable"
-    assert parsed["position_ok"] is True and parsed["orientation_ok"] is False
-    assert parsed["limiting_joint"] == "left_joint6" and parsed["limit_side"] == "upper"
-    assert parsed["max_position_err_m"] == 0.0004
-
-    wrapped = parse_ik_failure(
-        RuntimeError("MCP tool failed: " + json.dumps({"reason": "Evo refused operation: " + json.dumps(structured_err)}))
-    )
-    assert wrapped["limiting_joint"] == "left_joint6" and wrapped["position_ok"] is True
-
-    legacy = parse_ik_failure(RuntimeError('Evo refused operation: {"code":"refused","message":"IK target unreachable within tolerance"}'))
-    assert legacy["kind"] == "ik_unreachable" and legacy["details"] is None
-
-    # 2) solve_ik attaches default orientation_tolerance_rad, performs 1 diagnostic-guided retry when
-    #    position_ok=True & orientation_ok=False, and picks the best candidate.
-    calls = []
-    good_cand = {
-        "joints": {f"left_joint{i}": 0.1 for i in range(1, 8)},
-        "min_limit_margin_rad": 0.25,
-        "tightest_joint": "left_joint4",
-        "distance_from_current_rad": 0.4,
-        "gravity_torque_norm_nm": 6.0,
-    }
-
-    def value_retry(tool, **kw):
-        calls.append((tool, kw))
-        if len(calls) == 1:
-            raise RuntimeError("Evo refused operation: " + json.dumps(structured_err))
-        return {"joints": good_cand["joints"], "candidates": [good_cand]}
-
-    res = Evo(SimpleNamespace(value=value_retry)).solve_ik(
-        left={"position": [0.45, 0.22, 0.78], "quaternion_xyzw": [0, 0, 0, 1]},
-        joint_margin_rad=0.04,
-    )
-    assert res["ok"] is True and res["attempts"] == 2
-    assert calls[0][1]["left"]["orientation_tolerance_rad"] == list(DEFAULT_IK_ORIENTATION_TOL_RAD)
-    assert calls[0][1]["max_candidates"] == 4
-    # Retry widened axis 0 (0.28 + 0.04 = 0.32 > 0.12) and stepped margin to 0.025.
-    assert calls[1][1]["left"]["orientation_tolerance_rad"][0] >= 0.319
-    assert calls[1][1]["joint_margin_rad"] == 0.025
-
-    # 3) No blind retry when position itself is out of reach (position_ok=False, not at_limit).
-    far_calls = []
-    far_err = {
-        "code": "refused",
-        "message": "model: IK target unreachable (left: pos_err=450.0mm)",
-        "details": {
-            "kind": "ik_unreachable",
-            "sides": {
-                "left": {
-                    "position_err_m": 0.45,
-                    "orientation_err_rad": [0.0, 0.0, 0.0],
-                    "orientation_excess_rad": 0.0,
-                    "position_ok": False,
-                    "orientation_ok": True,
-                    "limiting_joint": "left_joint4",
-                    "limit_side": "lower",
-                    "margin_to_bound_rad": 0.2,
-                    "at_limit": False,
-                }
-            },
-        },
-    }
-
-    def value_far(tool, **kw):
-        far_calls.append((tool, kw))
-        raise RuntimeError("Evo refused operation: " + json.dumps(far_err))
-
-    far_res = Evo(SimpleNamespace(value=value_far)).solve_ik(
-        left={"position": [2.0, 0.2, 0.8], "quaternion_xyzw": [0, 0, 0, 1]},
-    )
-    assert far_res["ok"] is False and far_res["attempts"] == 1 and len(far_calls) == 1
-    assert far_res["failure"]["max_position_err_m"] == 0.45
-
-    # 4) aim_wrist_camera solves in one relaxed call with camera-cone tolerance mapped into palm frame.
-    aim_calls = []
-
-    def value_aim(tool, **kw):
-        aim_calls.append((tool, kw))
-        return {"joints": good_cand["joints"], "candidates": [good_cand]}
-
-    cam_in_palm = {
-        "position": [0.041856, -0.011312, -0.007442],
-        "quaternion_xyzw": [-0.092686, -0.092459, 0.691918, 0.710007],
-    }
-    aim_res = Evo(SimpleNamespace(value=value_aim)).aim_wrist_camera(
-        "left", [0.42, 0.22, 0.90], [0.68, 0.02, 0.72], cam_in_palm
-    )
-    assert aim_res["ok"] is True and len(aim_calls) == 1
-    assert aim_calls[0][1]["left"]["orientation_tolerance_rad"][2] > 1.0
-
-
-def test_transit_eef_chunks_large_move_and_impedance_retries_stationary_settle():
-    # 1) transit_eef solves relaxed IK and chunks a large rest-to-pose move via move_body_safe.
-    calls = []
-    solved_q = {f"left_joint{i}": 0.0 for i in range(1, 8)}
-    solved_q["left_joint4"] = 1.6  # large jump from 0.0 at slow velocity cap -> requires chunking
-
-    def value_transit(tool, **kw):
-        calls.append((tool, kw))
-        if tool == "evo_ik":
-            return {"joints": solved_q, "candidates": [{"joints": solved_q, "min_limit_margin_rad": 0.2}]}
-        if tool == "evo_status":
-            return {"state": {"positions": {f"left_joint{i}": 0.0 for i in range(1, 8)}}}
-        if tool == "evo_move_body":
-            return {"action_id": f"act-{len(calls)}", "state": "accepted"}
-        if tool in ("rax_wait_action", "evo_action_status"):
-            return {"action_id": kw["action_id"], "state": "succeeded", "physical_stop_verified": True}
-        raise AssertionError(f"unexpected tool {tool}")
-
-    res = Evo(SimpleNamespace(value=value_transit)).transit_eef(
-        left={"position": [0.40, 0.22, 0.76], "quaternion_xyzw": [0, 0, 0, 1]},
-        speed_scale=0.5,
-        joint_vel_limits={"left_joint4": 0.1},
-        max_horizon_s=15.0,
-    )
-    assert res["ok"] is True
-    move_calls = [kw for tool, kw in calls if tool == "evo_move_body"]
-    assert len(move_calls) >= 2  # split automatically instead of hitting a single-segment horizon/velocity error
-    assert move_calls[-1]["targets"]["left_joint4"] == 1.6
-
-    # 2) set_impedance_preset retries transient post-stop stationary refusal without masking faults.
-    imp_calls = []
-    trace = []
-
-    def value_imp(tool, **kw):
-        imp_calls.append((tool, kw))
-        if len(imp_calls) == 1:
-            raise RuntimeError('Evo refused operation: {"code":"refused","message":"impedance requires stationary robot and ready actuators"}')
-        return {"ok": True, "side": kw["side"], "valid_for_s": kw["valid_for_s"]}
-
-    Evo(SimpleNamespace(value=value_imp)).set_impedance_preset(
-        "nominal",
-        required=True,
-        sides=("left",),
-        valid_for_s=8.0,
-        stationary_backoff_s=(0.0, 0.0),
-        trace=trace,
-    )
-    assert len(imp_calls) == 2
-    assert any(ev.get("event") == "set_impedance_settle_retry" for ev in trace)
-
-
-def test_calibrated_contact_stop_validation_probe_dynamics_and_probe_surface():
+def test_calibrated_contact_stop_validation_move_eef_and_native_probe_surface():
     # 1) _validate_contact_stop enforces exact calibrated keys and rejects legacy tare fields.
     for bad in (
         CONTACT_STOP | {"mode": "relative_tare"},
@@ -767,218 +497,196 @@ def test_calibrated_contact_stop_validation_probe_dynamics_and_probe_surface():
         with pytest.raises(ValueError, match="contact_stop"):
             Evo(Mock()).follow_path("base_link", [], preview=True, contact_stop=bad)
 
-    # 2) probe_dynamics accepts calibrated dynamics_overlay force without micro_dynamics.
-    overlay = {"configured": True}
-    def value_overlay(tool, **kw):
-        assert tool == "evo_dynamics"
-        return {
-            "dynamics_overlay": overlay,
-            "external_wrench": {
-                "wrench_base": [0.1, -0.2, 0.3, 0.0, 0.0, 0.0],
-                "tau_ext_nm": [0.0] * 7,
-                "residual_torque_norm_nm": 0.05,
-                "calibrated_force": True,
-                "force_uncertainty_n": [0.9, 0.8, 0.7],
-            }
-        }
+    # 2) move_eef forwards server-side IK preference, bounds, and speed_scale options cleanly.
+    eef_calls = []
 
-    caps = {"tools": [{"name": "evo_dynamics"}], "calibrated_force": True, "dynamics_overlay": overlay}
-    def stale(tool, **kw):
-        reply = value_overlay(tool, **kw)
-        reply["external_wrench"]["calibrated_force"] = False
-        return reply
+    def value_eef(tool, **kw):
+        eef_calls.append((tool, kw))
+        if tool == "evo_move_eef":
+            return {"action_id": "eef-1", "state": "accepted"}
+        if tool == "evo_action_status":
+            return {"action_id": "eef-1", "state": "succeeded", "physical_stop_verified": True}
+        raise AssertionError(f"unexpected tool {tool}")
 
-    assert not Evo(SimpleNamespace(value=stale)).probe_dynamics(
-        caps, sag=False, contact=True, strict=True, require_calibrated_contact=True
-    )[1]
-    eff_sag, eff_contact, err = Evo(SimpleNamespace(value=value_overlay)).probe_dynamics(
-        caps, sag=False, contact=True, strict=True, require_calibrated_contact=True
+    res_eef = Evo(SimpleNamespace(value=value_eef)).move_eef(
+        "base_link",
+        left={"position": [0.45, 0.22, 0.78], "quaternion_xyzw": [0, 0, 0, 1]},
+        speed_scale=0.35,
+        joint_margin_rad=0.05,
+        joint_bounds={"left_joint6": [-0.8, 0.75]},
+        max_candidates=6,
+        preference="balanced",
     )
-    assert eff_sag is False and eff_contact is True and err is None
-    eff_sag2, eff_contact2, err2 = Evo(SimpleNamespace(value=value_overlay)).probe_dynamics(
-        caps, sag=True, contact=True, strict=False, require_calibrated_contact=True
+    assert res_eef["state"] == "succeeded"
+    assert eef_calls[0] == (
+        "evo_move_eef",
+        {
+            "frame": "base_link",
+            "left": {"position": [0.45, 0.22, 0.78], "quaternion_xyzw": [0, 0, 0, 1]},
+            "speed_scale": 0.35,
+            "joint_margin_rad": 0.05,
+            "joint_bounds": {"left_joint6": [-0.8, 0.75]},
+            "max_candidates": 6,
+            "preference": "balanced",
+        },
     )
-    assert eff_sag2 is False and eff_contact2 is True and err2 is None
 
-    # 3) probe_surface rejects unsafe fast speed_scale before calling any tool.
+    # 3) probe_surface rejects unsafe fast speed_scale, raw bool/float debounce_ticks, backoff_m, or invalid offsets before calling any tool.
     ctx_bad = Mock()
+    with pytest.raises(TypeError):
+        Evo(ctx_bad).probe_surface("left", backoff_m=0.002, contact_in_palm_m=[0.0, 0.0, -0.04])  # type: ignore[call-arg]
     with pytest.raises(ValueError, match="speed_scale"):
-        Evo(ctx_bad).probe_surface("left", speed_scale=0.5)
-    for offset in (None, [0., 0., 0.]):
+        Evo(ctx_bad).probe_surface("left", speed_scale=0.5, contact_in_palm_m=[0.0, 0.0, -0.04])
+    for offset in (None, [0.0, 0.0, 0.0]):
         with pytest.raises(ValueError, match="contact_in_palm_m"):
             Evo(ctx_bad).probe_surface("left", contact_in_palm_m=offset)
     with pytest.raises(ValueError, match="min_travel_m"):
-        Evo(ctx_bad).probe_surface("left", max_descent_m=0.02, min_travel_m=0.03, contact_in_palm_m=[0., 0., -.04])
+        Evo(ctx_bad).probe_surface("left", max_descent_m=0.02, min_travel_m=0.03, contact_in_palm_m=[0.0, 0.0, -0.04])
+    for bad_ticks in (True, 1.9, 0, 11):
+        with pytest.raises(ValueError, match="debounce_ticks"):
+            Evo(ctx_bad).probe_surface("left", debounce_ticks=bad_ticks, contact_in_palm_m=[0.0, 0.0, -0.04])
+    with pytest.raises(ValueError, match="max_normal_n"):
+        Evo(ctx_bad).probe_surface("left", max_normal_n=True, contact_in_palm_m=[0.0, 0.0, -0.04])
+    with pytest.raises(ValueError, match="max_candidates"):
+        Evo(ctx_bad).move_eef("base_link", left={"position": [0.45, 0.2, 0.8], "quaternion_xyzw": [0, 0, 0, 1]}, max_candidates=True)
     ctx_bad.value.assert_not_called()
 
-    # 4) probe_surface preview=True previews calibrated contact_stop without impedance or motion.
+    # 4) probe_surface preview_only=True previews native evo_probe_surface with zero impedance calls.
     prev_calls = []
 
     def value_prev(tool, **kw):
         prev_calls.append((tool, kw))
-        if tool == "evo_fk":
-            return {"poses": {"left_palm": {"position": [0.45, 0.2, 0.80], "quaternion_xyzw": [0, 0, 0, 1]}}}
-        if tool == "evo_preview":
-            return {"valid": True}
-        raise AssertionError(f"unexpected tool {tool}")
+        assert tool == "evo_preview"
+        return {"valid": True, "duration_s": 1.4}
 
-    prev_res = Evo(SimpleNamespace(value=value_prev)).probe_surface("left", preview=True, contact_in_palm_m=[0., 0., -.04])
-    assert prev_res["ok"] is True and prev_res["preview_only"] is True
-    assert [t for t, _ in prev_calls] == ["evo_fk", "evo_preview"]
-    cs = prev_calls[1][1]["action"]["contact_stop"]
-    assert set(cs) == {"side", "normal_base", "max_normal_n", "min_z_score", "debounce_ticks"}
-    assert cs["max_normal_n"] == pytest.approx(4.0)
-    assert cs["min_z_score"] == pytest.approx(3.5)
-    assert cs["debounce_ticks"] == 3
+    prev_res = Evo(SimpleNamespace(value=value_prev)).probe_surface(
+        "left", preview_only=True, contact_in_palm_m=[0.0, 0.0, -0.04]
+    )
+    assert prev_res["ok"] is True and prev_res["preview_only"] is True and prev_res["duration_s"] == 1.4
+    assert [t for t, _ in prev_calls] == ["evo_preview"]
+    act = prev_calls[0][1]["action"]
+    assert act["kind"] == "probe_surface" and act["side"] == "left" and "backoff_m" not in act
+    assert act["max_normal_n"] == pytest.approx(4.0) and act["min_z_score"] == pytest.approx(3.5)
+    assert act["debounce_ticks"] == 3 and act["contact_in_palm_m"] == [0.0, 0.0, -0.04]
 
-    # 5) Live probe_surface applies compliant_surface, descends with calibrated contact_stop, backs off, and transforms Z.
+    # 5) Replay frozen native Evo probe_surface response fixtures (qualified, insufficient_travel, completed_no_contact).
+    from pathlib import Path
+    fixtures = json.loads(Path("rax/robots/evo_v3/protocol_fixtures.json").read_text(encoding="utf-8"))
+    probe_fixtures = fixtures["probe_surface_responses"]
+
+    def _wrap_probe_receipt(action_id: str, ps: dict) -> dict:
+        contact_stop = (
+            {
+                "source_us": 123456,
+                "side": ps["side"],
+                "normal_force_n": ps["normal_force_n"],
+                "uncertainty_n": ps["uncertainty_n"],
+                "z_score": ps["z_score"],
+                "force_source": "dynamics_overlay",
+                "consecutive_hits": 3,
+                "contact_pose_base": ps["contact_pose_base"],
+            }
+            if ps.get("contact_detected")
+            else None
+        )
+        return {
+            "action_id": action_id,
+            "state": "succeeded",
+            "reason": "contact_detected" if ps.get("contact_detected") else "completed",
+            "physical_stop_verified": True,
+            "contact_stop": contact_stop,
+            "probe_surface": ps,
+        }
+
     live_calls = []
-    contact_pose = {"position": [0.45, 0.2, 0.762], "quaternion_xyzw": [0.0, 0.0, 0.0, 1.0]}
 
     def value_live(tool, **kw):
         live_calls.append((tool, kw))
-        if tool == "evo_fk":
-            z = [0.80, 0.761, 0.7625][sum(t == "evo_follow_path" for t, _ in live_calls)]
-            return {"poses": {"left_palm": {"position": [0.45, 0.2, z], "quaternion_xyzw": [0, 0, 0, 1]}}}
-        if tool == "evo_set_impedance":
-            return {"ok": True, "side": kw["side"], "valid_for_s": kw["valid_for_s"]}
-        if tool == "evo_follow_path":
-            return {"action_id": f"act-{len(live_calls)}", "state": "accepted"}
-        if tool in ("rax_wait_action", "evo_action_status"):
-            if kw["action_id"] == "act-3":
-                return {
-                    "action_id": kw["action_id"],
-                    "state": "succeeded",
-                    "reason": "contact_detected",
-                    "physical_stop_verified": True,
-                    "contact_stop": {
-                        "source_us": 123456,
-                        "side": "left",
-                        "normal_force_n": 4.4,
-                        "uncertainty_n": 0.8,
-                        "z_score": 5.5,
-                        "ridge_adapted": False,
-                        "force_source": "dynamics_overlay",
-                        "consecutive_hits": 3,
-                        "contact_pose_base": contact_pose,
-                    },
-                }
-            return {
-                "action_id": kw["action_id"],
-                "state": "succeeded",
-                "reason": "completed",
-                "physical_stop_verified": True,
-            }
+        if tool == "evo_probe_surface":
+            return {"action_id": "probe-1", "state": "accepted"}
+        if tool == "evo_action_status":
+            return _wrap_probe_receipt("probe-1", probe_fixtures["qualified_contact"])
         raise AssertionError(f"unexpected tool {tool}")
 
     res = Evo(SimpleNamespace(value=value_live)).probe_surface(
-        "left",
-        max_descent_m=0.06,
-        backoff_m=0.002,
-        contact_in_palm_m=[0.0, 0.0, -0.04],
+        "left", max_descent_m=0.06, contact_in_palm_m=[0.0, 0.0, -0.04]
     )
-    assert res["ok"] is True and res["contact_detected"] is True and res["confirmed_surface"] is True
-    assert res["palm_z_m"] == pytest.approx(0.762)
-    assert res["surface_z_m"] == pytest.approx(0.722)
-    assert res["travel_m"] == pytest.approx(0.038)
-    assert res["palm_travel_m"] == pytest.approx(0.038)
-    assert res["normal_force_n"] == pytest.approx(4.4)
-    assert res["uncertainty_n"] == pytest.approx(0.8)
-    assert res["z_score"] == pytest.approx(5.5)
-    assert res["backed_off_m"] == pytest.approx(0.0015)
-    imp = [kw for t, kw in live_calls if t == "evo_set_impedance"]
-    assert [k["preset"] for k in imp] == ["compliant_surface"] * 2
-    moves = [kw for t, kw in live_calls if t == "evo_follow_path"]
-    assert len(moves) == 2
-    assert "mode" not in moves[0]["contact_stop"]
-    assert moves[1]["waypoints"][0]["left"]["position"][2] == pytest.approx(0.763)
+    assert res["ok"] is True and res["contact_detected"] is True
+    assert res["contact_qualified"] is True and res["min_travel_met"] is True
+    assert res["contact_z_m"] == pytest.approx(probe_fixtures["qualified_contact"]["contact_z_m"])
+    assert res["travel_m"] == pytest.approx(probe_fixtures["qualified_contact"]["travel_m"])
+    assert res["action_id"] == "probe-1"
+    assert not any(t == "evo_set_impedance" for t, _ in live_calls)
+    assert [t for t, _ in live_calls] == ["evo_probe_surface", "evo_action_status"]
 
-    # 6) No-contact completion returns ok=False without backing off.
-    no_hit_moves = []
-
+    # 6) No-contact completion returns ok=False, contact_qualified=False, and contact_z_m=None.
     def value_miss(tool, **kw):
-        if tool == "evo_fk":
-            return {"poses": {"right_palm": {"position": [0.45, -0.2, 0.80], "quaternion_xyzw": [0, 0, 0, 1]}}}
-        if tool == "evo_set_impedance":
-            return {"ok": True, "side": kw["side"], "valid_for_s": kw["valid_for_s"]}
-        if tool == "evo_follow_path":
-            no_hit_moves.append(kw)
+        if tool == "evo_probe_surface":
             return {"action_id": "miss-1", "state": "accepted"}
-        if tool in ("rax_wait_action", "evo_action_status"):
-            return {
-                "action_id": "miss-1",
-                "state": "succeeded",
-                "reason": "completed",
-                "physical_stop_verified": True,
-                "contact_stop": None,
-            }
+        if tool == "evo_action_status":
+            return _wrap_probe_receipt("miss-1", probe_fixtures["completed_no_contact"])
         raise AssertionError(f"unexpected tool {tool}")
 
-    miss = Evo(SimpleNamespace(value=value_miss)).probe_surface("right", contact_in_palm_m=[0., 0., -.04])
-    assert miss["ok"] is False and miss["contact_detected"] is False and miss["confirmed_surface"] is False
-    assert miss["backed_off_m"] == 0.0
-    assert len(no_hit_moves) == 1
-    assert miss["surface_z_m"] is None and miss["surface_point_base"] is None and miss["contact_pose_base"] is None
+    miss = Evo(SimpleNamespace(value=value_miss)).probe_surface("right", contact_in_palm_m=[0.0, 0.0, -0.04])
+    assert miss["ok"] is False and miss["contact_detected"] is False and miss["contact_qualified"] is False
+    assert miss["contact_z_m"] is None
 
-    # 7) Free-space force trigger with zero/upward palm travel preserves stop evidence but rejects surface measurement.
-    false_moves = []
-
+    # 7) Free-space force trigger before min_travel_m preserves stop evidence but rejects qualification.
     def value_false_trigger(tool, **kw):
-        if tool == "evo_fk":
-            return {"poses": {"left_palm": {"position": [0.5066, 0.2965, 0.8870], "quaternion_xyzw": [0, 0, 0, 1]}}}
-        if tool == "evo_set_impedance":
-            return {"ok": True, "side": kw["side"], "valid_for_s": kw["valid_for_s"]}
-        if tool == "evo_follow_path":
-            false_moves.append(kw)
+        if tool == "evo_probe_surface":
             return {"action_id": "false-1", "state": "accepted"}
-        if tool in ("rax_wait_action", "evo_action_status"):
-            return {
-                "action_id": "false-1",
-                "state": "succeeded",
-                "reason": "contact_detected",
-                "physical_stop_verified": True,
-                "contact_stop": {
-                    "source_us": 123456,
-                    "side": "left",
-                    "normal_force_n": 6.9,
-                    "uncertainty_n": 1.8,
-                    "z_score": 3.83,
-                    "ridge_adapted": False,
-                    "force_source": "dynamics_overlay",
-                    "consecutive_hits": 3,
-                    "contact_pose_base": {
-                        "position": [0.5080, 0.2967, 0.8882],
-                        "quaternion_xyzw": [0.0, 0.0, 0.0, 1.0],
-                    },
-                },
-            }
+        if tool == "evo_action_status":
+            return _wrap_probe_receipt("false-1", probe_fixtures["insufficient_travel"])
         raise AssertionError(f"unexpected tool {tool}")
 
     false_res = Evo(SimpleNamespace(value=value_false_trigger)).probe_surface(
-        "left", max_descent_m=0.10, backoff_m=0.002, contact_in_palm_m=[0., 0., -.04],
+        "left", max_descent_m=0.10, contact_in_palm_m=[0.0, 0.0, -0.04]
     )
-    assert false_res["ok"] is False
-    assert false_res["contact_detected"] is True
-    assert false_res["confirmed_surface"] is False
-    assert false_res["reason"] == "unconfirmed_free_space_trigger"
-    assert false_res["surface_z_m"] is None and false_res["surface_point_base"] is None
-    assert false_res["travel_m"] == pytest.approx(-0.0012)
-    assert false_res["palm_travel_m"] == pytest.approx(-0.0012)
-    assert false_res["backed_off_m"] == 0.0
-    assert len(false_moves) == 1
+    assert false_res["ok"] is False and false_res["contact_detected"] is True
+    assert false_res["contact_qualified"] is False and false_res["min_travel_met"] is False
+    assert false_res["reason"] == "insufficient_travel_before_contact"
+    assert false_res["contact_z_m"] is None
 
 
-@pytest.mark.parametrize("reason", ["path preparation exceeded time budget", "preparation horizon", "joint velocity limit"])
-@pytest.mark.parametrize("length", [1, 2])
-def test_guarded_pair_refusal_never_executes_an_unguarded_prefix(monkeypatch, reason, length):
-    model = Evo(Mock())
+@pytest.mark.parametrize("fixture_key", ["insufficient_travel", "completed_no_contact"])
+def test_run_sequence_aborts_immediately_on_unqualified_probe_surface(fixture_key):
+    from pathlib import Path
+
+    fixtures = json.loads(Path("rax/robots/evo_v3/protocol_fixtures.json").read_text(encoding="utf-8"))
+    ps = fixtures["probe_surface_responses"][fixture_key]
+    probe_receipt = {
+        "action_id": f"probe-{fixture_key}",
+        "state": "succeeded",
+        "reason": "contact_detected" if ps.get("contact_detected") else "completed",
+        "physical_stop_verified": True,
+        "contact_stop": {"side": ps["side"], "normal_force_n": ps["normal_force_n"], "z_score": ps["z_score"]} if ps.get("contact_detected") else None,
+        "probe_surface": ps,
+    }
     calls = []
 
-    def refuse(frame, waypoints, **kw):
-        calls.append(kw["contact_stop"])
-        raise RuntimeError(reason)
+    class SeqCtx:
+        supports_wait_action = False
 
-    monkeypatch.setattr(model, "move_pair", refuse)
-    with pytest.raises(RuntimeError, match=reason):
-        model.move_pair_safe([{"speed_scale": .2}] * length, contact_stop=CONTACT_STOP)
-    assert calls == [CONTACT_STOP]
+        def value(self, tool, **kw):
+            calls.append(tool)
+            if tool == "evo_status":
+                return {"armed": True, "feedback_fresh": True, "motion_blocked": False, "active_action": None, "state": {}}
+            if tool == "evo_probe_surface":
+                return {"action_id": probe_receipt["action_id"], "state": "accepted"}
+            if tool == "evo_action_status":
+                return probe_receipt
+            if tool == "evo_observe":
+                return {"ok": True, "observation_id": "obs-after", "cameras": {}}
+            raise AssertionError(f"Subsequent step must not run after unqualified probe; got {tool}")
+
+    steps = [
+        {"kind": "probe_surface", "side": "left", "max_descent_m": 0.06, "contact_in_palm_m": [0.0, 0.0, -0.04]},
+        {"kind": "follow_path", "frame": "base_link", "waypoints": [{"left": {"position": [0.45, 0.2, 0.72], "quaternion_xyzw": [0, 0, 0, 1]}}]},
+    ]
+    out = Evo(SeqCtx()).run_sequence(steps)
+    assert out["ok"] is False
+    assert out["failed_step"] == 0 and out["failed_kind"] == "probe_surface"
+    assert out["failure_result"]["probe_surface"] == ps
+    if probe_receipt.get("contact_stop") is not None:
+        assert out["failure_result"]["contact_stop"] == probe_receipt["contact_stop"]
+    assert "evo_follow_path" not in calls

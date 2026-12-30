@@ -38,7 +38,8 @@ class MCPTransport:
                 result = {'tools': self._list_tools(request.get('params'))}
             elif method == 'tools/call':
                 params = request['params']
-                result = self.dispatcher.call(params['name'], params.get('arguments', {}))
+                meta = params.get('_meta') if isinstance(params, dict) else None
+                result = self.dispatcher.call(params['name'], params.get('arguments', {}), meta=meta)
             else:
                 raise PermissionError('Unsupported method')
             return {'jsonrpc': '2.0', 'id': ident, 'result': result}

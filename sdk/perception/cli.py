@@ -18,7 +18,7 @@ from typing import Any
 import cv2
 import numpy as np
 
-from ..geometry import as_vector, pose_to_se3, triangulate, unit_vector
+from ..geometry import as_matrix, as_vector, is_finite_number, pose_to_se3, triangulate, unit_vector
 from .camera import (
     backproject_depth,
     backproject_pixel_window,
@@ -840,101 +840,88 @@ def cli_dynamics(
     action_id: str | None = None,
     link: str | None = None,
 ) -> dict[str, Any]:
-    from ..dynamics_impedance import (
-        ActuatorImpedanceConfig,
-        compute_task_impedance,
-        jetson105_default,
-        native_impedance_matrix,
-        predict_gravity_sag,
-    )
-    from ..evo import arm_joints, finite_difference_jacobian
-
     if side not in ("left", "right"):
         raise ValueError("side must be 'left' or 'right'")
     caps = ctx.value("evo_capabilities")
     raw_tools = caps.get("tools", ())
     tool_names = {t["name"] if isinstance(t, dict) else t for t in raw_tools}
+    if "evo_dynamics" not in tool_names:
+        return {
+            "ok": False,
+            "side": side,
+            "frame": "base_link",
+            "source": "unavailable",
+            "error": "evo_dynamics is not advertised by this Evo runtime",
+        }
 
-    summary: dict[str, Any] = {"ok": True, "side": side, "frame": "base_link"}
-    if "evo_dynamics" in tool_names:
-        args: dict[str, Any] = {"side": side}
-        if action_id:
-            args["action_id"] = action_id
-        if link:
-            args["link"] = link
-        dyn = dict(ctx.value("evo_dynamics", **args))
-        summary["source"] = "evo_dynamics"
-        if dyn.get("frame"):
-            summary["frame"] = dyn["frame"]
-        raw_tau = dyn.get("gravity_nm") if dyn.get("gravity_nm") is not None else dyn.get("tau_gravity")
-        if raw_tau is not None:
-            summary["gravity_nm"] = [round(float(v), 4) for v in raw_tau]
-        raw_wrench = dyn.get("wrench_base")
-        if raw_wrench is None and isinstance(dyn.get("external_wrench"), dict):
-            raw_wrench = dyn["external_wrench"].get("wrench_base")
-        if raw_wrench is not None:
-            summary["wrench_base"] = [round(float(v), 4) for v in raw_wrench]
-        for extra_key in (
-            "gain_source",
-            "geometry_gain_source",
-            "telemetry_stamp_us",
-            "micro_dynamics",
-            "normal_force_n",
-            "force_uncertainty_n",
-            "contact_detected",
-        ):
-            if extra_key in dyn and dyn[extra_key] is not None:
-                summary[extra_key] = dyn[extra_key]
+    args: dict[str, Any] = {"side": side}
+    if action_id:
+        args["action_id"] = action_id
+    if link:
+        args["link"] = link
+    dyn = dict(ctx.value("evo_dynamics", **args))
+    summary: dict[str, Any] = {
+        "ok": True,
+        "side": side,
+        "frame": dyn.get("frame") or "base_link",
+        "source": "evo_dynamics",
+    }
+    raw_tau = dyn.get("gravity_nm") if dyn.get("gravity_nm") is not None else dyn.get("tau_gravity")
+    if raw_tau is not None:
+        summary["gravity_nm"] = [round(float(v), 4) for v in raw_tau]
+    raw_wrench = dyn.get("wrench_base")
+    if raw_wrench is None and isinstance(dyn.get("external_wrench"), dict):
+        raw_wrench = dyn["external_wrench"].get("wrench_base")
+    if raw_wrench is not None:
+        summary["wrench_base"] = [round(float(v), 4) for v in raw_wrench]
+    for extra_key in (
+        "gain_source",
+        "geometry_gain_source",
+        "telemetry_stamp_us",
+        "micro_dynamics",
+        "normal_force_n",
+        "force_uncertainty_n",
+        "contact_detected",
+        "min_singular_value",
+        "manipulability",
+    ):
+        if extra_key in dyn and dyn[extra_key] is not None:
+            summary[extra_key] = dyn[extra_key]
 
-        native_source = str(dyn.get("geometry_gain_source") or dyn.get("gain_source") or "evo_dynamics")
-        fallback_config = ActuatorImpedanceConfig.from_evo_dynamics(side, dyn) or jetson105_default(side)
-        jac = np.asarray(dyn["jacobian_6x7"], dtype=float) if "jacobian_6x7" in dyn else None
-
-        stiffness = native_impedance_matrix(dyn, "translational_stiffness", 3)
-        if stiffness is not None:
-            summary["stiffness_n_m"] = [round(float(v), 2) for v in np.diag(stiffness)]
-            summary["stiffness_source"] = native_source
-        elif jac is not None:
-            damping = float(dyn.get("compliance_regularizer", 1e-5))
-            imp = compute_task_impedance(jac, fallback_config, damping=damping)
-            summary["stiffness_n_m"] = [round(float(v), 2) for v in np.diag(imp["K_trans"])]
-            summary["stiffness_source"] = f"offline_estimate:{fallback_config.source}"
-
-        native_sag = dyn.get("gravity_sag")
+    native_source = str(dyn.get("geometry_gain_source") or dyn.get("gain_source") or "evo_dynamics")
+    stiff_entry = dyn.get("translational_stiffness_3x3")
+    if stiff_entry is None:
+        stiff_entry = dyn.get("translational_stiffness")
+    stiff_mat = stiff_entry.get("matrix") if isinstance(stiff_entry, dict) else stiff_entry
+    if stiff_mat is not None:
+        mat = as_matrix(stiff_mat, 3, 3)
+        if not np.allclose(mat, mat.T, rtol=0.0, atol=1e-5):
+            raise ValueError("translational_stiffness matrix must be symmetric")
+        sym = 0.5 * (mat + mat.T)
+        if float(np.min(np.linalg.eigvalsh(sym))) <= 0.0:
+            raise ValueError("translational_stiffness matrix must be symmetric positive-definite")
+        summary["stiffness_n_m"] = [round(float(sym[i, i]), 2) for i in range(3)]
+        summary["stiffness_source"] = native_source
+    elif dyn.get("translational_stiffness_diagonal") is not None:
+        diag_raw = dyn["translational_stiffness_diagonal"]
         if (
-            isinstance(native_sag, dict)
-            and isinstance(native_sag.get("cartesian_mm"), (list, tuple))
-            and len(native_sag["cartesian_mm"]) >= 3
-            and all(isinstance(v, (int, float)) and np.isfinite(float(v)) for v in native_sag["cartesian_mm"][:3])
+            not isinstance(diag_raw, (list, tuple))
+            or len(diag_raw) != 3
+            or not all(is_finite_number(v) and float(v) > 0.0 for v in diag_raw)
         ):
-            summary["sag_mm"] = [round(float(v), 3) for v in native_sag["cartesian_mm"][:3]]
-            summary["sag_source"] = native_source
-        elif jac is not None and raw_tau is not None:
-            sag = predict_gravity_sag(jac, np.asarray(raw_tau, dtype=float), fallback_config)
-            summary["sag_mm"] = [round(float(v), 3) for v in sag["sag_mm"]]
-            summary["sag_source"] = f"offline_estimate:{fallback_config.source}"
-        return summary
+            raise ValueError("translational_stiffness_diagonal must contain 3 positive finite numbers")
+        summary["stiffness_n_m"] = [round(float(v), 2) for v in diag_raw]
+        summary["stiffness_source"] = native_source
 
-    # Fallback when native evo_dynamics is not advertised: FK finite-difference Jacobian.
-    config = jetson105_default(side)
-    status = ctx.value("evo_status")
-    positions = status["state"]["positions"]
-    target_link = link or f"{side}_palm"
-
-    def _fk(q: dict[str, float]) -> dict[str, Any]:
-        return ctx.value("evo_fk", joints=q, links=[target_link])["poses"]
-
-    jac = finite_difference_jacobian(_fk, positions, side, link=target_link)
-    imp = compute_task_impedance(jac, config)
-    summary.update(
-        source="finite_difference_fk",
-        joint_names=list(arm_joints(side)),
-        stiffness_n_m=[round(float(v), 2) for v in np.diag(imp["K_trans"])],
-        stiffness_source=f"offline_estimate:{config.source}",
-        gravity_nm=None,
-        sag_mm=None,
-        sag_source=None,
-    )
+    native_sag = dyn.get("gravity_sag")
+    if (
+        isinstance(native_sag, dict)
+        and isinstance(native_sag.get("cartesian_mm"), (list, tuple))
+        and len(native_sag["cartesian_mm"]) >= 3
+        and all(isinstance(v, (int, float)) and np.isfinite(float(v)) for v in native_sag["cartesian_mm"][:3])
+    ):
+        summary["sag_mm"] = [round(float(v), 3) for v in native_sag["cartesian_mm"][:3]]
+        summary["sag_source"] = native_source
     return summary
 
 

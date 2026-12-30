@@ -53,7 +53,7 @@ def test_task_entry_names(tmp_path):
         ("`scripts/rax run demo --gemini-provider google`", "unrecognized arguments"),
         ("```bash\npython -m api.perception overlay\n```", "required"),
         ("`python -m api.perception removed`", "invalid choice"),
-        ("`scripts/rax learn demo --trials many`", "invalid int"),
+        ("`scripts/rax run demo --session-hours many`", "invalid float"),
     ],
 )
 def test_invalid_interfaces(tmp_path, example, reason):
@@ -83,7 +83,7 @@ def test_ownership_changes_are_detected():
 
 def test_station_and_task_instructions():
     station = (ROOT / "docs/EVO_V3.md").read_text()
-    assert "two Yubi hands" in station
+    assert "OpenArm default; Yubi optional" in station
     assert "jetson-112" not in station.lower()
     for skill in (ROOT / "prompts/skills").rglob("*.md"):
         assert "jetson-112" not in skill.read_text().lower(), skill

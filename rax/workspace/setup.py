@@ -42,6 +42,11 @@ CAPABILITIES = {
     'gemini_or_agy': lambda setup: bool(setup.gemini or setup.cli == 'agy'),
     'depth': lambda setup: bool(setup.camera_geometry),
     'allow_network': lambda setup: bool(setup.allow_network),
+    'navigation': lambda setup: (
+        'drivetrain' not in setup.fixed_sim_joints
+        and 'base' not in setup.fixed_sim_joints
+        and setup.task != 'fold_towel'
+    ),
 }
 
 
@@ -138,6 +143,7 @@ class Setup:
             'gemini': self.gemini,
             'local_vision': self.local_vision,
             'allow_network': self.allow_network,
+            'navigation': self.satisfies('navigation'),
             'vision_menu': self.vision_menu,
             'robot': ROBOT_FACTS[self.robot],
         }

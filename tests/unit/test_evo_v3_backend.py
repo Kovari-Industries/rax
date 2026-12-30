@@ -258,9 +258,63 @@ def test_retention_survives_other_hand_retry_and_is_not_restored_after_a_stop(tm
     rpc.side_effect = None
     client.call("evo_hold", {})
     assert rpc.call_args.kwargs == {"timeout": .2}
+    assert not client._required_grips
     client.call("evo_set_grip", dict(release, side="right"))
     assert "required_grips" not in rpc.call_args.kwargs
     assert not client._required_grips
+
+
+def test_explicit_stop_clears_required_grips_for_both_hands_while_unexpected_loss_stays_locked(tmp_path):
+    client = EvoV3Backend(SimpleNamespace(root=tmp_path, backend_options={}))
+    client.lease.session_id = "test-session"
+    rpc = client.lease.rpc = Mock(return_value={"state": "accepted", "action_id": "a"})
+    client.call("evo_set_grip", {"side": "both", "position_rad": 0., "retain": True})
+    assert client._required_grips == {"left_finger_joint1": 0., "right_finger_joint1": 0.}
+    # Unexpected loss on Evo still fails closed before explicit stop/release.
+    rpc.side_effect = EvoRefused("missing or changed retained grip: left_finger_joint1")
+    with pytest.raises(EvoRefused, match="retained grip"):
+        client.call("evo_set_grip", {"side": "left", "position_rad": -0.3, "retain": False})
+    assert client._required_grips == {"left_finger_joint1": 0., "right_finger_joint1": 0.}
+    # Explicit evo_hold or evo_cancel clears local tracking so subsequent re-grasp/release works.
+    rpc.side_effect = None
+    client.call("evo_hold", {})
+    assert not client._required_grips
+    client.call("evo_set_grip", {"side": "left", "position_rad": -0.3, "retain": False})
+    assert "required_grips" not in rpc.call_args.kwargs
+    client.call("evo_set_grip", {"side": "both", "position_rad": 0., "retain": True})
+    assert "required_grips" not in rpc.call_args.kwargs
+    client.call("evo_cancel", {"action_id": "a"})
+    assert not client._required_grips
+
+
+def test_fk_batch_chunks_and_validates_schema(tmp_path):
+    from sdk.evo import Evo
+
+    client = EvoV3Backend(SimpleNamespace(root=tmp_path, backend_options={}))
+    client.validate("evo_fk", {"links": ["left_palm"], "states": [{"left_joint1": 0.1}, {"left_joint1": 0.2}]})
+    with pytest.raises(ValueError):
+        client.validate("evo_fk", {"links": ["left_palm"], "states": []})
+
+    calls = []
+
+    class FakeCtx:
+        def value(self, tool, **kwargs):
+            calls.append((tool, kwargs))
+            assert tool == "evo_fk"
+            return {
+                "frame": "base_link",
+                "states": [{"poses": {"left_palm": {"position": [s["left_joint1"], 0.0, 0.0]}}} for s in kwargs["states"]],
+            }
+
+    evo = Evo(FakeCtx())
+    assert evo.fk_batch(["left_palm"], []) == []
+    assert not calls
+    states = [{"left_joint1": i * 0.01} for i in range(130)]
+    out = evo.fk_batch(["left_palm"], states)
+    assert len(out) == 130
+    assert [len(c[1]["states"]) for c in calls] == [128, 2]
+    assert out[0]["left_palm"]["position"][0] == 0.0
+    assert out[129]["left_palm"]["position"][0] == pytest.approx(1.29)
 
 
 @pytest.mark.parametrize("last", [None, {"action_id": "prior"}, {"action_id": "old", "start_source_us": 1}])
@@ -587,6 +641,7 @@ def test_shared_contract_fixture():
         "evo_follow_path",
         "evo_move_pair",
         "evo_normal_slide",
+        "evo_probe_surface",
         "evo_set_grip",
         "evo_move_joints",
         "evo_move_eef",
@@ -1023,7 +1078,7 @@ def test_session_refuses_wrong_robot_before_motion(tmp_path):
 
 def test_cloth_action_fixtures_cross_the_adapter_with_session_ownership(tmp_path):
     fixtures = json.loads(Path("rax/robots/evo_v3/protocol_fixtures.json").read_text())
-    assert len(fixtures["cloth_actions"]) == 8
+    assert len(fixtures["cloth_actions"]) == 10
     with service(tmp_path, lambda r: {"action_id": r["id"], "state": "accepted"}) as (
         client,
         received,
@@ -1719,9 +1774,16 @@ def test_ik_merges_station_joint_bounds_and_validates_orientation_tolerance(monk
     method, ik_params = seen[-1]
     assert method == "ik"
     assert ik_params["left"]["orientation_tolerance_rad"] == [0.05, 0.55, 0.05]
+    # Single-arm left IK injects ONLY left-arm station bounds (omitting inactive right_joint7).
     assert ik_params["joint_bounds"] == {
         "left_joint4": [0.1, 2.0],
         "left_joint6": [-0.7, 0.5],
+    }
+    # Dual-arm IK includes both arms' station bounds.
+    backend.call("evo_ik", {"frame": "base_link", "left": pose, "right": pose})
+    assert seen[-1][1]["joint_bounds"] == {
+        "left_joint4": [0.1, 2.0],
+        "left_joint6": [-0.7, 0.75],
         "right_joint7": [-1.57, 1.12],
     }
     # Disjoint caller joint_bounds vs station bounds is refused before RPC.
@@ -1875,3 +1937,39 @@ def test_evo_run_sequence_batches_without_double_preview_and_supports_cli(tmp_pa
     assert rc == 0
     cli_out = json.loads(capsys.readouterr().out)
     assert cli_out["ok"] is True and cli_out["dry_run"] is True
+
+
+def test_probe_surface_capability_gating_and_arm_fixed_sim_joints(tmp_path):
+    backend = EvoV3Backend(
+        SimpleNamespace(
+            root=tmp_path,
+            backend_options={
+                "control_socket": str(tmp_path / "evo.sock"),
+                "fixed_sim_joints": ["left_joint4"],
+            },
+        )
+    )
+    # 1. Older Evo runtime omitting evo_probe_surface must NOT advertise or accept evo_probe_surface.
+    backend.lease.rpc = Mock(return_value={"robot": "evo-v3", "tools": [{"name": "evo_status"}]})
+    caps_old, _ = backend.call("evo_capabilities", {})
+    assert "evo_probe_surface" not in {t["name"] for t in caps_old["tools"]}
+    preview_schema = next(t for t in backend.tools() if t["name"] == "evo_preview")
+    assert "probe_surface" not in preview_schema["inputSchema"]["properties"]["action"]["properties"]["kind"]["enum"]
+    with pytest.raises(ValueError, match="unknown Evo tool"):
+        backend.call("evo_probe_surface", {"side": "right", "max_descent_m": 0.05, "contact_in_palm_m": [0, 0, -0.04]})
+
+    # 2. Current Evo runtime advertising evo_probe_surface exposes it and still enforces fixed_sim_joints on left arm.
+    backend.lease.rpc = Mock(return_value={"robot": "evo-v3", "tools": ["evo_probe_surface"]})
+    caps_new, _ = backend.call("evo_capabilities", {})
+    assert "evo_probe_surface" in {t["name"] for t in caps_new["tools"]}
+
+    backend.lease.rpc = Mock(side_effect=AssertionError("fixed arm joint must refuse before RPC"))
+    pose = {"position": [0.5, 0.2, 0.8], "quaternion_xyzw": [0.0, 0.0, 0.0, 1.0]}
+    with pytest.raises(EvoRefused, match="left_joint4"):
+        backend.call("evo_probe_surface", {"side": "left", "max_descent_m": 0.05, "contact_in_palm_m": [0, 0, -0.04]})
+    with pytest.raises(EvoRefused, match="left_joint4"):
+        backend.call("evo_preview", {"action": {"kind": "probe_surface", "side": "left", "max_descent_m": 0.05, "contact_in_palm_m": [0, 0, -0.04]}})
+    with pytest.raises(EvoRefused, match="left_joint4"):
+        backend.call("evo_move_eef", {"frame": "base_link", "left": pose})
+    with pytest.raises(EvoRefused, match="left_joint4"):
+        backend.call("evo_follow_path", {"frame": "base_link", "waypoints": [{"left": pose}]})

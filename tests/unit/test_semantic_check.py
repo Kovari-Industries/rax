@@ -43,7 +43,7 @@ def test_real_repo_passes_semantic_check_cleanly():
     assert result["ok"], semantic_check.format_text_report(result)
     assert result["summary"]["deterministic_findings"] == 0
     assert result["summary"]["blocks"] >= 4
-    assert result["summary"]["skills"] >= 18
+    assert result["summary"]["skills"] >= 16
     assert result["summary"]["tasks"] >= 1
 
 
@@ -64,7 +64,7 @@ def test_transitive_impact_analysis_is_precise():
 
     block = semantic_check.impacted_documents(graph, ["prompts/blocks/agents/subagents.md"])
     assert "prompts/AGENTS.md" in block["directly_impacted"]
-    assert "prompts/skills/task/autonomous-control/SKILL.md" in block["directly_impacted"]
+    assert "prompts/skills/task/manual-robot-control/SKILL.md" in block["directly_impacted"]
     assert "tasks/fold_towel/TASK.md" in block["transitively_impacted"]
 
     contract = semantic_check.impacted_documents(graph, ["rax/robots/evo_v3/elevator_tools.json"])

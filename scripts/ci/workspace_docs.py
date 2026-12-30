@@ -23,6 +23,13 @@ from rax.workspace.contract_files import manifest
 from scripts.ci.doc_examples import examples
 
 
+def _stub_sync(_project, venv, _python):
+    interpreter = venv / "bin/python"
+    interpreter.parent.mkdir(parents=True)
+    interpreter.touch()
+    return interpreter
+
+
 @dataclass(frozen=True)
 class Case:
     task: str
@@ -227,7 +234,7 @@ def validate(root: Path, check_links, *, report=False):
                         )
                     stack.enter_context(patch("rax.workspace.setup.staged_models_ready", return_value=case.vision))
                     stack.enter_context(patch("rax.workspace.setup.staged_vision_menu", return_value=[]))
-                    stack.enter_context(patch.object(launcher.agent_env, "sync"))
+                    stack.enter_context(patch.object(launcher.agent_env, "sync", side_effect=_stub_sync))
                     for error in check_case(root, scratch, case, check_links, counts, mounted, sources):
                         issues.append(f"{error} [{label}]")
             except (OSError, ValueError, RuntimeError, KeyError) as exc:

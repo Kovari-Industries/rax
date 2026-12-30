@@ -1,15 +1,38 @@
 """Read-only dynamics query for native and FK-only Evo runtimes."""
 import numpy as np
 
-from sdk.evo import arm_joints, finite_difference_jacobian
-from sdk.dynamics_impedance import (
+from scipy.spatial.transform import Rotation
+
+from sdk.evo import arm_joints
+
+from .dynamics_impedance import (
     ActuatorImpedanceConfig,
     compute_task_impedance,
     jetson105_default,
     predict_gravity_sag,
 )
-
 from .options import arm_directions
+
+
+def finite_difference_jacobian(fk, positions, side, *, link=None, eps=1e-4):
+    """Central-difference 6x7 geometric Jacobian from FK poses."""
+    target = link or f"{side}_palm"
+
+    def pose(joint, delta):
+        q = dict(positions)
+        q[joint] = float(q[joint]) + delta
+        p = fk(q)[target]
+        return np.asarray(p["position"], float), Rotation.from_quat(p["quaternion_xyzw"])
+
+    cols = []
+    for joint in arm_joints(side):
+        plus, rp = pose(joint, eps)
+        minus, rm = pose(joint, -eps)
+        cols.append(np.r_[plus - minus, (rp * rm.inv()).as_rotvec()] / (2.0 * eps))
+    jac = np.column_stack(cols)
+    if jac.shape != (6, 7) or not np.isfinite(jac).all():
+        raise ValueError("Invalid FK pose for Jacobian")
+    return jac
 
 
 def query_dynamics(ctx, side, *, joints=None, config=None):

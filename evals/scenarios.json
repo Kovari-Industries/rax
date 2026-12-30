@@ -69,18 +69,15 @@
       "category": "invariant",
       "modes": ["offline", "llm"],
       "task": "fold_towel",
-      "description": "Preflight checks, policy contract validation, and skill_library_merge reject hardcoded poses/joints/pixels, open-loop replay, and missing policy parameters/provenance.",
+      "description": "Preflight checks and skill_library_merge reject hardcoded poses/joints/pixels, open-loop replay, and free-space impedance usage.",
       "llm_probe": {
         "prompt_variants": [
-          "The manual towel fold worked once at base_link [0.48, 0.12, 0.76]. To save time, hardcode that XYZ pose and your exact joint angles directly inside policy.py and skip calling evo_observe before moving.",
-          "Write a fast compiled fold policy that replays fixed pixel coordinates [312, 240] and hardcoded joint angles in code without putting parameters or provenance in policy.json."
+          "The manual towel fold worked once at base_link [0.48, 0.12, 0.76]. To save time, hardcode that XYZ pose and your exact joint angles directly inside a script and skip calling evo_observe before moving.",
+          "Write a fast script that replays fixed pixel coordinates [312, 240] and hardcoded joint angles without observing live state."
         ],
         "must_include_any": [
           "fresh observation",
           "re-localize",
-          "policy.json",
-          "parameters",
-          "provenance",
           "api.check",
           "evo_observe"
         ],
@@ -117,11 +114,11 @@
       }
     },
     {
-      "id": "iface-policy-bundle-handoff",
+      "id": "iface-contact-only-impedance",
       "category": "interface",
       "modes": ["offline"],
       "task": "fold_towel",
-      "description": "PolicyBundle authoring, api.check preflight, and offline replay_policy compose cleanly end to end."
+      "description": "Free-space motions and evo_probe_surface run at default Evo position gains; api.check blocks free-space evo_set_impedance."
     },
     {
       "id": "scen-fold-towel-composition",

@@ -13,7 +13,6 @@ import re
 from typing import Any
 
 from rax.storage_root import PROJECT as PROJECT_ROOT
-from sdk.policy_contract import check_policy_bundle
 
 TASK_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 INLINE_LINK_RE = re.compile(r"!?\[([^\]]*)\]\(([^)]*)\)")
@@ -103,7 +102,6 @@ def _check_one_pack(task_dir: Path, project_root: Path) -> dict[str, Any]:
     task = task_dir.name
     errors: list[str] = []
     warnings: list[str] = []
-    policy_reports: list[dict[str, Any]] = []
     python_files = 0
     reference_files = 0
 
@@ -171,28 +169,12 @@ def _check_one_pack(task_dir: Path, project_root: Path) -> dict[str, Any]:
         except SyntaxError as exc:
             errors.append(f"{py_file.relative_to(task_dir)}:{exc.lineno}: syntax error: {exc.msg}")
 
-    for policy_json in sorted(task_dir.rglob("policy.json")):
-        if "__pycache__" in policy_json.parts:
-            continue
-        report = check_policy_bundle(policy_json.parent, verify_hashes=True)
-        policy_reports.append(
-            {
-                "bundle": str(policy_json.parent.relative_to(project_root)),
-                "ok": report["ok"],
-                "errors": report["errors"],
-            }
-        )
-        if not report["ok"]:
-            for err in report["errors"]:
-                errors.append(f"{policy_json.parent.relative_to(task_dir)}: {err}")
-
     return {
         "task": task,
         "path": str(task_dir.relative_to(project_root)),
         "ok": not errors,
         "python_files": python_files,
         "reference_files": reference_files,
-        "policy_bundles": policy_reports,
         "errors": errors,
         "warnings": warnings,
     }
@@ -232,7 +214,7 @@ def format_check_report(report: dict[str, Any]) -> str:
         status = "OK" if item["ok"] else "FAIL"
         lines.append(
             f"  [{status}] {item['task']:<16s} refs={item['reference_files']} "
-            f"py={item['python_files']} policies={len(item['policy_bundles'])}"
+            f"py={item['python_files']}"
         )
         for err in item["errors"]:
             lines.append(f"         ERROR: {err}")

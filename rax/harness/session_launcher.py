@@ -13,7 +13,7 @@ import time
 import uuid
 
 from rax.harness import environment as agent_env
-from rax.harness import launcher, opencode, policy_sandbox
+from rax.harness import launcher, opencode
 from rax.harness.cli_args import add_session_launcher_arguments
 from rax.service.config import Configuration
 from rax.service.harnesses import (
@@ -259,8 +259,6 @@ def prepare(config, args, *, reattach=False):
         workspace.mkdir(mode=0o700)
         manifest = launcher.populate_workspace(config, workspace, gemini=bool(key))
         write_private_json(root/'workspace-manifest.json', manifest)
-    if getattr(args, 'seed_policy', None) is not None:
-        launcher.install_seed_policy(workspace, args.seed_policy, config.task)
     if config.agent_cli in ('codex', 'agy'):
         write_mcp_configs(workspace, launcher.socket_path(root),
                           allow_network=config.allow_network, auto_compact_tokens=config.model_auto_compact_token_limit)
@@ -332,32 +330,22 @@ def launch(config, runtime, command, seconds):
     deployed = {'socket': sock, 'configuration': config.root/'configuration.json',
                 'read_only': runtime.get('revision', False)}
     deadline = time.monotonic() + seconds
-    local = config.agent_cli == 'opencode' and not runtime.get('policy_bundle')
+    local = config.agent_cli == 'opencode'
     context = opencode.worker(config, runtime, command[-1]) if local else nullcontext((command, None))
     with (config.root/'frontend.log').open('ab') as log, context as (command, stdin):
         binary = shutil.which(command[0])
         if not binary:
             raise FileNotFoundError(f'Install {command[0]} on the host before launch')
-        if runtime.get('policy_bundle') or local:
-            env = {'PATH': '/usr/bin:/bin'}
-        else:
-            env = agent_environment(config, binary, workspace, sock)
+        env = {'PATH': '/usr/bin:/bin'} if local else agent_environment(config, binary, workspace, sock)
         server = agent = None
         try:
             server = launcher.start_robot_service(config, deployed, log, started_at=time.time(),
                                                   timeout=min(120, seconds), runtime=runtime)
-            options = {'stdin': stdin if stdin is not None else subprocess.DEVNULL} if local or runtime.get('policy_bundle') else {}
+            options = {'stdin': stdin if stdin is not None else subprocess.DEVNULL} if local else {}
             agent = subprocess.Popen([binary, *command[1:]], env=env, cwd=workspace, **options)
             if local and stdin is not None:
                 stdin.close()
             agent.wait(timeout=max(0, deadline - time.monotonic()))
-            if 'park_targets' in runtime and (runtime['policy_output']/'result.json').is_file():
-                # Keep the same session owner and motion admission checks.
-                from sdk.evo import Evo
-                from sdk.runtime import Context
-                with Context(str(sock)) as context:
-                    receipt = Evo(context).safe_park(runtime['park_targets'], release_grippers=True)
-                write_private_json(runtime['park_receipt'], receipt)
             return agent.returncode
         finally:
             try:
@@ -374,18 +362,7 @@ def build_parser():
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.park_after_policy and not args.policy_execute:
-        parser.error('--park-after-policy requires --policy-execute')
     config = Configuration.load(args.config)
-    if args.observe_only:
-        if (not args.run_policy or args.policy_execute or args.park_after_policy or args.policy_episodes != 1
-                or args.revision or args.resume or args.prepare_only or config.robot != "evo-v3"
-                or config.task != "fold_towel" or config.task_plugin or config.observation_profile != "rgbd"):
-            parser.error("--observe-only requires a fresh, single fold_towel RGB-D policy on Evo v3")
-        from sdk.policy_contract import PolicyBundle
-        installed = PolicyBundle.load(launcher.PROJECT / "tasks" / "fold_towel" / "policy")
-        if PolicyBundle.load(args.run_policy).content_hash() != installed.content_hash():
-            parser.error("--observe-only requires the installed fold_towel policy")
     # Older lifecycle files belong to the original Claude launcher. A CLI override
     # used for preparation also selects the correct implementation on reattachment.
     record = config.root/'agent-lifecycle.json'
@@ -394,13 +371,7 @@ def main(argv=None):
     if cli != config.agent_cli:
         config = replace(config, agent_cli=cli, agent_effort=args.effort or DEFAULT_AGENT_EFFORTS[cli],
                          agent_model=None)
-    if (args.policy_execute or args.policy_episodes != 1) and not args.run_policy:
-        parser.error('--policy-execute and --policy-episodes require --run-policy')
-    if getattr(args, 'seed_policy', None) is not None and args.run_policy:
-        parser.error('--seed-policy cannot be combined with --run-policy')
-    if args.policy_episodes < 1:
-        parser.error('--policy-episodes must be >= 1')
-    if cli == 'claude' and not args.run_policy:
+    if cli == 'claude':
         return launcher.main(config=config, args=args)
     with launcher.launch_attempt(config, args) as (record, lifecycle, seconds, prepared):
         runtime = prepare(config, args, reattach=prepared or args.resume)
@@ -415,19 +386,7 @@ def main(argv=None):
         prompt = launcher.launch_prompt(
             workspace, interactive=interactive, resume=resume_chat, exec_prompt=args.exec_prompt
         )
-        if args.run_policy:
-            bundle_path = args.run_policy.resolve(strict=True)
-            runtime.update(policy_bundle=str(bundle_path), policy_execute=args.policy_execute, observe_only=args.observe_only)
-            out_dir = config.root/'policy-runs'/f'run-{time.time_ns()}'
-            if args.park_after_policy:
-                from rax.robots.evo_v3.safe_park import normalize_rest_targets
-                runtime['park_targets'] = normalize_rest_targets(json.loads(args.park_after_policy.read_text()))
-                runtime['policy_output'] = out_dir
-                runtime['park_receipt'] = out_dir.with_suffix('.park.json')
-            command = policy_sandbox.command(config.root, launcher.socket_path(config.root), bundle_path,
-                                             out_dir, args.policy_episodes, args.policy_execute, observe_only=args.observe_only)
-        else:
-            command = cli_command(config, runtime, prompt, interactive=interactive, resume=resume_chat)
+        command = cli_command(config, runtime, prompt, interactive=interactive, resume=resume_chat)
         lifecycle['status'] = 'running'
         write_private_json(record, lifecycle)
         remaining = seconds - (time.time() - lifecycle['started_at'])

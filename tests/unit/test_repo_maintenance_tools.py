@@ -20,7 +20,6 @@ from rax.service.harnesses import CLIS, PROFILES
 from rax.workspace import Setup, build, recipe_for
 from scripts.ci import check_presets, context_budget, sync_evo_contract
 from scripts.ci.doc_examples import examples
-from sdk.policy_contract import PolicyBundle, file_sha256
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -254,24 +253,6 @@ def test_task_cli_init_and_check_round_trip(tmp_path, capsys, monkeypatch):
     assert rc_check == 0
     checked = json.loads(capsys.readouterr().out)
     assert checked["ok"] is True and checked["checked"] == 1
-
-    # Add a valid compiled PolicyBundle -> still passes; tamper with source -> fails.
-    bundle_dir = tmp_path / "tasks/stack_cups/policy"
-    bundle_dir.mkdir()
-    entry = bundle_dir / "policy.py"
-    entry.write_text("def run(ctx, parameters):\n    return {'ok': True}\n")
-    PolicyBundle(
-        task="stack_cups",
-        entrypoint="policy.py:run",
-        parameters={"speed": 0.2},
-        source_hashes={"policy.py": file_sha256(entry)},
-    ).save(bundle_dir)
-    assert task_cli.check_tasks("stack_cups", project_root=tmp_path)["ok"] is True
-
-    entry.write_text("def run(ctx, parameters):\n    return {'ok': False}\n")
-    tampered = task_cli.check_tasks("stack_cups", project_root=tmp_path)
-    assert tampered["ok"] is False
-    assert any("hash mismatch" in err for err in tampered["tasks"][0]["errors"])
 
     # Broken link & forbidden host path in TASK.md are rejected.
     (tmp_path / "tasks/stack_cups/TASK.md").write_text(

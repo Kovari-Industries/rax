@@ -1,6 +1,7 @@
 ---
 name: elevator-button-pressing
 description: Locate an elevator button and press it cleanly using direct Evo visual control or the optional lidar and button-detector MCP tools.
+requires: [navigation]
 uses: [base-navigation, object-localization]
 ---
 # Press an elevator button
@@ -20,4 +21,4 @@ Use the head and wrist RGB views if the optional scene detector is unavailable. 
 
 Check scene and detector availability in the live capabilities. Use `rax_scene` for panel geometry, `rax_detect_buttons` for labels, and `rax_camera_ray` for the selected pixel. Check the live schemas and reject ambiguous labels or unsupported depth. See [base-navigation](../base-navigation/SKILL.md) for alignment.
 
-A label detection cannot confirm activation. Inspect a fresh image. If contact or withdrawal is uncertain, stop and request operator assistance before another attempt.
+A label detection cannot confirm activation. Inspect a fresh image. If contact or withdrawal is uncertain, stop, re-observe, and recover safely (requesting operator assistance only for hard faults or unrecoverable blocks).

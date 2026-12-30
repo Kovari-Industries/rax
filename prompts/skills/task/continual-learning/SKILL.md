@@ -1,6 +1,6 @@
 ---
 name: continual-learning
-description: Read, run and grow the persistent skill library in skill-library/ that carries verified, executable task skills across sessions and tasks on this {{ robot.name }}. Read it at the start of every session; contribute and merge with skill_library_merge before the session ends.
+description: Read, run and grow the persistent skill library in skill-library/ that carries verified, executable task skills across sessions and tasks on this {{ robot.name }}. Read it at the start of every session; optionally contribute and merge reusable verified skills with skill_library_merge before ending.
 ---
 # Continual learning: the skill library
 
@@ -8,7 +8,7 @@ description: Read, run and grow the persistent skill library in skill-library/ t
 
 ## 1. Read and reuse
 
-1. Read `skill-library/INDEX.md` (after resume, run `git -C skill-library merge origin/main`). Open only skills whose **When to use** matches your task (plus their `uses:`). Prefer `verified` over `draft`; ignore `deprecated` except as failure history.
+1. Read `skill-library/INDEX.md` (after resume, run `git -C skill-library merge origin/main`). Open only skills whose **When to use** matches your task (plus their `uses:`). Reuse `verified` skills directly, treat `draft` skills as reference only rather than replaying unverified drafts before solving the live task, and ignore `deprecated` except as failure history.
 2. Check **Preconditions**, tested ranges, and tool compatibility against fresh observations. Load and run with `api.runtime.load_skill` (reuse instead of copying):
    ```python
    import json
@@ -46,4 +46,4 @@ skill-library/
 cd skill-library && git add -A && git commit -m "<slug>: what changed" && git merge origin/main
 ```
 
-Call `skill_library_merge(message=...)` when a skill is automated, updated, or verified, and always before ending the session. Fix any returned `problems` or resolve `conflicts` (preserving both sessions' evidence), commit, and call again. Merges may modify only `INDEX.md` and `skills/`.
+Call `skill_library_merge(message=...)` whenever you add, update, or verify a reusable skill (optional if no reusable skills were authored this session). Fix any returned `problems` or resolve `conflicts` (preserving both sessions' evidence), commit, and call again. Merges may modify only `INDEX.md` and `skills/`.

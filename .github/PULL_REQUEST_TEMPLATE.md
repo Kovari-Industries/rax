@@ -18,7 +18,7 @@
 
 - [ ] **Task coverage:** Confirm the documentation check lists each new task and includes its references. Review task intent, physical assumptions and optional capabilities that static checks cannot establish.
 - [ ] **Code before prose:** Guardrails, limits, and diagnostics live in code/tests rather than extra documentation.
-- [ ] **No magic numbers / brittle policies:** Policies and skills keep tuned parameters explicit in `policy.json` with `provenance`, re-localize from fresh observations, and pass `python -m api.check` / `skill_library_merge`.
+- [ ] **No magic numbers / brittle policies:** Scripts and skills keep tuned parameters explicit, re-localize from fresh observations, enforce contact-only impedance, and pass `python -m api.check` / `skill_library_merge`.
 - [ ] **Evo decoupling & backwards compatibility:** Evo stays agent-agnostic, contracts cross only as static JSON schemas/fixtures, and no unrequested backwards-compatibility shims were added.
 - [ ] **Code-vs-skill sync & consistency:** Changes to tools/CLIs/guards match `prompts/skills/**/SKILL.md` and `prompts/AGENTS.md` without cross-skill contradictions or context bloat.
 - [ ] **Sandbox confinement:** No agent-facing doc nudges toward host paths, direct `agent.sock`/CAN/ROS, or `/home/benson/evo_ws/src/evo`.
