@@ -27,6 +27,9 @@ Inspect the initial scene before planning Fold 1:
 - Keep the towel supported on the tabletop through retries; never automatically
   drag a hem off the table lip, and never route wrists or elbows underneath the
   front table fascia or legs (`z < table_z`).
+- After Fold 1, if the half-folded towel rests on the far half of the tabletop
+  or Fold 2 reach is tight, bring the folded stack closer on the tabletop into
+  comfortable reach (flat, aligned, and clear of the near lip) before Fold 2.
 - Preview pickup and proof-lift paths (`evo_preview`) before closing with
   `retain=True`, and verify every grasp visually with a 30–50 mm proof lift.
 - Never call `request_operator` for routine planner refusals, missed grasps, or

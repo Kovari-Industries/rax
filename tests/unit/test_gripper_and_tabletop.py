@@ -340,9 +340,10 @@ def test_tilted_table_plane_alignment_z_at_probe_and_contact_anchoring():
     assert plane.normal_divergence_deg(left_plane) > 4.0
     assert plane.normal_divergence_deg(plane) == pytest.approx(0.0, abs=1e-6)
 
-    # probe_surface_spec descends strictly along -plane.normal with profile nip offset.
+    # probe_surface_spec descends strictly along -plane.normal with profile nip offset and 3.5 default z-score.
     spec = probe_surface_spec("right", plane, profile, max_descent_m=0.06, min_travel_m=0.006)
     assert spec["side"] == "right"
+    assert spec["min_z_score"] == pytest.approx(3.5)
     assert np.allclose(spec["normal_base"], -plane.normal, atol=1e-5)
     assert np.allclose(spec["contact_in_palm_m"], profile.nip_in_palm_m)
 

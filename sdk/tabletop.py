@@ -297,7 +297,7 @@ def probe_surface_spec(
     max_descent_m: float = DEFAULT_PROBE_DESCENT_M,
     min_travel_m: float = DEFAULT_PROBE_MIN_TRAVEL_M,
     max_normal_n: float = 4.0,
-    min_z_score: float = 3.2,
+    min_z_score: float = 3.5,
     debounce_ticks: int = 3,
     speed_scale: float = DEFAULT_PROBE_SPEED_SCALE,
 ) -> dict[str, Any]:
