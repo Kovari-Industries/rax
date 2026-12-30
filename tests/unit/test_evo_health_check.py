@@ -226,3 +226,23 @@ def test_health_check_pairs_host_wrist_captures_and_reports_missing(tmp_path, mo
     assert report['ok'] is False
     assert 'left_arm' in report['cameras'] and 'right_arm' not in report['cameras']
     assert any('right wrist capture snapshot missing' in err for err in report['errors'])
+
+    # Direction belongs to Evo. Reject any wrist override and report invalid native offsets.
+    write_evr1(right_file, 'SN-R', now_mono - 2_000_000, depth_mm=380)
+    wrist_cfg['left']['fk_joint_map'] = {'left_joint7': {'scale': -1.0, 'offset': 0.205116}}
+    backend_opts.write_text(json.dumps({'wrist_captures': wrist_cfg}))
+    assert health.main(['--backend-options', str(backend_opts), '--json']) == 1
+    assert 'fk_joint_map' in capsys.readouterr().out
+    del wrist_cfg['left']['fk_joint_map']
+    backend_opts.write_text(json.dumps({'wrist_captures': wrist_cfg}))
+
+    client.caps['model'] = {'arm_joint_calibration': {'left_joint7': {'scale': -1.0, 'offset': 0.205116}}}
+    assert health.main(['--backend-options', str(backend_opts), '--json']) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert any('offset' in err and 'left_joint7' in err for err in report['errors'])
+    client.caps['model']['arm_joint_calibration']['left_joint7']['offset'] = 0.0
+    rc = health.main(['--backend-options', str(backend_opts), '--json'])
+    assert rc == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report['ok'] is True
+    assert report['capabilities']['arm_joint_calibration'] == {'left_joint7': {'scale': -1.0, 'offset': 0.0}}

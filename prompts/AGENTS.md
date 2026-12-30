@@ -19,14 +19,16 @@ controller you write that repeats it from fresh observations.
   Use [live-stream](.agents/skills/live-stream/SKILL.md) (`evo_history`) to inspect captures during the pause.
 {% endif %}
 - If a motion risks collision or hardware damage, stop, note why in `memory/PROGRESS.md`,
-  and choose a safer check or call `request_operator`.
+  and choose a safer check or recover autonomously (call `request_operator` only for hard
+  hardware faults or disarmed/unrecoverable external blocks — never for permission or
+  strategy questions).
 {% for rule in robot.safety %}- {{ rule }}
 {% endfor %}
 
 ## Start here
 
 Read `TASK.md`, any existing `memory/PROGRESS.md` and `memory/INDEX.md`, `MCP_SESSION.md`,
-and call `status`. Do not redo finished work on resume. Read `skill-library/INDEX.md`:
+and call `status`. Do not redo finished work on resume. {% if robot.cameras %}Assume robot kinematics and station cameras reporting `geometry_validated: true` are pre-calibrated — use them directly and do not spend session time re-calibrating mounts unless live multi-view residuals show a persistent error. {% endif %}Read `skill-library/INDEX.md`:
 reuse matching `verified` skills before inventing your own, and treat `draft` skills as
 reference only—do not spend time replaying unverified drafts before solving the live task
 ([continual-learning](.agents/skills/continual-learning/SKILL.md)). Read skills on demand
@@ -58,8 +60,8 @@ Offline GPU TensorRT engines are kept warm on the host ([local-vision](.agents/s
 1. **Solve the task end to end manually first.** Follow
    [manual-robot-control](.agents/skills/manual-robot-control/SKILL.md) and satisfy every
    terminal condition in `TASK.md` before authoring `code/<project>/` policy bundles or
-   calling `skill_library_merge`. Prefer multi-waypoint paths and coordinated moves over
-   slow single-step micro-moves. Do not give up or stop the session after a few missed
+   calling `skill_library_merge`. Prefer multi-waypoint paths and compact `code/`
+   helper scripts via `api.runtime.Context` over one-action-per-turn micro-moves. Do not give up or stop the session after a few missed
    attempts while the robot is healthy, the target is reachable, and session budget
    remains: switch strategy and keep iterating.
 2. **Automate and verify from fresh observations (after Step 1 succeeds).** Build a

@@ -45,9 +45,10 @@ def cmd_capture(
         raise ValueError("Evo observation did not include 'base' camera")
 
     # Optionally pair host EVR1 wrist captures if requested cameras are absent from native Evo output.
-    wrist_cfg = None
+    wrist_cfg = getattr(args, "station_wrists", None)
     if args.wrist_captures:
         wrist_cfg = validate_wrist_captures(json.loads(Path(args.wrist_captures).read_text()))
+    if wrist_cfg is not None:
         missing = {
             side: dev
             for side, dev in wrist_cfg["devices"].items()

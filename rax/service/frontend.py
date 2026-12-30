@@ -40,6 +40,7 @@ class Frontend(ToolDispatcher):
         *,
         started_at=None,
         read_only=False,
+        observe_only=False,
         vision=None,
         mcp_surface='core',
     ):
@@ -56,6 +57,7 @@ class Frontend(ToolDispatcher):
             vision=resolved_vision,
             started_at=started_at,
             read_only=read_only,
+            observe_only=observe_only,
             mcp_surface=mcp_surface,
         )
         self.transport = MCPTransport(self)
@@ -88,7 +90,9 @@ def main():
     parser.add_argument('--gemini-provider', choices=('openrouter', 'google'), default='openrouter')
     parser.add_argument('--key-file', type=Path, help='OpenRouter key for gemini_generate (optional)')
     parser.add_argument('--started-at', type=float, help='Launch wall-clock start (epoch seconds)')
-    parser.add_argument('--read-only', action='store_true')
+    permissions = parser.add_mutually_exclusive_group()
+    permissions.add_argument('--read-only', action='store_true')
+    permissions.add_argument('--observe-only', action='store_true')
     parser.add_argument(
         '--mcp-surface',
         choices=MCP_SURFACES,
@@ -112,6 +116,7 @@ def main():
         make_router(args.gemini_provider, key) if key else None,
         started_at=args.started_at,
         read_only=args.read_only,
+        observe_only=args.observe_only,
         mcp_surface=args.mcp_surface,
     )
 

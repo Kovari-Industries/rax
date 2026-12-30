@@ -11,6 +11,7 @@ import time
 import uuid
 
 from rax.json_io import jsonable
+from rax.storage_root import PROJECT
 from rax.vision.tools import VISION_TOOL_NAMES, VISION_TOOLS
 
 from . import requests as operator_requests
@@ -33,6 +34,108 @@ MCP_SURFACES = ('core', 'full')
 TERMINAL_ACTION_STATES = frozenset({'succeeded', 'blocked', 'failed', 'cancelled'})
 
 
+class ObservationPath:
+    """Admit only the installed arm sequence, with a preview and verified stop per step."""
+
+    def __init__(self, config):
+        if config.robot != 'evo-v3' or config.task != 'fold_towel' or config.task_plugin:
+            raise ValueError('Invalid wrist observation session')
+        # Never take motion permissions from a workspace or a revised bundle.
+        manifest = PROJECT / 'tasks' / 'fold_towel' / 'policy' / 'policy.json'
+        spec = json.loads(manifest.read_text())['parameters']['observe']
+        arms = {f'{side}_joint{i}' for side in ('left', 'right') for i in range(1, 8)}
+        if not spec['enabled'] or not spec['waypoints'] or any(set(w) != arms for w in spec['waypoints']):
+            raise ValueError('Observation requires complete arm-only waypoints')
+        self.steps = [{'targets': w, 'speed_scale': spec['speed_scale']} for w in spec['waypoints']]
+        self.previewed = False
+        self.pending = None
+
+    def admit(self, arguments):
+        if self.pending or not self.previewed or not self.steps or arguments != self.steps[0]:
+            raise PermissionError('Only the next previewed observation waypoint is permitted')
+        # A lost reply cannot make the dispatch retryable.
+        self.previewed = False
+        self.pending = True
+
+    def record(self, name, arguments, value):
+        if name == 'evo_preview':
+            self.previewed = bool(
+                self.steps and not self.pending and value.get('valid') is True
+                and arguments.get('action') == {'kind': 'move_body', **self.steps[0]}
+            )
+        elif name == 'evo_move_body':
+            self.pending = value['action_id']
+        elif name == 'evo_action_status' and self.pending and arguments.get('action_id') == self.pending:
+            if value.get('state') == 'succeeded' and value.get('physical_stop_verified') is True:
+                self.steps.pop(0)
+                self.pending = None
+
+
+class FoldPreview:
+    """Require a valid pickup/proof-lift or fold preview before retaining a grip."""
+
+    def __init__(self):
+        self.ready_sides: set[str] = set()
+
+    @staticmethod
+    def complete(action):
+        # Shared planner order: hover, descent, gather, proof, carry, lower, withdraw, lift.
+        path = action.get('waypoints') or ()
+        if action.get('kind') != 'move_pair' or action.get('frame') != 'base_link' or len(path) < 8:
+            return False
+        if not all(wp.get('left_contact_in_palm_m') and wp.get('right_contact_in_palm_m') for wp in path):
+            return False
+        points = [wp['midpoint'] for wp in path]
+        hover, seat, gather, proof = points[:4]
+        lower, withdraw, clear = points[-3:]
+        return (hover[2] > seat[2] and proof[2] > gather[2]
+                and max(p[2] for p in points[4:-3]) > lower[2]
+                and math.dist(gather[:2], lower[:2]) > math.dist(seat[:2], gather[:2])
+                and path[-2]['separation'] != path[-3]['separation'] and clear[2] > withdraw[2])
+
+    @classmethod
+    def covered_sides(cls, action):
+        """Sides authorized for retained grip by a valid Cartesian pickup, proof-lift, or fold preview."""
+        if not isinstance(action, dict) or action.get('frame') != 'base_link':
+            return set()
+        path = action.get('waypoints') or ()
+        if not path:
+            return set()
+        kind = action.get('kind')
+        if kind == 'move_pair':
+            return {'left', 'right'}
+        if kind == 'follow_path':
+            return {side for side in ('left', 'right') if any(isinstance(wp, dict) and wp.get(side) for wp in path)}
+        return set()
+
+    @staticmethod
+    def _grip_sides(arguments):
+        side = arguments.get('side')
+        if side == 'both':
+            return {'left', 'right'}
+        return {side} if side in ('left', 'right') else set()
+
+    def before(self, name, arguments):
+        if name in ('evo_hold', 'evo_cancel', 'evo_drive', 'evo_move_carriage', 'evo_move_neck'):
+            self.ready_sides.clear()
+        if name == 'evo_preview':
+            self.ready_sides -= self.covered_sides(arguments.get('action'))
+        if name == 'evo_set_grip' and arguments.get('retain'):
+            needed = self._grip_sides(arguments)
+            if not needed or not needed <= self.ready_sides:
+                raise PermissionError('Preview a valid pickup, proof-lift, or fold path before retaining a grip')
+
+    def record(self, name, arguments, result):
+        if name == 'evo_preview':
+            sides = self.covered_sides(arguments.get('action'))
+            if sides and result.get('valid') is True:
+                self.ready_sides |= sides
+        elif name in ('evo_status', 'evo_action_status'):
+            last = (result.get('last_action') or {}) if name == 'evo_status' else result
+            if last.get('state') in ('failed', 'cancelled', 'blocked'):
+                self.ready_sides.clear()
+
+
 class ToolDispatcher:
     """Apply one session's tool permissions, concurrency policy, and audit hooks."""
 
@@ -46,11 +149,19 @@ class ToolDispatcher:
         vision=None,
         started_at=None,
         read_only=False,
+        observe_only=False,
         mcp_surface='core',
     ):
         if mcp_surface not in MCP_SURFACES:
             raise ValueError(f'mcp_surface must be one of {MCP_SURFACES}, got {mcp_surface!r}')
+        if observe_only and (read_only or plugin):
+            raise ValueError('Conflicting observation permissions')
+        self.observation_path = ObservationPath(session.config) if observe_only else None
+        self.fold_preview = (FoldPreview() if not (plugin or read_only or observe_only)
+                             and getattr(session.config, 'robot', None) == 'evo-v3'
+                             and getattr(session.config, 'task', None) == 'fold_towel' else None)
         self.read_only = read_only
+        self.permitted = PREVIEW_TOOLS | {'evo_move_body', 'evo_cancel'} if observe_only else PREVIEW_TOOLS
         self.mcp_surface = mcp_surface
         self.s, self.backend, self.gemini = session, backend, gemini
         self.plugin = plugin
@@ -106,8 +217,8 @@ class ToolDispatcher:
         wait_tools = (WAIT_ACTION,) if self._has_wait_action else ()
         gemini_tools = (GEMINI,) if (self.gemini and include_cli_only) else ()
         skill_tools = (SKILL_MERGE,) if self.library else ()
-        if self.read_only:
-            return [STATUS, *wait_tools, *vision_tools, *(t for t in backend_tools if t['name'] in PREVIEW_TOOLS)]
+        if self.read_only or self.observation_path:
+            return [STATUS, *wait_tools, *vision_tools, *(t for t in backend_tools if t['name'] in self.permitted)]
         return [
             STATUS, OPERATOR, *wait_tools, *plugin_tools, *vision_tools,
             *backend_tools, *gemini_tools, *skill_tools,
@@ -199,6 +310,13 @@ class ToolDispatcher:
         validate = getattr(self.backend, 'validate', None)
         if validate:
             validate(name, arguments)
+        if self.observation_path:
+            if name == 'evo_preview':
+                self.observation_path.previewed = False
+            elif name == 'evo_move_body':
+                self.observation_path.admit(arguments)
+        if self.fold_preview:
+            self.fold_preview.before(name, arguments)
         if self.plugin and name == 'evo_preview':
             self.plugin.before_preview(arguments['action'])
         failure['stage'] = 'robot_execution'
@@ -206,11 +324,15 @@ class ToolDispatcher:
             value, images = self.plugin.dispatch_motion(name, arguments)
         else:
             value, images = self.backend.call(name, arguments)
+        if self.observation_path:
+            self.observation_path.record(name, arguments, value)
+        if self.fold_preview:
+            self.fold_preview.record(name, arguments, value)
         if name == 'evo_capabilities':
             # The Evo backend admits only known optional contract extensions.
             self._backend_tools = {t['name']: t for t in self.backend.tools()}
-            if self.read_only:
-                value['tools'] = [t for t in value['tools'] if t['name'] in PREVIEW_TOOLS]
+            if self.read_only or self.observation_path:
+                value['tools'] = [t for t in value['tools'] if t['name'] in self.permitted]
         if self.plugin:
             value, images = self.plugin.after_backend_call(name, arguments, value, images)
             failure['stage'] = 'response'
@@ -243,6 +365,8 @@ class ToolDispatcher:
                     if self.closing.is_set():
                         raise RuntimeError('Frontend is closing')
                     value, images = self.backend.call('evo_action_status', poll_args)
+                    if self.fold_preview:
+                        self.fold_preview.record('evo_action_status', poll_args, value)
                     if self.plugin:
                         value, images = self.plugin.after_backend_call('evo_action_status', poll_args, value, images)
             except Exception as exc:
@@ -299,7 +423,7 @@ class ToolDispatcher:
             try:
                 if self.closing.is_set():
                     raise RuntimeError('Frontend is closing')
-                if self.read_only and (name not in PREVIEW_TOOLS or plugin_request):
+                if (self.read_only or self.observation_path) and (name not in self.permitted or plugin_request):
                     raise PermissionError('This session permits observation and preview only')
                 if plugin_request:
                     failure['stage'] = 'validation'

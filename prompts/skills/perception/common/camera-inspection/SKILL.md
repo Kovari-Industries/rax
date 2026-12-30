@@ -49,11 +49,4 @@ Use a saved, calibrated head observation. Replace OBS_ID with its identifier. Th
 python -m api.perception overlay --obs OBS_ID --camera base --geometry '{"frame":"base_link"}' --links left_palm right_palm --output output/palms.png
 ```
 
-Use `python -m api.perception overlay --help` for additional geometry and image options. Compare capture-time FK palms, jaw tips, the support plane and planned
-3D waypoints with visible features in each view. Record pixel residuals, especially
-when the wrists supply RGB only. Keep calibrated transforms, camera extrinsics,
-depth offsets and scale parameters fixed after a single-view discrepancy.
-Change geometry only after an objective multi-view reprojection residual or an
-independent physical contact or proof-lift check confirms an error. For compiled
-policies run `python -m api.policy_contract check <bundle_dir> --capabilities caps.json`
-before moving hardware.
+Use `python -m api.perception overlay --help` for additional geometry and image options. Assume station camera calibration (`geometry_validated: true`) is valid; use the overlay to verify planned 3D waypoints and tabletop clearance against visible features, not to re-fit camera mounts. Keep calibrated transforms, camera extrinsics, depth offsets and scale parameters fixed unless an objective multi-view reprojection residual or physical contact check confirms a persistent error. For compiled policies run `python -m api.policy_contract check <bundle_dir> --capabilities caps.json` before moving hardware.

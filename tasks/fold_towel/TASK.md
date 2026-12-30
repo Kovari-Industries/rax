@@ -4,12 +4,45 @@
 
 Starting from a flat rectangular towel on the table within reach, fold it into a
 neat **quarter-fold** (folded once along the long axis and once perpendicularly
-into four aligned layers) and leave both hands open and clear. Compare against
-`references/goal_ideal.jpg` (approx. `40 cm × 22 cm`, ~740 cm² ≈ 1/4 of the flat
-~3,090 cm² footprint, rectangular and flat within tabletop bounds).
+into four aligned layers) and leave both hands open and clear. Use
+`references/goal_ideal.jpg` as a visual reference for compact rectangular shape
+and edge alignment, and judge the final footprint relative to this towel's
+initial unfolded area (~1/4 of the starting area, flat within tabletop bounds).
 
-The end state is specified, not a prescribed motion script — choose the grasp,
-folding sequence, and primitives that work reliably from live observations.
+Default to **two-gripper tabletop pickup**. Leave the towel supported and
+choose two separated points on the moving hem. Use vision to place both open
+hands above it. Descend one hand at a time under `compliant_surface`, with
+`contact_stop` on the moving side when available. Preserve each hand's own
+measured clearance for its inward gather. Tracking lag alone cannot establish
+contact. Check the cloth between both pairs of jaws before closing together.
+Keep the hem on the table through retries. Never automatically draw it over the lip.
+
+## Stage-by-stage planning
+
+Preview and qualify each stage before executing it:
+1. **Pickup + proof lift:** Preview the guarded approach/touchdown and proof-lift
+   path (`evo_preview`) before `evo_set_grip(..., retain=True)`, verify seating
+   visually, close with retention, and confirm retention with a proof lift.
+2. **Carry + laydown + withdrawal:** Once both hands hold visually verified
+   ends of the moving edge, compute independent receiving targets from fresh
+   observations and preview the carry, laydown, and clear withdrawal.
+3. **Second fold:** Verify the settled half in fresh observations, then plan
+   Fold 2 from measured corners (sliding the folded stack closer on clear
+   tabletop if Fold 2 reach is limited).
+
+In RGB sessions use `bimanual-towel-fold-transfer.plan_from_rgb` with
+`pickup_only=True`, a fresh registered head view and the measured table plane.
+Supply `table_corners_px` for pitch registration when needed. Give that plan
+to `towel-lip-overhang-pinch.PickupGuard` with a live scene reviewer, then
+call the pickup skill's `main(ctx, guard=guard, execute=True)` without a side.
+This selects `paired_tabletop`. Keep the head fixed through the paired proof
+lift. Require fresh, hand-specific cloth motion evidence for both grips.
+Keep a proven grip and retry only a visibly empty hand. Pause on uncertainty.
+
+A refusal of a full-fold preview need not block a valid pickup preview.
+If the pickup itself fails, inspect the view and try other supported grasps
+or wrist orientations. Never bypass a refused path or a lost contact monitor.
+Recheck registration and the flat reference after moving the head or carriage.
 
 ## Terminal criteria
 
@@ -24,11 +57,11 @@ folding sequence, and primitives that work reliably from live observations.
 ## Skills and workflow
 
 - Read `robot-interface`, `whole-body-control`, `object-localization`,
-  `visual-servoing`, and `cloth-handling` for pickup strategies, visual
-  verification, and autonomous self-recovery.
-- Solve one complete physical quarter-fold manually first; once reliable, package
-  it into a dedicated policy bundle (`code/fold_towel_policy/`), verify with
-  `python -m api.check code/fold_towel_policy`, and regression-test offline with `api.policy_contract.replay_policy`.
+  `visual-servoing`, and `cloth-handling` for pickup strategies, compliant
+  touchdown, visual verification, and autonomous self-recovery.
+- Record the first failed check and matching observations for offline replay
+  before switching pickup strategy, and never call `request_operator` for
+  routine planner refusals or cross-camera Z disagreement.
 
 ## Result
 

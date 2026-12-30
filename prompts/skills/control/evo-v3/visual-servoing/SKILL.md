@@ -5,16 +5,16 @@ uses: [camera-inspection, object-localization]
 ---
 # Visual servoing and contact verification
 
-When hand-eye mount calibration is approximate, head rays are uncalibrated, or force
-estimation is uncalibrated, close the last several centimetres visually rather than
-burning session time on global re-calibration or blind force guards.
+Assume robot kinematics and cameras reporting `geometry_validated: true` are pre-calibrated — do not burn session time on mount re-calibration. When any view is uncalibrated or force estimation is unavailable, close the last several centimetres visually rather than relying on blind force guards.
 
 ## 1. Check contact capabilities first
 
 Inspect `evo_capabilities` and `python -m api.perception dynamics --side left`:
 - Use `contact_stop` or `evo_normal_slide` only when the backend reports calibrated
-  contact/ridge support (`contact_classification` / `ridge_calibrated`); otherwise use
-  vision-gated bounded moves.
+  contact/ridge support (`contact_classification` / `ridge_calibrated`) and fresh effort
+  feedback; if `contact_stop` is unavailable or rejects on motor-effort freshness/sync,
+  omit `contact_stop` and use `compliant_surface` impedance (`evo_set_impedance`) with
+  vision-gated bounded moves instead.
 - Never infer contact or grasp retention from raw joint torque alone (gravity,
   acceleration, and tracking lag shift effort in free space).
 

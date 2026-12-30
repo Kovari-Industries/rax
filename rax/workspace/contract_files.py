@@ -8,7 +8,11 @@ def describe(setup) -> str:
     if setup.robot == 'mock':
         geometry = 'The mock backend supplies simulated state without camera images.'
     elif setup.camera_geometry:
-        geometry = 'RGB images, depth and camera calibration are supplied.'
+        geometry = (
+            'RGB images, depth and camera calibration are supplied; '
+            'assume robot kinematics and cameras with `geometry_validated: true` are pre-calibrated '
+            '(do not spend session time re-calibrating mounts).'
+        )
     elif setup.context()['robot'].get('calibrated_rays'):
         geometry = 'RGB images, measured robot state, and calibrated camera rays (when configured) are supplied.'
     else:

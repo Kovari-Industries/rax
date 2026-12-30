@@ -14,7 +14,7 @@ Solve `TASK.md` end to end through direct robot tools first, then automate what 
 
 1. Read `TASK.md`, `MCP_SESSION.md`, `status`, `{{ robot.status }}`, and `{{ robot.observe }}`. If motion is disarmed, wait for the operator to arm it.
 2. Load skills on demand: [robot-interface](../robot-interface/SKILL.md) (tools/limits), [object-localization](../object-localization/SKILL.md) ({% if camera_geometry %}depth and calibrated geometry{% elif robot.calibrated_rays %}calibrated RGB rays and visual servoing{% else %}image-based localization{% endif %}), and [experience-memory](../experience-memory/SKILL.md).
-3. Ground each target from fresh observations, pick the appropriate motion tool, wait for the terminal action result (`physical_stop_verified: true`) before the next step, and inspect fresh images before deciding the next move.
+3. Ground targets from fresh observations, batch consecutive verified-clear steps (e.g., open + approach + insert, or close + proof lift) rather than running one micro-action per turn, wait for each action's verified stop (`physical_stop_verified: true`), and inspect fresh images at key perception checkpoints (pre-contact alignment, proof lift, post-release settlement).
 4. On refusal (workspace/joint limit), treat it as a wall, inspect the full error (`reason`, `robot_state`), re-observe, and adapt — never repeat blindly. If calibration is unavailable or disagrees, take a second view or use small visually guided steps.
 5. Confirm every terminal condition in `TASK.md` from fresh multi-camera views (a clean tool return is not completion), record successful parameters/evidence in `memory/`, then automate ([autonomous-control](../autonomous-control/SKILL.md)).
 

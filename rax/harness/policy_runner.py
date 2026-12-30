@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from dataclasses import replace
 from pathlib import Path
 import traceback
 from typing import Any
@@ -38,6 +39,7 @@ def run_policy_bundle(
     output_dir: str | Path,
     *,
     execute: bool = False,
+    observe_only: bool = False,
     episodes: int = 1,
     verify_hashes: bool = True,
     context_factory: Any = Context,
@@ -51,6 +53,10 @@ def run_policy_bundle(
 
     bundle, fn = load_policy(bundle_path, verify_hashes=verify_hashes)
     bundle_hash = bundle.content_hash()
+    if observe_only:
+        if execute or episodes != 1 or bundle.task != "fold_towel" or "observe_only" not in bundle.structure.get("modes", ()):
+            raise ValueError("Observation requires a single supported episode without full execution")
+        bundle = replace(bundle, parameters={**bundle.parameters, "mode": "observe_only"})
     outcomes: list[dict[str, Any]] = []
     all_ok = True
 
@@ -60,7 +66,7 @@ def run_policy_bundle(
             ep_dir.mkdir(parents=True, exist_ok=True)
             try:
                 raw_outcome = _invoke_policy(
-                    fn, ctx, bundle, workspace=ws, execute=execute, output_dir=ep_dir
+                    fn, ctx, bundle, workspace=ws, execute=execute or observe_only, output_dir=ep_dir
                 )
                 raw_outcome = policy_result_value(raw_outcome)
                 ok = bool(raw_outcome.get("ok")) if isinstance(raw_outcome, dict) else bool(raw_outcome)
@@ -81,7 +87,7 @@ def run_policy_bundle(
                         measured=measured,
                         frames=frames,
                         workspace=ws,
-                        extra={"episode": idx, "execute": execute, "result": raw_outcome},
+                        extra={"episode": idx, "execute": execute or observe_only, "observe_only": observe_only, "result": raw_outcome},
                     )
                     entry["failure_bundle"] = str(failure_path)
                 outcomes.append(entry)
@@ -93,7 +99,7 @@ def run_policy_bundle(
                     step="exception",
                     error=f"{type(exc).__name__}: {exc}",
                     workspace=ws,
-                    extra={"episode": idx, "execute": execute, "traceback": traceback.format_exc()},
+                    extra={"episode": idx, "execute": execute or observe_only, "observe_only": observe_only, "traceback": traceback.format_exc()},
                 )
                 outcomes.append(
                     {
@@ -110,7 +116,8 @@ def run_policy_bundle(
         "task": bundle.task,
         "status": bundle.status,
         "bundle_hash": bundle_hash,
-        "execute": execute,
+        "execute": execute or observe_only,
+        "observe_only": observe_only,
         "episodes_requested": episodes,
         "episodes_completed": len(outcomes),
         "ok": all_ok,
@@ -125,6 +132,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--bundle", type=Path, required=True, help="Path to policy.json or bundle directory")
     parser.add_argument("--workspace", type=Path, required=True, help="Path to agent-workspace")
     parser.add_argument("--output", type=Path, required=True, help="Directory for run receipts and failure bundles")
+    parser.add_argument("--observe-only", action="store_true", help="Run only the wrist setup and observation checks")
     parser.add_argument("--execute", action="store_true", help="Allow policy to execute live motions")
     parser.add_argument("--episodes", type=int, default=1, help="Number of sequential episodes to run")
     parser.add_argument("--no-verify-hashes", action="store_true", help="Skip SHA-256 source hash check (dev only)")
@@ -134,6 +142,7 @@ def main(argv: list[str] | None = None) -> int:
         args.workspace,
         args.output,
         execute=args.execute,
+        observe_only=args.observe_only,
         episodes=args.episodes,
         verify_hashes=not args.no_verify_hashes,
     )

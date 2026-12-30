@@ -116,6 +116,16 @@ def test_thin_sdk_modules_are_available_in_generated_workspace(workspace_for):
 def test_task_references_are_copied_into_workspace(workspace_for):
     ws = workspace_for(Setup('evo-v3', task='fold_towel'))
     assert (ws/'references/goal_ideal.jpg').is_file()
+    source = ROOT/'tasks/fold_towel/policy'
+    config = json.loads((source/'policy.json').read_text())
+    for observation_profile in ('rgb-only', 'rgbd'):
+        ws = workspace_for(Setup('evo-v3', task='fold_towel', observation_profile=observation_profile))
+        planner = ws/'api/task_planner'
+        assert json.loads((planner/'parameters.json').read_text()) == config["parameters"]
+        assert not (planner/'policy.py').exists() and not (planner/'pickup.py').exists()
+        for name in config["structure"]["planning_sources"]:
+            assert (planner/name).read_bytes() == (source/name).read_bytes()
+    assert not (workspace_for(Setup('evo-v3'))/'api/task_planner').exists()
 
 
 @pytest.mark.parametrize('setup,expected_session,expected_gemini', [
@@ -165,6 +175,8 @@ def test_cloth_pickup_and_autonomous_persistence_guidance(workspace_for):
     assert 'Do not give up or stop the session' in agents
     assert 'continue autonomously with a different approach' in agents
     assert 'occludes the far pad' in cloth and 'proof lift' in cloth
+    assert 'paired_tabletop' in cloth and 'pickup_only=True' in cloth
+    assert 'Descend independently' in cloth and 'contact_stop' in cloth
     assert '../cloth-handling/SKILL.md' in visual
 
 

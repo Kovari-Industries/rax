@@ -16,7 +16,7 @@ def bundle_directory(bundle, root):
     return directory
 
 
-def command(root, socket, bundle, output, episodes, execute):
+def command(root, socket, bundle, output, episodes, execute, *, observe_only=False):
     base_args = bwrap.isolation(label='Compiled policies', which=which)
     workspace = root/'agent-workspace'
     directory = bundle_directory(bundle, root)
@@ -39,6 +39,8 @@ def command(root, socket, bundle, output, episodes, execute):
                  str(workspace/'.venv/bin/python'), '-m', 'rax.harness.policy_runner',
                  '--bundle', f'/bundle/{entry}', '--workspace', str(workspace),
                  '--output', str(output), '--episodes', str(episodes)])
-    if execute:
+    if observe_only:
+        args.append('--observe-only')
+    elif execute:
         args.append('--execute')
     return args

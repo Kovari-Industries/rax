@@ -38,6 +38,17 @@ def _write_sample_policy(bundle_dir: Path, body: str) -> Path:
     return entry
 
 
+@pytest.mark.parametrize("key", ["fk_joint_map", "wrist_model_map", "arm_joint_calibration", "tracking_references"])
+def test_policy_parameters_reject_joint_overrides(key):
+    from sdk.policy_contract import apply_param_overrides
+
+    params = {"observe": {"waypoints": [{key: {}}]}}
+    with pytest.raises(ValueError, match=key):
+        PolicyBundle(task="demo", entrypoint="policy.py:run", parameters=params)
+    with pytest.raises(ValueError, match=key):
+        apply_param_overrides({}, ["observe=" + json.dumps(params["observe"])])
+
+
 def test_fit_load_verify_and_replay_policy(tmp_path):
     bdir = tmp_path / "demo_policy"
     _write_sample_policy(
@@ -207,6 +218,13 @@ def run(ctx, params):
         server.join(timeout=3.0)
         listener.close()
         frontend.close()
+        # Removing the workspace from sys.path alone leaves its API cached.
+        # Later offline policies would raise a different EvoActionFailed class.
+        for name, module in tuple(sys.modules.items()):
+            if name == "api" or name.startswith("api."):
+                source = getattr(module, "__file__", None)
+                if source and Path(source).is_relative_to(ws / "api"):
+                    del sys.modules[name]
 
 
 def test_session_launcher_run_policy_cli_and_env(tmp_path, monkeypatch, mock_uv_sync):
@@ -675,3 +693,76 @@ def test_preflight_hygiene_blocks_magic_numbers_open_loop_and_missing_rehearsed_
     rep_good = check_policy_bundle(good)
     assert rep_good["ok"], rep_good
     assert {"name": "hygiene", "status": "passed"} in rep_good["checks"]
+
+
+def test_policy_contract_run_cli_emits_handoff_tracking_summary_and_param_overrides(tmp_path, monkeypatch, capsys):
+    from contextlib import nullcontext
+    from sdk import runtime
+
+    bundle_dir = tmp_path / "demo_policy"
+    _preflight_manifest(
+        bundle_dir,
+        parameters={"mode": "full_quarter_fold", "pickup": {"touch_nip_height_m": 0.01}},
+        source=(
+            "import json\n"
+            "from pathlib import Path\n"
+            "from sdk.policy_contract import PolicyStepResult\n"
+            "def run(ctx, parameters, *, execute=False, workspace=None, output_dir=None, bundle=None):\n"
+            "    tr = {\n"
+            "        'measured': {'mode': parameters['mode'], 'execute': execute, 'goal_achieved': False},\n"
+            "        'trace': [\n"
+            "            {'event': 'keyframe', 'tag': 'observe', 'cameras': {'left_arm': 'f.jpg'}},\n"
+            "            {'event': 'pickup_endpoint', 'stage': 'fold1_pickup_left_descend', 'side': 'left', 'phase': 'descend',\n"
+            "             'palm_error_m': 0.012, 'nip_error_m': 0.013, 'hand_clearance_m': 0.004,\n"
+            "             'target': {'position': [0.55, 0.15, 0.71], 'quaternion_xyzw': [0, 0, 0, 1]},\n"
+            "             'actual_palm': [0.549, 0.151, 0.698], 'tracking_rms_rad': 0.019},\n"
+            "        ],\n"
+            "    }\n"
+            "    (Path(output_dir) / 'trace.json').write_text(json.dumps(tr))\n"
+            "    return PolicyStepResult(step='fold1_pickup', ok=False, why='fold1_pickup_left_descend_endpoint_missed:left',\n"
+            "                            measured={'mode': parameters['mode'], 'touch_z': parameters['pickup']['touch_nip_height_m'], 'goal_achieved': False})\n"
+        ),
+    )
+    out_dir = tmp_path / "out"
+    monkeypatch.setattr(runtime, "Context", lambda: nullcontext(object()))
+    rc = contract_main([
+        "run", str(bundle_dir), "--execute", "--output-dir", str(out_dir),
+        "--param", "mode=fold1_only", "--param", "pickup.touch_nip_height_m=0.008",
+    ])
+    assert rc == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["handoff_required"] is True
+    assert payload["step"] == "fold1_pickup"
+    assert payload["measured"]["mode"] == "fold1_only"
+    assert payload["tracking_summary"]["mean_delta_xyz_mm"]["left"] == [-1.0, 1.0, -12.0]
+    assert payload["tracking_summary"]["max_palm_error_mm"] == 12.0
+    assert (out_dir / "handoff.json").is_file()
+
+
+def test_seed_policy_install_and_rax_run_dry_run(tmp_path):
+    from rax.harness.launcher import install_seed_policy
+    from rax.operator import cli
+
+    ws = tmp_path / "agent-workspace"
+    (ws / "code").mkdir(parents=True)
+    (ws / "TASK.md").write_text("# Task: fold_towel\n\nFold the towel.\n")
+    src = Path(__file__).resolve().parents[2] / "tasks" / "fold_towel" / "policy"
+    dest = install_seed_policy(ws, src, "fold_towel")
+    assert dest == ws / "code" / "fold_towel_policy"
+    assert (dest / "policy.json").is_file()
+    task_md = (ws / "TASK.md").read_text()
+    assert "## Seed policy & live handoff" in task_md
+    assert "python -m api.policy_contract run code/fold_towel_policy --execute" in task_md
+    # Re-running install_seed_policy preserves edits (resume-safe).
+    (dest / "policy.json").write_text('{"edited": true}')
+    install_seed_policy(ws, src, "fold_towel")
+    assert json.loads((dest / "policy.json").read_text()) == {"edited": True}
+    # CLI --seed-policy dry-run wires --seed-policy to session_launcher and rejects --policy combination.
+    parser = cli.build_parser()
+    args = parser.parse_args(["run", "fold_towel", "--seed-policy", str(src), "--dry-run"])
+    from rax.operator.run import cmd_run
+    res = cmd_run(args)
+    assert res["ok"] and "--seed-policy" in res["start_cmd"]
+    bad_args = parser.parse_args(["run", "fold_towel", "--seed-policy", str(src), "--policy", str(src), "--dry-run"])
+    with pytest.raises(ValueError, match="cannot be combined"):
+        cmd_run(bad_args)

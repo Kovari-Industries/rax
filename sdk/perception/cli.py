@@ -18,12 +18,15 @@ from typing import Any
 import cv2
 import numpy as np
 
-from ..geometry import pose_to_se3
+from ..geometry import as_vector, pose_to_se3, triangulate, unit_vector
 from .camera import (
     backproject_depth,
     backproject_pixel_window,
     calibration_fields,
     camera_transform,
+    check_camera_model,
+    intersect_pixels_with_plane,
+    pixel_ray_in_base,
 )
 from .change import measure_background_compensated_change
 from .overlay import render_geometry_overlay, render_table_geometry_overlay
@@ -112,6 +115,7 @@ def _load_camera_rgbd(
     if camera not in cameras:
         raise ValueError(f"Camera {camera!r} missing from observation {observation.get('observation_id')!r}")
     cam = dict(cameras[camera])
+    check_camera_model(cam)
     bgr = None
     depth = None
 
@@ -173,6 +177,7 @@ def cli_observe(ctx: Any, *, cameras: list[str] | None = None, include_images: b
         if name not in all_cams:
             continue
         meta = all_cams[name]
+        check_camera_model(meta)
         out_cams[name] = {
             k: meta[k]
             for k in (
@@ -187,7 +192,6 @@ def cli_observe(ctx: Any, *, cameras: list[str] | None = None, include_images: b
                 "geometry_validated",
                 "camera_to_base",
                 "camera_in_palm",
-                "fk_joint_map",
                 "serial",
                 "evr_snapshot_path",
             )
@@ -373,9 +377,14 @@ def cli_overlay(args: argparse.Namespace, context_factory: Any) -> dict[str, Any
             raise ValueError("Missing camera intrinsics. Supply --calibration with k and optional distortion")
         model = calibration.get("distortion_model")
         if model is not None:
-            sizes = {"plumb_bob": (4, 5), "rational_polynomial": (8, 12, 14), "none": (0,)}
+            sizes = {
+                "equidistant": (4,),
+                "plumb_bob": (4, 5),
+                "rational_polynomial": (8, 12, 14),
+                "none": (0,),
+            }
             if len(calibration.get("distortion", ())) not in sizes.get(model, ()):
-                raise ValueError(f"Unsupported pinhole distortion model or coefficients: {model}")
+                raise ValueError(f"Unsupported distortion model or coefficients: {model}")
         for key, size in (("width", image.shape[1]), ("height", image.shape[0])):
             if key in calibration and calibration[key] != size:
                 raise ValueError(f"Image {key} differs from calibration")
@@ -397,6 +406,7 @@ def cli_overlay(args: argparse.Namespace, context_factory: Any) -> dict[str, Any
             image,
             calibration["k"],
             distortion=calibration.get("distortion", ()),
+            distortion_model=model,
             t_cam_from_world=transform,
             brighten_alpha=args.brighten,
             brighten_beta=0 if args.brighten == 1 else 12,
@@ -415,6 +425,186 @@ def cli_overlay(args: argparse.Namespace, context_factory: Any) -> dict[str, Any
         finally:
             temp_path.unlink(missing_ok=True)
     return {"ok": True, "output": str(output), **({"fk_joints": fk_source} if args.links else {}), **summary}
+
+
+def _parse_xyz(token: str) -> list[float]:
+    parts = token.split(",")
+    if len(parts) != 3:
+        raise ValueError(f"Expected 3D vector 'x,y,z', got {token!r}")
+    vals = [float(p) for p in parts]
+    if not all(math.isfinite(x) for x in vals):
+        raise ValueError(f"Non-finite 3D coordinates: {token!r}")
+    return vals
+
+
+def _load_calibrated_camera(
+    ctx: Any | None,
+    workspace: Path,
+    obs_id: str,
+    camera: str,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Load validated intrinsics and ``camera_to_base`` from a saved observation (RGB-only safe)."""
+    obs = _resolve_observation(ctx, workspace, obs_id)
+    cameras = obs.get("cameras") or {}
+    if camera not in cameras:
+        raise ValueError(f"Camera {camera!r} missing from observation {obs.get('observation_id', obs_id)!r}")
+    cam = calibration_fields(cameras[camera])
+    if (cam.get("k") is None or cam.get("camera_to_base") is None) and ctx is not None:
+        live = calibration_fields(
+            ctx.value(
+                "evo_camera_geometry",
+                camera=camera,
+                capture_us=cam["capture_us"],
+                width=cam.get("width"),
+                height=cam.get("height"),
+            )
+        )
+        for key in ("k", "distortion", "distortion_model", "camera_to_base", "geometry_validated"):
+            if cam.get(key) is None and live.get(key) is not None:
+                cam[key] = live[key]
+    if cam.get("k") is None or cam.get("camera_to_base") is None:
+        raise ValueError(f"Camera {camera!r} missing intrinsics 'k' or calibrated 'camera_to_base'")
+    if cam.get("geometry_validated") is False:
+        raise ValueError(f"Camera {camera!r} geometry is not validated")
+    return obs, cam
+
+
+def cli_ray_plane(
+    ctx: Any | None,
+    *,
+    obs_id: str,
+    camera: str,
+    pixels: Sequence[tuple[str, list[float]]],
+    workspace: Path,
+    plane_point: Sequence[float] | None = None,
+    plane_normal: Sequence[float] | None = None,
+    plane_z: float | None = None,
+    fit_depth_plane: bool = False,
+    stride: int = 4,
+    z_range_m: tuple[float, float] = (0.10, 0.55),
+) -> dict[str, Any]:
+    """Intersect labeled camera pixels with a measured 3-D plane in ``base_link`` (RGB-only or RGB-D)."""
+    if not pixels:
+        raise ValueError("Provide at least one --pixels [label:]u,v entry")
+    obs, cam = _load_calibrated_camera(ctx, workspace, obs_id, camera)
+    plane_meta: dict[str, Any] = {}
+    if fit_depth_plane:
+        _, depth, rgbd_cam = _load_camera_rgbd(workspace, obs, camera)
+        pts, _, _ = backproject_depth(
+            depth,
+            rgbd_cam["k"],
+            depth_scale_m=float(rgbd_cam["depth_scale_m"]),
+            distortion=rgbd_cam.get("distortion", ()),
+            stride=int(stride),
+            z_range_m=z_range_m,
+        )
+        fit = fit_dominant_plane(pts)
+        t_bc = pose_to_se3(cam["camera_to_base"])
+        origin_b = t_bc[:3, :3] @ np.asarray(fit["origin"], dtype=np.float64) + t_bc[:3, 3]
+        normal_b = t_bc[:3, :3] @ np.asarray(fit["normal"], dtype=np.float64)
+        if normal_b[2] < 0.0:
+            normal_b = -normal_b
+        p_pt = origin_b
+        p_norm = unit_vector(normal_b, 3)
+        plane_meta = {
+            "source": "fitted_depth_plane",
+            "mad_m": fit["mad_m"],
+            "inlier_count": fit["inlier_count"],
+            "broad_support": fit["broad_support"],
+            "warnings": fit["warnings"],
+        }
+    elif plane_z is not None:
+        if not math.isfinite(float(plane_z)):
+            raise ValueError("plane_z must be finite")
+        p_pt = np.array([0.0, 0.0, float(plane_z)], dtype=np.float64)
+        p_norm = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+        plane_meta = {"source": "horizontal_plane_z"}
+    elif plane_point is not None and plane_normal is not None:
+        p_pt = as_vector(plane_point, 3)
+        p_norm = unit_vector(plane_normal, 3)
+        plane_meta = {"source": "explicit_plane"}
+    else:
+        raise ValueError("Specify --plane-z, --plane-point with --plane-normal, or --fit-depth-plane")
+
+    points = intersect_pixels_with_plane(
+        pixels,
+        cam["k"],
+        cam["camera_to_base"],
+        p_pt,
+        p_norm,
+        distortion=cam.get("distortion", ()),
+        distortion_model=cam.get("distortion_model"),
+        capture_us=int(cam.get("capture_us") or 1),
+        verified_on_surface=True,
+    )
+    return {
+        "ok": all(bool(pt.get("ok")) for pt in points),
+        "observation_id": obs.get("observation_id", obs_id),
+        "camera": camera,
+        "frame": "base_link",
+        "plane": {
+            "point": [float(x) for x in p_pt.tolist()],
+            "normal": [float(x) for x in p_norm.tolist()],
+            **plane_meta,
+        },
+        "points": points,
+    }
+
+
+def cli_triangulate(
+    ctx: Any | None,
+    *,
+    obs1: str,
+    camera1: str,
+    pixel1: Sequence[float],
+    obs2: str,
+    camera2: str,
+    pixel2: Sequence[float],
+    workspace: Path,
+    max_skew_s: float = 0.1,
+    max_residual_m: float = 0.02,
+    min_angle_rad: float = 0.05,
+) -> dict[str, Any]:
+    """Triangulate one matching feature across two calibrated RGB views or poses in ``base_link``."""
+    o1, cam1 = _load_calibrated_camera(ctx, workspace, obs1, camera1)
+    o2, cam2 = _load_calibrated_camera(ctx, workspace, obs2, camera2)
+    ray1 = pixel_ray_in_base(
+        pixel1,
+        cam1["k"],
+        cam1["camera_to_base"],
+        distortion=cam1.get("distortion", ()),
+        distortion_model=cam1.get("distortion_model"),
+        capture_us=int(cam1.get("capture_us") or 1),
+    )
+    ray2 = pixel_ray_in_base(
+        pixel2,
+        cam2["k"],
+        cam2["camera_to_base"],
+        distortion=cam2.get("distortion", ()),
+        distortion_model=cam2.get("distortion_model"),
+        capture_us=int(cam2.get("capture_us") or 1),
+    )
+    hit = triangulate(
+        ray1,
+        ray2,
+        max_skew_s=float(max_skew_s),
+        max_residual_m=float(max_residual_m),
+        min_angle_rad=float(min_angle_rad),
+    )
+    return {
+        "ok": True,
+        "frame": "base_link",
+        "obs1": o1.get("observation_id", obs1),
+        "camera1": camera1,
+        "pixel1": [float(pixel1[0]), float(pixel1[1])],
+        "obs2": o2.get("observation_id", obs2),
+        "camera2": camera2,
+        "pixel2": [float(pixel2[0]), float(pixel2[1])],
+        "position": list(hit["position"]),
+        "residual_m": float(hit["residual_m"]),
+        "capture_us": int(hit["capture_us"]),
+        "geometry_source": hit["geometry_source"],
+    }
 
 
 def cli_plane_fit(
@@ -650,12 +840,17 @@ def cli_dynamics(
     action_id: str | None = None,
     link: str | None = None,
 ) -> dict[str, Any]:
-    from ..dynamics_impedance import compute_task_impedance, jetson105_default, predict_gravity_sag
+    from ..dynamics_impedance import (
+        ActuatorImpedanceConfig,
+        compute_task_impedance,
+        jetson105_default,
+        native_impedance_matrix,
+        predict_gravity_sag,
+    )
     from ..evo import arm_joints, finite_difference_jacobian
 
     if side not in ("left", "right"):
         raise ValueError("side must be 'left' or 'right'")
-    config = jetson105_default(side)
     caps = ctx.value("evo_capabilities")
     raw_tools = caps.get("tools", ())
     tool_names = {t["name"] if isinstance(t, dict) else t for t in raw_tools}
@@ -674,21 +869,54 @@ def cli_dynamics(
         raw_tau = dyn.get("gravity_nm") if dyn.get("gravity_nm") is not None else dyn.get("tau_gravity")
         if raw_tau is not None:
             summary["gravity_nm"] = [round(float(v), 4) for v in raw_tau]
-        if "wrench_base" in dyn:
-            summary["wrench_base"] = [round(float(v), 4) for v in dyn["wrench_base"]]
-        for extra_key in ("micro_dynamics", "normal_force_n", "force_uncertainty_n", "contact_detected"):
-            if extra_key in dyn:
+        raw_wrench = dyn.get("wrench_base")
+        if raw_wrench is None and isinstance(dyn.get("external_wrench"), dict):
+            raw_wrench = dyn["external_wrench"].get("wrench_base")
+        if raw_wrench is not None:
+            summary["wrench_base"] = [round(float(v), 4) for v in raw_wrench]
+        for extra_key in (
+            "gain_source",
+            "geometry_gain_source",
+            "telemetry_stamp_us",
+            "micro_dynamics",
+            "normal_force_n",
+            "force_uncertainty_n",
+            "contact_detected",
+        ):
+            if extra_key in dyn and dyn[extra_key] is not None:
                 summary[extra_key] = dyn[extra_key]
-        if "jacobian_6x7" in dyn:
-            jac = np.asarray(dyn["jacobian_6x7"], dtype=float)
-            imp = compute_task_impedance(jac, config)
+
+        native_source = str(dyn.get("geometry_gain_source") or dyn.get("gain_source") or "evo_dynamics")
+        fallback_config = ActuatorImpedanceConfig.from_evo_dynamics(side, dyn) or jetson105_default(side)
+        jac = np.asarray(dyn["jacobian_6x7"], dtype=float) if "jacobian_6x7" in dyn else None
+
+        stiffness = native_impedance_matrix(dyn, "translational_stiffness", 3)
+        if stiffness is not None:
+            summary["stiffness_n_m"] = [round(float(v), 2) for v in np.diag(stiffness)]
+            summary["stiffness_source"] = native_source
+        elif jac is not None:
+            damping = float(dyn.get("compliance_regularizer", 1e-5))
+            imp = compute_task_impedance(jac, fallback_config, damping=damping)
             summary["stiffness_n_m"] = [round(float(v), 2) for v in np.diag(imp["K_trans"])]
-            if raw_tau is not None:
-                sag = predict_gravity_sag(jac, np.asarray(raw_tau, dtype=float), config)
-                summary["sag_mm"] = [round(float(v), 3) for v in sag["sag_mm"]]
+            summary["stiffness_source"] = f"offline_estimate:{fallback_config.source}"
+
+        native_sag = dyn.get("gravity_sag")
+        if (
+            isinstance(native_sag, dict)
+            and isinstance(native_sag.get("cartesian_mm"), (list, tuple))
+            and len(native_sag["cartesian_mm"]) >= 3
+            and all(isinstance(v, (int, float)) and np.isfinite(float(v)) for v in native_sag["cartesian_mm"][:3])
+        ):
+            summary["sag_mm"] = [round(float(v), 3) for v in native_sag["cartesian_mm"][:3]]
+            summary["sag_source"] = native_source
+        elif jac is not None and raw_tau is not None:
+            sag = predict_gravity_sag(jac, np.asarray(raw_tau, dtype=float), fallback_config)
+            summary["sag_mm"] = [round(float(v), 3) for v in sag["sag_mm"]]
+            summary["sag_source"] = f"offline_estimate:{fallback_config.source}"
         return summary
 
     # Fallback when native evo_dynamics is not advertised: FK finite-difference Jacobian.
+    config = jetson105_default(side)
     status = ctx.value("evo_status")
     positions = status["state"]["positions"]
     target_link = link or f"{side}_palm"
@@ -702,8 +930,10 @@ def cli_dynamics(
         source="finite_difference_fk",
         joint_names=list(arm_joints(side)),
         stiffness_n_m=[round(float(v), 2) for v in np.diag(imp["K_trans"])],
+        stiffness_source=f"offline_estimate:{config.source}",
         gravity_nm=None,
         sag_mm=None,
+        sag_source=None,
     )
     return summary
 
@@ -755,6 +985,37 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_plane.add_argument("--stride", type=int, default=4)
     p_plane.add_argument("--z-min", type=float, default=0.10)
     p_plane.add_argument("--z-max", type=float, default=0.55)
+
+    p_rp = sub.add_parser(
+        "ray-plane",
+        help="Intersect labeled calibrated RGB pixels with a known or depth-fitted 3D plane in base_link.",
+    )
+    p_rp.add_argument("--obs", required=True, help="Observation ID or frame_id")
+    p_rp.add_argument("--camera", required=True, choices=_KNOWN_CAMERAS)
+    p_rp.add_argument("--pixels", nargs="+", required=True, help="Labeled pixels '[label:]u,v'")
+    p_rp.add_argument("--plane-z", type=float, help="Horizontal plane height Z in base_link (RGB-only)")
+    p_rp.add_argument("--plane-point", help="Explicit 3D plane point 'x,y,z' in base_link")
+    p_rp.add_argument("--plane-normal", help="Explicit 3D plane normal 'nx,ny,nz' in base_link")
+    p_rp.add_argument("--fit-depth-plane", action="store_true", help="Fit dominant support plane from saved depth")
+    p_rp.add_argument("--workspace", type=Path, default=Path.cwd(), help="Agent workspace directory")
+    p_rp.add_argument("--stride", type=int, default=4)
+    p_rp.add_argument("--z-min", type=float, default=0.10)
+    p_rp.add_argument("--z-max", type=float, default=0.55)
+
+    p_tri = sub.add_parser(
+        "triangulate",
+        help="Triangulate a matching feature across two calibrated RGB views or poses in base_link.",
+    )
+    p_tri.add_argument("--obs1", required=True, help="First observation ID or frame_id")
+    p_tri.add_argument("--camera1", required=True, choices=_KNOWN_CAMERAS)
+    p_tri.add_argument("--pixel1", required=True, help="First pixel 'u,v'")
+    p_tri.add_argument("--obs2", required=True, help="Second observation ID or frame_id")
+    p_tri.add_argument("--camera2", required=True, choices=_KNOWN_CAMERAS)
+    p_tri.add_argument("--pixel2", required=True, help="Second pixel 'u,v'")
+    p_tri.add_argument("--workspace", type=Path, default=Path.cwd(), help="Agent workspace directory")
+    p_tri.add_argument("--max-skew-s", type=float, default=0.1, help="Max capture time difference in seconds")
+    p_tri.add_argument("--max-residual-m", type=float, default=0.02, help="Max ray-to-ray residual in metres")
+    p_tri.add_argument("--min-angle-rad", type=float, default=0.05, help="Min triangulation angle in radians")
 
     p_diff = sub.add_parser("diff", help="ECC background-compensated RGB + depth change check between two captures.")
     p_diff.add_argument("--before", required=True, help="Before observation ID or frame_id")
@@ -813,6 +1074,49 @@ def main(argv: list[str] | None = None, *, context_factory: Any | None = None) -
                 z_range_m=(args.z_min, args.z_max),
             )
         )
+    elif cmd == "ray-plane":
+        labeled_pixels = [_parse_labeled_pixel(tok, f"px{i}") for i, tok in enumerate(args.pixels)]
+        p_pt = _parse_xyz(args.plane_point) if args.plane_point else None
+        p_norm = _parse_xyz(args.plane_normal) if args.plane_normal else None
+        try:
+            result = _run_with_optional_ctx(
+                lambda ctx: cli_ray_plane(
+                    ctx,
+                    obs_id=args.obs,
+                    camera=args.camera,
+                    pixels=labeled_pixels,
+                    workspace=args.workspace,
+                    plane_point=p_pt,
+                    plane_normal=p_norm,
+                    plane_z=args.plane_z,
+                    fit_depth_plane=args.fit_depth_plane,
+                    stride=args.stride,
+                    z_range_m=(args.z_min, args.z_max),
+                )
+            )
+        except (KeyError, OSError, RuntimeError, TypeError, ValueError, cv2.error) as exc:
+            result = {"ok": False, "error": str(exc)}
+    elif cmd == "triangulate":
+        px1 = _parse_pixel(args.pixel1)
+        px2 = _parse_pixel(args.pixel2)
+        try:
+            result = _run_with_optional_ctx(
+                lambda ctx: cli_triangulate(
+                    ctx,
+                    obs1=args.obs1,
+                    camera1=args.camera1,
+                    pixel1=px1,
+                    obs2=args.obs2,
+                    camera2=args.camera2,
+                    pixel2=px2,
+                    workspace=args.workspace,
+                    max_skew_s=args.max_skew_s,
+                    max_residual_m=args.max_residual_m,
+                    min_angle_rad=args.min_angle_rad,
+                )
+            )
+        except (KeyError, OSError, RuntimeError, TypeError, ValueError, cv2.error) as exc:
+            result = {"ok": False, "error": str(exc)}
     elif cmd == "overlay":
         labeled_pixels = [_parse_labeled_pixel(tok, f"px{i}") for i, tok in enumerate(args.pixels)]
         labeled_cam = [_parse_labeled_xyz(tok, f"cam{i}") for i, tok in enumerate(args.points_cam)]

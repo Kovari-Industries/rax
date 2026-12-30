@@ -4,6 +4,8 @@ build() copies the recipe's template and skill layers, drops skills the setup do
 use, renders every markdown source against the setup, and writes the tool contract.
 Callers add the session's extras (TASK.md, CLI entry files) around it.
 """
+import hashlib
+import json
 from pathlib import Path
 import shutil
 
@@ -105,7 +107,6 @@ def render_sources(recipe, setup, workspace):
 
 def manifest(recipe, setup, workspace, blocks, skills=None):
     """Provenance of a built workspace (operator side, never in the workspace)."""
-    import hashlib
     from .contract_files import manifest as contract
     files = {}
     for path in sorted(Path(workspace).rglob('*')):
@@ -117,6 +118,34 @@ def manifest(recipe, setup, workspace, blocks, skills=None):
     if skills:
         payload['skills'] = skills
     return payload
+
+
+def _install_task_planner(bundle, workspace):
+    """Copy only the task's declared planning helpers. Never import a policy on the host."""
+    manifest = bundle / 'policy.json'
+    if not manifest.is_file():
+        return
+    _no_link(bundle, 'task policy')
+    _no_link(manifest, 'policy manifest')
+    policy = json.loads(manifest.read_text())
+    sources = policy.get('structure', {}).get('planning_sources', [])
+    if not sources:
+        return
+    target = workspace / 'api' / 'task_planner'
+    _no_link(target, 'task planner')
+    target.mkdir()
+    (target / '__init__.py').write_text('"""Task-specific planning helpers."""\n')
+    for name in sources:
+        if (Path(name).name != name or Path(name).suffix not in ('.py', '.json')
+                or name == policy['entrypoint'].split(':')[0]):
+            raise ValueError(f'Invalid task planner source {name!r}')
+        source = bundle / name
+        _no_link(source, 'task planner source')
+        data = source.read_bytes()
+        if hashlib.sha256(data).hexdigest() != policy['source_hashes'].get(name):
+            raise ValueError(f'Unverified task planner source {name!r}')
+        (target / name).write_bytes(data)
+    (target / 'parameters.json').write_text(json.dumps(policy['parameters']))
 
 
 def build(recipe, setup, workspace, *, copy_template=True):
@@ -137,7 +166,11 @@ def build(recipe, setup, workspace, *, copy_template=True):
         else:
             shutil.copytree(recipe.template, workspace, dirs_exist_ok=True, ignore=TEMPLATE_IGNORE)
         if setup.task:
-            refs = PROJECT / 'tasks' / setup.task / 'references'
+            task = PROJECT / 'tasks' / setup.task
+            if recipe.sdk is not None and task.parent == PROJECT / 'tasks':
+                _no_link(task, 'task')
+                _install_task_planner(task / 'policy', workspace)
+            refs = task / 'references'
             if refs.is_dir() and not refs.is_symlink():
                 shutil.copytree(refs, workspace / 'references', dirs_exist_ok=True, ignore=IGNORE)
     skill_meta = apply_role(recipe, setup, workspace)

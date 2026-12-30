@@ -13,6 +13,20 @@ trial.
 2. Run the [unit tests and isolated Evo simulation checks](../tests/README.md) before
    enabling physical motion.
 
+### Local wrist calibration
+
+After qualifying both wrists, install the verified backend options JSON as
+`stations/evo-v3/backend-options.json` under `RAX_ARTIFACT_ROOT` (default
+`~/.local/share/rax`). Include both serials, capture paths, validated
+`camera_in_palm` transforms and station limits. Encoder zeros and direction signs belong to Evo. Omit
+`control_socket`. Keep the calibration local to the matching hardware.
+
+On the default Evo socket, `scripts/rax run`, `learn`, `configure`, `health` and
+wrist `capture` use this file automatically. Explicit `--backend-options` or
+`--wrist-captures` replace the installed settings for that invocation. Saved
+sessions retain their recorded options. A missing installation leaves defaults
+unchanged. An invalid installation blocks automatic selection.
+
 ## 2. Read-only connection and observation checks
 
 On the host, run `scripts/rax health` (pass `--json`
