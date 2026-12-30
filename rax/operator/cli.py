@@ -10,6 +10,7 @@ Composes RAX operator workflows cleanly without touching Evo's workspace:
   - ``check``     Fast ground-truth-free pre-flight validator (``sdk.check``)
   - ``task``      Scaffold or validate reusable task packs under ``tasks/<task>/``
   - ``arm | disarm | status | requests | reply | ship`` (``rax.operator.controls``)
+  - ``prune-envs`` Preview or remove Python environments from old sessions
   - ``dashboard`` Operator loopback web UI (``rax.dashboard.server``)
 """
 from __future__ import annotations
@@ -178,6 +179,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_ship = sub.add_parser("ship", help="Zip and ship finished sessions now (requires RAX_SHIP_DEST).")
     p_ship.add_argument("--dry-run", action="store_true", help="Report what would be shipped without modifying files")
 
+    p_prune = sub.add_parser("prune-envs", help="Preview removal of Python environments from old sessions.")
+    p_prune.add_argument("--older-than-days", type=int, default=7, help="Minimum age since session exit (default 7).")
+    p_prune.add_argument("--apply", action="store_true", help="Remove the listed environments. Keep session artifacts.")
+
     p_dash = sub.add_parser("dashboard", help="Launch the loopback operator dashboard (rax.dashboard.server).")
     p_dash.add_argument("--host", default="127.0.0.1", help="Bind address (default 127.0.0.1)")
     p_dash.add_argument("--port", type=int, default=8770, help="First port to try (default 8770)")
@@ -293,6 +298,13 @@ def main(argv: list[str] | None = None, *, runner=default_exec, project_root: Pa
     if cmd in OPERATOR_PASSTHROUGH:
         op_cmd = [sys.executable, "-m", "rax.operator.controls", *raw_argv]
         return runner(op_cmd, capture_output=False).returncode
+
+    if cmd == "prune-envs":
+        from .prune_envs import prune_envs
+
+        if args.older_than_days < 1:
+            parser.error("--older-than-days must be at least 1")
+        return prune_envs(args.older_than_days, apply=args.apply)
 
     if cmd == "dashboard":
         dash_cmd = [sys.executable, "-m", "rax.dashboard.server", *raw_argv[1:]]

@@ -349,6 +349,7 @@ def refresh_workspace(config, workspace, *, gemini):
     if workspace.is_symlink() or (workspace/'.agents').is_symlink():
         raise ValueError('Workspace and .agents must be real directories')
     _validate_resumable_task(workspace)
+    agent_env.prepare(workspace, config, new=False)
     with tempfile.TemporaryDirectory(prefix='rax-refresh-', dir=config.root) as scratch:
         fresh = Path(scratch)/WORKSPACE_NAME
         fresh.mkdir()
@@ -373,7 +374,6 @@ def refresh_workspace(config, workspace, *, gemini):
         skills_link = workspace/'.claude/skills'
         if not os.path.lexists(skills_link):
             skills_link.symlink_to('../.agents/skills', target_is_directory=True)
-    agent_env.prepare(workspace, config, new=False)
     if os.path.lexists(workspace/skill_library.LIBRARY_DIR):
         skill_library.sync(config, workspace)
     else:

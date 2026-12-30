@@ -582,6 +582,9 @@ def _eval_meta_resume_idempotence(root: Path) -> dict[str, Any]:
         original_agents = (ws / "AGENTS.md").read_text(encoding="utf-8")
         original_session = (ws / "MCP_SESSION.md").read_text(encoding="utf-8")
 
+        interpreter = ws / ".venv/bin/python"
+        interpreter.parent.mkdir(parents=True)
+        interpreter.touch()
         (cfg.root / "workspace-manifest.json").write_text(json.dumps(built), encoding="utf-8")
         (ws / "memory/PROGRESS.md").write_text("Step 1 completed manually.\n", encoding="utf-8")
         (ws / "MCP_SESSION.md").write_text("CORRUPTED\n", encoding="utf-8")

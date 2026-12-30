@@ -100,6 +100,20 @@ scripts/rax start --config /path/to/operator-input.json                       # 
 - **Launcher flags:** `--dry-run` prints launch commands without running; `--prepare-only` builds the workspace without launching; `--non-interactive` runs headless; `--resume <operator-input.json>` continues with remaining budget and refreshes skills/harness; `--allow-network` enables outbound network in harnesses that support it.
 - **Vision staging:** Run `python3 scripts/models/stage_vision_models.py --benchmark-only` on the staging host to refresh measured latencies in the workspace menu.
 
+### Reclaim session disk space
+
+RAX installs a private Python environment in each agent workspace. Preview which
+environments can be removed from sessions that exited or failed at least a week ago.
+
+```bash
+scripts/rax prune-envs
+```
+
+Use `scripts/rax prune-envs --apply` to remove the listed `.venv` directories.
+Use `--older-than-days` to change the cutoff. Logs, recordings, agent files, and
+locked project files stay on disk. RAX skips running, interrupted, and prepared-only
+sessions. To resume a pruned session, restore its environment first.
+
 ## Host setup
 
 1. Run `./scripts/setup.sh` from the checkout. On apt-based Linux it installs missing Git, curl, Bubblewrap and socat, using sudo only if packages are missing. On other Linux distributions, install the listed packages with the distribution package manager and rerun. The script installs `uv` if needed, syncs the lockfile and tests whether the current user can create the sandbox. If the host blocks user namespaces, follow the [Bubblewrap diagnostics](docs/AGENT_HARNESSES.md#bubblewrap-namespace-setup).
