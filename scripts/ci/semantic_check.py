@@ -28,8 +28,8 @@ AUTHORITY_HIERARCHY = (
     "1. Live host/robot runtime guards and checked-in tool schemas (rax/robots/evo_v3/*.json, rax/service/dispatch.py, sdk/check.py)",
     "2. Generated session contract (MCP_CONTRACT.json, MCP_SESSION.md from rax/workspace/contract_files.py)",
     "3. Canonical core blocks (prompts/blocks/blocks.toml, tier=core) and workspace constitution (prompts/AGENTS.md)",
-    "4. Read-only harness skills (prompts/skills/**/SKILL.md)",
-    "5. Task packs (tasks/*/TASK.md)",
+    "4. Task packs (tasks/*/TASK.md) — within AGENTS.md safety bounds, TASK.md overrides general skills when they disagree",
+    "5. Read-only harness skills (prompts/skills/**/SKILL.md)",
     "6. Agent-authored persistent skills (skill-library/)",
 )
 

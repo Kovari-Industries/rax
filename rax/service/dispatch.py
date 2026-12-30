@@ -33,6 +33,91 @@ MCP_SURFACES = ('core', 'full')
 TERMINAL_ACTION_STATES = frozenset({'succeeded', 'blocked', 'failed', 'cancelled'})
 
 
+def _sanitize_caller(raw):
+    """Bound optional caller provenance attached via MCP `_meta.caller` before auditing."""
+    if not isinstance(raw, dict):
+        return None
+    out = {}
+    for key, limit in (('script', 160), ('function', 80), ('helper', 160)):
+        val = raw.get(key)
+        if isinstance(val, str) and val.strip():
+            out[key] = val.strip()[:limit]
+    line = raw.get('line')
+    if type(line) is int and line >= 0:
+        out['line'] = line
+    argv = raw.get('argv')
+    if isinstance(argv, list):
+        cleaned = [str(tok)[:80] for tok in argv[:8] if isinstance(tok, (str, int, float))]
+        if cleaned:
+            out['argv'] = cleaned
+    return out or None
+
+
+class FoldPreview:
+    """Require a valid pickup/proof-lift or fold preview before retaining a grip."""
+
+    def __init__(self):
+        self.ready_sides: set[str] = set()
+
+    @staticmethod
+    def complete(action):
+        # Shared planner order: hover, descent, gather, proof, carry, lower, withdraw, lift.
+        path = action.get('waypoints') or ()
+        if action.get('kind') != 'move_pair' or action.get('frame') != 'base_link' or len(path) < 8:
+            return False
+        if not all(wp.get('left_contact_in_palm_m') and wp.get('right_contact_in_palm_m') for wp in path):
+            return False
+        points = [wp['midpoint'] for wp in path]
+        hover, seat, gather, proof = points[:4]
+        lower, withdraw, clear = points[-3:]
+        return (hover[2] > seat[2] and proof[2] > gather[2]
+                and max(p[2] for p in points[4:-3]) > lower[2]
+                and math.dist(gather[:2], lower[:2]) > math.dist(seat[:2], gather[:2])
+                and path[-2]['separation'] != path[-3]['separation'] and clear[2] > withdraw[2])
+
+    @classmethod
+    def covered_sides(cls, action):
+        """Sides authorized for retained grip by a valid Cartesian pickup, proof-lift, or fold preview."""
+        if not isinstance(action, dict) or action.get('frame') != 'base_link':
+            return set()
+        path = action.get('waypoints') or ()
+        if not path:
+            return set()
+        kind = action.get('kind')
+        if kind == 'move_pair':
+            return {'left', 'right'}
+        if kind == 'follow_path':
+            return {side for side in ('left', 'right') if any(isinstance(wp, dict) and wp.get(side) for wp in path)}
+        return set()
+
+    @staticmethod
+    def _grip_sides(arguments):
+        side = arguments.get('side')
+        if side == 'both':
+            return {'left', 'right'}
+        return {side} if side in ('left', 'right') else set()
+
+    def before(self, name, arguments):
+        if name in ('evo_hold', 'evo_cancel', 'evo_drive', 'evo_move_carriage', 'evo_move_neck'):
+            self.ready_sides.clear()
+        if name == 'evo_preview':
+            self.ready_sides -= self.covered_sides(arguments.get('action'))
+        if name == 'evo_set_grip' and arguments.get('retain'):
+            needed = self._grip_sides(arguments)
+            if not needed or not needed <= self.ready_sides:
+                raise PermissionError('Preview a valid pickup, proof-lift, or fold path before retaining a grip')
+
+    def record(self, name, arguments, result):
+        if name == 'evo_preview':
+            sides = self.covered_sides(arguments.get('action'))
+            if sides and result.get('valid') is True:
+                self.ready_sides |= sides
+        elif name in ('evo_status', 'evo_action_status'):
+            last = (result.get('last_action') or {}) if name == 'evo_status' else result
+            if last.get('state') in ('failed', 'cancelled', 'blocked'):
+                self.ready_sides.clear()
+
+
 class ToolDispatcher:
     """Apply one session's tool permissions, concurrency policy, and audit hooks."""
 
@@ -51,8 +136,12 @@ class ToolDispatcher:
     ):
         if mcp_surface not in MCP_SURFACES:
             raise ValueError(f'mcp_surface must be one of {MCP_SURFACES}, got {mcp_surface!r}')
+        self.fold_preview = (FoldPreview() if not (plugin or read_only)
+                             and getattr(session.config, 'robot', None) == 'evo-v3'
+                             and getattr(session.config, 'task', None) == 'fold_towel' else None)
         self.read_only = read_only
         self.interactive = bool(interactive)
+        self.permitted = PREVIEW_TOOLS
         self.mcp_surface = mcp_surface
         self.s, self.backend, self.gemini = session, backend, gemini
         self.plugin = plugin
@@ -109,7 +198,7 @@ class ToolDispatcher:
         gemini_tools = (GEMINI,) if (self.gemini and include_cli_only) else ()
         skill_tools = (SKILL_MERGE,) if self.library else ()
         if self.read_only:
-            return [STATUS, *wait_tools, *vision_tools, *(t for t in backend_tools if t['name'] in PREVIEW_TOOLS)]
+            return [STATUS, *wait_tools, *vision_tools, *(t for t in backend_tools if t['name'] in self.permitted)]
         return [
             STATUS, OPERATOR, *wait_tools, *plugin_tools, *vision_tools,
             *backend_tools, *gemini_tools, *skill_tools,
@@ -198,7 +287,7 @@ class ToolDispatcher:
                 'reply': None,
                 'waited_s': 0.0,
                 'note': (
-                    'This session is running in an interactive CLI chat: the operator cannot see or '
+                    'This session is running interactively: the operator cannot see or '
                     'answer blocking request_operator calls in chat. Write your request clearly in '
                     'your assistant chat message and end your turn so the operator can read it and '
                     'reply directly in chat. After they reply, re-observe and check live robot status '
@@ -228,6 +317,8 @@ class ToolDispatcher:
         validate = getattr(self.backend, 'validate', None)
         if validate:
             validate(name, arguments)
+        if self.fold_preview:
+            self.fold_preview.before(name, arguments)
         if self.plugin and name == 'evo_preview':
             self.plugin.before_preview(arguments['action'])
         failure['stage'] = 'robot_execution'
@@ -235,11 +326,13 @@ class ToolDispatcher:
             value, images = self.plugin.dispatch_motion(name, arguments)
         else:
             value, images = self.backend.call(name, arguments)
+        if self.fold_preview:
+            self.fold_preview.record(name, arguments, value)
         if name == 'evo_capabilities':
             # The Evo backend admits only known optional contract extensions.
             self._backend_tools = {t['name']: t for t in self.backend.tools()}
             if self.read_only:
-                value['tools'] = [t for t in value['tools'] if t['name'] in PREVIEW_TOOLS]
+                value['tools'] = [t for t in value['tools'] if t['name'] in self.permitted]
         if self.plugin:
             value, images = self.plugin.after_backend_call(name, arguments, value, images)
             failure['stage'] = 'response'
@@ -272,6 +365,8 @@ class ToolDispatcher:
                     if self.closing.is_set():
                         raise RuntimeError('Frontend is closing')
                     value, images = self.backend.call('evo_action_status', poll_args)
+                    if self.fold_preview:
+                        self.fold_preview.record('evo_action_status', poll_args, value)
                     if self.plugin:
                         value, images = self.plugin.after_backend_call('evo_action_status', poll_args, value, images)
             except Exception as exc:
@@ -311,7 +406,7 @@ class ToolDispatcher:
             return self._call_backend(name, arguments, failure)
         raise PermissionError('Unknown tool')
 
-    def call(self, name, arguments):
+    def call(self, name, arguments, *, meta=None):
         """One tools/call; returns an MCP CallToolResult."""
         call_id = uuid.uuid4().hex
         failure = {'stage': 'request'}
@@ -319,6 +414,7 @@ class ToolDispatcher:
         interrupt_request = lane in ('stop', 'cancel')
         wait_request = lane == 'wait'
         plugin_request = self.plugin is not None and isinstance(name, str) and self.plugin.handles(name)
+        caller = _sanitize_caller(meta.get('caller') if isinstance(meta, dict) else None)
         dispatch = (
             nullcontext()
             if (interrupt_request or wait_request)
@@ -328,7 +424,7 @@ class ToolDispatcher:
             try:
                 if self.closing.is_set():
                     raise RuntimeError('Frontend is closing')
-                if self.read_only and (name not in PREVIEW_TOOLS or plugin_request):
+                if self.read_only and (name not in self.permitted or plugin_request):
                     raise PermissionError('This session permits observation and preview only')
                 if plugin_request:
                     failure['stage'] = 'validation'
@@ -336,7 +432,10 @@ class ToolDispatcher:
                     raise ValueError('Arguments must be an object')
                 # Backend interruptions must not wait for frontend audit I/O.
                 if not interrupt_request:
-                    self.s.audit({'event': 'mcp_request', 'call_id': call_id, 'tool': name, 'arguments': arguments})
+                    req_audit = {'event': 'mcp_request', 'call_id': call_id, 'tool': name, 'arguments': arguments}
+                    if caller is not None:
+                        req_audit['caller'] = caller
+                    self.s.audit(req_audit)
                 value, images = self._dispatch_tool(
                     name, arguments, failure, wait_request=wait_request, plugin_request=plugin_request
                 )

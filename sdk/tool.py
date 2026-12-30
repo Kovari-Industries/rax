@@ -21,7 +21,7 @@ from pathlib import Path
 import sys
 from typing import Any
 
-from .runtime import Context
+from .runtime import Context, caller_metadata
 
 
 def _compact_json(value: Any) -> str:
@@ -407,7 +407,11 @@ def cli_call(
         from_stdin=from_stdin,
         stdin_stream=stdin_stream,
     )
-    result = ctx.request("tools/call", {"name": tool_name, "arguments": arguments})
+    params: dict[str, Any] = {"name": tool_name, "arguments": arguments}
+    caller = caller_metadata()
+    if caller:
+        params["_meta"] = {"caller": caller}
+    result = ctx.request("tools/call", params)
     content = result.get("content") or []
     text_block = next((b.get("text", "") for b in content if b.get("type") == "text"), "")
     images = [b for b in content if b.get("type") == "image"]

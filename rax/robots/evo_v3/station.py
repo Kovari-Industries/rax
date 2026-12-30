@@ -2,13 +2,14 @@
 import copy
 
 from .client import EvoRefused
-from .contract import BY_NAME, OPTIONAL_DYNAMICS, MOTION, slim_tool_schema
+from .contract import BY_NAME, MOTION, OPTIONAL_CAPABILITY_TOOLS, slim_tool_schema
 
 
 class StationProfile:
-    def __init__(self, options):
+    def __init__(self, options, *, include_depth=True):
         self._fixed_sim_joints = options.fixed_sim_joints
         self._joint_bounds = options.joint_bounds
+        self._include_depth = bool(include_depth)
         self._allowed_actions = None
         self.schemas = dict(BY_NAME)
         self._scene_configured = None
@@ -20,6 +21,8 @@ class StationProfile:
         self._check_joint_bounds(name, arguments)
 
     def _tool_allowed(self, name):
+        if not self._include_depth and name == "evo_pixel_to_position":
+            return False
         if self._allowed_actions is not None:
             if name in MOTION and name.removeprefix("evo_") not in self._allowed_actions:
                 return False
@@ -34,8 +37,10 @@ class StationProfile:
         return True
 
     def tools(self):
+        schema_actions = frozenset(name.removeprefix("evo_") for name in self.schemas if name in MOTION)
+        allowed = schema_actions if self._allowed_actions is None else (self._allowed_actions & schema_actions)
         return [
-            slim_tool_schema(tool, allowed_actions=self._allowed_actions)
+            slim_tool_schema(tool, allowed_actions=allowed)
             for tool in self.schemas.values()
             if self._tool_allowed(tool["name"])
         ]
@@ -55,7 +60,9 @@ class StationProfile:
         if name == "evo_move_carriage" and "carriage_joint" in self._fixed_sim_joints:
             blocked.add("carriage_joint")
         elif name in ("evo_gripper", "evo_set_grip"):
-            blocked |= {f"{arguments.get('side')}_finger_joint1"} & self._fixed_sim_joints
+            side = arguments.get("side")
+            sides = ("left", "right") if side == "both" else (side,)
+            blocked |= {f"{s}_finger_joint1" for s in sides} & self._fixed_sim_joints
         elif name == "evo_move_neck":
             blocked |= {"neck_yaw_joint", "neck_pitch_joint"} & self._fixed_sim_joints
         elif name in ("evo_drive", "rax_move_base"):
@@ -64,10 +71,24 @@ class StationProfile:
             targets = arguments.get("targets")
             if isinstance(targets, dict):
                 blocked |= set(targets) & self._fixed_sim_joints
+        elif name in ("evo_probe_surface", "evo_normal_slide"):
+            side = arguments.get("side")
+            if side in ("left", "right"):
+                blocked |= {f"{side}_joint{i}" for i in range(1, 8)} & self._fixed_sim_joints
+        elif name == "evo_move_eef":
+            for side in ("left", "right"):
+                if arguments.get(side) is not None:
+                    blocked |= {f"{side}_joint{i}" for i in range(1, 8)} & self._fixed_sim_joints
         elif name in ("evo_follow_path", "evo_move_pair"):
+            if name == "evo_move_pair":
+                blocked |= {f"{side}_joint{i}" for side in ("left", "right") for i in range(1, 8)} & self._fixed_sim_joints
             for wp in arguments.get("waypoints") or ():
                 if not isinstance(wp, dict):
                     continue
+                if name == "evo_follow_path":
+                    for side in ("left", "right"):
+                        if wp.get(side) is not None:
+                            blocked |= {f"{side}_joint{i}" for i in range(1, 8)} & self._fixed_sim_joints
                 if "carriage_position_m" in wp and "carriage_joint" in self._fixed_sim_joints:
                     blocked.add("carriage_joint")
                 if "neck_yaw_pitch_rad" in wp and ({"neck_yaw_joint", "neck_pitch_joint"} & self._fixed_sim_joints):
@@ -99,8 +120,11 @@ class StationProfile:
                 commanded["neck_yaw_joint"] = arguments["yaw_rad"]
             if "pitch_rad" in arguments:
                 commanded["neck_pitch_joint"] = arguments["pitch_rad"]
-        elif name in ("evo_gripper", "evo_set_grip") and arguments.get("side") in ("left", "right"):
-            commanded[f"{arguments['side']}_finger_joint1"] = arguments["position_rad"]
+        elif name in ("evo_gripper", "evo_set_grip"):
+            side = arguments.get("side")
+            sides = ("left", "right") if side == "both" else (side,) if side in ("left", "right") else ()
+            for s in sides:
+                commanded[f"{s}_finger_joint1"] = arguments["position_rad"]
         elif name in ("evo_follow_path", "evo_move_pair"):
             for wp in arguments.get("waypoints") or ():
                 if not isinstance(wp, dict):
@@ -130,6 +154,32 @@ class StationProfile:
                 "target exceeds configured backend_options.joint_bounds: " + "; ".join(violations)
             )
 
+    def merge_ik_joint_bounds(self, arguments):
+        """Intersect caller ``evo_ik``/``evo_move_eef`` ``joint_bounds`` with active-arm station bounds."""
+        caller = arguments.get("joint_bounds")
+        if not self._joint_bounds:
+            return caller
+        active_sides = tuple(side for side in ("left", "right") if arguments.get(side) is not None)
+        active_joints = {f"{side}_joint{i}" for side in active_sides for i in range(1, 8)} if active_sides else None
+        merged = {
+            k: [lo, hi]
+            for k, (lo, hi) in self._joint_bounds.items()
+            if active_joints is None or k in active_joints
+        }
+        if isinstance(caller, dict):
+            for joint, bounds in caller.items():
+                lo, hi = float(bounds[0]), float(bounds[1])
+                if joint in self._joint_bounds:
+                    slo, shi = self._joint_bounds[joint]
+                    lo = max(lo, slo)
+                    hi = min(hi, shi)
+                    if not lo < hi:
+                        raise EvoRefused(
+                            f"{joint} joint_bounds intersection with station bounds is empty"
+                        )
+                merged[joint] = [lo, hi]
+        return merged or None
+
     def _check_allowed_actions(self, name, arguments):
         if name == "evo_preview" and self._allowed_actions is not None:
             action = arguments.get("action")
@@ -141,6 +191,8 @@ class StationProfile:
                 )
             return
         if not self._tool_allowed(name):
+            if not self._include_depth and name == "evo_pixel_to_position":
+                raise EvoRefused("evo_pixel_to_position is disabled in the rgb-only observation profile")
             if self._allowed_actions is not None and (
                 name in MOTION or name == "rax_move_base"
             ):
@@ -151,11 +203,11 @@ class StationProfile:
             raise EvoRefused(f"{name} is not configured on this station profile")
 
     def apply_capabilities(self, value):
-        schemas = {name: tool for name, tool in BY_NAME.items() if name not in OPTIONAL_DYNAMICS}
+        schemas = {name: tool for name, tool in BY_NAME.items() if name not in OPTIONAL_CAPABILITY_TOOLS}
         for tool in value.get("tools", ()):
             if isinstance(tool, str):
                 tool = BY_NAME.get(tool)
-            if (isinstance(tool, dict) and tool.get("name") in OPTIONAL_DYNAMICS
+            if (isinstance(tool, dict) and tool.get("name") in OPTIONAL_CAPABILITY_TOOLS
                     and tool.get("inputSchema", {}).get("type") == "object"):
                 schemas[tool["name"]] = copy.deepcopy(tool)
         self.schemas = schemas
@@ -174,5 +226,21 @@ class StationProfile:
         value["tools"] = [{"name": t["name"], "description": t.get("description", t["name"])} for t in self.tools()]
         if self._fixed_sim_joints:
             value["fixed_sim_joints"] = sorted(self._fixed_sim_joints)
+        model_bounds = (value.get("model") or {}).get("joint_bounds")
+        if isinstance(model_bounds, dict) and model_bounds:
+            merged = dict(self._joint_bounds)
+            for joint, limits in model_bounds.items():
+                if (
+                    isinstance(joint, str)
+                    and isinstance(limits, (list, tuple))
+                    and len(limits) == 2
+                ):
+                    lo, hi = float(limits[0]), float(limits[1])
+                    if joint in merged:
+                        lo = max(lo, merged[joint][0])
+                        hi = min(hi, merged[joint][1])
+                    if lo < hi:
+                        merged[joint] = (lo, hi)
+            self._joint_bounds = merged
         if self._joint_bounds:
             value["joint_bounds"] = {k: [lo, hi] for k, (lo, hi) in sorted(self._joint_bounds.items())}

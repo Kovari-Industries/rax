@@ -301,7 +301,7 @@ def test_api_tool_cli_discovery_schema_and_typed_calls_over_real_socket(tmp_path
         sch = json.loads(capsys.readouterr().out)
         assert sch["ok"] is True and sch["tool"]["surface"] == "cli"
         assert sch["tool"]["required"] == ["side", "position_rad", "retain"]
-        assert sch["tool"]["args"]["side"] == "enum(left|right)"
+        assert sch["tool"]["args"]["side"] == "enum(left|right|both)"
         assert sch["tool"]["args"]["retain"] == "boolean"
 
         assert tool_cli.main(["schema", "evo_preview", "--raw"], context_factory=make_ctx) == 0

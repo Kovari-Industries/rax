@@ -6,7 +6,7 @@ import numpy as np
 from mcap.reader import make_reader
 from mcap_ros2.decoder import DecoderFactory
 
-from sdk.dynamics_impedance import ActuatorImpedanceConfig, identify_jaw_impedance
+from rax.robots.evo_v3.dynamics_impedance import ActuatorImpedanceConfig, identify_jaw_impedance
 
 SIDES = ("left", "right")
 MOTORS = tuple(f"{s}_joint{i}" for s in SIDES for i in (1, 4))

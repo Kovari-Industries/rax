@@ -90,32 +90,44 @@ def test_generated_workspace_links_and_cli_guidance(tmp_path, cli, profile, robo
     populate_workspace(config, ws)
     check_workspace_links(ws)
     assert not list(ws.rglob('robot-model'))
-    assert (ws/'.agents/skills/in-context-action-learning/SKILL.md').is_file()
+    assert (ws/'.agents/skills/manual-robot-control/SKILL.md').is_file()
+    assert not (ws/'.agents/skills/in-context-action-learning').exists()
+    assert not (ws/'.agents/skills/autonomous-control').exists()
     assert (ws/'.agents/skills/camera-inspection/SKILL.md').is_file() == (robot == 'evo-v3')
     assert (ws/'.agents/skills/visual-servoing/SKILL.md').is_file() == (robot == 'evo-v3')
     assert 'cloth-handling' not in dict(setup.context()['robot']['first_reads'])
-    for path in ('AGENTS.md', '.agents/skills/autonomous-control/SKILL.md'):
-        instructions = (ws/path).read_text()
-        assert ('haiku' in instructions) == (cli == 'claude')
-        assert ('invoke_subagent' in instructions) == (cli == 'agy')
-        assert ('Codex' in instructions) == (cli == 'codex')
+    instructions = (ws/'AGENTS.md').read_text()
+    assert ('haiku' in instructions) == (cli == 'claude')
+    assert ('invoke_subagent' in instructions) == (cli == 'agy')
+    assert ('Codex' in instructions) == (cli == 'codex')
 
 
 def test_thin_sdk_modules_are_available_in_generated_workspace(workspace_for):
     ws = workspace_for(Setup('evo-v3'))
-    for name in ('runtime', 'evo', 'geometry',
-                 'base', 'evo_table', 'evo_wrist_capture', 'vision', 'trial'):
+    for name in ('runtime', 'evo', 'geometry', 'gripper', 'tabletop',
+                 'contact_ik', 'check', 'base', 'evo_wrist_capture', 'vision', 'trial'):
         assert (ws/'api'/f'{name}.py').read_bytes() == (ROOT/'sdk'/f'{name}.py').read_bytes()
+    assert (ws/'api'/'gripper_profiles.json').read_bytes() == (ROOT/'sdk'/'gripper_profiles.json').read_bytes()
     for path in sorted((ROOT/'sdk'/'perception').glob('*.py')):
         assert (ws/'api'/'perception'/path.name).read_bytes() == path.read_bytes()
-    # Task-specific helpers must not bloat generic agent workspaces.
-    for task_mod in ('cloth.py', 'towel_reset.py', 'towel_planner.py', 'elevator.py'):
-        assert not (ws/'api'/task_mod).exists()
+    # Task-specific helpers and retired/host-only modules must not bloat agent workspaces.
+    for mod in ('cloth.py', 'towel_reset.py', 'towel_planner.py', 'elevator.py',
+                'policy_contract.py', 'evo_table.py', 'dynamics_impedance.py'):
+        assert not (ws/'api'/mod).exists()
+    # Navigation/elevator skills mount for mobile/generic sessions, but are omitted for tabletop fold_towel.
+    assert (ws/'.agents/skills/base-navigation/SKILL.md').is_file()
+    assert (ws/'.agents/skills/elevator-button-pressing/SKILL.md').is_file()
+    towel_ws = workspace_for(Setup('evo-v3', task='fold_towel'))
+    for nav_skill in ('base-navigation', 'doorway-traversal', 'elevator-button-pressing'):
+        assert not (towel_ws/'.agents/skills'/nav_skill).exists()
 
 
 def test_task_references_are_copied_into_workspace(workspace_for):
-    ws = workspace_for(Setup('evo-v3', task='fold_towel'))
-    assert (ws/'references/goal_ideal.jpg').is_file()
+    for observation_profile in ('rgb-only', 'rgbd'):
+        ws = workspace_for(Setup('evo-v3', task='fold_towel', observation_profile=observation_profile))
+        assert (ws/'references/goal_ideal.jpg').is_file()
+        assert not (ws/'api/task_planner').exists()
+    assert not (workspace_for(Setup('evo-v3'))/'api/task_planner').exists()
 
 
 @pytest.mark.parametrize('setup,expected_session,expected_gemini', [
@@ -141,9 +153,10 @@ def test_evo_v3_workspace_has_valid_links_no_outside_paths_and_observation_profi
     else:
         assert not gemini.exists()
         assert 'uv add' not in (ws/'AGENTS.md').read_text()
-    autonomous = (ws/'.agents/skills/autonomous-control/SKILL.md').read_text()
-    assert '"subagent": "haiku"' not in autonomous
-    assert 'evo_follow_path' in autonomous and 'evo_set_grip' in autonomous
+    manual = (ws/'.agents/skills/manual-robot-control/SKILL.md').read_text()
+    assert '"subagent": "haiku"' not in manual
+    robot_if = (ws/'.agents/skills/robot-interface/SKILL.md').read_text()
+    assert 'evo_probe_surface' in robot_if and 'evo_follow_path' in robot_if and 'evo_set_grip' in robot_if
     for md in ws.rglob('*.md'):
         text = md.read_text()
         for forbidden in (
@@ -158,13 +171,17 @@ def test_evo_v3_workspace_has_valid_links_no_outside_paths_and_observation_profi
 
 
 def test_cloth_pickup_and_autonomous_persistence_guidance(workspace_for):
-    ws = workspace_for(Setup('evo-v3', cli='codex', observation_profile='rgbd'))
+    ws = workspace_for(Setup('evo-v3', cli='codex', observation_profile='rgbd', task='fold_towel'))
     agents = ' '.join((ws/'AGENTS.md').read_text().split())
     cloth = (ws/'.agents/skills/cloth-handling/SKILL.md').read_text()
     visual = (ws/'.agents/skills/visual-servoing/SKILL.md').read_text()
+    assert 'Instruction precedence:' in agents and 'Unconditional safety rules above always take precedence' in agents and 'TASK.md' in agents
+    assert 'Contact-only impedance:' in agents
     assert 'Do not give up or stop the session' in agents
-    assert 'continue autonomously with a different approach' in agents
-    assert 'occludes the far pad' in cloth and 'proof lift' in cloth
+    assert 'Never call `evo_set_impedance` before free-space moves or surface probes.' in cloth
+    assert 'evo_probe_surface' in cloth and 'proof lift' in cloth
+    assert 'Clearing parked arms' in cloth and 'Flattening and centering first' in cloth
+    assert 'Descend independently' in cloth and 'contact_stop' in cloth
     assert '../cloth-handling/SKILL.md' in visual
 
 
@@ -269,7 +286,6 @@ def test_offline_clis_in_generated_api(tmp_path, monkeypatch):
 
     import cv2
     import numpy as np
-    from sdk.policy_contract import file_sha256, PolicyBundle
 
     build(recipe_for(), Setup(local_vision=False), tmp_path)
     monkeypatch.delenv('RAX_MCP_SOCKET', raising=False)
@@ -280,15 +296,10 @@ def test_offline_clis_in_generated_api(tmp_path, monkeypatch):
         assert proc.returncode == 0, proc.stderr + proc.stdout
         return json.loads(proc.stdout)
 
-    bundle = tmp_path / 'code' / 'bundle'
-    bundle.mkdir(parents=True)
-    entry = bundle / 'policy.py'
-    helper = bundle / 'bundle_helper.py'
-    entry.write_text('from bundle_helper import run\n')
-    helper.write_text('from api.runtime import Context\ndef run(ctx: Context, parameters): raise AssertionError\n')
-    hashes = {p.name: file_sha256(p) for p in (entry, helper)}
-    PolicyBundle(task='inspect', entrypoint='policy.py:run', source_hashes=hashes, parameters={}).save(bundle)
-    assert run('policy_contract', 'check', 'code/bundle')['ok']
+    helper = tmp_path / 'code' / 'helper.py'
+    helper.parent.mkdir(parents=True, exist_ok=True)
+    helper.write_text('from api.runtime import Context\ndef run(ctx: Context): return ctx.value("evo_observe")\n')
+    assert run('check', 'code/helper.py', '--skip-lint', '--skip-types', '--json')['ok']
 
     assert cv2.imwrite(str(tmp_path / 'frame.png'), np.zeros((16, 16, 3), dtype=np.uint8))
     overlay = run('perception', 'overlay', '--image', 'frame.png', '--calibration', '{"k":[16,0,8,0,16,8,0,0,1]}',
@@ -463,3 +474,27 @@ def test_cli_skill_discovery_paths_are_wired(tmp_path, cli):
         claude_skills = ws/'.claude/skills'
         assert claude_skills.is_symlink() and claude_skills.resolve() == skills_dir.resolve()
         assert (ws/'CLAUDE.md').is_file()
+
+
+def test_workspace_build_rejects_symlinked_task_and_nested_reference_symlinks(tmp_path, monkeypatch):
+    from importlib import import_module
+
+    builder = import_module('rax.workspace.build')
+    fake_proj = tmp_path / 'proj'
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    (outside / 'secret.txt').write_text('secret')
+
+    # 1. Symlinked task directory must fail closed.
+    (fake_proj / 'tasks').mkdir(parents=True)
+    (fake_proj / 'tasks' / 'linked_task').symlink_to(outside, target_is_directory=True)
+    monkeypatch.setattr(builder, 'PROJECT', fake_proj)
+    with pytest.raises(ValueError, match='symlinked task'):
+        build(recipe_for(), Setup('mock', task='linked_task'), tmp_path / 'ws_link_task')
+
+    # 2. Nested symlink inside tasks/<task>/references/ must fail closed.
+    refs = fake_proj / 'tasks' / 'nested_task' / 'references'
+    refs.mkdir(parents=True)
+    (refs / 'leak.jpg').symlink_to(outside / 'secret.txt')
+    with pytest.raises(ValueError, match='symlinked task references'):
+        build(recipe_for(), Setup('mock', task='nested_task'), tmp_path / 'ws_nested_ref')

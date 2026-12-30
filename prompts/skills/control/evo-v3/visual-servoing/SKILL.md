@@ -5,16 +5,20 @@ uses: [camera-inspection, object-localization]
 ---
 # Visual servoing and contact verification
 
-When hand-eye mount calibration is approximate, head rays are uncalibrated, or force
-estimation is uncalibrated, close the last several centimetres visually rather than
-burning session time on global re-calibration or blind force guards.
+Assume robot kinematics and cameras reporting `geometry_validated: true` are pre-calibrated — do not burn session time on mount re-calibration. When any view is uncalibrated or force estimation is unavailable, close the last several centimetres visually rather than relying on blind force guards.
 
-## 1. Check contact capabilities first
+## 1. Check contact capabilities first (contact-only impedance)
 
 Inspect `evo_capabilities` and `python -m api.perception dynamics --side left`:
-- Use `contact_stop` or `evo_normal_slide` only when the backend reports calibrated
-  contact/ridge support (`contact_classification` / `ridge_calibrated`); otherwise use
-  vision-gated bounded moves.
+- **Contact-only impedance (per `AGENTS.md`):** Keep all free-space motion and surface
+  probes at default Evo position gains; reserve `evo_set_impedance` strictly for
+  confirmed contact segments (such as seated cloth gathers or on-table slides).
+- Use `evo_probe_surface` (`Evo(ctx).probe_surface`) or `contact_stop` /
+  `evo_normal_slide` only when `evo_capabilities.calibrated_force` is true and effort
+  feedback is fresh. If force monitoring is unavailable upfront, pass
+  `use_contact_stop=False` explicitly and use slow vision-gated position moves at
+  default Evo gains; if an active monitor fails or loses motor-effort freshness
+  mid-descent, stop and re-observe before deciding how to proceed.
 - Never infer contact or grasp retention from raw joint torque alone (gravity,
   acceleration, and tracking lag shift effort in free space).
 

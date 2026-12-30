@@ -221,8 +221,14 @@ def test_request_operator_interactive_hands_off_to_chat_without_blocking(tmp_pat
         saved = json.loads((operator.directory(root) / f"{value['id']}.json").read_text())
         assert saved['status'] == 'interactive_chat' and saved['message'] == 'reposition left wrist'
         assert operator.pending(root) == []
+        with pytest.raises(ValueError, match='interactive_chat, not pending'):
+            operator.reply(root, value['id'], 'already handled in chat')
+        with pytest.raises(ValueError, match='status must be one of'):
+            operator.open_request(root, 'help', 'bad status', status='bogus')
         error = text(f.call('request_operator', {'kind': 'coffee', 'message': 'x'}))['error']
         assert error['stage'] == 'validation'
+        f.read_only = True
+        assert f.call('request_operator', {'kind': 'help', 'message': 'blocked in read-only'})['isError']
     finally:
         f.close()
 

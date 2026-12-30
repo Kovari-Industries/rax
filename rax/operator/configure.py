@@ -10,8 +10,37 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import secrets
+from typing import Any
 
 from rax.robots.registry import BACKENDS
+
+
+def non_empty_path(raw: str) -> Path:
+    """Parse a CLI path argument, rejecting empty/whitespace strings that Path('') turns into '.'."""
+    if not raw or not raw.strip():
+        raise argparse.ArgumentTypeError(
+            'path cannot be empty (check for an unset shell variable, e.g. $BACKEND_OPTS)'
+        )
+    return Path(raw)
+
+
+def read_json_file_option(
+    path: Path,
+    flag: str,
+    parser: argparse.ArgumentParser | None = None,
+) -> Any:
+    """Read and parse a JSON file CLI option with actionable errors instead of IsADirectoryError."""
+    if not path.exists():
+        msg = f'{flag}: file not found: {path}'
+    elif path.is_dir():
+        msg = f'{flag}: expected a JSON file, got directory {str(path)!r} (check for an unset shell variable)'
+    elif not path.is_file():
+        msg = f'{flag}: expected a regular file, got {str(path)!r}'
+    else:
+        return json.loads(path.read_text(encoding='utf-8'))
+    if parser is not None:
+        parser.error(msg)
+    raise ValueError(msg)
 from rax.service.config import Configuration
 from rax.service.harnesses import (
     AGENT_EFFORTS,
@@ -28,7 +57,7 @@ from rax.storage_root import artifact_root
 
 def add_arguments(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
     parser.add_argument('--task', required=True, help='Short task id, e.g. stack_cups')
-    parser.add_argument('--task-file', type=Path, help='Markdown task description (TASK.md body)')
+    parser.add_argument('--task-file', type=non_empty_path, help='Markdown task description (TASK.md body)')
     parser.add_argument('--task-text', help='Task description text, instead of --task-file')
     parser.add_argument('--goal', help='Specific mission goal prepended to --task-file / default TASK.md')
     parser.add_argument('--robot', choices=BACKENDS, default='evo-v3')
@@ -43,8 +72,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
         default=None,
         help=f'Agent CLI (default: {DEFAULT_AGENT_CLI}, or selected by --preset)',
     )
-    parser.add_argument('--control-socket', type=Path, help='Absolute Evo agent socket path')
-    parser.add_argument('--backend-options', type=Path, help='JSON file of backend settings')
+    parser.add_argument('--control-socket', type=non_empty_path, help='Absolute Evo agent socket path')
+    parser.add_argument('--backend-options', type=non_empty_path, help='JSON file of backend settings')
     parser.add_argument('--agent-python', help="Python for the agent's own scripts (a venv without robot SDKs)")
     parser.add_argument('--observation-profile', choices=PROFILES, help='Evo v3 defaults to rgbd')
     parser.add_argument(
@@ -124,7 +153,18 @@ def write_configuration(args: argparse.Namespace, parser: argparse.ArgumentParse
         effort = args.agent_effort or DEFAULT_AGENT_EFFORTS[cli]
         model = args.agent_model
 
-    options = json.loads(args.backend_options.read_text()) if args.backend_options else {}
+    if args.task_file is not None:
+        if args.task_file.is_dir():
+            parser.error(f'--task-file: expected a markdown file, got directory {str(args.task_file)!r}')
+        if not args.task_file.is_file():
+            parser.error(f'--task-file: file not found: {args.task_file}')
+
+    options: dict[str, Any] = {}
+    if args.backend_options is not None:
+        loaded_options = read_json_file_option(args.backend_options, '--backend-options', parser)
+        if not isinstance(loaded_options, dict):
+            parser.error('--backend-options must contain a JSON object')
+        options = loaded_options
     agent_limits = {}
     if args.agent_limits:
         limit_path = Path(args.agent_limits)

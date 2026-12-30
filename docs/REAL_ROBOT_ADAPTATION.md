@@ -13,6 +13,20 @@ trial.
 2. Run the [unit tests and isolated Evo simulation checks](../tests/README.md) before
    enabling physical motion.
 
+### Local wrist calibration
+
+After qualifying both wrists, install the verified backend options JSON as
+`stations/evo-v3/backend-options.json` under `RAX_ARTIFACT_ROOT` (default
+`~/.local/share/rax`). Include both serials, capture paths, validated
+`camera_in_palm` transforms and station limits. Encoder zeros and direction signs belong to Evo. Omit
+`control_socket`. Keep the calibration local to the matching hardware.
+
+On the default Evo socket, `scripts/rax run`, `learn`, `configure`, `health` and
+wrist `capture` use this file automatically. Explicit `--backend-options` or
+`--wrist-captures` replace the installed settings for that invocation. Saved
+sessions retain their recorded options. A missing installation leaves defaults
+unchanged. An invalid installation blocks automatic selection.
+
 ## 2. Read-only connection and observation checks
 
 On the host, run `scripts/rax health` (pass `--json`
@@ -20,7 +34,7 @@ or `--save-dir <dir>` to inspect JPEGs and 16-bit depth PNGs without taking owne
 pass `--supervised-motion` only with workspace clear and Evo armed/idle to verify a
 supervised hold with `physical_stop_verified`). For host-attached wrist cameras, pass
 `--backend-options <file>` or `--wrist-captures <file>` to include the configured EVR1 producers.
-`scripts/rax run` and `scripts/rax learn` check required producers before launching a session.
+`scripts/rax run` checks required producers before launching a session.
 
 Inside a prepared session workspace, verify:
 - `evo_capabilities`: `robot == "evo-v3"`, `control == "exclusive_agent"`, `simulated`
@@ -57,7 +71,7 @@ checks and record results with units:
 | Grasp & release | Gripper angle (rad), fresh proof-lift retention views, support before release |
 
 Match trials to Evo recordings via `evo_history` / `TrialContext` (`recording.json`),
-and review offline with `scripts/rax digest` and `api.policy_contract.replay_policy`.
+and review offline with `scripts/rax digest`.
 
 For runtime/lane details see [Evo v3 backend](EVO_V3.md); for optional lidar scene control
 see [Elevator qualification plan](evo/ELEVATOR_ROBOT_TEST_PLAN.md).

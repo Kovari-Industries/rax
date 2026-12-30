@@ -8,14 +8,14 @@ model validation, action execution, and measured stops.
 
 ## Station hardware
 
-Evo v3 has a vertical carriage, mirrored seven-joint arms, two Yubi hands, a swerve base, and a two-axis neck. The `base` camera and wrist streams support registered depth when configured. Sessions default to `rgbd`. Read active bounds and fixed joints from the station contract.
+Evo v3 has a vertical carriage, mirrored seven-joint arms, two parallel-jaw hands (OpenArm default; Yubi optional), a swerve base, and a two-axis neck. The `base` camera and wrist streams support registered depth when configured. Sessions default to `rgbd`. Read active bounds and fixed joints from the station contract.
 
 ## Operator options, arming, and lease recovery
 
 - **Supported `backend_options`** (unknown keys are refused by `EvoV3Backend`):
   - `control_socket` (absolute Unix socket path), `socket_timeout_s` (0–30 s)
   - `inline_image_max_dim` sets the longest edge of an inline `evo_observe` JPEG in pixels (default 768). Set it to `0` or `null` to send the original size. RAX preserves the aspect ratio and never enlarges an image.
-  - `wrist_captures` (host EVR1 wrist RGB-D devices, pairing windows, and optional `camera_in_palm` / `fk_joint_map`; exposure-to-state matching requires ≤ 20 ms skew; SDK checks shared EVR digests before use)
+  - `wrist_captures` (host EVR1 wrist RGB-D devices, pairing windows, and optional `camera_in_palm`; exposure-to-state matching requires ≤ 20 ms skew; SDK checks shared EVR digests before use)
   - `fixed_sim_joints` (joint/subsystem names such as `carriage_joint`, `neck_yaw_joint`, `neck_pitch_joint`, `drivetrain` refused before RPC on motion/preview and advertised in `evo_capabilities` / `MCP_CONTRACT.json`)
   - `joint_bounds` (`{joint: [lower, upper]}` enforced before RPC on motion/preview and advertised in `evo_capabilities` / `MCP_CONTRACT.json`)
 - **Run-scoped motion permission:** Start Evo's exclusive profile with `session_root` set
@@ -28,6 +28,40 @@ Evo v3 has a vertical carriage, mirrored seven-joint arms, two Yubi hands, a swe
   the original `motion_run`, unowned/idle/armed/fault-free state, and
   `physical_stop_verified` for its last action. A lost or malformed motion reply drops the
   lease without retrying that action.
+
+## Matching wrist and arm geometry
+
+Evo owns encoder zeros and joint directions. RAX sends measured encoder angles
+directly to Evo for FK, IK seeds, wrist projection and dynamics. Only direction
+signs are accepted in the native arm model. A nonzero offset or non-unit scale
+blocks arm commands and geometry queries. Status, hold and cancel remain available.
+
+Wrist profiles describe optical geometry with `camera_in_palm`. Remove legacy
+`fk_joint_map` entries, including sign-only entries. Verify the native directions
+and revalidate the mounts before enabling projection. Observation waypoints use
+their specified angles. RAX rejects `tracking_references` from prior stops.
+SDK sag predictions are diagnostics only. Evo owns any controller compensation.
+
+For an offline comparison, collect corresponding stationary landmarks from the
+registered depth images of a settled pair. Use points on the support surface and
+at different heights away from it. Exclude the task object and robot. In
+`landmarks.json`, supply a `left_arm` and a `right_arm` object. Each has
+`points_base_m` (matching rows of XYZ coordinates), an upward unit `normal`,
+and `origin_m` on the same plane, each estimated separately using that wrist's
+recorded transform. To constrain pose-dependent drift, add an `additional_planes`
+array of captures at other wrist angles with the robot base and table stationary.
+Each entry contains the recorded `observation_id` and `cameras` metadata plus
+`planes` keyed by wrist with the same `normal` and `origin_m` fields. Use only
+bare table points. Reserve distinct captures for replay at both high and low poses.
+
+```bash
+.venv/bin/python -m rax.harness.wrist_registration /path/to/meta.json landmarks.json > registration.json
+```
+
+Raw landmark errors include depth noise. A relative fit cannot identify a common
+base-frame error. Before activating a profile, validate both mounts against a fixed,
+independently measured reference across different wrist orientations and check
+palm tracking in supervised free space.
 
 ## Concurrency lanes
 
@@ -90,9 +124,9 @@ Set `include_trajectory` to `true` to inspect every sample.
 - **Offline inspection & dynamics helpers:**
   - `scripts/tools/evo_trial_views.py` renders synchronized head + wrist RGB-D and joint/torque
     panels from a `TrialContext` recording (`sdk/evo_wrist_capture.py`).
-  - `sdk/evo_table.py` (`execute_step`, `TableFold`, `move_until`) journals versioned
-    table-frame pickup/carry/release steps (`fold.jsonl`).
-  - `rax/robots/evo_v3/dynamics.py` (`query_dynamics`), `sdk/dynamics_impedance.py`, and
+  - `sdk/gripper.py` and `sdk/tabletop.py` provide CAD whole-hand clearance and nominal-gain
+    guarded tabletop seating helpers (`TablePlane`, `seating_target`, `guarded_touchdown`).
+  - `rax/robots/evo_v3/dynamics.py` (`query_dynamics`), `rax/robots/evo_v3/dynamics_impedance.py`, and
     `scripts/tools/evo_dynamics_audit.py` expose Cartesian stiffness/damping, gravity/friction
     wrench estimation, and offline MCAP audits.
 

@@ -6,7 +6,7 @@ Use this guide as the reference for repository structure, workspace generation, 
 
 1. **Mandatory tool-interface boundary:** Robot-facing agents run only inside launcher-managed workspaces and talk to Evo exclusively via `robot` MCP tools or `api.runtime.Context` over `RAX_MCP_SOCKET` ([AGENTS.md](../AGENTS.md)).
 2. **Evo decoupling:** Evo (`evo_agent_backend` on `agent.sock`) is a capability-negotiated boundary discovered via `evo_capabilities` and tested offline against `rax/robots/evo_v3/protocol_fixtures.json`. Never couple RAX code, tests, or workspaces to `/home/benson/evo_ws/src/evo`.
-3. **Task-agnostic core + self-contained task packs:** Core platform (`rax/`) and agent SDK (`sdk/`) are task-agnostic (AMP1-style interactive explore/revise + Pixel-Code-Policy compiled policy bundles). Task packs live under `tasks/<task>/`; `tasks/<task>/references/` is copied into `agent-workspace/references/`.
+3. **Task-agnostic core + self-contained task packs:** Core platform (`rax/`) and agent SDK (`sdk/`) are task-agnostic (interactive agent-first explore/revise with reusable skill-library utilities). Task packs live under `tasks/<task>/`; `tasks/<task>/references/` is copied into `agent-workspace/references/`.
 4. **Configurable limits & presets:** Network access (`allow_network`), session/trial/thermal budgets (`agent_limits`), and harness presets ([harnesses.toml](../rax/service/harnesses.toml), `sol` default; [Agent harnesses](AGENT_HARNESSES.md#coding-agent-harness-models)) are operator-configured rather than hardcoded.
 
 ## Repository layout
@@ -16,16 +16,16 @@ rax/
 ├── AGENTS.md / README.md           # Role boundaries, quickstart, guide index
 ├── pyproject.toml / uv.lock        # Python dependencies and test group
 ├── rax/                            # Core task-agnostic host platform
-│   ├── harness/                    # session launch, local model relay, MCP bridge, policy sandbox and its runner
+│   ├── harness/                    # session launch, local model relay, MCP bridge, Bubblewrap sandbox
 │   ├── service/                    # session ownership, harnesses & configuration, requests, MCP transport and dispatch, plugins, Gemini
 │   ├── robots/                     # backend registry, mock adapter, Evo v3 adapter and checked-in contracts
-│   ├── operator/                   # host CLI, configure, run/learn workflows, captures, digests, health, controls, arming, shipping
+│   ├── operator/                   # host CLI, configure, run workflow, captures, digests, health, controls, arming, shipping
 │   ├── vision/                     # static tool schemas, model discovery, worker client, TensorRT inference
 │   ├── workspace_files.py          # confined file reads and writes shared by vision and robot adapters
 │   ├── workspace/                  # build, setup, recipes, templates, contract_files, skill_library
 │   └── dashboard/                  # Operator loopback web UI (server, sessions, telemetry, static/)
 ├── sdk/                            # Thin workspace SDK (deployed as workspace/api/)
-│   └── runtime, tool, evo, geometry, evo_table, evo_wrist_capture, perception/, dynamics_impedance, base, vision, policy_contract, check, trial
+│   └── runtime, tool, evo, geometry, gripper, tabletop, contact_ik, evo_wrist_capture, perception/, base, vision, check, trial
 ├── prompts/                        # Single source of truth for workspace AGENTS.md, blocks/, skills/
 ├── tasks/                          # Task packs (fold_towel/) and helpers (elevator/)
 ├── evals/                          # Behavioral, composition, metamorphic, and regression evaluations
@@ -61,7 +61,7 @@ flowchart LR
 | `AGENTS.md`, `START_PROMPT.md` | Rendered prompt templates | Refreshed |
 | `CLAUDE.md` | Claude entry point | Refreshed for Claude |
 | `.agents/skills/` | Selected [skill layers](../prompts/skills/README.md) flattened by name | Refreshed |
-| `api/` | Copy of the SDK | Refreshed |
+| `api/` | Copy of the workspace SDK (`sdk/`) | Refreshed |
 | `MCP_SESSION.md`, `MCP_CONTRACT.json` | [Generated summaries](../rax/workspace/contract_files.py) of configured tools, observation profile and joint restrictions | Regenerated |
 | `TASK.md` | Launcher writes the saved task description, including any mission goal | Retained |
 | `references/` | Copied from the task pack when available | Retained |
@@ -74,59 +74,48 @@ A new session starts with its own memory. Publish reusable skills through the li
 
 ## CLI ownership
 
-- **Sandboxed agent CLIs (inside `<session>/agent-workspace` over `RAX_MCP_SOCKET`):** `python -m api.tool --help`, `python -m api.perception --help`, `python -m api.vision --help`, `python -m api.check --help`, `python -m api.policy_contract --help`.
-- **Host operator CLI (human-only on host):** `scripts/rax --help` (`rax/operator/cli.py`) provides `run`, `learn`, `configure`, `start`, `capture`, `digest`, `health`, `check`, `task`, `arm`/`disarm`/`status`/`requests`/`reply`/`ship`, and `dashboard`.
+- **Sandboxed agent CLIs (inside `<session>/agent-workspace` over `RAX_MCP_SOCKET`):** `python -m api.tool --help`, `python -m api.evo --help`, `python -m api.perception --help`, `python -m api.vision --help`, `python -m api.check --help`.
+- **Host operator CLI (human-only on host):** `scripts/rax --help` (`rax/operator/cli.py`) provides `run`, `configure`, `start`, `capture`, `digest`, `review`, `health`, `check`, `task`, `arm`/`disarm`/`status`/`requests`/`reply`/`ship`, `prune-envs`, and `dashboard`.
 
-Use **run** for a single mission and **learn** for bounded trials. Both are subcommands of `scripts/rax` and load the task pack by default. Use **configure** (`scripts/rax configure`) to save advanced settings, then **start** (`scripts/rax start`) with the printed path. When configuring directly, supply the task file or text explicitly. See the [quickstart](../README.md#operator-cli--launch-options) and [provider examples](AGENT_HARNESSES.md).
+Use **run** for a single agent mission; it loads the task pack by default. Use **configure** (`scripts/rax configure`) to save advanced settings, then **start** (`scripts/rax start`) with the printed path. When configuring directly, supply the task file or text explicitly. See the [quickstart](../README.md#operator-cli--launch-options) and [provider examples](AGENT_HARNESSES.md).
 
 Each cell shows whether the option takes a value, acts as a flag, or is unavailable (—). The checker compares these columns with the public parsers. Use each command's help for accepted values.
 
-| Option | Run | Learn | Configure | Start | When to use it |
-|---|---|---|---|---|---|
-| `--preset` | value | value | value | — | Select a harness preset (default sol). |
-| `--policy` | value | value | — | — | Supply a bundle directory or policy.json for a run or revision series. |
-| `--policy-execute` | flag | flag | — | flag | Permit policy motion after normal authorization. Default is preview. |
-| `--policy-episodes` | value | — | — | value | Set the episode count (default 1). |
-| `--allow-network` | flag | flag | flag | — | Allow network access for harnesses that support it. |
-| `--resume` | value | — | — | flag | Run takes the saved configuration path. Start takes this switch alongside --config. |
-| `--task-file` | value | value | value | — | Read Markdown from a file instead of the built-in description. |
-| `--task-text` | value | value | value | — | Supply one-off task text instead of a file. |
-| `--goal` | value | value | value | — | Prepend the mission to the description. |
-| `--robot` | value | value | value | — | Select the backend (default evo-v3). |
-| `--control-socket` | value | value | value | — | Specify the absolute host socket path for a custom station. |
-| `--backend-options` | value | value | value | — | Read backend settings from a JSON file. |
-| `--task-plugin` | value | value | value | — | Load a host plugin by module and class. |
-| `--observation-profile` | value | value | value | — | Select rgbd (Evo v3 default) or rgb-only. |
-| `--session-hours` | value | value | value | — | Set the session budget in hours (default 4). |
-| `--non-interactive` | flag | flag | — | flag | Start without a terminal UI. |
-| `--prepare-only` | flag | — | — | flag | Build a workspace for inspection. |
-| `--exec-prompt` | value | — | — | value | Supply a custom non-interactive launch prompt. |
-| `--dry-run` | flag | flag | — | — | Print commands for review. |
-| `--codex-auto-compact-tokens` | value | value | value | — | Override the token threshold. Zero uses the CLI default. |
-| `--trials` | — | value | — | — | Required number of learning trials. |
-| `--mode` | — | value | — | — | Choose explore (default) or revise-between with a policy. |
-| `--reset-mode` | — | value | — | — | Choose operator (default) or auto resets. |
-| `--max-trial-min` | — | value | — | — | Limit active minutes per trial. |
-| `--thermal-trip-c` | — | value | — | — | Set a temperature threshold in Celsius for a custom monitored task plugin. |
-| `--rest-targets` | — | value | — | — | Supply a JSON joint pose for parking between trials. |
-| `--stop-on-success` | — | flag | — | — | End the series on success. |
-| `--task` | — | — | value | — | Required task ID. Run and learn take it positionally. |
-| `--cli` | — | — | value | value | Select the agent executable when configuring or launching. |
-| `--agent-python` | — | — | value | — | Choose the base interpreter for the workspace environment. |
-| `--agent-effort` | — | — | value | — | Save a reasoning effort override. |
-| `--agent-model` | value | value | value | — | Save a model override. |
-| `--local-model-port` | value | value | value | — | Select the local OpenCode inference server port. |
-| `--agent-limits` | — | — | value | — | Supply budget settings as JSON or a file. |
-| `--max-model-calls` | — | — | value | — | Set the request cap for the OpenCode local model relay (default 4000). |
-| `--subagents` | — | — | value | — | Set the analysis agent limit (default 2). |
-| `--config` | — | — | — | value | Required path to the saved operator configuration. |
-| `--gemini-key-file` | — | — | — | value | Supply a host API key for the dollar-metered Gemini tool. Neon requires explicit opt-in. |
-| `--gemini-provider` | — | — | — | value | Choose openrouter or google for the Gemini tool. |
-| `--no-gemini` | — | — | — | flag | Omit the optional Gemini tool. |
-| `--model` | — | — | — | value | Override the saved model at launch. |
-| `--effort` | — | — | — | value | Override the saved reasoning effort at launch. |
-| `--revision` | — | — | — | flag | Start a fresh read-only revision. |
-| `--run-policy` | — | — | — | value | Launch a compiled bundle from a path with the saved configuration. |
+| Option | Run | Configure | Start | When to use it |
+|---|---|---|---|---|
+| `--preset` | value | value | — | Select a harness preset (default sol). |
+| `--allow-network` | flag | flag | — | Allow network access for harnesses that support it. |
+| `--resume` | value | — | flag | Run takes the saved configuration path. Start takes this switch alongside --config. |
+| `--task-file` | value | value | — | Read Markdown from a file instead of the built-in description. |
+| `--task-text` | value | value | — | Supply one-off task text instead of a file. |
+| `--goal` | value | value | — | Prepend the mission to the description. |
+| `--robot` | value | value | — | Select the backend (default evo-v3). |
+| `--control-socket` | value | value | — | Specify the absolute host socket path for a custom station. |
+| `--backend-options` | value | value | — | Read backend settings from a JSON file. |
+| `--task-plugin` | value | value | — | Load a host plugin by module and class. |
+| `--observation-profile` | value | value | — | Select rgbd (Evo v3 default) or rgb-only. |
+| `--session-hours` | value | value | — | Set the session budget in hours (default 4). |
+| `--non-interactive` | flag | — | flag | Start without a terminal UI. |
+| `--prepare-only` | flag | — | flag | Build a workspace for inspection. |
+| `--exec-prompt` | value | — | value | Supply a custom non-interactive launch prompt. |
+| `--dry-run` | flag | — | — | Print commands for review. |
+| `--codex-auto-compact-tokens` | value | value | — | Override the token threshold. Zero uses the CLI default. |
+| `--task` | — | value | — | Required task ID. Run takes it positionally. |
+| `--cli` | — | value | value | Select the agent executable when configuring or launching. |
+| `--agent-python` | — | value | — | Choose the base interpreter for the workspace environment. |
+| `--agent-effort` | value | value | — | Save a reasoning effort override. |
+| `--agent-model` | value | value | — | Save a model override. |
+| `--local-model-port` | value | value | — | Select the local OpenCode inference server port. |
+| `--agent-limits` | — | value | — | Supply budget settings as JSON or a file. |
+| `--max-model-calls` | — | value | — | Set the request cap for the OpenCode local model relay (default 4000). |
+| `--subagents` | — | value | — | Set the analysis agent limit (default 2). |
+| `--config` | — | — | value | Required path to the saved operator configuration. |
+| `--gemini-key-file` | — | — | value | Supply a host API key for the dollar-metered Gemini tool. Neon requires explicit opt-in. |
+| `--gemini-provider` | — | — | value | Choose openrouter or google for the Gemini tool. |
+| `--no-gemini` | — | — | flag | Omit the optional Gemini tool. |
+| `--model` | — | — | value | Override the saved model at launch. |
+| `--effort` | — | — | value | Override the saved reasoning effort at launch. |
+| `--revision` | — | — | flag | Start a fresh read-only revision. |
 
 ### Resume examples
 
@@ -137,7 +126,7 @@ scripts/rax run fold_towel --resume /path/to/operator-input.json
 scripts/rax start --config /path/to/operator-input.json --resume
 ```
 
-For a compiled bundle, use `scripts/rax run fold_towel --policy /path/to/bundle`. Use the [harness guide](AGENT_HARNESSES.md) for harness defaults and service tiers.
+Use the [harness guide](AGENT_HARNESSES.md) for harness defaults and service tiers.
 
 ## Operator controls & environment
 

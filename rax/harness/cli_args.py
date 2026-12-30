@@ -32,21 +32,4 @@ def add_launcher_arguments(parser: argparse.ArgumentParser) -> argparse.Argument
 def add_session_launcher_arguments(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
     add_launcher_arguments(parser)
     parser.add_argument('--cli', choices=CLIS, help='Override the configured CLI')
-    parser.add_argument(
-        '--run-policy',
-        type=Path,
-        help='Run a compiled PolicyBundle (policy.json or directory) directly over RAX MCP',
-    )
-    parser.add_argument(
-        '--policy-execute',
-        action='store_true',
-        help='Allow --run-policy to dispatch live robot motions',
-    )
-    parser.add_argument(
-        '--policy-episodes',
-        type=int,
-        default=1,
-        help='Number of sequential episodes for --run-policy (default 1)',
-    )
-    parser.add_argument('--park-after-policy', type=Path, help=argparse.SUPPRESS)
     return parser

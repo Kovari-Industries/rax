@@ -1,6 +1,7 @@
 ---
 name: base-navigation
 description: Drive the Evo v3 holonomic swerve base with open-loop velocity (`evo_drive`) or optional calibrated lidar moves (`rax_move_base`).
+requires: [navigation]
 uses: [robot-interface, whole-body-control]
 ---
 # Base navigation

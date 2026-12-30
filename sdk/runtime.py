@@ -9,15 +9,86 @@ direct tool calls by the host robot service.
         state = ctx.call('status')
 """
 import importlib.util
+import inspect
 import json
 import os
 from pathlib import Path
 import socket
+import sys
 import threading
 from types import ModuleType
 
 PROTOCOL_VERSION = '2025-06-18'
 MAX_REQUEST_BYTES = 12 * 1024 * 1024
+_MAX_CALLER_ARGV = 8
+_MAX_CALLER_TEXT = 80
+_MAX_CALLER_PATH = 160
+
+
+def _compact_path(raw: str) -> str:
+    """Return a workspace-relative POSIX path or basename without leaking host roots."""
+    if not raw or raw.startswith('<'):
+        return raw[:_MAX_CALLER_PATH]
+    try:
+        resolved = Path(raw).resolve()
+        cwd = Path.cwd().resolve()
+        if resolved.is_relative_to(cwd):
+            return resolved.relative_to(cwd).as_posix()[:_MAX_CALLER_PATH]
+        return resolved.name[:_MAX_CALLER_PATH]
+    except OSError:
+        return Path(raw).name[:_MAX_CALLER_PATH]
+
+
+def _is_sdk_frame(filename: str) -> bool:
+    norm = filename.replace('\\', '/')
+    return '/sdk/' in norm or '/api/' in norm or norm.startswith(('sdk/', 'api/'))
+
+
+def caller_metadata() -> dict | None:
+    """Capture bounded caller provenance (script, function, SDK helper, argv) for audit logs."""
+    frame = inspect.currentframe()
+    try:
+        cur = frame.f_back if frame is not None else None
+        helper: str | None = None
+        caller_script: str | None = None
+        caller_fn: str | None = None
+        caller_line: int | None = None
+        while cur is not None:
+            code = cur.f_code
+            fname = code.co_filename
+            base = Path(fname).name
+            if base == 'runtime.py' and _is_sdk_frame(fname):
+                cur = cur.f_back
+                continue
+            if _is_sdk_frame(fname):
+                if helper is None:
+                    helper = f'{_compact_path(fname)}:{code.co_name}'[:_MAX_CALLER_PATH]
+                cur = cur.f_back
+                continue
+            caller_script = _compact_path(fname)
+            caller_fn = str(code.co_name)[:_MAX_CALLER_TEXT]
+            caller_line = int(cur.f_lineno)
+            break
+        info: dict[str, object] = {}
+        if caller_script:
+            info['script'] = caller_script
+        if caller_fn:
+            info['function'] = caller_fn
+        if caller_line is not None:
+            info['line'] = caller_line
+        if helper:
+            info['helper'] = helper
+        argv = []
+        for idx, token in enumerate(sys.argv[:_MAX_CALLER_ARGV]):
+            text = _compact_path(token) if idx == 0 else str(token)
+            argv.append(text[:_MAX_CALLER_TEXT])
+        if argv:
+            info['argv'] = argv
+        return info or None
+    except Exception:
+        return None
+    finally:
+        del frame
 
 
 def load_module(path: str | Path, *, name: str | None = None) -> ModuleType:
@@ -96,7 +167,11 @@ class Context:
 
     def call(self, tool, **arguments):
         """Call one MCP tool; returns {'content': [...]} or raises on a tool error."""
-        result = self.request('tools/call', {'name': tool, 'arguments': arguments})
+        params = {'name': tool, 'arguments': arguments}
+        caller = caller_metadata()
+        if caller:
+            params['_meta'] = {'caller': caller}
+        result = self.request('tools/call', params)
         if result.get('isError'):
             text = next((b.get('text', '') for b in result.get('content', []) if b.get('type') == 'text'), '')
             raise RuntimeError('MCP tool failed: ' + text)

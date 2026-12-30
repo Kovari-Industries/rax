@@ -1,7 +1,9 @@
 """Operator settings for the Evo socket, camera artifacts, and station limits."""
+from collections.abc import Mapping
 import math
 from pathlib import Path
 
+ARM_JOINTS = frozenset(f"{side}_joint{i}" for side in ("left", "right") for i in range(1, 8))
 DEFAULTS = {
     "control_socket": str(Path.home() / ".local/evo/agent/agent.sock"),
     "socket_timeout_s": 5.0,
@@ -10,6 +12,25 @@ DEFAULTS = {
     "fixed_sim_joints": None,
     "joint_bounds": None,
 }
+
+
+def arm_directions(model: Mapping) -> dict[str, float]:
+    """Read Evo's encoder direction conventions. RAX never shifts joint zeros."""
+    if not isinstance(model, Mapping):
+        raise ValueError("Invalid Evo model")
+    rules = model.get("arm_joint_calibration", {})
+    if not isinstance(rules, dict):
+        raise ValueError("Invalid Evo arm directions")
+    directions = {}
+    for joint, rule in rules.items():
+        if (joint not in ARM_JOINTS or not isinstance(rule, dict)
+                or rule.keys() - {"scale", "offset"}):
+            raise ValueError(f"Invalid Evo arm direction for {joint}")
+        scale, offset = rule.get("scale", 1), rule.get("offset", 0)
+        if type(scale) not in (int, float) or scale not in (-1, 1) or type(offset) not in (int, float) or offset != 0:
+            raise ValueError(f"Only arm direction signs are supported. Check Evo scale and offset for {joint}.")
+        directions[joint] = scale
+    return directions
 
 
 class EvoOptions:

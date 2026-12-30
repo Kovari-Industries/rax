@@ -40,11 +40,13 @@ The script installs the locked Python environment and checks Bubblewrap. It does
 
 3. **Monitor and stop.** The default `sol` preset opens Codex in a managed workspace (`--preset` selects another harness). If you started without supervision, wait for the session to bind to Evo. Verify the binding with `scripts/rax status` in another host shell. When the area is clear, use `scripts/rax arm` and verify permission. Handle operator requests in a host shell with `scripts/rax requests` and `scripts/rax reply "done"` after completing the request. When finished, run `scripts/rax disarm` and confirm the physical stop on Evo.
 
+For a stationary read-only snapshot from the current pose, use `scripts/rax health --snapshot-dir <new-directory>`.
+
 ## Creating new tasks
 
 RAX is not limited to the built-in `fold_towel` task — any task ID matching `[A-Za-z0-9_-]+` works:
 
-- **One-off task with CLI flags (no repo files needed):** Pass `--task-text` or `--task-file` to `run` or `learn` alongside any launch flags (for example `--goal` to prepend a `## Mission goal` section, `--preset` to choose a harness, `--observation-profile` to select the camera profile, or `--session-hours` to cap duration):
+- **One-off task with CLI flags (no repo files needed):** Pass `--task-text` or `--task-file` to `run` alongside any launch flags (for example `--goal` to prepend a `## Mission goal` section, `--preset` to choose a harness, `--observation-profile` to select the camera profile, or `--session-hours` to cap duration):
 
   ```bash
   # Inline task description with harness, observation profile, and session budget:
@@ -57,7 +59,7 @@ RAX is not limited to the built-in `fold_towel` task — any task ID matching `[
   ```
 
 - **Reusable task pack (`tasks/<task>/`):**
-  1. Scaffold `tasks/<task>/TASK.md` with `scripts/rax task init <task> --with-references` (or create it by hand) describing the goal (state-defined end criteria or mission objective), constraints, and expected report. `scripts/rax run <task>` and `scripts/rax learn <task> --trials 5` automatically load `tasks/<task>/TASK.md` when `--task-file` and `--task-text` are omitted. See [tasks/fold_towel/TASK.md](tasks/fold_towel/TASK.md) as an example.
+  1. Scaffold `tasks/<task>/TASK.md` with `scripts/rax task init <task> --with-references` (or create it by hand) describing the goal (state-defined end criteria or mission objective), constraints, and expected report. `scripts/rax run <task>` automatically loads `tasks/<task>/TASK.md` when `--task-file` and `--task-text` are omitted. See [tasks/fold_towel/TASK.md](tasks/fold_towel/TASK.md) as an example.
   2. *(Optional)* Capture reference images into `tasks/<task>/references/` — `rax/workspace/build.py` copies that directory into `<session>/agent-workspace/references/` at launch:
 
      ```bash
@@ -66,11 +68,10 @@ RAX is not limited to the built-in `fold_towel` task — any task ID matching `[
 
      (Use `--cameras base` on stations without wrist cameras.)
   3. *(Optional)* For custom host MCP tools or guards, subclass `TaskPlugin` (`rax/service/plugins.py`) inside `tasks/<task>/` and pass `--task-plugin tasks.<task>.plugin:<ClassName>` (keep `rax/` and `sdk/` task-agnostic; see [Architecture](docs/ARCHITECTURE.md)).
-  4. Launch interactive exploration or a bounded multi-trial learning run:
+  4. Launch an agent session:
 
      ```bash
      scripts/rax run <task>
-     scripts/rax learn <task> --trials 5
      ```
 
 Run the [offline documentation check](tests/README.md#documentation-checks) before submitting a task. It discovers new task packs automatically.
@@ -82,15 +83,14 @@ Activate the locked environment with `source .venv/bin/activate` and run from th
 ```bash
 scripts/rax health                                              # check Evo status, cameras, allowed actions
 scripts/rax run fold_towel                                      # launch the built-in task with the default sol preset
-scripts/rax learn fold_towel --trials 10 --mode revise-between --policy <bundle> --allow-network  # run 10 policy trials with offline agent revision between failures
 scripts/rax capture <task> --name goal_ideal --cameras base left_arm right_arm  # save read-only reference frames to tasks/<task>/references/
-scripts/rax check <bundle-or-code>                              # run offline pre-flight checks (syntax, types, policy hashes, geometry, joint limits)
+scripts/rax check <code-or-json>                                # run offline pre-flight checks (syntax, hygiene, types, geometry, joint limits)
 scripts/rax task init <task> --with-references                  # scaffold a reusable tasks/<task>/TASK.md pack (check with `scripts/rax task check`)
-scripts/rax digest <trial-or-session>                           # generate an offline multimodal review summary (frames, diffs, telemetry)
+scripts/rax digest <session>                                    # generate an offline multimodal review summary (frames, diffs, telemetry)
 scripts/rax status                                              # print active session status and Evo run-binding state
 ```
 
-For advanced options not exposed on `scripts/rax run` or `scripts/rax learn` (such as `--agent-limits`, `--subagents`, or `--gemini-key-file`), write the session configuration first and then launch it using the printed path:
+For advanced options not exposed on `scripts/rax run` (such as `--agent-limits`, `--subagents`, or `--gemini-key-file`), write the session configuration first and then launch it using the printed path:
 
 ```bash
 scripts/rax configure --task fold_towel --task-file tasks/fold_towel/TASK.md  # write operator-input.json without launching
@@ -98,8 +98,21 @@ scripts/rax start --config /path/to/operator-input.json                       # 
 ```
 
 - **Launcher flags:** `--dry-run` prints launch commands without running; `--prepare-only` builds the workspace without launching; `--non-interactive` runs headless; `--resume <operator-input.json>` continues with remaining budget and refreshes skills/harness; `--allow-network` enables outbound network in harnesses that support it.
-- **Compiled policies (`run --policy`):** Place bundle files in a dedicated subdirectory and validate with `scripts/rax check ./bundle` before execution. Policies default to read-only preview; pass `--policy-execute` for live motion. `learn --mode revise-between` copies the bundle into `agent-workspace/learn-policy` for iterative offline revision between failed trials.
 - **Vision staging:** Run `python3 scripts/models/stage_vision_models.py --benchmark-only` on the staging host to refresh measured latencies in the workspace menu.
+
+### Reclaim session disk space
+
+RAX installs a private Python environment in each agent workspace. Preview which
+environments can be removed from sessions that exited or failed at least a week ago.
+
+```bash
+scripts/rax prune-envs
+```
+
+Use `scripts/rax prune-envs --apply` to remove the listed `.venv` directories.
+Use `--older-than-days` to change the cutoff. Logs, recordings, agent files, and
+locked project files stay on disk. RAX skips running, interrupted, and prepared-only
+sessions. To resume a pruned session, restore its environment first.
 
 ## Host setup
 

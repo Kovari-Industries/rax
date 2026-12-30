@@ -66,9 +66,3 @@ python-version = "3.14"
 
 [tool.ty.src]
 exclude = [".venv", ".local-runtime", "node_modules"]
-
-[[tool.ty.overrides]]
-include = ["sdk/evo_table.py"]
-[tool.ty.overrides.rules]
-# Optional workspace-provided task_primitives modules loaded lazily at runtime.
-import-not-found = "ignore"

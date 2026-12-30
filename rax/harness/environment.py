@@ -40,8 +40,11 @@ def prepare(workspace, config, *, new):
             return
         if any((workspace/name).is_symlink() or not (workspace/name).is_file() for name in PROJECT_FILES):
             raise ValueError('A locked session must retain its regular uv project files')
-        if (workspace/'.venv').is_symlink():
+        venv = workspace/'.venv'
+        if venv.is_symlink():
             raise ValueError('A session virtual environment must be inside its workspace')
+        if not (venv/'bin/python').is_file():
+            raise ValueError('The session virtual environment is missing. Restore it or start a fresh session.')
         # Only the sandboxed agent can run or change its existing environment.
         # A workspace can contain Python startup hooks and editable dependencies.
         return

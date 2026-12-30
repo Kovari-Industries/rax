@@ -11,7 +11,6 @@ import cv2
 import numpy as np
 import pytest
 
-from rax.operator.learn import cmd_learn
 from rax.operator.digest import build_digest
 from rax.operator.capture import cmd_capture
 from rax.operator import cli as operator_cli
@@ -217,6 +216,8 @@ def test_agent_perception_cli_sam_and_dynamics(capsys):
             "gravity_nm": [0.5, 1.2, 0.3, 0.8, 0.1, 0.05, 0.02],
             "wrench_base": [0.1, -0.2, -3.5, 0.0, 0.0, 0.0],
             "normal_force_n": 3.5,
+            "min_singular_value": 0.16,
+            "manipulability": 0.012,
         },
     })
 
@@ -230,14 +231,65 @@ def test_agent_perception_cli_sam_and_dynamics(capsys):
     dyn_out = json.loads(capsys.readouterr().out)
     assert dyn_out["ok"] is True and dyn_out["source"] == "evo_dynamics"
     assert dyn_out["normal_force_n"] == pytest.approx(3.5)
-    assert len(dyn_out["stiffness_n_m"]) == 3 and len(dyn_out["sag_mm"]) == 3
+    assert dyn_out["min_singular_value"] == pytest.approx(0.16)
+    assert dyn_out["manipulability"] == pytest.approx(0.012)
+    assert "stiffness_n_m" not in dyn_out and "sag_mm" not in dyn_out
+
+    # Clean unavailable report when evo_dynamics is not advertised.
+    no_dyn_ctx = _FakeCtx({"evo_capabilities": {"tools": []}})
+    rc_unavail = perception.main(["dynamics", "--side", "left"], context_factory=lambda: no_dyn_ctx)
+    assert rc_unavail == 1
+    assert json.loads(capsys.readouterr().out)["source"] == "unavailable"
+
+    # When Evo provides native gravity_sag, stiffness, wrench, and gain provenance,
+    # cli_dynamics passes them through directly without overwriting with hardcoded gains.
+    live_ctx = _FakeCtx({
+        "evo_capabilities": {"tools": [{"name": "evo_dynamics", "inputSchema": {"properties": {"side": {}}}}]},
+        "evo_dynamics": {
+            "frame": "base_link",
+            "gain_source": "actuator_config",
+            "geometry_gain_source": "last_transmitted_mit_frame",
+            "telemetry_stamp_us": 1797540269900302,
+            "control_modes": ["POS_FORCE", "POS_FORCE", "MIT", "MIT", "MIT", "MIT", "MIT"],
+            "mit_kp": [None, None, 45.0, 80.0, 25.0, 200.0, 25.0],
+            "mit_kd": [None, None, 4.0, 5.0, 1.2, 2.5, 0.9],
+            "tau_ff_scale": [None, None, 0.43, 0.43, 0.5, 0.0, 0.62],
+            "jacobian_6x7": jac.tolist(),
+            "gravity_nm": [8.86, 0.05, -0.01, 3.05, 0.02, -0.10, -0.22],
+            "gravity_sag": {"cartesian_mm": [-10.3346, -0.1121, -2.1402]},
+            "translational_stiffness_diagonal": [26355.05, 3750.64, 647425.78],
+            "external_wrench": {"wrench_base": [-51.46, 0.37, 203.18, -0.18, -2.29, -0.01]},
+        },
+    })
+    rc = perception.main(["dynamics", "--side", "left"], context_factory=lambda: live_ctx)
+    assert rc == 0
+    live_out = json.loads(capsys.readouterr().out)
+    assert live_out["sag_mm"] == [-10.335, -0.112, -2.14]
+    assert live_out["stiffness_n_m"] == [26355.05, 3750.64, 647425.78]
+    assert live_out["sag_source"] == "last_transmitted_mit_frame"
+    assert live_out["stiffness_source"] == "last_transmitted_mit_frame"
+    assert live_out["gain_source"] == "actuator_config"
+    assert live_out["telemetry_stamp_us"] == 1797540269900302
+    assert live_out["wrench_base"][:3] == [-51.46, 0.37, 203.18]
+
+    # Invalid / non-SPD / negative stiffness payloads are rejected cleanly instead of returning ok=True.
+    from sdk.perception.cli import cli_dynamics
+    for bad_dyn in (
+        {"translational_stiffness_3x3": [[-10.0, 0.0, 0.0], [0.0, 100.0, 0.0], [0.0, 0.0, 100.0]]},
+        {"translational_stiffness_3x3": [[100.0, 50.0, 0.0], [0.0, 100.0, 0.0], [0.0, 0.0, 100.0]]},
+        {"translational_stiffness_diagonal": [100.0, -5.0, 100.0]},
+        {"translational_stiffness_diagonal": [100.0, True, 100.0]},
+    ):
+        bad_ctx = _FakeCtx({"evo_capabilities": {"tools": ["evo_dynamics"]}, "evo_dynamics": bad_dyn})
+        with pytest.raises(ValueError, match="translational_stiffness"):
+            cli_dynamics(bad_ctx, side="left")
 
 
 # ---------------------------------------------------------------------------
 # 2. Host operator CLI (`scripts/rax` / `rax.operator.cli`)
 # ---------------------------------------------------------------------------
 
-def test_rax_cli_run_dry_run_interactive_and_policy(tmp_path, capsys):
+def test_rax_cli_run_dry_run_interactive_and_goal(tmp_path, capsys):
     # Interactive default preset (sol) + allow-network
     rc = operator_cli.main(["run", "fold_towel", "--allow-network", "--dry-run"])
     assert rc == 0
@@ -246,14 +298,6 @@ def test_rax_cli_run_dry_run_interactive_and_policy(tmp_path, capsys):
     assert "--preset" in res["configure_cmd"] and "sol" in res["configure_cmd"]
     assert "--allow-network" in res["configure_cmd"]
     assert any("tasks/fold_towel/TASK.md" in arg for arg in res["configure_cmd"])
-
-    # Compiled --policy mode
-    bundle = tmp_path / "policy.json"
-    bundle.write_text("{}")
-    rc = operator_cli.main(["run", "fold_towel", "--policy", str(bundle), "--policy-execute", "--dry-run"])
-    assert rc == 0
-    res = json.loads(capsys.readouterr().out)
-    assert "--run-policy" in res["start_cmd"] and "--policy-execute" in res["start_cmd"]
 
     # Built-in fold_towel task composed with a custom --goal
     rc = operator_cli.main(["run", "fold_towel", "--goal", "Verify the folded footprint", "--dry-run"])
@@ -292,66 +336,6 @@ def test_configure_session_composes_goal_with_base_fold_towel_task_file(tmp_path
     assert cfg.task_description.startswith("## Mission goal\n\nVerify the folded footprint\n\n---\n\n")
     assert "# Fold a towel" in cfg.task_description
     assert "cloth-handling" in cfg.task_description
-
-
-def test_rax_cli_learn_revise_between_full_loop(tmp_path, capsys):
-    session_root = tmp_path / "session-learn"
-    session_root.mkdir()
-    cfg_file = session_root / "operator-input.json"
-    cfg_file.write_text("{}")
-    policy_dir = tmp_path / "my_policy"
-    policy_dir.mkdir()
-    rest_file = tmp_path / "rest.json"
-    rest_file.write_text(json.dumps({"left": {"left_joint1": 0.0}}))
-
-    commands_seen = []
-    park_calls = []
-
-    def fake_runner(cmd, *, capture_output=False):
-        commands_seen.append(list(cmd))
-        if any("rax.operator.configure" in str(c) for c in cmd):
-            return SimpleNamespace(returncode=0, stdout=str(cfg_file) + "\n", stderr="")
-        if "--run-policy" in cmd:
-            park_calls.append(cmd[cmd.index("--park-after-policy") + 1])
-            # First trial fails (rc=1), second trial succeeds (rc=0)
-            policy_runs = sum(1 for c in commands_seen if "--run-policy" in c)
-            run_dir = session_root / "policy-runs" / f"run-{policy_runs}"
-            run_dir.mkdir(parents=True, exist_ok=True)
-            run_dir.with_suffix(".park.json").write_text(json.dumps({"parked": True}))
-            (run_dir / "result.json").write_text(json.dumps({"ok": policy_runs >= 2, "episodes_completed": 1}))
-            return SimpleNamespace(returncode=0 if policy_runs >= 2 else 1, stdout="", stderr="")
-        if "--resume" in cmd:
-            return SimpleNamespace(returncode=0, stdout="", stderr="")
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
-
-    args = operator_cli.build_parser().parse_args([
-        "learn", "fold_towel",
-        "--trials", "2",
-        "--mode", "revise-between",
-        "--reset-mode", "auto",
-        "--preset", "neon",
-        "--allow-network",
-        "--max-trial-min", "12",
-        "--thermal-trip-c", "58",
-        "--policy", str(policy_dir),
-        "--policy-execute", "--rest-targets", str(rest_file),
-    ])
-    summary = cmd_learn(
-        args,
-        runner=fake_runner,
-    )
-    assert summary["ok"] is True
-    assert summary["trials_completed"] == 2 and summary["trials_passed"] == 1
-    assert summary["agent_limits"]["attempt_seconds"] == 720
-    assert summary["agent_limits"]["thermal_trip_c"] == 58.0
-    trials = [cmd for cmd in commands_seen if "--run-policy" in cmd]
-    assert ["--resume" in cmd for cmd in trials] == [False, True]
-    assert len(park_calls) == 2
-    # Trial 1 triggered a between-trial revision; Trial 2 passed so no revision after it.
-    assert summary["trials"][0]["revision"] is not None
-    assert summary["trials"][1]["revision"] is None
-    assert (session_root / "learn-summary.json").is_file()
-    assert any("--resume" in cmd and "--non-interactive" in cmd for cmd in commands_seen)
 
 
 def test_rax_cli_capture_reference_with_host_wrists(tmp_path):
@@ -549,7 +533,7 @@ def test_scripts_rax_wrapper_help_smoke():
         check=False,
     )
     assert proc.returncode == 0
-    for cmd in ("run", "learn", "configure", "start", "capture", "digest", "health", "arm", "disarm", "ship", "dashboard"):
+    for cmd in ("run", "configure", "start", "capture", "digest", "health", "arm", "disarm", "ship", "dashboard"):
         assert cmd in proc.stdout
 
 
@@ -578,3 +562,112 @@ def test_operator_controls_requests_reply_and_configure_subcommand(tmp_path, mon
 
     assert controls.main(["status"]) == 0
     assert session_root.name in capsys.readouterr().out
+
+
+def test_sdk_station_helpers():
+    from sdk import evo as evo_sdk
+
+    assert evo_sdk.check_station_ready({"feedback_fresh": True, "armed": True, "motion_blocked": False, "state": {"fault": None}, "active_action": None}) is None
+    assert evo_sdk.check_station_ready({"feedback_fresh": True, "armed": False, "motion_blocked": False}) == "robot_not_armed"
+    assert evo_sdk.extract_workspace_xy({"workspace": {"frame": "base_link", "min": [0.1, -0.5, 0.2], "max": [0.9, 0.5, 1.2]}}) == ((0.1, 0.9), (-0.5, 0.5))
+    assert evo_sdk.station_supports_tool({"tools": [{"name": "evo_ik"}]}, "evo_ik") is True
+
+
+def test_digest_keyframe_overlays_and_trace_summary(tmp_path):
+    # Verify build_digest renders observe/hover/post_lift/post_fold overlays and summarizes trace.json.
+    trial_dir = tmp_path / "trial_evidence"
+    ws = trial_dir / "agent-workspace"
+    bgr = _textured_bgr(120, 160, seed=7)
+    depth = np.full((120, 160), 400, dtype=np.uint16)
+    _save_workspace_frame(ws, "f0", "obs-0", "left_arm", bgr, depth)
+    # Inject calibrated camera_to_base so 3D grasp projection draws onto the keyframe.
+    meta0_path = ws / "runtime" / "frames" / "f0" / "meta.json"
+    meta0 = json.loads(meta0_path.read_text())
+    meta0["cameras"]["left_arm"]["camera_to_base"] = [
+        [1.0, 0.0, 0.0, 0.50],
+        [0.0, -1.0, 0.0, 0.00],
+        [0.0, 0.0, -1.0, 1.05],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
+    meta0_path.write_text(json.dumps(meta0))
+    time.sleep(0.02)
+    _save_workspace_frame(ws, "f1", "obs-1", "left_arm", bgr, depth)
+    meta1_path = ws / "runtime" / "frames" / "f1" / "meta.json"
+    meta1 = json.loads(meta1_path.read_text())
+    meta1["cameras"]["left_arm"]["camera_to_base"] = meta0["cameras"]["left_arm"]["camera_to_base"]
+    meta1_path.write_text(json.dumps(meta1))
+
+    trace_payload = {
+        "measured": {"mode": "fold1_only", "fold1_verification": {"ok": False, "area_ratio": 0.95}},
+        "trace": [
+            {
+                "event": "keyframe", "tag": "observe", "observation_id": "obs-0",
+                "corners_base": {
+                    "near_left": [0.45, 0.10, 0.65], "near_right": [0.45, -0.10, 0.65],
+                    "far_right": [0.60, -0.10, 0.65], "far_left": [0.60, 0.10, 0.65],
+                },
+                "planned_grasps": {"left": [0.45, 0.07, 0.65], "right": [0.45, -0.07, 0.65]},
+                "planned_receives": {"left": [0.60, 0.07, 0.65], "right": [0.60, -0.07, 0.65]},
+            },
+            {
+                "event": "keyframe", "tag": "fold1_pickup_approach_gather_hover", "stage": "fold1_pickup_approach_gather",
+                "observation_id": "obs-1",
+                "planned_grasps": {"left": [0.45, 0.07, 0.65], "right": [0.45, -0.07, 0.65]},
+            },
+            {
+                "event": "hover_refine", "stage": "fold1_pickup_approach_gather", "applied": True,
+                "sides": {"left": {"applied": True, "delta_t_mm": 12.0, "delta_z_mm": 4.0, "delta_base": [0.012, 0.0, 0.004]}},
+            },
+            {"event": "keyframe", "tag": "fold1_pickup_post_lift", "observation_id": "obs-1"},
+            {"event": "proof_lift", "stage": "fold1_pickup", "ok": False, "reason": "insufficient_rgbd_cloth_evidence"},
+            {"event": "gate_bypassed", "gate": "proof_lift", "stage": "fold1_pickup", "reason": "insufficient_rgbd_cloth_evidence"},
+            {
+                "event": "laydown_check", "reason": "completed", "left_error_m": 0.012, "right_error_m": 0.015,
+                "left_planned_palm": [0.55, 0.1, 0.72], "left_actual_palm": [0.54, 0.1, 0.72],
+            },
+            {"event": "keyframe", "tag": "post_fold1", "observation_id": "obs-1"},
+        ],
+    }
+    ep_dir = trial_dir / "episode-001"
+    ep_dir.mkdir(parents=True)
+    (ep_dir / "trace.json").write_text(json.dumps(trace_payload))
+    (trial_dir / "result.json").write_text(json.dumps({"ok": True, "episodes_completed": 1}))
+
+    dig = build_digest(trial_dir)
+    assert dig["ok"] is True
+    assert "post_fold" not in dig["keyframes"]
+    for kname in ("observe_overlay", "hover_closeup", "post_lift", "post_fold1"):
+        assert kname in dig["keyframes"] and Path(dig["keyframes"][kname]).is_file()
+    ts = dig["trace_summary"]
+    assert ts["goal_achieved"] is False
+    assert len(ts["gate_bypassed"]) == 1 and ts["gate_bypassed"][0]["gate"] == "proof_lift"
+    assert ts["first_divergence"]["source"] == "proof_lift"
+    assert len(ts["planned_vs_actual_palms"]) == 1
+    assert len(ts["hover_refinements"]) == 1
+
+
+def test_cli_rejects_empty_and_directory_backend_options(tmp_path, capsys):
+    from rax.operator import configure as operator_configure
+    from rax.operator.run import cmd_run
+
+    # Empty string (e.g. unset $BACKEND_OPTS) fails at parse time instead of becoming Path('.').
+    with pytest.raises(SystemExit) as exc:
+        operator_cli.build_parser().parse_args([
+            "run", "fold_towel", "--backend-options", "",
+        ])
+    assert exc.value.code == 2
+    assert "cannot be empty" in capsys.readouterr().err
+
+    # Passing a directory fails with a clear message instead of IsADirectoryError.
+    with pytest.raises(SystemExit) as exc2:
+        operator_configure.main([
+            "--task", "fold_towel", "--backend-options", str(tmp_path),
+        ])
+    assert exc2.value.code == 2
+    assert "expected a JSON file, got directory" in capsys.readouterr().err
+
+    args_dir = operator_cli.build_parser().parse_args([
+        "run", "fold_towel", "--backend-options", str(tmp_path),
+    ])
+    with pytest.raises(ValueError, match="expected a JSON file, got directory"):
+        cmd_run(args_dir)

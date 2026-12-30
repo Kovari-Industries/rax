@@ -57,6 +57,26 @@ RESUME_PROMPT = ("This session was interrupted and has now been resumed in the s
                  "may have been updated meanwhile: reread AGENTS.md and the skills it points to for your current "
                  "step (tools, subagents and procedures can have changed), then reread memory/PROGRESS.md, call "
                  "status, and continue from the live state. Do not repeat finished work.")
+NON_INTERACTIVE_PROMPT = (
+    "This session is running non-interactively: no human can reply to chat messages, and ending your turn "
+    "terminates the session. Do not ask questions, offer options, or wait for confirmation in your response—"
+    "proceed autonomously until TASK.md is complete or an unrecoverable hardware/safety block requires "
+    "stopping with a clear final report."
+)
+
+
+def launch_prompt(workspace: Path, *, interactive: bool, resume: bool = False, exec_prompt: str | None = None) -> str:
+    """Build the launch prompt, telling headless runs explicitly not to ask chat questions."""
+    parts: list[str] = []
+    if resume:
+        parts.append(RESUME_PROMPT)
+    elif not exec_prompt:
+        parts.append((workspace / 'START_PROMPT.md').read_text().strip())
+    if not interactive:
+        parts.append(NON_INTERACTIVE_PROMPT)
+    if exec_prompt:
+        parts.append(exec_prompt)
+    return '\n'.join(parts)
 
 
 def claude_binary(path=None):
@@ -298,6 +318,29 @@ def refresh_harness(config, deployed):
     return [*HARNESS_OWNED, 'settings.json', 'mcp.json', deployed['runtime_file'].name]
 
 
+_RETIRED_TASK_PATTERNS = (
+    (re.compile(r'\bcompliant_surface\b'), 'free-space compliant_surface descent'),
+    (re.compile(r'\bcompliant\s+touchdown\b', re.IGNORECASE), 'free-space compliant touchdown'),
+    (re.compile(r'\bapi\.(?:policy_contract|cloth|towel_planner|towel_reset|evo_table|dynamics_impedance)\b'), 'retired workspace SDK helper'),
+    (re.compile(r'\b(?:bimanual-towel-fold-transfer|towel-lip-overhang-pinch)\b'), 'retired towel skill'),
+)
+
+
+def _validate_resumable_task(workspace: Path) -> None:
+    """Fail closed before resuming a session whose saved TASK.md mandates retired pre-streamline behavior."""
+    task_md = workspace / 'TASK.md'
+    if not task_md.is_file():
+        return
+    text = task_md.read_text(encoding='utf-8')
+    hits = [desc for pattern, desc in _RETIRED_TASK_PATTERNS if pattern.search(text)]
+    if hits:
+        joined = ', '.join(dict.fromkeys(hits))
+        raise ValueError(
+            f'Cannot resume session: saved TASK.md references retired instructions ({joined}) '
+            'that conflict with the current safety/control contract. Start a fresh session instead.'
+        )
+
+
 def refresh_workspace(config, workspace, *, gemini):
     """Refresh the installed harness and remote library ref in a stopped workspace."""
     import tempfile
@@ -305,6 +348,8 @@ def refresh_workspace(config, workspace, *, gemini):
 
     if workspace.is_symlink() or (workspace/'.agents').is_symlink():
         raise ValueError('Workspace and .agents must be real directories')
+    _validate_resumable_task(workspace)
+    agent_env.prepare(workspace, config, new=False)
     with tempfile.TemporaryDirectory(prefix='rax-refresh-', dir=config.root) as scratch:
         fresh = Path(scratch)/WORKSPACE_NAME
         fresh.mkdir()
@@ -329,7 +374,6 @@ def refresh_workspace(config, workspace, *, gemini):
         skills_link = workspace/'.claude/skills'
         if not os.path.lexists(skills_link):
             skills_link.symlink_to('../.agents/skills', target_is_directory=True)
-    agent_env.prepare(workspace, config, new=False)
     if os.path.lexists(workspace/skill_library.LIBRARY_DIR):
         skill_library.sync(config, workspace)
     else:
@@ -426,9 +470,9 @@ def start_robot_service(config, deployed, log, *, started_at, timeout=120, runti
     socket.unlink(missing_ok=True)
     args = [sys.executable, '-m', 'rax.service.frontend', '--config', str(deployed['configuration']),
             '--socket', str(socket), '--started-at', str(started_at)]
-    if deployed.get('read_only') or (runtime.get('policy_bundle') and not runtime.get('policy_execute')):
+    if deployed.get('read_only'):
         args.append('--read-only')
-    if deployed.get('interactive') and not runtime.get('policy_bundle'):
+    if deployed.get('interactive'):
         args.append('--interactive')
     if runtime.get('gemini_key_file'):
         args += ['--key-file', runtime['gemini_key_file'], '--gemini-provider', runtime.get('gemini_provider', 'openrouter')]
@@ -597,8 +641,10 @@ def main(argv=None, *, config=None, args=None):
             lifecycle['status'] = 'prepared-only'
             return
         interactive = not (args.non_interactive or args.exec_prompt)
-        prompt = args.exec_prompt or (RESUME_PROMPT if args.resume else
-                                      (deployed['workspace']/'START_PROMPT.md').read_text().strip())
+        resume_chat = args.resume and not getattr(args, 'revision', False)
+        prompt = launch_prompt(
+            deployed['workspace'], interactive=interactive, resume=resume_chat, exec_prompt=args.exec_prompt
+        )
         deployed['read_only'] = getattr(args, 'revision', False)
         lifecycle['status'] = 'running'
         write_private_json(record, lifecycle)

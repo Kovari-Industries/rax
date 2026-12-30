@@ -15,6 +15,8 @@ from rax.service.harnesses import (
 )
 from rax.storage_root import PROJECT as PROJECT_ROOT
 
+from .configure import read_json_file_option
+
 
 def _default_task_file(task: str, *, project_root: Path = PROJECT_ROOT) -> Path | None:
     candidate = project_root / "tasks" / task / "TASK.md"
@@ -30,6 +32,7 @@ def build_configure_cmd(
     goal: str | None = None,
     robot: str = "evo-v3",
     agent_model: str | None = None,
+    agent_effort: str | None = None,
     local_model_port: int | None = None,
     allow_network: bool = False,
     agent_limits: dict[str, Any] | None = None,
@@ -62,6 +65,8 @@ def build_configure_cmd(
             cmd.extend(["--task-file", str(default_tf)])
     if agent_model:
         cmd.extend(["--agent-model", agent_model])
+    if agent_effort:
+        cmd.extend(["--agent-effort", agent_effort])
     if local_model_port is not None:
         cmd.extend(["--local-model-port", str(local_model_port)])
     if goal:
@@ -85,24 +90,16 @@ def build_configure_cmd(
 def build_start_cmd(
     config_path: Path,
     *,
-    policy: Path | None = None,
-    policy_execute: bool = False,
-    policy_episodes: int = 1,
     resume: bool = False,
     non_interactive: bool = False,
     prepare_only: bool = False,
     exec_prompt: str | None = None,
+    effort: str | None = None,
     project_root: Path = PROJECT_ROOT,
     python_exe: str = sys.executable,
 ) -> list[str]:
     del project_root
     cmd = [python_exe, "-m", "rax.harness.session_launcher", "--config", str(config_path)]
-    if policy is not None:
-        cmd.extend(["--run-policy", str(policy)])
-        if policy_execute:
-            cmd.append("--policy-execute")
-        if policy_episodes != 1:
-            cmd.extend(["--policy-episodes", str(policy_episodes)])
     if resume:
         cmd.append("--resume")
     if non_interactive:
@@ -111,6 +108,8 @@ def build_start_cmd(
         cmd.append("--prepare-only")
     if exec_prompt is not None:
         cmd.extend(["--exec-prompt", exec_prompt])
+    if effort:
+        cmd.extend(["--effort", effort])
     return cmd
 
 
@@ -121,7 +120,10 @@ def default_exec(cmd: list[str], *, capture_output: bool = False) -> subprocess.
 def session_command(args, agent_limits, project_root):
     return build_configure_cmd(
         task=args.task,
-        preset=args.preset, agent_model=args.agent_model, local_model_port=args.local_model_port,
+        preset=args.preset,
+        agent_model=args.agent_model,
+        agent_effort=getattr(args, "agent_effort", None),
+        local_model_port=args.local_model_port,
         task_file=args.task_file,
         task_text=args.task_text,
         goal=args.goal,
@@ -150,14 +152,14 @@ def _extract_wrist_captures_config(
     resume_path: Path | None = None,
 ) -> dict[str, Any] | None:
     """Load ``wrist_captures`` config from ``--backend-options`` or ``--resume`` if present."""
-    if resume_path is not None and Path(resume_path).is_file():
-        payload = json.loads(Path(resume_path).read_text())
+    if resume_path is not None:
+        payload = read_json_file_option(Path(resume_path), "--resume")
         if isinstance(payload, dict):
             opts = payload.get("backend_options")
             if isinstance(opts, dict) and opts.get("wrist_captures"):
                 return opts["wrist_captures"]
-    if backend_options_path is not None and Path(backend_options_path).is_file():
-        payload = json.loads(Path(backend_options_path).read_text())
+    if backend_options_path is not None:
+        payload = read_json_file_option(Path(backend_options_path), "--backend-options")
         if isinstance(payload, dict) and payload.get("wrist_captures"):
             return payload["wrist_captures"]
     return None
@@ -185,7 +187,7 @@ def preflight_required_wrist_captures(
 
 
 def cmd_run(args: argparse.Namespace, *, runner=default_exec, project_root: Path = PROJECT_ROOT) -> dict[str, Any]:
-    """Execute one task in interactive AMP mode or compiled --policy mode."""
+    """Execute one agent task session."""
     if not args.dry_run and not args.prepare_only:
         preflight_required_wrist_captures(
             backend_options_path=args.backend_options,
@@ -205,13 +207,11 @@ def cmd_run(args: argparse.Namespace, *, runner=default_exec, project_root: Path
 
     start_cmd = build_start_cmd(
         config_path,
-        policy=args.policy,
-        policy_execute=args.policy_execute,
-        policy_episodes=args.policy_episodes,
         resume=args.resume is not None,
         non_interactive=args.non_interactive,
         prepare_only=args.prepare_only,
         exec_prompt=args.exec_prompt,
+        effort=getattr(args, "agent_effort", None) if args.resume is not None else None,
         project_root=project_root,
     )
     if args.dry_run:

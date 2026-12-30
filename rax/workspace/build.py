@@ -4,6 +4,7 @@ build() copies the recipe's template and skill layers, drops skills the setup do
 use, renders every markdown source against the setup, and writes the tool contract.
 Callers add the session's extras (TASK.md, CLI entry files) around it.
 """
+import hashlib
 from pathlib import Path
 import shutil
 
@@ -105,7 +106,6 @@ def render_sources(recipe, setup, workspace):
 
 def manifest(recipe, setup, workspace, blocks, skills=None):
     """Provenance of a built workspace (operator side, never in the workspace)."""
-    import hashlib
     from .contract_files import manifest as contract
     files = {}
     for path in sorted(Path(workspace).rglob('*')):
@@ -137,9 +137,19 @@ def build(recipe, setup, workspace, *, copy_template=True):
         else:
             shutil.copytree(recipe.template, workspace, dirs_exist_ok=True, ignore=TEMPLATE_IGNORE)
         if setup.task:
-            refs = PROJECT / 'tasks' / setup.task / 'references'
-            if refs.is_dir() and not refs.is_symlink():
-                shutil.copytree(refs, workspace / 'references', dirs_exist_ok=True, ignore=IGNORE)
+            task = PROJECT / 'tasks' / setup.task
+            if task.exists() or task.is_symlink():
+                _no_link(task, 'task')
+            refs = task / 'references'
+            if refs.exists() or refs.is_symlink():
+                _no_link(refs, 'task references')
+                if refs.is_dir():
+                    tasks_root = (PROJECT / 'tasks').resolve()
+                    if not refs.resolve().is_relative_to(tasks_root):
+                        raise ValueError('Task references must remain inside tasks/')
+                    for item in refs.rglob('*'):
+                        _no_link(item, 'task references')
+                    shutil.copytree(refs, workspace / 'references', dirs_exist_ok=True, ignore=IGNORE)
     skill_meta = apply_role(recipe, setup, workspace)
     blocks = render_sources(recipe, setup, workspace)
     write_contract(workspace, setup)
