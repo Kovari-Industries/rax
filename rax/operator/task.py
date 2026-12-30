@@ -1,4 +1,4 @@
-"""Host-only task-pack scaffolding and offline hygiene checks (`scripts/rax task`).
+"""Host-only task-pack scaffolding and offline hygiene checks (`rax task`).
 
 Never imports `tasks/` statically (preserving the `rax/` dependency DAG) and
 refuses to run inside a robot-facing RAX agent session (`RAX_MCP_SOCKET`).
@@ -92,8 +92,8 @@ def init_task(
         "task_file": str(task_file.relative_to(project_root)),
         "references_dir": references_dir,
         "next_steps": [
-            f"scripts/rax task check {task}",
-            f"scripts/rax run {task}",
+            f"rax task check {task}",
+            f"rax run {task}",
         ],
     }
 

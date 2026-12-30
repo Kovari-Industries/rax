@@ -1,12 +1,30 @@
 #!/usr/bin/env bash
-# Unified host-only RAX operator CLI (run `scripts/rax --help` for commands and presets).
+# Unified host-only RAX operator CLI (`rax --help`; linked into ~/.local/bin/rax and .venv/bin/rax by scripts/setup.sh).
 set -euo pipefail
+if [[ -n "${RAX_MCP_SOCKET:-}" ]]; then
+    echo "Refusing to run host rax CLI inside a RAX agent session (RAX_MCP_SOCKET is set)." >&2
+    exit 2
+fi
 SCRIPT="$(readlink -f "${BASH_SOURCE[0]}")"
-PROJECT_ROOT="$(cd "$(dirname "$SCRIPT")/.." && pwd)"
+FALLBACK_ROOT="$(cd "$(dirname "$SCRIPT")/.." && pwd)"
+PROJECT_ROOT="$FALLBACK_ROOT"
+if [[ -L "${BASH_SOURCE[0]}" ]]; then
+    DIR="$PWD"
+    while :; do
+        if [[ -f "$DIR/rax/operator/cli.py" && -x "$DIR/scripts/rax" ]]; then
+            PROJECT_ROOT="$DIR"
+            break
+        fi
+        [[ "$DIR" == "/" ]] && break
+        DIR="$(dirname "$DIR")"
+    done
+fi
 PYTHON="${RAX_PYTHON:-$PROJECT_ROOT/.venv/bin/python}"
+if [[ ! -x "$PYTHON" && -x "$FALLBACK_ROOT/.venv/bin/python" ]]; then
+    PYTHON="$FALLBACK_ROOT/.venv/bin/python"
+fi
 if [[ ! -x "$PYTHON" ]]; then
     PYTHON="$(command -v python3 || true)"
 fi
 [[ -x "$PYTHON" ]] || { echo "Missing Python executable (set RAX_PYTHON)" >&2; exit 2; }
-cd "$PROJECT_ROOT"
-PYTHONPATH="$PROJECT_ROOT" exec "$PYTHON" -m rax.operator.cli "$@"
+PYTHONPATH="$PROJECT_ROOT${PYTHONPATH:+:$PYTHONPATH}" exec "$PYTHON" -m rax.operator.cli "$@"

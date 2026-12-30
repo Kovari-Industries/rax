@@ -182,7 +182,7 @@ def preflight_required_wrist_captures(
         details = "; ".join(report["errors"])
         raise RuntimeError(
             "Required host wrist RGB-D capture preflight failed: "
-            f"{details}. Start the host wrist capture producer(s) and verify with `scripts/rax health`."
+            f"{details}. Start the host wrist capture producer(s) and verify with `rax health`."
         )
 
 

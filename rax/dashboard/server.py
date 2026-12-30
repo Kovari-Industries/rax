@@ -4,7 +4,7 @@ Privileged: it launches paid agent sessions, arms robot motion and reads every a
 Never give its URL or token to an agent. The agent's sandbox cannot reach host loopback
 TCP, so the dashboard is outside the agent's reach by construction.
 
-    scripts/rax dashboard [--host 127.0.0.1] [--port 8770]
+    rax dashboard [--host 127.0.0.1] [--port 8770]
 """
 from __future__ import annotations
 
@@ -116,7 +116,7 @@ class Handler(BaseHTTPRequestHandler):
                     self._send(HTTPStatus.SEE_OTHER, b'', 'text/plain', [('Location', '/'), ('Set-Cookie', cookie)])
                     return
                 if not self._authorized():
-                    self._send(HTTPStatus.UNAUTHORIZED, b'Open the tokenized URL printed by scripts/rax dashboard.',
+                    self._send(HTTPStatus.UNAUTHORIZED, b'Open the tokenized URL printed by rax dashboard.',
                                'text/plain; charset=utf-8')
                     return
             name, content_type = ASSETS[path]

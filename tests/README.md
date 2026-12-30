@@ -13,12 +13,12 @@ uv sync --locked --group test
 .venv/bin/python scripts/ci/context_budget.py --max-mcp-bytes 3200
 .venv/bin/python scripts/ci/semantic_check.py --fail-on medium
 .venv/bin/python scripts/ci/run_evals.py
-scripts/rax task check
+rax task check
 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 PYTHONPATH= .venv/bin/python -m pytest tests/unit -q -ra
 .venv/bin/python scripts/ci/check_markdown_links.py
 ```
 
-Covers the Evo v3 adapter (`fixed_sim_joints`, `joint_bounds`, `allowed_actions`, lease recovery, priority/stop lanes, optional dynamics and elevator tools), workspace generation and doc-sync gates, `api.tool` / `api.perception` / `api.check` / `api.vision` CLIs, `scripts/rax`, dashboard, OpenCode local inference and Bubblewrap isolation, compiled `PolicyBundle` sandboxing/replay, and the fold_towel task.
+Covers the Evo v3 adapter (`fixed_sim_joints`, `joint_bounds`, `allowed_actions`, lease recovery, priority/stop lanes, optional dynamics and elevator tools), workspace generation and doc-sync gates, `api.tool` / `api.perception` / `api.check` / `api.vision` CLIs, `rax` (`scripts/rax`), dashboard, OpenCode local inference and Bubblewrap isolation, compiled `PolicyBundle` sandboxing/replay, and the fold_towel task.
 
 To include the real OpenCode browser and resume fixture, run the following after `./scripts/setup.sh --opencode`. The fixture uses a deterministic loopback model and a synthetic MCP image with no hardware or provider credentials.
 

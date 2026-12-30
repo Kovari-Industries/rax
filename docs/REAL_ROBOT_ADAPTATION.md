@@ -21,7 +21,7 @@ After qualifying both wrists, install the verified backend options JSON as
 `camera_in_palm` transforms and station limits. Encoder zeros and direction signs belong to Evo. Omit
 `control_socket`. Keep the calibration local to the matching hardware.
 
-On the default Evo socket, `scripts/rax run`, `learn`, `configure`, `health` and
+On the default Evo socket, `rax run`, `configure`, `health`, and
 wrist `capture` use this file automatically. Explicit `--backend-options` or
 `--wrist-captures` replace the installed settings for that invocation. Saved
 sessions retain their recorded options. A missing installation leaves defaults
@@ -29,12 +29,12 @@ unchanged. An invalid installation blocks automatic selection.
 
 ## 2. Read-only connection and observation checks
 
-On the host, run `scripts/rax health` (pass `--json`
+On the host, run `rax health` (pass `--json`
 or `--save-dir <dir>` to inspect JPEGs and 16-bit depth PNGs without taking ownership;
 pass `--supervised-motion` only with workspace clear and Evo armed/idle to verify a
 supervised hold with `physical_stop_verified`). For host-attached wrist cameras, pass
 `--backend-options <file>` or `--wrist-captures <file>` to include the configured EVR1 producers.
-`scripts/rax run` checks required producers before launching a session.
+`rax run` checks required producers before launching a session.
 
 Inside a prepared session workspace, verify:
 - `evo_capabilities`: `robot == "evo-v3"`, `control == "exclusive_agent"`, `simulated`
@@ -50,11 +50,11 @@ Inside a prepared session workspace, verify:
 ## 3. Enable motion and verify stops
 
 Clear the workspace with an operator at the emergency stop, arm via supervised startup,
-`scripts/rax arm`, or the dashboard, and verify:
+`rax arm`, or the dashboard, and verify:
 - **Dry run & execute:** Check reachability with `evo_preview` (note: robot model only,
   not scene obstacles), run one small clear-space action, and confirm `succeeded`,
   `physical_stop_verified`, and measured state within tolerance.
-- **Stop & disarm:** Verify `evo_cancel` / `evo_hold` and `scripts/rax disarm` produce a
+- **Stop & disarm:** Verify `evo_cancel` / `evo_hold` and `rax disarm` produce a
   confirmed physical stop. Never repeat an action whose outcome was lost; inspect state
   and re-establish a healthy lease first.
 
@@ -71,7 +71,7 @@ checks and record results with units:
 | Grasp & release | Gripper angle (rad), fresh proof-lift retention views, support before release |
 
 Match trials to Evo recordings via `evo_history` / `TrialContext` (`recording.json`),
-and review offline with `scripts/rax digest`.
+and review offline with `rax review` or `rax digest`.
 
 For runtime/lane details see [Evo v3 backend](EVO_V3.md); for optional lidar scene control
 see [Elevator qualification plan](evo/ELEVATOR_ROBOT_TEST_PLAN.md).

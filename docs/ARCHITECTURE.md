@@ -75,9 +75,9 @@ A new session starts with its own memory. Publish reusable skills through the li
 ## CLI ownership
 
 - **Sandboxed agent CLIs (inside `<session>/agent-workspace` over `RAX_MCP_SOCKET`):** `python -m api.tool --help`, `python -m api.evo --help`, `python -m api.perception --help`, `python -m api.vision --help`, `python -m api.check --help`.
-- **Host operator CLI (human-only on host):** `scripts/rax --help` (`rax/operator/cli.py`) provides `run`, `configure`, `start`, `capture`, `digest`, `review`, `health`, `check`, `task`, `arm`/`disarm`/`status`/`requests`/`reply`/`ship`, `prune-envs`, and `dashboard`.
+- **Host operator CLI (human-only on host):** `rax --help` (`rax/operator/cli.py`, linked from `scripts/rax` into `~/.local/bin/rax` and `.venv/bin/rax` by `scripts/setup.sh`) provides `run`, `configure`, `start`, `capture`, `digest`, `review`, `health`, `check`, `task`, `arm`/`disarm`/`status`/`requests`/`reply`/`ship`, `prune-envs`, and `dashboard`.
 
-Use **run** for a single agent mission; it loads the task pack by default. Use **configure** (`scripts/rax configure`) to save advanced settings, then **start** (`scripts/rax start`) with the printed path. When configuring directly, supply the task file or text explicitly. See the [quickstart](../README.md#operator-cli--launch-options) and [provider examples](AGENT_HARNESSES.md).
+Use **run** for a single agent mission; it loads the task pack by default. Use **configure** (`rax configure`) to save advanced settings, then **start** (`rax start`) with the printed path. When configuring directly, supply the task file or text explicitly. See the [quickstart](../README.md#operator-cli--launch-options) and [provider examples](AGENT_HARNESSES.md).
 
 Each cell shows whether the option takes a value, acts as a flag, or is unavailable (—). The checker compares these columns with the public parsers. Use each command's help for accepted values.
 
@@ -122,15 +122,15 @@ Each cell shows whether the option takes a value, acts as a flag, or is unavaila
 Use the saved configuration path in both cases. The wrapper takes the task ID and a path after `--resume`. The lower-level launcher reads the path from `--config`. Choose one command.
 
 ```bash
-scripts/rax run fold_towel --resume /path/to/operator-input.json
-scripts/rax start --config /path/to/operator-input.json --resume
+rax run fold_towel --resume /path/to/operator-input.json
+rax start --config /path/to/operator-input.json --resume
 ```
 
 Use the [harness guide](AGENT_HARNESSES.md) for harness defaults and service tiers.
 
 ## Operator controls & environment
 
-Run operator commands in a second terminal with the same `RAX_ARTIFACT_ROOT` (ordinary Evo startup allows observation; `scripts/rax arm` enables the bound Evo backend run, `scripts/rax disarm` revokes across all sessions, `scripts/rax reply` answers `request_operator`, and `scripts/rax dashboard` opens the loopback web UI). See [Evo v3 backend](EVO_V3.md).
+Run operator commands in a second terminal with the same `RAX_ARTIFACT_ROOT` (ordinary Evo startup allows observation; `rax arm` enables the bound Evo backend run, `rax disarm` revokes across all sessions, `rax reply` answers `request_operator`, and `rax dashboard` opens the loopback web UI). See [Evo v3 backend](EVO_V3.md).
 
 | Environment variable | Use |
 |---|---|
@@ -139,7 +139,7 @@ Run operator commands in a second terminal with the same `RAX_ARTIFACT_ROOT` (or
 | `RAX_ARTIFACT_ROOT` | Session and artifact root (default `~/.local/share/rax`) |
 | `RAX_PROTECTED_PATHS` | Colon-separated extra host paths hidden from the Claude sandbox |
 | `RAX_SKILL_LIBRARY` | Override the library parent (default `$RAX_ARTIFACT_ROOT/skill-library/`). RAX appends the robot ID. |
-| `RAX_SHIP_DEST` | Optional `host:/dir` archive destination (`scripts/rax ship --dry-run`) |
+| `RAX_SHIP_DEST` | Optional `host:/dir` archive destination (`rax ship --dry-run`) |
 
 ## Module dependency rules (enforced by CI)
 

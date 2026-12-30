@@ -70,6 +70,7 @@ def test_generated_agent_workspace_excludes_all_repo_maintenance_artifacts(tmp_p
         "context_budget",
         "sync_evo_contract",
         "check_presets",
+        "rax task",
         "scripts/rax task",
     )
     for path in ws.rglob("*"):
@@ -100,12 +101,44 @@ def test_frontend_mcp_surfaces_never_register_maintenance_tools(tmp_path):
 def test_workspace_doc_checker_blocks_host_maintenance_commands(tmp_path):
     (tmp_path / "api").mkdir()
     doc = (
-        "Run `scripts/rax task check` or `scripts/ci/context_budget.py` "
+        "Run `rax task check` or `scripts/rax task check` or `scripts/ci/context_budget.py` "
         "or `scripts/ci/sync_evo_contract.py` or `scripts/ci/check_presets.py`."
     )
     found = [msg for _, msg in examples(doc, tmp_path, tools={"status"})]
-    assert len(found) == 4
+    assert len(found) == 5
     assert all("host command unavailable in the agent workspace" in msg for msg in found)
+
+
+def test_rax_symlink_cli_runs_from_checkout_and_outside_and_blocks_in_session(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    rax_link = bin_dir / "rax"
+    rax_link.symlink_to(ROOT / "scripts/rax")
+    base_env = {**os.environ, "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}"}
+    base_env.pop("RAX_MCP_SOCKET", None)
+
+    for cwd in (ROOT, tmp_path):
+        proc = subprocess.run(
+            ["rax", "review", "--help"],
+            cwd=cwd,
+            env=base_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert "usage: rax review" in proc.stdout
+
+    confined = subprocess.run(
+        ["rax", "review", "--help"],
+        cwd=ROOT,
+        env={**base_env, "RAX_MCP_SOCKET": "/tmp/fake-session/mcp.sock"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert confined.returncode != 0
+    assert "RAX_MCP_SOCKET" in (confined.stderr + confined.stdout)
 
 
 # ---------------------------------------------------------------------------

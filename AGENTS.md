@@ -2,16 +2,16 @@
 
 ## Mandatory RAX paradigm
 
-Robot-facing agents MUST act on the robot **only through the RAX tool interface** (`robot` MCP tools or workspace Python via `api.runtime.Context` over `RAX_MCP_SOCKET`) inside a session launched by `scripts/rax` (`run` or `start`). Never bypass the harness.
+Robot-facing agents MUST act on the robot **only through the RAX tool interface** (`robot` MCP tools or workspace Python via `api.runtime.Context` over `RAX_MCP_SOCKET`) inside a session launched by `rax` (`run` or `start`, backed by `scripts/rax`). Never bypass the harness.
 
-- **Repo coding sessions (this checkout):** Edit platform code, skills, docs, and offline tests (`pytest`). Never drive or probe hardware, start `rax.service.frontend` manually, touch `RAX_MCP_SOCKET` / `~/.local/evo/agent/agent.sock` / ROS / CAN, invoke standalone CLIs against a live session, or couple code/tests to `/home/benson/evo_ws/src/evo`. Hand operators `scripts/rax` commands for robot runs.
+- **Repo coding sessions (this checkout):** Edit platform code, skills, docs, and offline tests (`pytest`). Never drive or probe hardware, start `rax.service.frontend` manually, touch `RAX_MCP_SOCKET` / `~/.local/evo/agent/agent.sock` / ROS / CAN, invoke standalone CLIs against a live session, or couple code/tests to `/home/benson/evo_ws/src/evo`. Hand operators `rax` commands for robot runs.
 - **Robot-facing agent sessions (`<session>/agent-workspace`):** Confined to the workspace; never access this checkout, `~/.local/evo`, `/run/evo`, systemd units, CAN/ROS, or operator credentials.
-- **Operator controls (human on host):** Own physical Evo bring-up, `scripts/rax`, and session launch.
+- **Operator controls (human on host):** Own physical Evo bring-up, `rax`, and session launch.
 
 ## Station profile & harness presets
 
 - Backend `evo-v3` on the Evo host, default `rgbd` observation profile (`--observation-profile rgb-only` for color-only operation). See [station hardware and limits](docs/EVO_V3.md#station-hardware).
-- Harness presets live in [rax/service/harnesses.toml](rax/service/harnesses.toml) (`sol` default; run `scripts/rax configure --help` or see [Agent harnesses](docs/AGENT_HARNESSES.md#coding-agent-harness-models)).
+- Harness presets live in [rax/service/harnesses.toml](rax/service/harnesses.toml) (`sol` default; run `rax configure --help` or see [Agent harnesses](docs/AGENT_HARNESSES.md#coding-agent-harness-models)).
 - Contract updates copy static JSON schemas and fixtures into `rax/robots/evo_v3/` and test offline.
 
 ## Code-over-docs, policy hygiene & CI gates

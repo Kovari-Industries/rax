@@ -1,4 +1,4 @@
-"""Unified host-only operator CLI (`scripts/rax`).
+"""Unified host-only operator CLI (`rax`, backed by `scripts/rax`).
 
 Composes RAX operator workflows cleanly without touching Evo's workspace:
   - ``run``       Execute a single agent task session
@@ -72,7 +72,7 @@ def format_health_table(report: dict[str, Any]) -> str:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="scripts/rax",
+        prog="rax",
         description="Unified host-only RAX operator CLI.",
         epilog="Harness presets (for run/configure):\n" + format_harness_presets(),
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -313,7 +313,7 @@ def main(argv: list[str] | None = None, *, runner=default_exec, project_root: Pa
         check_args = list(args.check_args or [])
         from sdk import check as preflight_check
 
-        return preflight_check.main(check_args, prog="scripts/rax check")
+        return preflight_check.main(check_args, prog="rax check")
 
     if cmd == "task":
         report, rc = task_cli.cmd_task(args, project_root=project_root)

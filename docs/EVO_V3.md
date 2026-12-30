@@ -20,8 +20,8 @@ Evo v3 has a vertical carriage, mirrored seven-joint arms, two parallel-jaw hand
   - `joint_bounds` (`{joint: [lower, upper]}` enforced before RPC on motion/preview and advertised in `evo_capabilities` / `MCP_CONTRACT.json`)
 - **Run-scoped motion permission:** Start Evo's exclusive profile with `session_root` set
   to `$RAX_ARTIFACT_ROOT/sessions`. Ordinary startup permits observation; supervised
-  startup (`evo up active --supervised`) or `scripts/rax arm` / dashboard authorizes
-  motion for the entire Evo backend run, and `scripts/rax disarm` revokes it across
+  startup (`evo up active --supervised`) or `rax arm` / dashboard authorizes
+  motion for the entire Evo backend run, and `rax disarm` revokes it across
   sessions. Agent tools cannot arm the robot.
 - **Lease & stop authority:** After a heartbeat timeout, RAX retains the previous owner ID
   exclusively for `evo_hold` / `evo_cancel`. Before re-opening a lost lease, it verifies
